@@ -1,0 +1,216 @@
+//! Configured hosts: `~/.config/plak/config.toml`, or `$PLAK_CONFIG`.
+//!
+//! ```toml
+//! default = "local"
+//!
+//! [hosts.local]
+//! url = "http://127.0.0.1:8788"
+//! bearer_file = "/home/me/.local/state/plak-local/browser-token"
+//! machine = "tars1"
+//! workspace = "/home/me/dev/plak"
+//! profile = "main"
+//! ```
+//!
+//! A Cloudflare host names `access_file`, a private file with the Access
+//! service token's client ID and secret on two lines, or takes them from
+//! `PLAK_ACCESS_CLIENT_ID` and `PLAK_ACCESS_CLIENT_SECRET`. A self-hosted
+//! `workerd` host names `bearer_file`, its browser token.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::{Error, Result};
+
+/// The configuration file.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// The host commands use without `--host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// Hosts by name.
+    #[serde(default)]
+    pub hosts: BTreeMap<String, HostConfig>,
+}
+
+/// One configured host and its defaults for new sessions.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostConfig {
+    /// The host's web origin, such as `https://plak.example.com`.
+    pub url: String,
+    /// A private file holding the self-hosted host's browser token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_file: Option<PathBuf>,
+    /// A private file holding the Access service token's ID and secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_file: Option<PathBuf>,
+    /// The default machine (paired runner name) for new sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// The default absolute workspace for new sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// The default profile for new sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl Config {
+    /// `$PLAK_CONFIG`, else `$XDG_CONFIG_HOME/plak/config.toml`, else
+    /// `~/.config/plak/config.toml`.
+    pub fn path() -> Result<PathBuf> {
+        if let Some(path) = std::env::var_os("PLAK_CONFIG") {
+            return Ok(PathBuf::from(path));
+        }
+        let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+            Some(base) => PathBuf::from(base),
+            None => PathBuf::from(
+                std::env::var_os("HOME").ok_or_else(|| Error::Config("HOME is not set".into()))?,
+            )
+            .join(".config"),
+        };
+        Ok(base.join("plak").join("config.toml"))
+    }
+
+    /// The file at `path`; a missing file is an empty configuration.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(Error::Config(format!("{}: {error}", path.display()))),
+        };
+        toml::from_str(&text)
+            .map_err(|error| Error::Config(format!("{}: {}", path.display(), error.message())))
+    }
+
+    /// Writes the file at `path`, readable only by its owner.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let failed = |error: std::io::Error| Error::Config(format!("{}: {error}", path.display()));
+        let text = toml::to_string(self).map_err(|error| Error::Config(error.to_string()))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        let temporary = path.with_extension("toml.tmp");
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&temporary)
+                .map_err(failed)?;
+            file.write_all(text.as_bytes()).map_err(failed)?;
+        }
+        std::fs::rename(&temporary, path).map_err(failed)
+    }
+
+    /// The host `name`, else the default host, else the only host.
+    pub fn host(&self, name: Option<&str>) -> Result<Host> {
+        let name = match name.or(self.default.as_deref()) {
+            Some(name) => name.to_owned(),
+            None if self.hosts.len() == 1 => self.hosts.keys().next().cloned().unwrap_or_default(),
+            None if self.hosts.is_empty() => {
+                return Err(Error::Config(
+                    "no host is configured; try: plak host add NAME URL --bearer-file FILE".into(),
+                ));
+            }
+            None => {
+                return Err(Error::Config(
+                    "no default host; try: plak host use NAME".into(),
+                ));
+            }
+        };
+        let config = self
+            .hosts
+            .get(&name)
+            .ok_or_else(|| Error::Config(format!("no host named {name}; try: plak host ls")))?;
+        Host::new(name, config.clone())
+    }
+}
+
+/// A resolved host: its endpoint, credentials and defaults.
+#[derive(Clone, Debug)]
+pub struct Host {
+    /// The configured name.
+    pub name: String,
+    /// The configuration it came from.
+    pub config: HostConfig,
+    pub(crate) url: Url,
+}
+
+impl Host {
+    /// Checks the URL; credentials are read when a connection opens.
+    pub fn new(name: String, config: HostConfig) -> Result<Self> {
+        let url = Url::parse(&config.url)
+            .map_err(|error| Error::Config(format!("host {name}: url {}: {error}", config.url)))?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || url.path() != "/"
+            || url.query().is_some()
+        {
+            return Err(Error::Config(format!(
+                "host {name}: url must be an origin such as https://plak.example.com"
+            )));
+        }
+        Ok(Self { name, config, url })
+    }
+
+    /// The web origin every request names in `Origin`.
+    pub fn origin(&self) -> String {
+        self.url.origin().ascii_serialization()
+    }
+
+    /// The request headers that authenticate this client.
+    pub(crate) fn credentials(&self) -> Result<Vec<(&'static str, String)>> {
+        if let Some(path) = &self.config.access_file {
+            let text = read_private(path)?;
+            let mut lines = text.lines();
+            let (Some(id), Some(secret)) = (lines.next(), lines.next()) else {
+                return Err(Error::Config(format!(
+                    "{}: expected the client ID and secret on two lines",
+                    path.display()
+                )));
+            };
+            return Ok(access(id, secret));
+        }
+        if let Some(path) = &self.config.bearer_file {
+            let token = read_private(path)?;
+            return Ok(vec![("authorization", format!("Bearer {}", token.trim()))]);
+        }
+        match (
+            std::env::var("PLAK_ACCESS_CLIENT_ID"),
+            std::env::var("PLAK_ACCESS_CLIENT_SECRET"),
+        ) {
+            (Ok(id), Ok(secret)) => Ok(access(&id, &secret)),
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+fn access(id: &str, secret: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("cf-access-client-id", id.trim().to_owned()),
+        ("cf-access-client-secret", secret.trim().to_owned()),
+    ]
+}
+
+/// A credential file, refused when others may read it.
+fn read_private(path: &Path) -> Result<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let failed = |detail: String| Error::Config(format!("{}: {detail}", path.display()));
+    let metadata = std::fs::metadata(path).map_err(|error| failed(error.to_string()))?;
+    if metadata.mode() & 0o077 != 0 {
+        return Err(failed(
+            "must be readable only by its owner (chmod 600)".into(),
+        ));
+    }
+    std::fs::read_to_string(path).map_err(|error| failed(error.to_string()))
+}

@@ -1,0 +1,348 @@
+//! The session directory, the host's status and configured hosts.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::{Args, Subcommand};
+use plak_client::config::HostConfig;
+use plak_client::{Answer, Config, Connection, Error, Host, routes};
+use plakd_wire_types::v14::SessionRow;
+use plakd_wire_types::wire;
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use crate::{Exit, Failure, Out, Target};
+
+#[derive(Args)]
+pub struct LsArgs {
+    /// Include archived sessions.
+    #[arg(long)]
+    pub all: bool,
+    /// Keep printing rows as they change.
+    #[arg(long)]
+    pub watch: bool,
+}
+
+#[derive(Args)]
+pub struct RmArgs {
+    #[command(flatten)]
+    pub target: Target,
+    /// Retry while the session is busy.
+    #[arg(long)]
+    pub wait: bool,
+    /// How long --wait retries.
+    #[arg(long, value_parser = crate::duration, value_name = "DUR", default_value = "5m", requires = "wait")]
+    pub timeout: Duration,
+}
+
+#[derive(Subcommand)]
+pub enum HostCommand {
+    /// Add or replace a host.
+    #[command(
+        after_help = "Example: plak host add local http://127.0.0.1:8788 --bearer-file ~/.local/state/plak-local/browser-token --default"
+    )]
+    Add(HostAdd),
+    /// List configured hosts.
+    Ls,
+    /// Make a host the default.
+    Use { name: String },
+    /// Remove a host.
+    Rm { name: String },
+}
+
+#[derive(Args)]
+pub struct HostAdd {
+    pub name: String,
+    /// The host's web origin.
+    pub url: String,
+    /// The self-hosted host's browser token file.
+    #[arg(long, value_parser = crate::absolute, conflicts_with = "access_file")]
+    pub bearer_file: Option<PathBuf>,
+    /// The Access service token file: client ID and secret on two lines.
+    #[arg(long, value_parser = crate::absolute)]
+    pub access_file: Option<PathBuf>,
+    /// The default machine for new sessions.
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// The default workspace for new sessions.
+    #[arg(long)]
+    pub workspace: Option<String>,
+    /// The default profile for new sessions.
+    #[arg(long)]
+    pub profile: Option<String>,
+    /// Make it the default host.
+    #[arg(long)]
+    pub default: bool,
+}
+
+/// The fields of a directory row a listing shows.
+fn row_object(row: &SessionRow) -> Value {
+    json!({"session": row.session, "title": row.title,
+        "activity": row.activity, "residency": row.residency, "machine": row.runner.name,
+        "workspace": row.workspace, "profile": row.profile, "archived": row.archived,
+        "attention": row.attention, "preview": row.preview.as_ref().map(plakd_wire_types::v14::SessionPreview::as_str),
+        "updated_at": row.updated_at})
+}
+
+fn row_line(row: &SessionRow) -> String {
+    let activity = serde_json::to_value(row.activity)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let label = row
+        .title
+        .clone()
+        .or_else(|| {
+            row.preview
+                .as_ref()
+                .map(|preview| preview.as_str().to_owned())
+        })
+        .unwrap_or_default();
+    let label: String = label.chars().take(60).collect();
+    let archived = if row.archived { " archived" } else { "" };
+    format!(
+        "{}  {activity}{archived}  {}  {label}",
+        row.session, row.runner.name
+    )
+}
+
+pub async fn ls(out: &Out, host: Option<&str>, args: LsArgs) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    let mut connection = crate::connect(&host).await?;
+    let print = |row: &SessionRow| {
+        if out.json {
+            out.object(&row_object(row));
+        } else {
+            out.line(&row_line(row));
+        }
+    };
+    if !args.watch {
+        let rows = connection
+            .sessions(args.all)
+            .await
+            .map_err(|error| Failure::from_error("list sessions", &error))?;
+        rows.iter().for_each(print);
+        connection.close().await;
+        return Ok(Exit::Completed);
+    }
+    let watching = connection
+        .call(wire::Op::WatchSessions {
+            include_archived: args.all,
+        })
+        .await
+        .map_err(|error| Failure::from_error("watch sessions", &error))?;
+    let Answer::Wire(wire::Answer::Watching { attachment }) = watching else {
+        return Err(Failure::new(
+            Exit::TurnError,
+            "watch sessions: unexpected answer",
+        ));
+    };
+    loop {
+        let frame = connection
+            .next()
+            .await
+            .map_err(|error| Failure::from_error("watch sessions", &error))?;
+        if let plakd_wire_types::v14::HostFrame::Draft(draft) = &frame
+            && let plakd_wire_types::v14::HostFrameV14::Directory {
+                attachment: seen,
+                rows,
+                ..
+            } = &**draft
+            && *seen == attachment
+        {
+            rows.iter().for_each(print);
+        }
+    }
+}
+
+/// Deletes `session`, retrying a busy refusal until `wait` passes.
+pub async fn delete(
+    connection: &mut Connection,
+    session: &str,
+    wait: Option<Duration>,
+) -> Result<(), Error> {
+    let deadline = wait.map(|wait| Instant::now() + wait);
+    loop {
+        let result = connection
+            .call(wire::Op::DeleteSession {
+                session: session.to_owned(),
+                abandon_children: false,
+                abandon_jobs: false,
+            })
+            .await;
+        match result {
+            Err(Error::Refused(refusal))
+                if refusal.name == "session_lifecycle_refused"
+                    && refusal.detail.contains("busy")
+                    && deadline.is_some_and(|deadline| Instant::now() < deadline) =>
+            {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            Err(error) => return Err(error),
+            Ok(_) => return Ok(()),
+        }
+    }
+}
+
+pub async fn rm(out: &Out, host: Option<&str>, args: RmArgs) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    let mut connection = crate::connect(&host).await?;
+    let row = crate::turn::resolve(&mut connection, &args.target).await?;
+    delete(
+        &mut connection,
+        &row.session,
+        args.wait.then_some(args.timeout),
+    )
+    .await
+    .map_err(|error| {
+        let failure = Failure::from_error("delete the session", &error);
+        match failure.refusal.as_deref() {
+            Some("session_lifecycle_refused") => Failure {
+                hint: Some(format!(
+                    "plak interrupt {0}, or plak rm {0} --wait",
+                    row.session
+                )),
+                ..failure
+            },
+            _ => failure,
+        }
+    })?;
+    if out.json {
+        out.object(&json!({"type": "deleted", "session": row.session}));
+    } else {
+        out.line(&format!("deleted {}", row.session));
+    }
+    connection.close().await;
+    Ok(Exit::Completed)
+}
+
+pub async fn status(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    let connection = crate::connect(&host).await?;
+    let welcome = connection.welcome().clone();
+    connection.close().await;
+    let gateway = routes::get(&host, "/api/gateway/accounts")
+        .await
+        .map_err(|error| Failure::from_error("read the gateway", &error))?;
+    let runners = routes::get(&host, "/api/runners/status")
+        .await
+        .map_err(|error| Failure::from_error("read the machines", &error))?;
+    if out.json {
+        out.object(&json!({"type": "status", "host": host.name, "url": host.origin(),
+            "proto": welcome.proto, "binary_id": welcome.binary_id,
+            "host_generation": welcome.host_generation, "gateway": gateway, "runners": runners["runners"]}));
+        return Ok(Exit::Completed);
+    }
+    out.line(&format!(
+        "host {} {} protocol {} build {}",
+        host.name,
+        host.origin(),
+        welcome.proto,
+        welcome.binary_id
+    ));
+    let accounts = gateway["accounts"].as_array().cloned().unwrap_or_default();
+    let ready = accounts
+        .iter()
+        .filter(|account| account["ready"] == true)
+        .count();
+    out.line(&format!(
+        "gateway {}: {} accounts, {ready} ready",
+        gateway["gateway"].as_str().unwrap_or("unknown"),
+        accounts.len()
+    ));
+    for runner in runners["runners"].as_array().into_iter().flatten() {
+        let presence = match runner["online"].as_bool() {
+            Some(true) => "online",
+            Some(false) => "offline",
+            None => "unknown",
+        };
+        out.line(&format!(
+            "machine {} {presence} ({})",
+            runner["name"].as_str().unwrap_or_default(),
+            runner["runner_id"].as_str().unwrap_or_default()
+        ));
+    }
+    Ok(Exit::Completed)
+}
+
+fn config() -> Result<(PathBuf, Config), Failure> {
+    let path = Config::path().map_err(|error| Failure::from_error("config", &error))?;
+    let config = Config::load(&path).map_err(|error| Failure::from_error("config", &error))?;
+    Ok((path, config))
+}
+
+pub fn host_command(out: &Out, command: HostCommand) -> Result<Exit, Failure> {
+    let (path, mut config) = config()?;
+    let save = |config: &Config| {
+        config
+            .save(&path)
+            .map_err(|error| Failure::from_error("config", &error))
+    };
+    match command {
+        HostCommand::Add(add) => {
+            let entry = HostConfig {
+                url: add.url.trim_end_matches('/').to_owned(),
+                bearer_file: add.bearer_file,
+                access_file: add.access_file,
+                machine: add.machine,
+                workspace: add.workspace,
+                profile: add.profile,
+            };
+            Host::new(add.name.clone(), entry.clone())
+                .map_err(|error| Failure::from_error("host add", &error))?;
+            config.hosts.insert(add.name.clone(), entry);
+            if add.default || config.default.is_none() {
+                config.default = Some(add.name);
+            }
+            save(&config)?;
+        }
+        HostCommand::Ls => {
+            for (name, entry) in &config.hosts {
+                let default = config.default.as_deref() == Some(name.as_str());
+                if out.json {
+                    out.object(&json!({"name": name, "default": default, "url": entry.url,
+                        "machine": entry.machine, "workspace": entry.workspace, "profile": entry.profile}));
+                } else {
+                    let mark = if default { "*" } else { " " };
+                    let defaults: Vec<String> = [
+                        entry
+                            .machine
+                            .as_ref()
+                            .map(|value| format!("machine={value}")),
+                        entry
+                            .workspace
+                            .as_ref()
+                            .map(|value| format!("workspace={value}")),
+                        entry
+                            .profile
+                            .as_ref()
+                            .map(|value| format!("profile={value}")),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    out.line(
+                        format!("{mark} {name}  {}  {}", entry.url, defaults.join(" ")).trim_end(),
+                    );
+                }
+            }
+        }
+        HostCommand::Use { name } => {
+            if !config.hosts.contains_key(&name) {
+                return Err(Failure::usage(format!("no host named {name}")).hint("plak host ls"));
+            }
+            config.default = Some(name);
+            save(&config)?;
+        }
+        HostCommand::Rm { name } => {
+            if config.hosts.remove(&name).is_none() {
+                return Err(Failure::usage(format!("no host named {name}")).hint("plak host ls"));
+            }
+            if config.default.as_deref() == Some(name.as_str()) {
+                config.default = None;
+            }
+            save(&config)?;
+        }
+    }
+    Ok(Exit::Completed)
+}

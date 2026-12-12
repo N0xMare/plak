@@ -1,0 +1,34 @@
+[package]
+name = "plak"
+publish = false
+description = "The Plak command line: run, prompt, wait for and read sessions on a Plak host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["agent", "client", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "bin"
+class = "repository-only"
+
+[[bin]]
+name = "plak"
+path = "src/main.rs"
+doc = false
+
+# Only the client: argument parsing and output over plak-client.
+[dependencies]
+plak-client.workspace = true
+plakd-wire-types.workspace = true
+clap = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time", "signal"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[lints]
+workspace = true

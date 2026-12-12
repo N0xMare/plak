@@ -1497,6 +1497,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plak"
+version = "0.0.5"
+dependencies = [
+ "clap",
+ "plak-client",
+ "plakd-wire-types",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "plak-client"
+version = "0.0.5"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "plakd-wire-types",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "toml",
+ "url",
+ "uuid",
+ "webpki-roots",
+]
+
+[[package]]
 name = "plak-gateway"
 version = "0.0.5"
 dependencies = [

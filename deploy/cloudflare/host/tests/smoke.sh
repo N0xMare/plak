@@ -129,3 +129,6 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:
 # conflicts and is discarded, across a Tree reset mid-mint.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/vcs.capnp" "config:host:vcs"
+# The `plak` command line against the self-hosted entry over this bundle, with
+# a paired fake runner and the fixture gateway.
+sh "$host/tests/cli.sh" "$runner"

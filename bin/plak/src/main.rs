@@ -1,0 +1,342 @@
+//! `plak`: the Plak command line. Argument parsing and output only; the
+//! connection, credentials and session logic are `plak-client`'s.
+
+use std::io::{IsTerminal as _, Write as _};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Args, Parser, Subcommand};
+use plak_client::{Config, Connection, Error, Host};
+
+mod directory;
+mod turn;
+
+/// The build ID sent in Hello.
+const BINARY_ID: &str = concat!("plak/", env!("CARGO_PKG_VERSION"));
+
+#[derive(Parser)]
+#[command(
+    name = "plak",
+    version,
+    about = "Drive sessions on a Plak host.",
+    after_help = "Example: plak run \"run the tests and summarize failures\"\n\
+                  Exit codes: 0 completed, 1 turn error, 2 bad arguments, 3 refused,\n\
+                  4 interrupted, 5 timed out, 6 could not connect."
+)]
+struct Cli {
+    /// The configured host to use.
+    #[arg(long, global = true, value_name = "NAME")]
+    host: Option<String>,
+    /// Write one compact JSON object per line.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Print nothing on success but the answer.
+    #[arg(long, short, global = true)]
+    quiet: bool,
+    /// Show progress on stderr even when it is not a terminal.
+    #[arg(long, short, global = true)]
+    verbose: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create a session, prompt it and wait for the answer.
+    #[command(
+        after_help = "Example: plak run --machine tars1 --workspace /src/app \"fix the build\""
+    )]
+    Run(turn::RunArgs),
+    /// Prompt an existing session and wait for the answer.
+    #[command(after_help = "Example: plak send 9f2c \"now add a test\"")]
+    Send(turn::SendArgs),
+    /// Wait until a session is idle, then print its last answer.
+    #[command(after_help = "Example: plak wait --last --timeout 10m")]
+    Wait(turn::WaitArgs),
+    /// Print a session's last turn, one line per tool call.
+    #[command(after_help = "Example: plak log 9f2c --full --max-bytes 20000")]
+    Log(turn::LogArgs),
+    /// List sessions.
+    #[command(after_help = "Example: plak ls --all")]
+    Ls(directory::LsArgs),
+    /// Delete a session.
+    #[command(after_help = "Example: plak rm 9f2c --wait")]
+    Rm(directory::RmArgs),
+    /// Show the host's protocol, build, gateway and machines.
+    #[command(after_help = "Example: plak status")]
+    Status,
+    /// Manage configured hosts.
+    #[command(subcommand)]
+    Host(directory::HostCommand),
+}
+
+/// A session named by ID, unique ID prefix, or `--last`.
+#[derive(Args, Clone)]
+pub struct Target {
+    /// Session ID or a unique prefix of one.
+    #[arg(value_name = "SESSION")]
+    pub session: Option<String>,
+    /// The newest active session.
+    #[arg(long)]
+    pub last: bool,
+}
+
+impl Target {
+    pub fn name(&self) -> Result<&str, Failure> {
+        match (self.last, self.session.as_deref()) {
+            (true, None) => Ok("@last"),
+            (false, Some(session)) => Ok(session),
+            (true, Some(_)) => Err(Failure::usage("give SESSION or --last, not both")),
+            (false, None) => Err(Failure::usage("give a SESSION or --last")),
+        }
+    }
+}
+
+/// The documented exit codes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Exit {
+    Completed = 0,
+    TurnError = 1,
+    Usage = 2,
+    Refused = 3,
+    Interrupted = 4,
+    Timeout = 5,
+    Connect = 6,
+}
+
+/// A failed command: its exit code and one line for stderr.
+#[derive(Debug)]
+pub struct Failure {
+    pub exit: Exit,
+    pub message: String,
+    /// The refusal's wire name, when the host refused.
+    pub refusal: Option<String>,
+    pub hint: Option<String>,
+}
+
+impl Failure {
+    pub fn usage(message: impl Into<String>) -> Self {
+        Self::new(Exit::Usage, message)
+    }
+
+    pub fn new(exit: Exit, message: impl Into<String>) -> Self {
+        Self {
+            exit,
+            message: message.into(),
+            refusal: None,
+            hint: None,
+        }
+    }
+
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// A client error while doing `what`.
+    pub fn from_error(what: &str, error: &Error) -> Self {
+        let (exit, hint, refusal) = match error {
+            Error::Config(_) => (Exit::Usage, None, None),
+            Error::Connect { .. } | Error::Closed(_) | Error::Handshake(_) => {
+                (Exit::Connect, Some("plak status".to_owned()), None)
+            }
+            Error::Auth { .. } => (
+                Exit::Connect,
+                Some("check the host's bearer_file or access token with plak host ls".to_owned()),
+                None,
+            ),
+            Error::Protocol(_) => (Exit::TurnError, None, None),
+            Error::Refused(refusal) => (
+                Exit::Refused,
+                refusal_hint(&refusal.name, &refusal.detail),
+                Some(refusal.name.clone()),
+            ),
+            Error::Http { status, .. } if *status >= 500 => (Exit::Connect, None, None),
+            Error::Http { .. } => (Exit::Refused, None, None),
+            Error::Timeout(_) => (Exit::Timeout, None, None),
+        };
+        Self {
+            exit,
+            message: format!("{what}: {error}"),
+            refusal,
+            hint,
+        }
+    }
+}
+
+/// The command to try after a refusal, by its wire name.
+fn refusal_hint(name: &str, detail: &str) -> Option<String> {
+    Some(
+        match name {
+            "session_lifecycle_refused" if detail.contains("busy") => {
+                "plak interrupt SESSION, or plak rm SESSION --wait"
+            }
+            "session_archived" => "plak archive SESSION --undo",
+            "placement_refused" => "plak machines",
+            "account_choice_required" | "account_choice_invalid" => {
+                "plak run --account KIND=ACCOUNT; see plak accounts"
+            }
+            "unknown_session" | "unknown_node" => "plak ls --all",
+            "binding_refused" => "plak profiles",
+            "backpressure" | "rate_limited" => "the same command again in a moment",
+            _ => return None,
+        }
+        .to_owned(),
+    )
+}
+
+/// Where output goes.
+#[allow(clippy::struct_excessive_bools, reason = "independent output switches")]
+pub struct Out {
+    pub json: bool,
+    pub quiet: bool,
+    /// Progress on stderr: a terminal, or `-v`.
+    pub progress: bool,
+    pub color: bool,
+}
+
+impl Out {
+    /// A line of the command's result on stdout.
+    pub fn line(&self, text: &str) {
+        if !self.quiet {
+            let _ = writeln!(std::io::stdout().lock(), "{text}");
+        }
+    }
+
+    /// The answer itself: printed even with `--quiet`.
+    pub fn answer(&self, text: &str) {
+        let _ = writeln!(std::io::stdout().lock(), "{}", text.trim_end());
+    }
+
+    /// One compact JSON object on stdout.
+    pub fn object(&self, value: &serde_json::Value) {
+        let _ = writeln!(std::io::stdout().lock(), "{value}");
+    }
+
+    /// A progress line on stderr.
+    pub fn note(&self, text: &str) {
+        if self.progress {
+            let mut stderr = std::io::stderr().lock();
+            if self.color {
+                let _ = writeln!(stderr, "\x1b[2m{text}\x1b[0m");
+            } else {
+                let _ = writeln!(stderr, "{text}");
+            }
+        }
+    }
+}
+
+/// The configured host and the file it came from.
+pub fn host(name: Option<&str>) -> Result<Host, Failure> {
+    let path = Config::path().map_err(|error| Failure::from_error("config", &error))?;
+    let config = Config::load(&path).map_err(|error| Failure::from_error("config", &error))?;
+    config
+        .host(name)
+        .map_err(|error| Failure::from_error("config", &error))
+}
+
+/// An open connection to the host.
+pub async fn connect(host: &Host) -> Result<Connection, Failure> {
+    Connection::open(host, BINARY_ID)
+        .await
+        .map_err(|error| Failure::from_error(&format!("connect to {}", host.name), &error))
+}
+
+/// `30`, `30s`, `500ms`, `5m` or `2h`.
+pub fn duration(text: &str) -> Result<Duration, String> {
+    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let value: u64 = digits
+        .parse()
+        .map_err(|_| format!("{text} is not a duration such as 30s, 5m or 2h"))?;
+    match &text[digits.len()..] {
+        "" | "s" => Ok(Duration::from_secs(value)),
+        "ms" => Ok(Duration::from_millis(value)),
+        "m" => Ok(Duration::from_secs(value * 60)),
+        "h" => Ok(Duration::from_secs(value * 3600)),
+        _ => Err(format!("{text} is not a duration such as 30s, 5m or 2h")),
+    }
+}
+
+/// An absolute path argument.
+pub fn absolute(text: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(text);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(format!("{text} is not an absolute path"))
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if !error.use_stderr() => {
+            let _ = error.print();
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            // One line: clap's first line, and the help to read.
+            let text = error.render().to_string();
+            let first = text
+                .lines()
+                .next()
+                .unwrap_or("bad arguments")
+                .trim_start_matches("error: ");
+            let _ = writeln!(std::io::stderr(), "plak: {first}; try: plak --help");
+            return ExitCode::from(Exit::Usage as u8);
+        }
+    };
+    let stderr = std::io::stderr().is_terminal();
+    let out = Out {
+        json: cli.json,
+        quiet: cli.quiet,
+        progress: (stderr || cli.verbose) && !cli.quiet,
+        color: stderr,
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "plak: {error}");
+            return ExitCode::from(Exit::TurnError as u8);
+        }
+    };
+    let host = cli.host.as_deref();
+    let result = runtime.block_on(async {
+        match cli.command {
+            Command::Run(args) => turn::run(&out, host, args).await,
+            Command::Send(args) => turn::send(&out, host, args).await,
+            Command::Wait(args) => turn::wait(&out, host, args).await,
+            Command::Log(args) => turn::log(&out, host, args).await,
+            Command::Ls(args) => directory::ls(&out, host, args).await,
+            Command::Rm(args) => directory::rm(&out, host, args).await,
+            Command::Status => directory::status(&out, host).await,
+            Command::Host(command) => directory::host_command(&out, command),
+        }
+    });
+    match result {
+        Ok(exit) => ExitCode::from(exit as u8),
+        Err(failure) => {
+            let mut line = format!("plak: {}", failure.message);
+            if let Some(hint) = &failure.hint {
+                line.push_str("; try: ");
+                line.push_str(hint);
+            }
+            let _ = writeln!(std::io::stderr(), "{line}");
+            if out.json {
+                out.object(&serde_json::json!({
+                    "type": "error",
+                    "exit": failure.exit as u8,
+                    "refusal": failure.refusal,
+                    "message": failure.message,
+                    "hint": failure.hint,
+                }));
+            }
+            ExitCode::from(failure.exit as u8)
+        }
+    }
+}

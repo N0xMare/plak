@@ -153,6 +153,8 @@ CLOUDFLARE_GATE_INPUTS = {
     "tools/gate/dev-tools.sh",
     "tools/gate/install_cloudflare_tools.py",
 }
+# Native packages a hosted gate stage builds and drives: the command line.
+CLOUDFLARE_STAGE_PACKAGES = {"plak", "plak-client"}
 
 
 def batch_cloudflare(paths: list[str] | None) -> bool:
@@ -165,6 +167,8 @@ def batch_cloudflare(paths: list[str] | None) -> bool:
         return True
     if not touched:
         return False
+    if CLOUDFLARE_STAGE_PACKAGES.intersection(touched):
+        return True
     tree = subprocess.check_output(
         [
             "cargo",

@@ -272,6 +272,7 @@ FORBIDDEN_PRODUCT_SESSION_AUTHORITY_IDENTIFIERS = frozenset(
     }
 )
 COMPILE_TIME_ENVIRONMENT_SITES: set[SourceKey] = {
+    ("plak", "src/main.rs"),
     ("plak-runner", "src/main.rs"),
     ("plakd-cloudflare", "src/runner/channel.rs"),
 }
@@ -279,6 +280,7 @@ WORKING_DIRECTORY_SITES: set[SourceKey] = {
     ("plakd-runner", "src/workspace/git_redirect_fence.rs"),
 }
 ENVIRONMENT_READER_SITES: set[SourceKey] = {
+    ("plak-client", "src/config.rs"),
     ("plakd-core", "src/hosted/runtime/oneshot/test_support_run_deadline.rs"),
     ("plakd-core", "src/hosted/test_support_runner.rs"),
     ("plakd-accounts", "src/home.rs"),
@@ -301,6 +303,7 @@ PROCESS_SITES: set[SourceKey] = {
     ("plakd-runner", "src/workspace/vcs_fixtures.rs"),
 }
 NON_LAUNCH_PROCESS_SITES: set[SourceKey] = {
+    ("plak", "src/main.rs"),
     ("plak-gateway", "src/main.rs"),
     ("plak-runner", "src/main.rs"),
 }
@@ -313,7 +316,7 @@ PRODUCT_EXECUTABLES = ("plak-gateway", "plak-runner")
 # its own feature resolution, must never reach: the runner machine holds no
 # provider, credential store, Code Mode engine, session store or agent tree;
 # the credential gateway runs no runner, Code Mode engine, session store,
-# agent tree or web host.
+# agent tree or web host; the command line is a wire client and nothing else.
 CODE_MODE_ENGINE_CRATES = ("djs-core", "djs-prelude", "micro-monty")
 STANDALONE_FORBIDDEN_CLOSURE: dict[str, tuple[str, ...]] = {
     "plak-runner": (
@@ -328,6 +331,16 @@ STANDALONE_FORBIDDEN_CLOSURE: dict[str, tuple[str, ...]] = {
         "plakous-runner",
         "plakd-runner",
         "plakd-core",
+        "rusqlite",
+    ),
+    "plak": (
+        *CODE_MODE_ENGINE_CRATES,
+        "plakous",
+        "plakous-providers",
+        "plakd-core",
+        "plakd-runner",
+        "plakd-gateway",
+        "plakd-accounts",
         "rusqlite",
     ),
 }
