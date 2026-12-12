@@ -41,6 +41,9 @@ pub struct NewArgs {
     /// The account for one provider kind.
     #[arg(long, value_name = "KIND=ACCOUNT")]
     pub account: Vec<String>,
+    /// The session's title.
+    #[arg(long)]
+    pub title: Option<String>,
     /// Creation is idempotent on this UUID.
     #[arg(long, value_name = "UUID")]
     pub request_id: Option<String>,
@@ -55,9 +58,6 @@ pub struct RunArgs {
     /// Attach an image (PNG, JPEG, GIF or WebP).
     #[arg(long, value_name = "FILE")]
     pub image: Vec<PathBuf>,
-    /// The session's title.
-    #[arg(long)]
-    pub title: Option<String>,
     /// Stop waiting after this long; the session keeps running.
     #[arg(long, value_parser = crate::duration, value_name = "DUR")]
     pub timeout: Option<Duration>,
@@ -262,6 +262,16 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
         })
         .await
         .map_err(|error| Failure::from_error("create the session", &error))?;
+    // Creation takes no title; the session is renamed once it exists.
+    if let Some(title) = &args.title {
+        connection
+            .call(wire::Op::RenameSession {
+                session: session.clone(),
+                title: Some(title.clone()),
+            })
+            .await
+            .map_err(|error| Failure::from_error(&format!("title session {session}"), &error))?;
+    }
     Ok(Created {
         session,
         node,
@@ -291,15 +301,6 @@ pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, F
             "machine": created.machine, "profile": created.profile}));
     } else {
         out.note(&format!("session {session}"));
-    }
-    if let Some(title) = &args.title {
-        connection
-            .call(wire::Op::RenameSession {
-                session: session.clone(),
-                title: Some(title.clone()),
-            })
-            .await
-            .map_err(|error| Failure::from_error("set the title", &error))?;
     }
     let started = Instant::now();
     let mut view = connection

@@ -96,7 +96,7 @@ Row keys come from `--json` output.
 
 | Command | What it does |
 | --- | --- |
-| `plak new` | Create a session and print its ID |
+| `plak new [--title T]` | Create a session and print its ID |
 | `plak ls [--all] [--watch]` | List sessions and their activity |
 | `plak show SESSION` | State, machine, workspace, profile, queue, agents and last usage |
 | `plak interrupt SESSION` | Interrupt the root turn |

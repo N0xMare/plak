@@ -484,6 +484,11 @@ await logShows(runningId, "> by mail\necho by mail\n");
 expectExit(cli(["agents", runningId, "close", "nobody"]), 2, "agents close of an unknown agent");
 
 // Directory changes.
+const titled = cli(["new", "--title", "titled at creation"]);
+expectExit(titled, 0, "new --title");
+const titledId = titled.stdout.trim();
+check(cli(["ls"]).stdout.includes(`${titledId}  idle  fake  titled at creation\n`), "new --title names the session");
+expectExit(cli(["rm", titledId]), 0, "rm the titled session");
 const created = cli(["new"]);
 expectExit(created, 0, "new");
 const fresh = created.stdout.trim();
