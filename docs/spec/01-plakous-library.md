@@ -5553,12 +5553,13 @@ descriptions; `ptc_pack` presents them with the full text over the session's
 catalog through a projection, because that text passes a tool definition's
 description bound. A cell calls a nested tool by the name and input its
 catalog shows: `NestedTool::projected` lowers the call through the
-surface's projection to the canonical tool and, as the 0.0.5 nested lineage
-did, returns the canonical result text, not the direct call's result
-envelope. It returns an object only where the projection returns one to
+surface's projection to the canonical tool and returns the canonical result
+text, not the direct call's result envelope. The session's policy admits the
+call under the canonical definition of each operation the name lowers to,
+as it admits a direct call of that name, and only when it allows every one. It returns an object only where the projection returns one to
 programs (Codex `exec_command` and `write_stdin`), returns model content for
-`view_image`, and refuses images otherwise. Results follow the 0.0.5 result
-grammars: a JavaScript status (`Script running with cell ID <id>`, `Script
+`view_image`, and refuses images otherwise. Results follow the product
+result grammars: a JavaScript status (`Script running with cell ID <id>`, `Script
 completed`, `Script failed` or `Script terminated`), the wall time and the
 output cut to the token budget, with a host error appended; a Python status
 line (`Python cell running with cell ID <id>`, `Python cell completed`,

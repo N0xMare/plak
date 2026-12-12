@@ -1103,24 +1103,29 @@ impl CellSession {
             revision.clone(),
         )
         .map_err(failed)?;
-        let request = plakous_tools::internal::policy_request(
-            invocation,
-            nested.definition.clone(),
-            Arc::clone(&environment),
-            revision,
-            binding.clone(),
-        );
-        match self.policy.evaluate(request).await.map_err(failed)? {
-            ToolPolicyDecision::Allowed => {}
-            ToolPolicyDecision::Denied(denial) => {
-                return Ok(Err(format!("{tool} was denied: {}", denial.reason())));
+        // A projected tool is admitted as a direct call of its name is:
+        // under the canonical definition of each operation it lowers to.
+        for definition in &nested.admitted {
+            let request = plakous_tools::internal::policy_request(
+                invocation.clone(),
+                definition.clone(),
+                Arc::clone(&environment),
+                revision.clone(),
+                binding.clone(),
+            );
+            match self.policy.evaluate(request).await.map_err(failed)? {
+                ToolPolicyDecision::Allowed => {}
+                ToolPolicyDecision::Denied(denial) => {
+                    return Ok(Err(format!("{tool} was denied: {}", denial.reason())));
+                }
+                ToolPolicyDecision::DecisionRequired(_) => {
+                    return Ok(Err(format!(
+                        "{tool} needs an operator decision, which a call from a cell cannot \
+                         wait for"
+                    )));
+                }
+                _ => return Ok(Err(format!("{tool} was not admitted"))),
             }
-            ToolPolicyDecision::DecisionRequired(_) => {
-                return Ok(Err(format!(
-                    "{tool} needs an operator decision, which a call from a cell cannot wait for"
-                )));
-            }
-            _ => return Ok(Err(format!("{tool} was not admitted"))),
         }
         let grant = plakous_tools::internal::authorization_grant(
             binding,

@@ -1173,6 +1173,20 @@ fn pi_cells(
     FrozenToolRegistry,
     Vec<super::super::presentation::CatalogTool>,
 )> {
+    pi_cells_under(store, ptc, custom, Arc::new(AlwaysAllowPolicy))
+}
+
+/// [`pi_cells`] whose nested calls `policy` admits.
+#[cfg(feature = "coding-tools")]
+fn pi_cells_under(
+    store: &Arc<Rows>,
+    ptc: super::super::Ptc,
+    custom: bool,
+    policy: Arc<dyn ToolPolicy>,
+) -> TestResult<(
+    FrozenToolRegistry,
+    Vec<super::super::presentation::CatalogTool>,
+)> {
     use plakous_model::{EffectiveProviderConfigurationId, IntegrationClass};
     use plakous_tools::{CodingPresentation, ProviderModelProjectionIdentityV2};
     let mut nested = ToolRegistryBuilder::default();
@@ -1212,12 +1226,7 @@ fn pi_cells(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let catalog = tools.iter().map(NestedTool::catalog).collect::<Vec<_>>();
-    let mut session = session_with(
-        store,
-        tools,
-        Arc::new(AlwaysAllowPolicy),
-        CellSessionOptions::default(),
-    )?;
+    let mut session = session_with(store, tools, policy, CellSessionOptions::default())?;
     if let Some(bootstrap) = ptc.bootstrap(&catalog)? {
         session = session.with_python_bootstrap(bootstrap);
     }
@@ -1334,6 +1343,77 @@ async fn exec_js_nests_the_pi_vocabulary_and_wait_js_resumes_after_a_reset() -> 
     )
     .await?;
     assert_eq!(kind, plakous_tools::ToolOutcomeKind::Failure, "{missing}");
+    Ok(())
+}
+
+/// Fences by definition name, as a line's occupancy fence does: reads and
+/// the process tools run, every other mutating tool is denied.
+#[cfg(feature = "coding-tools")]
+struct ProcessFence;
+
+#[cfg(feature = "coding-tools")]
+impl ToolPolicy for ProcessFence {
+    fn revision(&self) -> ToolPolicyRevision {
+        ToolPolicyRevision::new("test.process-fence", 1).expect("a portable literal")
+    }
+
+    fn evaluate(
+        &self,
+        request: plakous_tools::ToolPolicyRequest,
+    ) -> plakous_tools::ToolPolicyFuture {
+        let definition = request.definition();
+        let allowed = definition.effect() == ToolEffect::ReadOnly
+            || definition.name().as_str().starts_with("process_session_");
+        Box::pin(async move {
+            Ok(if allowed {
+                ToolPolicyDecision::Allowed
+            } else {
+                ToolPolicyDecision::Denied(plakous_tools::ToolPolicyDenial::new(
+                    "the process fence denies it",
+                ))
+            })
+        })
+    }
+}
+
+/// A cell's call of a presented name is admitted as a direct call of that
+/// name is, under the canonical definition it lowers to: Pi's `bash` runs
+/// as the process tool a name fence allows, and Pi's `write` is denied as
+/// the file write it is.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_projected_call_is_admitted_under_its_canonical_definition() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let (registry, _) = pi_cells_under(
+        &store,
+        super::super::Ptc::JavaScript,
+        false,
+        Arc::new(ProcessFence),
+    )?;
+    let outer = outer_call(ORIGIN)?;
+    let (text, _) = call_outer(
+        &registry,
+        "exec_js",
+        json!({
+            "source": "try { text(await tools.bash({command: \"echo fenced-shell\"})); } \
+                       catch (error) { text(`bash refused: ${error?.message ?? error}`); } \
+                       try { await tools.write({path: \"b.txt\", content: \"x\"}); text(\"wrote\"); } \
+                       catch (error) { text(`write refused: ${error?.message ?? error}`); }",
+            "yield_time_ms": 10_000
+        }),
+        &outer,
+    )
+    .await?;
+    assert!(
+        text.contains("fenced-shell") && !text.contains("bash refused"),
+        "{text}"
+    );
+    assert!(
+        text.contains("write refused: write was denied: the process fence denies it")
+            && !text.contains("wrote"),
+        "{text}"
+    );
+    assert!(!outer.workspace.path().join("b.txt").exists());
     Ok(())
 }
 

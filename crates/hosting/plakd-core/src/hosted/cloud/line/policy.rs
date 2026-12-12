@@ -258,6 +258,106 @@ mod tests {
         ));
     }
 
+    /// A cell's call of a presented coding name is admitted under the
+    /// canonical definitions it lowers to, and only when the fence allows
+    /// every one; a direct call is admitted under the one its input lowers
+    /// to. For every name of every vocabulary those canonical definitions
+    /// get one answer, so the cell and the direct call always agree, and
+    /// the shells and plans a fenced tier runs directly run from a cell.
+    #[test]
+    fn a_cell_and_a_direct_call_of_every_presented_name_get_one_fence_answer() {
+        use plakous::model::{
+            Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass,
+        };
+        use plakous::tools::{
+            FilesToolPack, PROCESS_TOOL_PROJECTION_REVISION, ProviderModelProjectionIdentityV2,
+            ToolRegistryBuilder,
+        };
+
+        let mut builder = ToolRegistryBuilder::default();
+        super::super::construct::register_coding(true, FilesToolPack::default(), &mut builder)
+            .unwrap();
+        let registry = builder.freeze();
+        let effective: EffectiveProviderConfigurationId = serde_json::from_value(
+            serde_json::to_value(
+                Digest::sha256(
+                    DigestDomain::EffectiveProviderConfiguration,
+                    5,
+                    &[b"plakd-core-line-policy"],
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let target = ProviderModelProjectionIdentityV2::new(
+            IntegrationClass::Standard,
+            "test.responses",
+            "test.oauth",
+            "test.line-policy.v1",
+            "test-family",
+            "test-model",
+            "test-model",
+            effective,
+            PROCESS_TOOL_PROJECTION_REVISION,
+        )
+        .unwrap();
+        let mut runs = Vec::new();
+        for presentation in [
+            CodingPresentation::Codex,
+            CodingPresentation::Claude,
+            CodingPresentation::Grok,
+            CodingPresentation::Pi,
+        ] {
+            let surface = plakous::tools::compile_over(
+                &plakous::tools::standard_coding_menus(JobConfig::default()),
+                presentation,
+                registry.clone(),
+                target.clone(),
+            )
+            .unwrap();
+            for exposed in surface.exposed_names() {
+                let Some(entry) = surface.projection().by_exposed(exposed) else {
+                    continue;
+                };
+                // Each canonical operation's answer, as a direct call whose
+                // input lowers to it is admitted.
+                let direct = entry
+                    .canonical_operations()
+                    .values()
+                    .map(|identity| {
+                        let definition = registry.definition(identity.name()).unwrap();
+                        occupancy_allows(
+                            identity.tool_id().as_str(),
+                            definition.name().as_str(),
+                            definition.effect(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                assert!(!direct.is_empty(), "{presentation:?} {exposed}");
+                let cell = direct.iter().all(|allowed| *allowed);
+                assert!(
+                    direct.iter().all(|allowed| *allowed == cell),
+                    "{presentation:?} {exposed} lowers to operations the fence answers apart"
+                );
+                if cell {
+                    runs.push(format!("{presentation:?} {exposed}"));
+                }
+            }
+        }
+        for allowed in [
+            "Pi bash",
+            "Codex exec_command",
+            "Codex write_stdin",
+            "Claude Bash",
+            "Grok run_terminal_command",
+            "Grok todo_write",
+        ] {
+            assert!(runs.iter().any(|run| run == allowed), "{allowed}: {runs:?}");
+        }
+        assert!(!runs.iter().any(|run| run == "Pi write"), "{runs:?}");
+    }
+
     #[test]
     fn tiers_select_their_policy_identity() {
         let revision = |tier| tier_policy(tier).revision().policy_id().to_owned();

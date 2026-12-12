@@ -116,8 +116,11 @@ pub trait NestedCall: Send + Sync {
 
 /// One tool a cell may call.
 pub struct NestedTool {
-    /// The definition its calls are admitted under, by the session's policy.
+    /// The definition a cell calls it by, which its input is prepared under.
     pub(super) definition: ToolDefinition,
+    /// The definitions the session's policy admits its calls under: its own,
+    /// or for a projected tool those of the canonical tools it lowers to.
+    pub(super) admitted: Vec<ToolDefinition>,
     /// The JSON input schema the cell is shown.
     pub(super) schema: Value,
     pub(super) target: Arc<dyn NestedCall>,
@@ -138,6 +141,7 @@ impl NestedTool {
         };
         Self {
             definition: definition.clone(),
+            admitted: vec![definition.clone()],
             schema,
             target,
             replay_safe: false,
@@ -148,7 +152,9 @@ impl NestedTool {
     /// The tool a presentation exposes as `exposed` in `projection`, run by
     /// the canonical tool of `registry` it lowers to, with its result raised
     /// as a direct call's is. The cell sees the exposed name, description
-    /// and input; the call is admitted with the canonical tool's effect.
+    /// and input; the session's policy admits the call under the canonical
+    /// definitions, as it admits a direct call of the exposed name, and
+    /// only when it allows every canonical operation the name lowers to.
     /// Its result is the raised text, or an object where the projection
     /// returns one to programmatic callers.
     ///
@@ -167,11 +173,27 @@ impl NestedTool {
                 format!("{exposed} is not presented"),
             )
         })?;
-        let mutating = entry.canonical_operations().values().any(|identity| {
-            registry
-                .definition(identity.name())
-                .is_none_or(|definition| definition.effect() != ToolEffect::ReadOnly)
-        });
+        let mut admitted: Vec<ToolDefinition> = Vec::new();
+        for identity in entry.canonical_operations().values() {
+            let definition = registry.definition(identity.name()).ok_or_else(|| {
+                ToolRuntimeError::new(
+                    ToolRuntimeErrorKind::Registration,
+                    format!(
+                        "{exposed} lowers to {}, which is not registered",
+                        identity.name()
+                    ),
+                )
+            })?;
+            if !admitted
+                .iter()
+                .any(|known| known.name() == definition.name())
+            {
+                admitted.push(definition.clone());
+            }
+        }
+        let mutating = admitted
+            .iter()
+            .any(|definition| definition.effect() != ToolEffect::ReadOnly);
         let input = match (entry.input_schema(), entry.presentation().custom_input()) {
             (Some(schema), _) => ToolInputContract::Structured(schema.clone()),
             (None, Some(text)) => ToolInputContract::Utf8(text),
@@ -202,6 +224,7 @@ impl NestedTool {
                     == plakous_tools::ToolProjectionRaisingV2::ModelContentIdentityV1,
             }),
         );
+        tool.admitted = admitted;
         tool.returns = if entry.local_programmatic_returns_object() {
             CatalogReturns::Object
         } else {
