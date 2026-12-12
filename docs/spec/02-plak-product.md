@@ -1339,7 +1339,11 @@ actors and is not a second runtime.
   a self-hosted workerd may raise them. The bounds and reserved names are
   owned by `plakd_core::hosted::cloud::line::cell_heap`; a value that is
   not such an object, or a bound outside that range, refuses every line, and
-  a bound that is omitted or `null` keeps its default.
+  a bound that is omitted or `null` keeps its default. The runner coding
+  tools a `code_js` or `code_py` cell nests are part of those tools' binding
+  identity, so a `code_mode` line on a runner whose session was recorded
+  without them refuses to reopen (reconstruction: harness plan), and its work
+  continues on a new line.
 - **Not hosted.** Operator terminals, host-local files and VCS, home skills,
   approvals, reload and account management are absent; their requests
   refuse visibly. Workspaces, VCS, processes and project context run on
