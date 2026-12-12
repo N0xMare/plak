@@ -1234,6 +1234,12 @@ fn dispatch_rejection_error(
             ModelDispatchRejectionClass::Unavailable,
             "Responses fence-unavailable".to_owned(),
         ),
+        crate::families::responses::ResponsesDispatchRejection::Transport => (
+            ModelErrorKind::Transport,
+            ModelDispatchRejectionClass::Unavailable,
+            "Responses fence-unavailable: the credential's authority could not be reached"
+                .to_owned(),
+        ),
         crate::families::responses::ResponsesDispatchRejection::InferenceClass {
             reserved,
             allowance,

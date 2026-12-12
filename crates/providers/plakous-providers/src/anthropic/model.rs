@@ -680,7 +680,13 @@ impl LanguageModel for AnthropicLanguageModel {
                         "Anthropic API credential changed or unavailable",
                     )
                 };
-                model.source.prepare().await.map_err(unavailable)?;
+                model.source.prepare().await.map_err(|error| match error {
+                    crate::auth::api_key::ApiKeyError::Unreachable => ModelError::new(
+                        ModelErrorKind::Transport,
+                        "Anthropic API credential custodian could not be reached",
+                    ),
+                    error => unavailable(error),
+                })?;
                 route
                     .validate_current_key(model.source.as_ref())
                     .map_err(|_| unavailable(crate::auth::api_key::ApiKeyError::Unavailable))?;

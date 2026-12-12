@@ -670,7 +670,12 @@ fn preflight<'a>(
             .source
             .prepare()
             .await
-            .map_err(|_| ResponsesDispatchRejection::Authentication)?;
+            .map_err(|error| match error {
+                crate::auth::api_key::ApiKeyError::Unreachable => {
+                    ResponsesDispatchRejection::Transport
+                }
+                _ => ResponsesDispatchRejection::Authentication,
+            })?;
         check_grant(execution).map_err(|_| ResponsesDispatchRejection::Authentication)?;
         stateless_stream_body(request.body_bytes(), Some(execution.model.as_str()))?;
         let authorization =

@@ -225,7 +225,10 @@ impl OpenAiPlatformModel {
             .route()
             .prepare_platform_credential()
             .await
-            .map_err(|_| OpenAiPlatformBuildError::Configuration)?;
+            .map_err(|error| match error {
+                crate::openai::AuthError::Unreachable => OpenAiPlatformBuildError::Unreachable,
+                _ => OpenAiPlatformBuildError::Configuration,
+            })?;
         Self::assemble(authority, selected, client, None)
     }
 
@@ -704,7 +707,10 @@ fn platform_preflight<'a>(
                 .route()
                 .prepare_platform_credential()
                 .await
-                .map_err(|_| ResponsesDispatchRejection::Authentication)?;
+                .map_err(|error| match error {
+                    crate::openai::AuthError::Unreachable => ResponsesDispatchRejection::Transport,
+                    _ => ResponsesDispatchRejection::Authentication,
+                })?;
         }
         stateless_stream_body(
             request.body_bytes(),
@@ -850,6 +856,10 @@ pub enum OpenAiPlatformBuildError {
     /// Complete selected/effective configuration or fresh authority disagreed.
     #[error("OpenAI Platform provider configuration is invalid")]
     Configuration,
+    /// The credential gateway could not be reached; a later attempt may
+    /// succeed.
+    #[error("the credential gateway could not be reached")]
+    Unreachable,
     /// Shared Responses construction facts were inconsistent.
     #[error("OpenAI Platform shared Responses construction failed")]
     SharedBinding,

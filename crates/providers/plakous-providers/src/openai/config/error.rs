@@ -123,6 +123,9 @@ pub enum AuthError {
     /// Refresh or source access failed without exposing secret details.
     #[error("credential source failed")]
     SourceFailure,
+    /// The credential's authority or custodian could not be reached.
+    #[error("credential authority could not be reached")]
+    Unreachable,
     /// The turn-scoped inference input bound rejected this request body.
     #[error("subscription inference input bound was exceeded")]
     InferenceInputLimit,
@@ -141,6 +144,7 @@ impl From<crate::auth::api_key::ApiKeyError> for AuthError {
         match error {
             crate::auth::api_key::ApiKeyError::BindingMismatch => Self::BindingMismatch,
             crate::auth::api_key::ApiKeyError::Unavailable => Self::Unavailable,
+            crate::auth::api_key::ApiKeyError::Unreachable => Self::Unreachable,
             _ => Self::SourceFailure,
         }
     }

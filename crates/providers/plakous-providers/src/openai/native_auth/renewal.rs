@@ -256,7 +256,7 @@ impl CodexReceiptRenewal {
         let ready = match login.ready().await {
             Ok(ready) => ready,
             Err(NativeCodexAuthError::Transport(_)) => {
-                return Err(RuntimeModelAuthorityError::Unavailable);
+                return Err(RuntimeModelAuthorityError::Unreachable);
             }
             Err(_)
                 if login.last_status() == crate::auth::OfflineCredentialLifecycle::Refreshing =>
@@ -466,6 +466,7 @@ fn renewal_error(error: NativeCodexAuthError) -> RuntimeModelAuthorityError {
         | NativeCodexAuthError::ProfileChanged
         | NativeCodexAuthError::WrittenByNewerBuild => RuntimeModelAuthorityError::ForeignAuthority,
         NativeCodexAuthError::Unavailable => RuntimeModelAuthorityError::Unavailable,
+        NativeCodexAuthError::Transport(_) => RuntimeModelAuthorityError::Unreachable,
         _ => RuntimeModelAuthorityError::Stale,
     }
 }

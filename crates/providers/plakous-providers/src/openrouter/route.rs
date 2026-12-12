@@ -768,6 +768,17 @@ impl OpenRouterChatRoute {
         self.key_source.prepare().await.map_err(Into::into)
     }
 
+    /// [`Self::prepare_credential`] as runtime authority revalidation sees
+    /// it: an unreachable custodian stays an outage.
+    pub(in crate::openrouter) async fn prepare_authority(
+        &self,
+    ) -> Result<(), plakous_model::RuntimeModelAuthorityError> {
+        self.key_source
+            .prepare()
+            .await
+            .map_err(|error| error.runtime_authority())
+    }
+
     pub(in crate::openrouter) fn current_credential_generation_grant(
         &self,
     ) -> Result<OpenRouterKeyGeneration, OpenRouterAuthError> {

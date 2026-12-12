@@ -922,6 +922,8 @@ pub enum ResponsesDispatchRejection {
     InferenceInput,
     /// A required authority was temporarily unavailable.
     Unavailable,
+    /// The credential's authority or custodian could not be reached.
+    Transport,
     /// Subscription inference class exhausted its content-free reservation counter.
     InferenceClass {
         /// Reservations already charged, including abandoned permits.

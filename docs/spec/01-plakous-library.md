@@ -1086,7 +1086,11 @@ keep their own cause. Never dispatch on a changed account.
 Before native create/open and at quiescent prompt boundaries, re-resolve
 AwaitingCredential or stale/foreign authority. Missing/quarantined credentials
 refuse with named guidance. Reopen only for matching model/account/selection
-and monotonic generation, not the separate in-turn wait.
+and monotonic generation, not the separate in-turn wait. Authority whose
+custodian or credential gateway could not be reached is unreachable, never
+an invalid configuration or a failed authentication: a model round that
+meets it fails as a transport error, and a session open that meets it is an
+outage of credential authority (chapter 02 section 4.1).
 
 Native AwaitingCredential before send may wait on missing, quarantined or
 same-account login-selection credentials; API-key routes never park. Wait

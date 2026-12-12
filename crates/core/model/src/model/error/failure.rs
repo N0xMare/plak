@@ -684,6 +684,9 @@ impl From<ModelPreparationError> for ModelError {
             ModelPreparationError::RuntimeAuthority(
                 RuntimeModelAuthorityError::CredentialRefused,
             ) => ModelErrorKind::Authorization,
+            ModelPreparationError::RuntimeAuthority(RuntimeModelAuthorityError::Unreachable) => {
+                ModelErrorKind::Transport
+            }
             ModelPreparationError::RuntimeAuthority(_) => ModelErrorKind::InvalidConfiguration,
             ModelPreparationError::PreparedCall(
                 PreparedCallError::RecordTooLarge | PreparedCallError::WireTooLarge { .. },

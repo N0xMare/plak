@@ -239,7 +239,10 @@ where
                 .custodian
                 .facts(&self.slot)
                 .await
-                .map_err(|_| ApiKeyError::Unavailable)?;
+                .map_err(|error| match error {
+                    CustodyError::Unavailable => ApiKeyError::Unreachable,
+                    _ => ApiKeyError::Unavailable,
+                })?;
             let generation = (facts.status == CustodyStatus::Ready)
                 .then(|| {
                     Some(KeyGeneration {

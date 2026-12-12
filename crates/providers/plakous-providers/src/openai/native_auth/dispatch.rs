@@ -149,7 +149,10 @@ pub(in crate::openai) fn codex_responses_preflight<'a>(
             .route()
             .native_codex_preflight(credential_request)
             .await
-            .map_err(|_| ResponsesDispatchRejection::Authentication)?;
+            .map_err(|error| match error {
+                AuthError::Unreachable => ResponsesDispatchRejection::Transport,
+                _ => ResponsesDispatchRejection::Authentication,
+            })?;
         dialect
             .target
             .route()

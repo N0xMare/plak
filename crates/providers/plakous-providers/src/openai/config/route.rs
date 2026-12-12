@@ -201,7 +201,10 @@ impl OpenAiRoute {
             RouteAuth::NativeCodexSubscription { authority } => authority
                 .preflight(request)
                 .await
-                .map_err(|_| AuthError::SourceFailure),
+                .map_err(|error| match error {
+                    super::NativeCodexAuthError::Transport(_) => AuthError::Unreachable,
+                    _ => AuthError::SourceFailure,
+                }),
             RouteAuth::Platform { .. } => Err(AuthError::BindingMismatch),
         }
     }

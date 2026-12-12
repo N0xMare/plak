@@ -448,6 +448,10 @@ pub enum RuntimeModelAuthorityError {
     /// The adapter has no honest authority producer for this route.
     #[error("fresh model/account authority is unavailable")]
     Unavailable,
+    /// The credential's authority or custodian could not be reached, as
+    /// while the credential gateway is down; a later attempt may succeed.
+    #[error("the credential's authority could not be reached")]
+    Unreachable,
     /// The bounded wait for the selected credential authority expired before dispatch.
     #[error("timed out waiting for fresh model/account authority")]
     AcquisitionTimedOut,

@@ -19,6 +19,8 @@ const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancell
     notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
+// Gateway calls left before the fixture plays an outage; null while it is up.
+let outageAfter = null;
 // The `amp` token is unset until a test sets it, as on a fresh gateway.
 let ampReady = false;
 const ampThreads = new Map();
@@ -398,6 +400,19 @@ export default {
         if (request.method === "POST" && url.pathname === "/fixture-amp") {
             ampReady = true;
             return Response.json({ ready: ampReady });
+        }
+        if (request.method === "POST" && url.pathname === "/fixture-outage") {
+            // The gateway goes down after `after` more calls, or comes back.
+            const after = url.searchParams.get("after");
+            outageAfter = after === null ? null : Number(after);
+            return Response.json({ after: outageAfter });
+        }
+        if (outageAfter !== null) {
+            if (outageAfter > 0) outageAfter--;
+            else {
+                counts.outage = (counts.outage ?? 0) + 1;
+                throw new Error("connection refused");
+            }
         }
         if (request.method !== "POST") return invalid("method");
         if (url.pathname === "/v3/facts") {

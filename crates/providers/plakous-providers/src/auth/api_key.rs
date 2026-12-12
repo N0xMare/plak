@@ -483,6 +483,23 @@ pub enum ApiKeyError {
     /// The selected credential owner could not supply its credential.
     #[error("API-key credential source is unavailable")]
     Unavailable,
+    /// The credential's custodian could not be reached, as while the
+    /// credential gateway is down.
+    #[error("API-key credential custodian could not be reached")]
+    Unreachable,
+}
+
+impl ApiKeyError {
+    /// The runtime authority failure a source that could not prepare means:
+    /// an unreachable custodian is an outage, any other failure leaves the
+    /// authority unavailable.
+    #[must_use]
+    pub const fn runtime_authority(&self) -> plakous_model::RuntimeModelAuthorityError {
+        match self {
+            Self::Unreachable => plakous_model::RuntimeModelAuthorityError::Unreachable,
+            _ => plakous_model::RuntimeModelAuthorityError::Unavailable,
+        }
+    }
 }
 
 #[cfg(test)]

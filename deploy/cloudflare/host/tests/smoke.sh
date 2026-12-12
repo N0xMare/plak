@@ -50,6 +50,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:o
 # A root line's Amp tools through the gateway's custodied `amp` token.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:external_agents"
+# A gateway outage at configure, open and mid-turn on root and Codex lines.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:outage"
 
 # Home, Tree and Line end to end with a v14 wire client and a scripted gateway.
 cp "$host/tests/e2e.capnp" "$host/tests/e2e.mjs" "$host/tests/e2e-gateway.mjs" "$line/"

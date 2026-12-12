@@ -31,6 +31,24 @@ export class TestLine extends Line {
         return this.ctx.storage.getAlarm();
     }
 
+    /**
+     * Makes a backed-off configure and the drive due now and runs the
+     * alarm, as the line would once its backoff elapsed. Returns the
+     * configure attempts recorded so far, once the run recorded one.
+     */
+    async testRetryNow() {
+        const sql = this.ctx.storage.sql;
+        const attempts = () => [...sql.exec("SELECT attempts FROM line_configure_retry")][0]?.attempts ?? 0;
+        const before = attempts();
+        sql.exec("UPDATE line_configure_retry SET not_before = 0");
+        sql.exec("UPDATE object_protocol_timer SET deadline = 0 WHERE kind = 'line_drive'");
+        await this.alarm();
+        for (const end = Date.now() + 10_000; attempts() === before && Date.now() < end;) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return attempts();
+    }
+
     /** Suspended Code Mode cells in this object's SQLite, read past the Wasm. */
     testCells() {
         try {
@@ -1191,5 +1209,93 @@ export const optional_tools = {
         check(final.dispatches === before && final.invalid === 0, "refused lines dispatched nothing", final);
         console.log("optional tools passed: " + JSON.stringify(Object.fromEntries(
             Object.entries(OPTIONAL_ROUTES).map(([name, route]) => [name, route.names]))));
+    },
+};
+
+// A credential gateway outage longer than the refusal bound on a root and a
+// Codex line, landing at configure, at the session open and mid-turn. A
+// prompt that waits is reported to the tree once, withdraws on request and
+// starts by itself once the gateway is back; a turn the outage breaks ends
+// as a transport failure; nothing refuses a line. The test advances each
+// backoff instead of waiting it out.
+export const outage = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const tree = env.TREE.getByName(TREE);
+        const gateway = after => env.GATEWAY.fetch("http://gateway.invalid/fixture-outage"
+            + (after === null ? "" : "?after=" + after),
+        { method: "POST", headers: { "plak-gateway-key": "offline-line-gateway" } });
+        const sent = async (kind, command) => (await tree.facts())
+            .filter(body => body.kind === kind && body.command === command);
+        // Gateway calls a released line's turn makes before the outage lands
+        // where named: its configure, its session open, or its turn.
+        const lands = { root: { configure: 0, open: 3, turn: 4 }, codex: { configure: 0, open: 16, turn: 18 } };
+        for (const template of ["root", "codex"]) {
+            const operation = `tree:t1:outage-${template}:create`;
+            const id = line_for_operation(operation);
+            const key = "line:" + id;
+            const line = () => env.LINE.getByName(key);
+            const state = async () => (await line().testState()).state;
+            check(applied(await tree.send(key, "create", {}, create(id, operation, null, template)))?.line === id,
+                template + " create");
+            await waitFor(template + " created", async () => {
+                try { return (await state()).created; } catch { return false; }
+            });
+            const turn = async (command, after) => {
+                await gateway(after);
+                check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, command)))
+                    === "accepted", command + " accepted");
+            };
+            const settled = async command => {
+                const terminal = await waitFor(command + " terminal",
+                    async () => terminals(await tree.facts(), command)[0], 60_000);
+                await waitFor(command + " settled", async () => (await state()).turn === null);
+                return terminal.outcome;
+            };
+            // Each due retry meets the outage at the same place again.
+            const waits = async (command, after, retries) => {
+                for (let retry = 0; retry < retries; retry++) {
+                    await gateway(after);
+                    await line().testRetryNow();
+                }
+                const now = await state();
+                check(now.phase === "Open" && now.turn?.command === command && now.turn.turn === null,
+                    command + " waits unstarted", now);
+                check(terminals(await tree.facts(), command).length === 0, command + " ended", now);
+            };
+            // A settled turn releases the session: each turn configures and opens.
+            await turn(`${template}-before`, null);
+            check("completed" in await settled(`${template}-before`), template + " before the outage");
+            for (const where of ["configure", "open"]) {
+                const after = lands[template][where];
+                const held = `${template}-${where}-held`;
+                await turn(held, after);
+                await waits(held, after, 10);
+                const deferred = await sent("line_deferred", held);
+                check(deferred.length === 1 && deferred[0].reason.length > 0, held + " reported once", deferred);
+                check((await line().editQueue({ op: "withdraw" })).applied === true, held + " withdraw applied");
+                await waitFor(held + " withdrawn", async () => (await sent("queue_withdrawn", held)).length === 1
+                    && (await state()).turn === null);
+                check(terminals(await tree.facts(), held).length === 0, held + " withdrawn with a terminal");
+                const later = `${template}-${where}-later`;
+                await turn(later, after);
+                await waits(later, after, 2);
+                await gateway(null);
+                await line().testRetryNow();
+                const outcome = await settled(later);
+                check("completed" in outcome, later + " completed once the gateway returned", outcome);
+            }
+            // A turn that already started fails as the transport failure it is.
+            const broken = `${template}-turn`;
+            await turn(broken, lands[template].turn);
+            const outcome = await settled(broken);
+            check(outcome.failed?.model_kind === "transport", broken + " ended as transport", outcome);
+            await gateway(null);
+            await turn(`${template}-after`, null);
+            check("completed" in await settled(`${template}-after`), template + " after the outage");
+            check(!(await tree.facts()).some(body => body.kind === "line_refused" && body.line === id),
+                template + " outage refused the line");
+        }
+        console.log("outage: root and Codex lines held, withdrew and resumed prompts without refusal");
     },
 };

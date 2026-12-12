@@ -244,6 +244,7 @@ pub(in crate::anthropic) fn api_key_error(error: ApiKeyError) -> AnthropicError 
         ApiKeyError::BindingMismatch | ApiKeyError::Unavailable => {
             AnthropicErrorKind::Authentication
         }
+        ApiKeyError::Unreachable => AnthropicErrorKind::Transport,
     };
     AnthropicError::new(kind, AnthropicErrorPhase::Prepare, error.to_string())
 }

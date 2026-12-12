@@ -246,8 +246,8 @@ impl AgentSessionsError {
 
     /// Whether the refusal is only that the selected credential could not
     /// produce fresh runtime authority now: it awaits the credential, its
-    /// authority is unreachable or timed out, or its facts went stale. The
-    /// same binding may succeed later.
+    /// authority is unavailable, unreachable or timed out, or its facts went
+    /// stale. The same binding may succeed later.
     #[must_use]
     pub const fn authority_unavailable(&self) -> bool {
         self.authority_unavailable
@@ -278,6 +278,7 @@ pub(super) fn runtime_error(error: &AgentError) -> AgentSessionsError {
         Some(
             RuntimeModelAuthorityError::AwaitingCredential
                 | RuntimeModelAuthorityError::Unavailable
+                | RuntimeModelAuthorityError::Unreachable
                 | RuntimeModelAuthorityError::AcquisitionTimedOut
                 | RuntimeModelAuthorityError::Stale
         )
