@@ -1,5 +1,5 @@
 {
-  "observed_at": "2026-12-11T21:55:57.607181+00:00",
+  "observed_at": "2026-12-12T00:47:53.770179+00:00",
   "verticals": {
     "claude": {
       "source": {
@@ -32,6 +32,10 @@
         "tag_prefix": "rust-v"
       },
       "releases": [
+        {
+          "version": "0.177.3",
+          "published_at": "2026-12-11T23:26:08+00:00"
+        },
         {
           "version": "0.177.1",
           "published_at": "2026-12-11T05:52:49+00:00"
@@ -73,6 +77,10 @@
         "package": "@earendil-works/pi-coding-agent"
       },
       "releases": [
+        {
+          "version": "1.10.0",
+          "published_at": "2026-12-11T22:25:19.042000+00:00"
+        },
         {
           "version": "1.9.1",
           "published_at": "2026-12-10T21:52:16.716000+00:00"
