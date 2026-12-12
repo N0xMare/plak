@@ -686,9 +686,9 @@ effort, the settings prompt is compiled into the harness plan, and
 topology tools with the create; the line presents them directly and each call travels to the tree through the outbox
 (section 4.3).
 
-A hosted line compiles the Direct composition, or a template's `js-ptc` or
-`py-ptc` composition (section 6.5); `plakous-default` resolves to Direct,
-and `native-ptc` and `py-sdk` refuse line settings. Template tool
+A hosted line compiles the Direct composition, or a template's `js-ptc`,
+`py-ptc` or `native-ptc` composition (section 6.5); `plakous-default`
+follows the model's row, and `py-sdk` refuses line settings. Template tool
 selections the route or deployment does not support, a template without a
 paired runner, an `openai-compat` template in a home whose settings name no
 endpoint, and native mint configuration on a spawned
@@ -1742,19 +1742,33 @@ vocabulary in Home settings and templates, but the native agent runs only
 Direct tools (chapter 01 section 9.2); the facade keeps the PTC instruction
 text the hosted prompt assembly reads, not a local PTC driver.
 
-The hosted host binds Direct, `js-ptc` and `py-ptc` (section 4.1); a
-template that selects `native-ptc` or `py-sdk` refuses line settings. A
-line binds the composition of its template at the settings revision its tree
-was created under, so a later settings change never changes a live line's
-tools; a root line's profile composition is not read. A `js-ptc` or
-`py-ptc` line presents only its cells' `exec` and `wait` tools
+The hosted host binds Direct, `js-ptc`, `py-ptc` and `native-ptc`
+(section 4.1); a template that selects `py-sdk` refuses line settings.
+`native-ptc` is Codex Code Mode: the restored Codex `exec` and `wait` over
+JavaScript cells, which only a `CodeModeOnly` row admits. A Codex row's
+tool mode is its account's live catalog row; an `openai` row is
+`CodeModeOnly` when the reviewed OpenAI API model is in the hosted table
+(`OPENAI_API_CODE_MODE_ONLY` in
+`crates/hosting/plakd-core/src/hosted/line_settings.rs`), and every other
+row is Direct. `native-ptc` named on any other row refuses line settings.
+`plakous-default` binds `native-ptc` on a `CodeModeOnly` row unless the line
+also has a tool a cell cannot call (the external agent tools, `code_mode`
+or `image_gen`), and Direct otherwise; on `openai-compat` it binds Direct.
+A line records the composition it first resolves and binds that record for
+its life, so a catalog, settings or build change never changes a live
+line's tools; a line whose session predates the record keeps Direct. A line
+binds its template at the settings revision its tree was created under; a
+root line's profile composition is not read. A child's composition is its
+own template's. A `js-ptc`, `py-ptc` or `native-ptc` line presents only its
+cells' `exec` and `wait` tools
 (`plakous::codemode`, chapter 01 section 9.1) and registers every other tool
 it has, the runner coding tools in the route's vocabulary among them, as the
 cells' nested catalog, which the PTC base instruction lists. A `py-ptc`
 catalog holds at most 64 tools, and two tool names that map to one Python
 identifier refuse the line with both names. A Codex model's
 catalog row admits that Direct presentation when the route configures:
-`direct` and `code_mode_only` rows admit it, a `code_mode` row refuses it.
+`direct` and `code_mode_only` rows admit it, a `code_mode` row refuses it,
+and only a `code_mode_only` row admits exactly `exec` and `wait`.
 A cell calls the topology and MCP tools as a `code_js` cell does and gets
 their results as values, and calls every other tool through the route's
 projection and gets its canonical result text (chapter 01 section 9.1). The

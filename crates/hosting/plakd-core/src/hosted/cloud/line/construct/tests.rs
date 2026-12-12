@@ -17,8 +17,16 @@ use plakous::tools::{McpServerName, ToolRegistryBuilder};
 use serde_json::json;
 
 use super::*;
+use crate::hosted::binding::CompositionSelection;
 use crate::hosted::cloud::line::topology::{topology_port, topology_registrations};
+use crate::hosted::line_settings::Followed;
 use crate::hosted::tool_plan::OptionalTool;
+use plakous::subscriptions::NativeToolMode;
+
+const DIRECT_ROW: CatalogFollow = CatalogFollow {
+    followed: Followed::Row(NativeToolMode::Direct),
+    cells_cannot_serve: false,
+};
 use crate::orchestration::tree::tool_surface::ToolContract;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -233,7 +241,7 @@ fn instructions_on(
         "build",
         None,
         false,
-        CompositionSelection::Direct,
+        DIRECT_ROW,
     )?;
     let surface = prompt_surface(registry, target()?, host_wakes, None)?;
     let profile = line.prompt_profile(
@@ -441,7 +449,7 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
                 tier: plakd_wire_types::topology::Tier::Mutate,
                 tools: Vec::new(),
             };
-            match resolve(&settings, &binding, account.parse()?) {
+            match resolve(&settings, &binding, account.parse()?, DIRECT_ROW) {
                 Ok(line) => {
                     assert!(served, "{account} resolved {}", tool.name());
                     assert_eq!(line.optional_tools, [tool], "{account}");
@@ -477,7 +485,7 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
         tools: Vec::new(),
     };
     assert_eq!(
-        resolve(&settings, &binding, "grok".parse()?)?.optional_tools,
+        resolve(&settings, &binding, "grok".parse()?, DIRECT_ROW)?.optional_tools,
         [
             OptionalTool::WebSearch,
             OptionalTool::XSearch,
@@ -485,5 +493,114 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
             OptionalTool::ImageGen
         ]
     );
+    Ok(())
+}
+
+/// A Codex Code Mode line's prompt is its family's Code Mode base, naming
+/// the nested tools its cells call; a Direct line's is the Direct base. The
+/// GPT-6 and GPT-6.3 families each have their own, on the subscription and
+/// the API route alike.
+#[test]
+fn a_line_prompt_follows_its_composition() -> TestResult {
+    let registry = registry(&["list_agents"], true)?;
+    let surface = prompt_surface(&registry, target()?, true, None)?;
+    for (account, model, code_mode) in [
+        (
+            "codex",
+            "gpt-6.2-sol",
+            "The provider-visible tools are exec and wait.",
+        ),
+        (
+            "openai",
+            "gpt-6.2-sol",
+            "The provider-visible tools are exec and wait.",
+        ),
+        (
+            "codex",
+            "gpt-6.3-astra",
+            "The complete provider-visible tool set is exec and wait.",
+        ),
+        (
+            "openai",
+            "gpt-6.3-astra",
+            "The complete provider-visible tool set is exec and wait.",
+        ),
+        (
+            "codex",
+            "gpt-6-luna",
+            "The provider-visible tools are exec and wait.",
+        ),
+        // GPT-5.6 keeps the earlier Codex parity base and its Code Mode
+        // paragraph.
+        (
+            "codex",
+            "gpt-5.6-luna",
+            "The complete provider-visible tool set is exec and wait.",
+        ),
+        (
+            "codex",
+            "gpt-5.6-sol",
+            "The complete provider-visible tool set is exec and wait.",
+        ),
+        (
+            "openai",
+            "gpt-5.6-terra",
+            "The complete provider-visible tool set is exec and wait.",
+        ),
+    ] {
+        let mut settings = settings(true)?;
+        let lead = settings.templates.get_mut("lead").ok_or("lead")?;
+        lead.account = account.to_owned();
+        lead.model = model.to_owned();
+        lead.composition = plakd_wire_types::CompositionSelection::FollowCatalog;
+        let template = settings.templates["lead"].clone();
+        for (followed, expected) in [
+            (
+                Followed::Row(NativeToolMode::CodeModeOnly),
+                CompositionSelection::NativePtc,
+            ),
+            (
+                Followed::Pinned(CompositionSelection::Direct),
+                CompositionSelection::Direct,
+            ),
+        ] {
+            let line = resolve_line(
+                &settings,
+                &template,
+                account.parse()?,
+                "build",
+                None,
+                false,
+                CatalogFollow {
+                    followed,
+                    cells_cannot_serve: false,
+                },
+            )?;
+            assert_eq!(line.composition, expected, "{account} {model}");
+            let instructions = line
+                .prompt_profile(
+                    true,
+                    &surface,
+                    PromptWorkspace::new(Path::new("/w"), Path::new("/w"), "linux"),
+                )?
+                .base_instructions()
+                .to_owned();
+            if expected == CompositionSelection::NativePtc {
+                assert!(
+                    instructions.contains(code_mode),
+                    "{account} {model}: {instructions}"
+                );
+                assert!(
+                    instructions.contains("list_agents") && instructions.contains("docs_search"),
+                    "{account} {model}"
+                );
+            } else {
+                assert!(
+                    !instructions.contains("exec and wait"),
+                    "{account} {model}: {instructions}"
+                );
+            }
+        }
+    }
     Ok(())
 }

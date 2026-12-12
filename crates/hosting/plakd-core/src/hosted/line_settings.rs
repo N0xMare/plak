@@ -10,6 +10,7 @@ use plakd_wire_types::topology::{TemplateName, WorkingSet};
 use plakous::agent::HarnessProfileSpec;
 use plakous::model::{ModelId, ProcessingTierDisposition, ProviderServiceTierId, ReasoningEffort};
 use plakous::prompts::{bases::PromptVariant, identity::PromptWorkspace};
+use plakous::subscriptions::NativeToolMode;
 use plakous::tools::CompiledSurface;
 
 use super::account::{AccountRef, Vertical};
@@ -442,7 +443,8 @@ pub struct LineSettings<'a> {
     pub target: TargetSelection,
     /// Base prompt variant selected at export.
     pub prompt_variant: PromptVariant,
-    /// The resolved composition: `direct`, `js-ptc` or `py-ptc`.
+    /// The resolved composition: `direct`, `js-ptc`, `py-ptc` or
+    /// `native-ptc`.
     pub composition: CompositionSelection,
     /// Optional tools to append to the product core tools, in bind order.
     pub optional_tools: Vec<OptionalTool>,
@@ -478,8 +480,8 @@ impl LineSettings<'_> {
     }
 
     /// Compiles the line's prompt for its composition against `surface`:
-    /// the line's own tools, or under a PTC composition its cells' nested
-    /// tools.
+    /// the line's own tools, or under a cell composition its cells' nested
+    /// tools, which Codex Code Mode's base also lists by name.
     ///
     /// # Errors
     /// Refuses a profile that does not validate.
@@ -489,13 +491,20 @@ impl LineSettings<'_> {
         surface: &CompiledSurface,
         workspace: PromptWorkspace<'_>,
     ) -> Result<HarnessProfileSpec, HostedSettingsError> {
+        let names = surface
+            .exposed_names()
+            .iter()
+            .map(plakous::model::ToolName::as_str)
+            .collect::<Vec<_>>();
+        let nested =
+            (self.composition == CompositionSelection::NativePtc).then_some(names.as_slice());
         let profile = if let Some(provider) = self.account.vertical().capability().native_provider()
         {
             super::line_profile::subscription_profile(
                 provider,
                 &self.model,
                 self.effort,
-                None,
+                nested,
                 subagents,
                 self.composition,
                 surface,
@@ -513,16 +522,71 @@ impl LineSettings<'_> {
                 workspace,
                 surface,
                 self.prompt_variant,
-                &[],
+                nested.unwrap_or_default(),
             )
         };
         profile.map_err(HostedSettingsError::InvalidInput)
     }
 }
 
+/// The OpenAI API models enrolled as Codex `CodeModeOnly`: the reviewed
+/// API models, each `code_mode_only` in the Codex `rust-v0.177.3` reference
+/// catalog. An API key reads no authenticated catalog, so this table is the
+/// row's tool mode.
+pub const OPENAI_API_CODE_MODE_ONLY: &[&str] = &[
+    "gpt-6.3-astra",
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
+    "gpt-6-luna",
+    "gpt-6-sol",
+    "gpt-5.6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+];
+
+/// The refusal of `native-ptc` on a row not enrolled for Codex Code Mode.
+pub const NATIVE_PTC_REFUSAL: &str = "native-ptc composition on a model whose row is not \
+     Codex CodeModeOnly; use direct, js-ptc or py-ptc";
+
+/// The tool mode of `model`'s row on a route that reads no authenticated
+/// catalog: the OpenAI API table's, else Direct. A Codex row's mode comes
+/// from its live catalog.
+#[must_use]
+pub fn api_row_mode(vertical: Vertical, model: &str) -> NativeToolMode {
+    if vertical == Vertical::OpenAi && OPENAI_API_CODE_MODE_ONLY.contains(&model) {
+        NativeToolMode::CodeModeOnly
+    } else {
+        NativeToolMode::Direct
+    }
+}
+
+/// What a line's `plakous-default` composition follows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Followed {
+    /// The exact model row's tool mode, read when the line is first built.
+    Row(NativeToolMode),
+    /// The composition the line recorded when it was first built.
+    Pinned(CompositionSelection),
+}
+
+/// What `plakous-default` follows, and whether the line enables tools a
+/// cell cannot call, which keep it Direct.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CatalogFollow {
+    /// The row or the recorded composition.
+    pub followed: Followed,
+    /// The line also enables tools a cell cannot call: the external agent
+    /// tools or `code_mode`.
+    pub cells_cannot_serve: bool,
+}
+
 /// Bind one template to the selected gateway account and runner reference.
-/// The caller verifies runner pairing and supplies the exact model's catalog
-/// composition; the route's qualification decides the optional tools.
+/// The caller verifies runner pairing and supplies what `plakous-default`
+/// follows; the route's qualification decides the optional tools.
+///
+/// `plakous-default` binds Codex Code Mode (`native-ptc`) on a
+/// `CodeModeOnly` row unless the line enables a tool a cell cannot call,
+/// and Direct otherwise. `native-ptc` named explicitly needs that row.
 ///
 /// # Errors
 /// Refuses a wrong route, unsupported composition or tool, missing runner,
@@ -534,7 +598,7 @@ pub fn resolve_line<'a>(
     runner: &str,
     root_composition: Option<CompositionSelection>,
     spawned_child: bool,
-    catalog_composition: CompositionSelection,
+    follow: CatalogFollow,
 ) -> Result<LineSettings<'a>, HostedSettingsError> {
     use HostedSettingsError::{InvalidInput, RouteMismatch, Unsupported};
     if runner.is_empty() || runner == "local" {
@@ -588,21 +652,43 @@ pub fn resolve_line<'a>(
     } else {
         None
     };
-    let composition = if configured == CompositionSelection::FollowCatalog {
-        if openai_compat.is_some() {
+    let selection =
+        TemplateToolSelection::parse(&template.tools).map_err(|error| error.to_string())?;
+    let optional_tools = selection
+        .hosted_plan(vertical)
+        .map_err(|tool| Unsupported {
+            feature: tool.to_string(),
+        })?;
+    let cells_serve =
+        !follow.cells_cannot_serve && !optional_tools.contains(&OptionalTool::ImageGen);
+    let composition = match (configured, follow.followed) {
+        (CompositionSelection::FollowCatalog, _) if openai_compat.is_some() => {
             CompositionSelection::Direct
-        } else {
-            catalog_composition
         }
-    } else {
-        configured
+        (CompositionSelection::FollowCatalog, Followed::Pinned(pinned)) => pinned,
+        (CompositionSelection::FollowCatalog, Followed::Row(NativeToolMode::CodeModeOnly))
+            if cells_serve =>
+        {
+            CompositionSelection::NativePtc
+        }
+        (CompositionSelection::FollowCatalog, Followed::Row(_)) => CompositionSelection::Direct,
+        (CompositionSelection::NativePtc, Followed::Row(mode))
+            if mode != NativeToolMode::CodeModeOnly =>
+        {
+            return Err(Unsupported {
+                feature: NATIVE_PTC_REFUSAL.to_owned(),
+            });
+        }
+        (configured, _) => configured,
     };
-    // The harness PTC compositions run on every vertical; a Codex model's
-    // catalog row admits their Direct presentation when the route
-    // configures. Codex Code Mode and the typed Python SDK are not hosted.
+    // The harness PTC compositions run on every vertical, and Codex Code
+    // Mode on a CodeModeOnly row. The typed Python SDK is not hosted.
     if !matches!(
         composition,
-        CompositionSelection::Direct | CompositionSelection::JsPtc | CompositionSelection::PyPtc
+        CompositionSelection::Direct
+            | CompositionSelection::JsPtc
+            | CompositionSelection::PyPtc
+            | CompositionSelection::NativePtc
     ) {
         return Err(Unsupported {
             feature: format!("{} composition", composition.as_str()),
@@ -618,13 +704,6 @@ pub fn resolve_line<'a>(
                 .ok_or_else(|| "unsupported template effort".to_owned())
         })
         .transpose()?;
-    let selection =
-        TemplateToolSelection::parse(&template.tools).map_err(|error| error.to_string())?;
-    let optional_tools = selection
-        .hosted_plan(vertical)
-        .map_err(|tool| Unsupported {
-            feature: tool.to_string(),
-        })?;
     if optional_tools.contains(&OptionalTool::WebSearch)
         && let Some((option, _)) = super::tool_plan::unsupported_web_search_option(
             vertical,

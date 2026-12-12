@@ -163,6 +163,8 @@ const SETTINGS = {
         cells_amp: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
         cells_code: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
         cells_image: { ...template("openai", "gpt-5.6-luna", "low", ["image_gen"]), composition: "js-ptc" },
+        // `plakous-default` on the fixture's `code_mode_only` Codex row.
+        codex_cells: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
         // The fixture's wide-window model, so Amp tool results are not withheld.
         amp: template("openrouter", "vendor/model-wide"),
         // Each route with every optional tool native `plakd` served on it.

@@ -301,6 +301,47 @@ async fn transient_configure_failures_back_off_and_never_refuse() {
     assert_eq!(last - previous.unwrap(), super::super::LINE_RETRY_MS.1);
 }
 
+/// Drives `actor` once its configure retry time, if any, has come.
+async fn configure_now(actor: &LineActor<FakeHost>) {
+    if let Some(not_before) = actor
+        .transaction(|protocol| super::super::configure_not_before(protocol))
+        .unwrap()
+    {
+        actor.host().now.set(not_before);
+    }
+    actor.drive().await;
+}
+
+/// A line whose session exists without a recorded composition was built
+/// before lines recorded one, when `plakous-default` always bound Direct:
+/// its next configure records Direct, so a catalog that now enrolls its row
+/// does not change its tools. A line yet to create its session records
+/// nothing before its host resolves it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_line_built_before_recording_keeps_direct() {
+    use crate::hosted::binding::CompositionSelection;
+    use crate::hosted::cloud::line::composition;
+    let (_open, gate) = oneshot::channel();
+    let fresh = actor(gate);
+    configure_now(&fresh).await;
+    assert_eq!(fresh.host().configures.get(), 1);
+    assert_eq!(composition::pinned(fresh.host().database()).unwrap(), None);
+
+    let (_open, gate) = oneshot::channel();
+    let built = actor(gate);
+    // The store the earlier build wrote: a created session, no record.
+    built
+        .transaction(|protocol| super::super::record_created(protocol))
+        .unwrap();
+    let state = built.state().unwrap().unwrap();
+    assert!(built.configure(&state).await.unwrap().is_err());
+    assert_eq!(built.host().configures.get(), 1);
+    assert_eq!(
+        composition::pinned(built.host().database()).unwrap(),
+        Some(CompositionSelection::Direct)
+    );
+}
+
 /// A prompt that waits on a failing configure tells the tree once, with
 /// the reason, however often the line retries; the operator's withdraw
 /// then drops it unstarted and the tree hears it as a withdrawal.

@@ -22,9 +22,9 @@ use plakous::tools::{
 use super::LineBinding;
 use super::runner::Placement;
 use crate::hosted::account::AccountRef;
-use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
+use crate::hosted::binding::ResolvedProtocol;
 use crate::hosted::line_settings::{
-    HostedSettingsError, LineSettings, MAX_MODEL_ROUNDS_CEILING, resolve_line,
+    CatalogFollow, HostedSettingsError, LineSettings, MAX_MODEL_ROUNDS_CEILING, resolve_line,
 };
 
 /// A construction failure.
@@ -190,7 +190,8 @@ pub fn openrouter_effort(
 }
 
 /// Resolves the line's template from the exact settings revision its tree
-/// was created under. The node's bound model must be the template's.
+/// was created under, with `plakous-default` following `follow`. The node's
+/// bound model must be the template's.
 ///
 /// # Errors
 /// Refuses a missing template, a model that is not the template's, and every
@@ -199,6 +200,7 @@ pub fn resolve<'a>(
     settings: &'a HostedSettings,
     binding: &LineBinding,
     account: AccountRef,
+    follow: CatalogFollow,
 ) -> Result<LineSettings<'a>, HostedSettingsError> {
     let name = binding.template.as_deref().ok_or_else(|| {
         HostedSettingsError::InvalidInput("a hosted line requires a settings template".into())
@@ -219,7 +221,7 @@ pub fn resolve<'a>(
         binding.runner.as_deref().unwrap_or_default(),
         None,
         binding.spawned_child,
-        CompositionSelection::Direct,
+        follow,
     )
 }
 

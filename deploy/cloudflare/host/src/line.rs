@@ -22,13 +22,13 @@ use plakd_core::hosted::cloud::line::link::RunnerTools;
 use plakd_core::hosted::cloud::line::policy::{self, LineProjectionAdmission};
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::line::{
-    self, ExportReply, LineBinding, LineExport, LineHistory, construct,
+    self, ExportReply, LineBinding, LineExport, LineHistory, composition, construct,
 };
 use plakd_core::hosted::cloud::runner::RunnerRoute;
 use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError, Sql as _};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
-use plakd_core::hosted::line_settings::OpenAiCompatRoute;
+use plakd_core::hosted::line_settings::{CatalogFollow, Followed, OpenAiCompatRoute, api_row_mode};
 use plakd_core::hosted::tool_plan::OptionalTool;
 use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentRequestPolicy};
@@ -61,7 +61,7 @@ use plakous::sessions::{
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::subscriptions::{
-    GatewaySubscriptionError, GatewaySubscriptionRoute, NativeProvider,
+    GatewaySubscriptionError, GatewaySubscriptionRoute, NativeProvider, NativeToolMode,
     TurnScopedSubscriptionRequestGate, gateway_route_selection,
 };
 use plakous::tools::web::{
@@ -235,6 +235,7 @@ impl LineHost for Host {
                 os,
                 &self.tools,
                 &self.sql,
+                &self.database,
             )
             .await
         })
@@ -509,6 +510,7 @@ async fn configure(
     os: Option<String>,
     line_tools: &LineTools,
     sql: &Function,
+    database: &DoDatabase,
 ) -> Result<AgentBuilder, ConfigureFailure> {
     let account: AccountRef = binding
         .account
@@ -551,14 +553,6 @@ async fn configure(
         | Vertical::Grok
         | Vertical::OpenAiCompat => None,
     };
-    let line = construct::resolve(settings, binding, account.clone()).map_err(refused)?;
-    if let Some(efforts) = efforts
-        && !line.effort.is_some_and(|effort| efforts.contains(&effort))
-    {
-        return Err(refused(
-            "this route requires a template effort the model publishes",
-        ));
-    }
     let gateway = GatewayCustody::with_http_transport(
         Arc::new(GatewayBindingTransport),
         SensitiveBytes::new(gateway_key.as_bytes().to_vec()),
@@ -578,11 +572,62 @@ async fn configure(
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
     let template = binding.template.as_deref();
     let external_agents = !binding.spawned_child && line_tools.external_agents(template);
-    // A `js-ptc` or `py-ptc` line presents only its cells' `exec` and
-    // `wait`; every tool its cells call registers apart, in `cell_tools`.
+    // Each construction has its own subscription gate, as each native
+    // session resolution did: auth and catalog reads draw on it, and each
+    // root turn and compaction claims its own inference allowance from it.
+    let subscription_gate = Arc::new(TurnScopedSubscriptionRequestGate::new(
+        construct::subscription_request_limits().map_err(refused)?,
+        runtime.clone(),
+    ));
+    // A line keeps the composition it first resolved. Until it records one,
+    // `plakous-default` follows the model row's tool mode, which a Codex
+    // row reads from the account's catalog.
+    let follows_row = template
+        .and_then(|name| settings.templates.get(name))
+        .is_some_and(|template| {
+            matches!(
+                template.composition.into(),
+                CompositionSelection::FollowCatalog | CompositionSelection::NativePtc
+            )
+        });
+    let followed = match composition::pinned(database).map_err(transient)? {
+        Some(pinned) => Followed::Pinned(pinned),
+        None if follows_row && account.vertical() == Vertical::Codex => Followed::Row(
+            plakous::subscriptions::codex_tool_mode_with_gateway(
+                &gateway,
+                utc.clone(),
+                account.as_str(),
+                subscription_gate.clone(),
+                &binding.model,
+            )
+            .await
+            .map_err(subscription_failure)?
+            .unwrap_or(NativeToolMode::Direct),
+        ),
+        None => Followed::Row(api_row_mode(account.vertical(), &binding.model)),
+    };
+    let follow = CatalogFollow {
+        followed,
+        cells_cannot_serve: external_agents || line_tools.code_mode(template),
+    };
+    let line = construct::resolve(settings, binding, account.clone(), follow).map_err(refused)?;
+    if let Followed::Row(_) = follow.followed {
+        composition::pin(database, line.composition).map_err(transient)?;
+    }
+    if let Some(efforts) = efforts
+        && !line.effort.is_some_and(|effort| efforts.contains(&effort))
+    {
+        return Err(refused(
+            "this route requires a template effort the model publishes",
+        ));
+    }
+    // A `js-ptc`, `py-ptc` or `native-ptc` line presents only its cells'
+    // `exec` and `wait`; every tool its cells call registers apart, in
+    // `cell_tools`.
     let ptc = match line.composition {
         CompositionSelection::JsPtc => Some(Ptc::JavaScript),
         CompositionSelection::PyPtc => Some(Ptc::Python),
+        CompositionSelection::NativePtc => Some(Ptc::Codex),
         _ => None,
     };
     if ptc.is_some() && external_agents {
@@ -748,13 +793,6 @@ async fn configure(
         })
         .collect();
     presented.sort_by(|left, right| left.definition().name().cmp(right.definition().name()));
-    // Each construction has its own subscription gate, as each native
-    // session resolution did: auth and catalog reads draw on it, and each
-    // root turn and compaction claims its own inference allowance from it.
-    let subscription_gate = Arc::new(TurnScopedSubscriptionRequestGate::new(
-        construct::subscription_request_limits().map_err(refused)?,
-        runtime.clone(),
-    ));
     let route = Route {
         gateway: &gateway,
         utc: utc.clone(),

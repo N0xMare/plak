@@ -135,6 +135,11 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # derived call ids, and a reset after the first is sent runs neither again.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_code_js"
+# A Codex-route `plakous-default` line on a `code_mode_only` row presents
+# Codex Code Mode's `exec` and `wait`; its cell reads a file and runs a
+# command, resets while the command is out, and finishes through `wait`.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_codex"
 # The Tree's VCS stages: two forked children seal, one lands, the other
 # conflicts and is discarded, across a Tree reset mid-mint.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

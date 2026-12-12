@@ -8,6 +8,7 @@
 
 pub mod actor;
 pub mod cell_heap;
+pub mod composition;
 pub mod construct;
 pub mod history;
 pub mod jobs;

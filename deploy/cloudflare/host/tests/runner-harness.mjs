@@ -1610,7 +1610,7 @@ const CELLS_ON_RUNNER = {
 };
 
 /** A runner line of `template` on `model` and the turns it is driven by. */
-async function runnerLine(env, label, template, model = "vendor/model-wide") {
+async function runnerLine(env, label, template, model = "vendor/model-wide", node = {}) {
     const tree = env.TREE.getByName("tree:t1");
     const fake = env.FAKE_RUNNER.getByName("machine");
     const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
@@ -1641,8 +1641,9 @@ async function runnerLine(env, label, template, model = "vendor/model-wide") {
         await waitFor("settled " + command, async () => (await probe()).state.turn === null);
         return (await counts()).toolResults.at(-1) ?? "";
     };
-    check(applied(await tree.send(key, "create", {}, create(id, operation, template, model)))
-        ?.line === id, label + " create");
+    const created = create(id, operation, template, model);
+    Object.assign(created.node, node);
+    check(applied(await tree.send(key, "create", {}, created))?.line === id, label + " create");
     await waitFor(label + " created", async () => (await probe()).state.created);
     await turn("hello");
     return { stub, probe, turn, fake, counts, executions };
@@ -1705,6 +1706,79 @@ const cellsOnRunner = (label, { forgotten = false } = {}) => ({
         console.log(`code mode runner ${name} passed: ` + JSON.stringify({ cell, starts: started, result }));
     },
 });
+
+/** SHA-256 of `text`, hex. */
+const sha256 = async text => [...new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)))]
+    .map(byte => byte.toString(16).padStart(2, "0")).join("");
+/** `value` as compact JSON with sorted keys. */
+const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === "object"
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
+
+// A Codex-route line on `plakous-default` over a `code_mode_only` row
+// presents only Codex Code Mode's `exec` and `wait`, with the restored
+// text. Its `exec` cell reads a file and then runs a command on the
+// runner, both through `exec_command` (the Codex vocabulary reads files
+// through the shell); the line resets while the read is out, and a `wait`
+// in a later turn finishes the cell with both answers, each run once under
+// its own derived call id.
+export const codemode_runner_codex = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const name = "codex";
+        const line = await runnerLine(env, name, "codex_cells", "gpt-6.2-sol",
+            { account: "codex", effort: "low" });
+        const { stub, turn, fake, counts, executions } = line;
+        const { tools, instructions } = (await counts()).codexTools.at(-1);
+        check(tools.map(tool => tool.name).join() === "exec,wait", name + ": exactly exec and wait", tools);
+        const [exec, wait] = tools;
+        // The restored goldens: the Minimal preamble with the image helper
+        // a nested `view_image` adds, the Lark grammar, and the wait text
+        // and schema.
+        const preamble = exec.description.split("\n\nNested tool declarations")[0];
+        check(exec.type === "custom" && exec.format?.syntax === "lark"
+            && await sha256(preamble) === "8ba4b023922d441fef26d930cda086a7bee76b4c26c5630a6badddb847475c2f"
+            && await sha256(exec.format.definition)
+                === "8eead048e20069c17fcd0b6fe5ee9ed29364868723f8e08889de146a2b4b7a8e",
+            name + ": exec carries the restored text and grammar", exec);
+        check(await sha256(wait.description) === "ed096972f728ad4735701a0fae8572e74dba4106ebd51c9e64d4b155b85634b8"
+            // The Responses lowering drops `$schema` from every tool's schema.
+            && await sha256(JSON.stringify(sorted({ $schema: "https://json-schema.org/draft/2020-12/schema",
+                ...wait.parameters })))
+                === "d39e5a056623b679c9b41b489c6e149dfcaeb6d696456a6e7728ac161d852d74",
+            name + ": wait carries the restored text and schema", wait);
+        check(instructions.includes("The provider-visible tools are exec and wait."),
+            name + ": the code-mode prompt", instructions.slice(0, 400));
+        const [read, command] = ["cat notes.txt", "echo codex cell"];
+        const source = [
+            '// @exec: {"yield_time_ms": 10000}',
+            `const notes = await tools.exec_command({ cmd: "${read}" });`,
+            `const ran = await tools.exec_command({ cmd: "${command}" });`,
+            "text(`read ${notes.output}`); text(`ran ${ran.output}`);",
+        ].join("\n");
+        await turn("custom:exec " + source, "runner_sent");
+        const cells = (await stub().testCells()).map(row => row.call);
+        const cell = cells.find(call => call.startsWith("cell:"))?.slice(5);
+        check(cell !== undefined && cells.includes(`sent:${cell}:1`) && !cells.includes(`sent:${cell}:2`),
+            name + ": the cell was kept with its first call sent", cells);
+        check(await executions(read) === 1 && await executions(command) === 0,
+            name + ": only the read ran before the reset", (await fake.report()).executions);
+        await turn("after the reset");
+        let result = "";
+        for (let waits = 0; waits < 5 && !result.includes("ran "); waits++) {
+            result = await turn("call:wait " + JSON.stringify({ cell_id: cell, yield_time_ms: 20_000 }));
+            check(result.startsWith("Script running") || result.includes("ran "), name + ": wait", result);
+        }
+        check(result.includes(`read out:${read}`) && result.includes(`ran out:${command}`),
+            name + ": the restored cell got both answers", (await counts()).toolResults.slice(-3));
+        check(await executions(read) === 1 && await executions(command) === 1,
+            name + ": each command ran once", (await fake.report()).executions);
+        const started = await starts(line);
+        check(started.length === 2 && new Set(started.map(call => call.call)).size === 2
+            && started.every(call => call.answered), name + ": two journal rows under two derived call ids",
+            started);
+        console.log(`code mode runner ${name} passed: ` + JSON.stringify({ cell, starts: started, result }));
+    },
+};
 
 export const codemode_runner = cellsOnRunner("js");
 export const codemode_runner_py = cellsOnRunner("py");

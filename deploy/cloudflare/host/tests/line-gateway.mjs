@@ -16,7 +16,7 @@ const model = "vendor/model-v1";
 const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], histories: [], toolResults: [],
-    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [] };
+    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
 // Gateway calls left before the fixture plays an outage; null while it is up.
@@ -103,14 +103,15 @@ const catalogs = new Map([
 // catalog's content-filter guidance override.
 const codexFiltered = "filter: hello codex";
 const codexGuidance = "Offer the fixture's permitted alternative.";
-// One Direct Codex model with a low effort, as the Codex catalog lists it,
-// advertising its content-filter guidance.
-const codexCatalog = { models: [{
-    slug: "gpt-5.6-luna", visibility: "list", priority: 1, supported_in_api: true, tool_mode: "direct",
+// A Direct Codex model with a low effort, as the Codex catalog lists it,
+// advertising its content-filter guidance, and a `code_mode_only` one.
+const codexRow = (slug, tool_mode) => ({
+    slug, visibility: "list", priority: 1, supported_in_api: true, tool_mode,
     supported_reasoning_levels: [{ effort: "low" }], shell_type: "shell_command", input_modalities: ["text"],
     context_window: 272000, max_context_window: 1000000, effective_context_window_percent: 95,
     auto_compact_token_limit: 240000, model_messages: { content_filter_guidance: codexGuidance },
-}] };
+});
+const codexCatalog = { models: [codexRow("gpt-5.6-luna", "direct"), codexRow("gpt-6.2-sol", "code_mode_only")] };
 
 function facts(account) {
     if (account === "amp" && !ampReady) {
@@ -257,6 +258,23 @@ function responsesToolEvents(model, calls) {
     events.push({ type: "response.completed", response: { id: "resp_tool", object: "response",
         status: "completed", model, output: done, usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 } } });
     return events.map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
+}
+
+// A Responses stream with one custom tool call of `name` on raw `input`,
+// for a `custom:<tool> <input>` prompt on a Responses route.
+function responsesCustomEvents(model, name, input) {
+    const id = ++nextId;
+    const item = { id: "ctc_" + id, type: "custom_tool_call", call_id: "call_" + id, name, input };
+    const done = { ...item, status: "completed" };
+    return [
+        { type: "response.created", response: { id: "resp_custom", object: "response", status: "in_progress", model } },
+        { type: "response.output_item.added", output_index: 0, item: { ...item, input: "" } },
+        { type: "response.custom_tool_call_input.delta", item_id: item.id, output_index: 0, delta: input },
+        { type: "response.custom_tool_call_input.done", item_id: item.id, output_index: 0, input },
+        { type: "response.output_item.done", output_index: 0, item: done },
+        { type: "response.completed", response: { id: "resp_custom", object: "response", status: "completed",
+            model, output: [done], usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 } } },
+    ].map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
 }
 
 // The PNG an OpenAI API images request returns: a valid header and
@@ -536,17 +554,28 @@ export default {
             counts.routes.push(envelope.account);
             counts.models.push(selected.model);
             counts.tools.push({ account: envelope.account, prompt: text, names: toolNames(selected) });
+            // Each Codex request's tools as the route lowered them.
+            if (envelope.account === "codex") {
+                // The request apart from its tools, where the system prompt is.
+                const { tools: _, ...rest } = selected;
+                counts.codexTools.push({ tools: selected.tools ?? [], instructions: JSON.stringify(rest) });
+            }
             reservations.delete(id);
             const responses = ["openai", "xai-api", "codex", "grok"].includes(envelope.account);
             const input = selected.input ?? [];
-            if (responses && input.at(-1)?.type === "function_call_output") {
+            const output = item => ["function_call_output", "custom_tool_call_output"].includes(item?.type);
+            if (responses && output(input.at(-1))) {
                 // Every result of the round, in order.
                 let first = input.length;
-                while (input[first - 1]?.type === "function_call_output") first--;
+                while (output(input[first - 1])) first--;
                 for (const { output } of input.slice(first)) {
                     counts.toolResults.push(typeof output === "string" ? output : JSON.stringify(output));
                 }
                 return response(200, "text/event-stream", responsesEvents(selected.model, "tool done"), false);
+            }
+            if (responses && text.startsWith("custom:")) {
+                const [, name, raw] = /^custom:(\S+) (.*)$/su.exec(text) ?? [];
+                return response(200, "text/event-stream", responsesCustomEvents(selected.model, name, raw), false);
             }
             if (responses && text.startsWith("call:")) {
                 const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];

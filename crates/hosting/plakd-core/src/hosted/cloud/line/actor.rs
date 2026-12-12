@@ -39,6 +39,7 @@ use super::topology::TopologyRequest;
 use super::{
     ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
 };
+use crate::hosted::binding::CompositionSelection;
 use crate::hosted::cloud::runner::{Link, RunnerHost, RunnerRoute};
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::tree::{HistorySeed, LineDeltas, TreeProjection};
@@ -1202,6 +1203,11 @@ impl<H: LineHost> LineActor<H> {
         state: &LineState,
     ) -> Result<std::result::Result<AgentBuilder, Step>> {
         let binding = &state.binding;
+        // A session created before lines recorded their composition bound
+        // `plakous-default` as Direct, and keeps it.
+        if state.created {
+            super::composition::pin(self.host.database(), CompositionSelection::Direct)?;
+        }
         let configured = match Box::pin(self.tools(state)).await {
             Ok(tools) => self.host.configure(binding, tools).await,
             Err(error) => Err(ConfigureFailure::Transient(

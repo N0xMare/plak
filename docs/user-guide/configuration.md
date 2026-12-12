@@ -78,7 +78,7 @@ range, and refuse the rest when the line is built.
 | `model` | string | The exact model id. See [Providers and accounts](providers-and-accounts.md#hosted-routes). |
 | `effort` | string or `null` | `none`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. The `anthropic` and `xai-api` routes require one the model publishes. |
 | `processing_tier` | string or `null` | Subscription routes only: `null` for Standard, `priority` or `ultrafast`. Must be `null` on API routes and OpenRouter. |
-| `composition` | composition | `direct`, `plakous-default` (which resolves to `direct`), `js-ptc` or `py-ptc`. `native-ptc` and `py-sdk` are refused. |
+| `composition` | composition | `direct`, `plakous-default`, `js-ptc`, `py-ptc` or `native-ptc`. `plakous-default` gives a model enrolled for Codex Code Mode `native-ptc` and every other model `direct`. `native-ptc` is refused on any other model, and `py-sdk` everywhere. |
 | `protocol` | `auto`, `chat`, `responses`, `messages` | Must be `auto` except on OpenRouter, whose hosted lines use Chat. |
 | `description` | string | The card a spawning model reads. |
 | `max_tier` | `read_only`, `execute`, `mutate` | The template's capability ceiling. |
@@ -95,7 +95,9 @@ range, and refuse the rest when the line is built.
 | `display_name`, `summary`, `tags` | optional | Human text for a client to show; see [Human metadata](#human-metadata). |
 
 Composition values are `direct`, `plakous-default`, `native-ptc`, `js-ptc`,
-`py-ptc` and `py-sdk`; all but `native-ptc` and `py-sdk` build a hosted line.
+`py-ptc` and `py-sdk`; all but `py-sdk` build a hosted line. A
+`native-ptc` line shows the model only Codex Code Mode's `exec` and `wait`.
+A line keeps the composition it first resolved for its life.
 A `js-ptc` line shows the model only `exec_js` and `wait_js`, and a `py-ptc`
 line only `exec_py` and `wait_py`: the model writes a JavaScript or Python
 cell that calls the line's other tools, the runner's coding tools under the

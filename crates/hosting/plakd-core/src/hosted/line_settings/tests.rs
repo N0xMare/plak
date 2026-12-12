@@ -1,6 +1,17 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use plakous::subscriptions::NativeToolMode;
+
+/// What every line before the catalog follow resolved against: a Direct row.
+const DIRECT_ROW: CatalogFollow = row(NativeToolMode::Direct);
+
+const fn row(mode: NativeToolMode) -> CatalogFollow {
+    CatalogFollow {
+        followed: Followed::Row(mode),
+        cells_cannot_serve: false,
+    }
+}
 use plakd_wire_types::hosted_settings::{
     HostedApiSettings, HostedOrchestrationSettings, HostedProfile, HostedPrompts,
     HostedSettingsRevision,
@@ -245,7 +256,7 @@ fn full_window_reaches_the_line_from_the_api_settings() {
             "build",
             None,
             false,
-            CompositionSelection::Direct,
+            DIRECT_ROW,
         )
         .map(|line| line.full_window)
     };
@@ -269,10 +280,10 @@ fn exact_profile_and_line_preserve_account_wire_effort_and_tool_order() {
             runner,
             profile.root_composition,
             false,
-            composition,
+            row(composition),
         )
     };
-    let line = bind("openai/work", "build", CompositionSelection::Direct).expect("hosted line");
+    let line = bind("openai/work", "build", NativeToolMode::Direct).expect("hosted line");
     assert_eq!(line.account.as_str(), "openai/work");
     assert_eq!(line.protocol, ResolvedProtocol::Responses);
     assert_eq!(line.effort, Some(ReasoningEffort::None));
@@ -280,9 +291,8 @@ fn exact_profile_and_line_preserve_account_wire_effort_and_tool_order() {
         line.optional_tools,
         [OptionalTool::WebSearch, OptionalTool::ImageGen]
     );
-    assert!(bind("codex/work", "build", CompositionSelection::Direct).is_err());
-    assert!(bind("openai/work", "local", CompositionSelection::Direct).is_err());
-    assert!(bind("openai/work", "build", CompositionSelection::NativePtc).is_err());
+    assert!(bind("codex/work", "build", NativeToolMode::Direct).is_err());
+    assert!(bind("openai/work", "local", NativeToolMode::Direct).is_err());
 }
 
 #[test]
@@ -369,8 +379,8 @@ fn bind_compat<'a>(
         "build",
         None,
         false,
-        // A catalog composition never applies: the endpoint has no catalog.
-        CompositionSelection::NativePtc,
+        // A catalog row never applies: the endpoint has no catalog.
+        row(NativeToolMode::CodeModeOnly),
     )
 }
 
@@ -455,6 +465,19 @@ fn an_openai_compat_line_refuses_a_missing_endpoint_and_an_off_contract_template
         };
         assert!(message.contains(expected), "{message}");
     }
+    // `plakous-default` binds Direct on the endpoint whatever a row says.
+    let template = configured.templates["lead"].clone();
+    let line = resolve_line(
+        &configured,
+        &template,
+        "openai-compat".parse().expect("account"),
+        "build",
+        None,
+        false,
+        row(NativeToolMode::CodeModeOnly),
+    )
+    .expect("compatible Chat line");
+    assert_eq!(line.composition, CompositionSelection::Direct);
     // `direct` binds like `plakous-default`; a named account does not exist.
     let mut direct = configured.clone();
     direct.templates.get_mut("lead").unwrap().composition = CompositionSelection::Direct.into();
@@ -532,7 +555,7 @@ fn bind_lead<'a>(
         "build",
         None,
         false,
-        CompositionSelection::Direct,
+        DIRECT_ROW,
     )
 }
 
@@ -675,7 +698,7 @@ fn a_line_binds_the_harness_ptc_compositions_and_refuses_the_others() {
             "build",
             root,
             child,
-            CompositionSelection::Direct,
+            DIRECT_ROW,
         )
         .map(|line| line.composition)
     };
@@ -685,20 +708,24 @@ fn a_line_binds_the_harness_ptc_compositions_and_refuses_the_others() {
             // A child binds its own template's composition.
             assert_eq!(bind(composition, account, None, true), Ok(composition));
         }
-        // Until the catalog composition is hosted, `plakous-default` is Direct.
+        // On a Direct row `plakous-default` is Direct.
         assert_eq!(
             bind(CompositionSelection::FollowCatalog, account, None, false),
             Ok(CompositionSelection::Direct)
         );
-        for composition in [CompositionSelection::NativePtc, CompositionSelection::PySdk] {
-            for child in [false, true] {
-                assert_eq!(
-                    bind(composition, account, None, child),
-                    Err(HostedSettingsError::Unsupported {
-                        feature: format!("{} composition", composition.as_str()),
-                    })
-                );
-            }
+        for child in [false, true] {
+            assert_eq!(
+                bind(CompositionSelection::PySdk, account, None, child),
+                Err(HostedSettingsError::Unsupported {
+                    feature: "py-sdk composition".to_owned(),
+                })
+            );
+            assert_eq!(
+                bind(CompositionSelection::NativePtc, account, None, child),
+                Err(HostedSettingsError::Unsupported {
+                    feature: NATIVE_PTC_REFUSAL.to_owned(),
+                })
+            );
         }
     }
     // A root's profile composition replaces its template's; a child's never.
@@ -719,5 +746,141 @@ fn a_line_binds_the_harness_ptc_compositions_and_refuses_the_others() {
             true
         ),
         Ok(CompositionSelection::Direct)
+    );
+}
+
+/// `plakous-default` follows a `CodeModeOnly` row to Codex Code Mode, and
+/// a line that recorded its composition keeps it whatever the row says now.
+#[test]
+fn plakous_default_follows_a_code_mode_only_row_and_a_pinned_line_keeps_its_composition() {
+    let bind =
+        |composition: CompositionSelection, tools: &[&str], child: bool, follow: CatalogFollow| {
+            let mut settings = settings();
+            let lead = settings.templates.get_mut("lead").unwrap();
+            lead.composition = composition.into();
+            lead.tools = tools.iter().map(|tool| (*tool).to_owned()).collect();
+            let template = settings.templates["lead"].clone();
+            resolve_line(
+                &settings,
+                &template,
+                "openai".parse().expect("account"),
+                "build",
+                None,
+                child,
+                follow,
+            )
+            .map(|line| line.composition)
+        };
+    let default = CompositionSelection::FollowCatalog;
+    let code_mode = row(NativeToolMode::CodeModeOnly);
+    for child in [false, true] {
+        assert_eq!(
+            bind(default, &[], child, code_mode),
+            Ok(CompositionSelection::NativePtc)
+        );
+        assert_eq!(
+            bind(CompositionSelection::NativePtc, &[], child, code_mode),
+            Ok(CompositionSelection::NativePtc)
+        );
+    }
+    // Explicit Direct and the harness compositions stay available on the row.
+    for composition in [
+        CompositionSelection::Direct,
+        CompositionSelection::JsPtc,
+        CompositionSelection::PyPtc,
+    ] {
+        assert_eq!(bind(composition, &[], false, code_mode), Ok(composition));
+    }
+    // A Direct row refuses `native-ptc` named outright, for a child too.
+    for child in [false, true] {
+        assert_eq!(
+            bind(
+                CompositionSelection::NativePtc,
+                &[],
+                child,
+                row(NativeToolMode::Direct)
+            ),
+            Err(HostedSettingsError::Unsupported {
+                feature: NATIVE_PTC_REFUSAL.to_owned()
+            })
+        );
+        assert_eq!(
+            bind(default, &[], child, row(NativeToolMode::Direct)),
+            Ok(CompositionSelection::Direct)
+        );
+    }
+    // A hybrid row has no hosted Code Mode presentation.
+    assert_eq!(
+        bind(default, &[], false, row(NativeToolMode::CodeMode)),
+        Ok(CompositionSelection::Direct)
+    );
+    assert!(
+        bind(
+            CompositionSelection::NativePtc,
+            &[],
+            false,
+            row(NativeToolMode::CodeMode)
+        )
+        .is_err()
+    );
+    // A template whose tools a cell cannot serve keeps `plakous-default`
+    // Direct; naming `native-ptc` on it is the line's own refusal.
+    assert_eq!(
+        bind(default, &["image_gen"], false, code_mode),
+        Ok(CompositionSelection::Direct)
+    );
+    assert_eq!(
+        bind(
+            default,
+            &[],
+            false,
+            CatalogFollow {
+                cells_cannot_serve: true,
+                ..code_mode
+            }
+        ),
+        Ok(CompositionSelection::Direct)
+    );
+    // The composition a line recorded replaces the row: a line pinned
+    // Direct stays Direct, one pinned to Code Mode keeps it.
+    for pinned in [
+        CompositionSelection::Direct,
+        CompositionSelection::NativePtc,
+    ] {
+        assert_eq!(
+            bind(
+                default,
+                &[],
+                false,
+                CatalogFollow {
+                    followed: Followed::Pinned(pinned),
+                    cells_cannot_serve: false,
+                }
+            ),
+            Ok(pinned)
+        );
+    }
+}
+
+/// The OpenAI API table names only reviewed API models.
+#[test]
+fn the_openai_api_code_mode_rows_are_reviewed_api_models() {
+    for model in OPENAI_API_CODE_MODE_ONLY {
+        assert!(
+            plakous::openai::OpenAiPlatformModelFacts::from_model_id(model).is_some(),
+            "{model}"
+        );
+        assert_eq!(
+            api_row_mode(Vertical::OpenAi, model),
+            NativeToolMode::CodeModeOnly
+        );
+    }
+    assert_eq!(
+        api_row_mode(Vertical::OpenAi, "gpt-4o"),
+        NativeToolMode::Direct
+    );
+    assert_eq!(
+        api_row_mode(Vertical::Anthropic, "gpt-6.2-sol"),
+        NativeToolMode::Direct
     );
 }
