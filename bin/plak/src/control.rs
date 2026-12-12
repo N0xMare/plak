@@ -116,12 +116,12 @@ fn done(out: &Out, kind: &str, session: &str, text: &str) -> Exit {
 pub async fn new(out: &Out, host: Option<&str>, args: NewArgs) -> Result<Exit, Failure> {
     let host = crate::host(host)?;
     let mut connection = crate::connect(&host).await?;
-    let (session, _, machine) = crate::turn::create(&mut connection, &args).await?;
-    connection.close().await;
+    let created = crate::turn::create(&mut connection, &args).await?;
     if out.json {
-        out.object(&json!({"type": "session", "session": session, "machine": machine}));
+        out.object(&json!({"type": "session", "session": created.session,
+            "machine": created.machine, "profile": created.profile}));
     } else {
-        out.answer(&session);
+        out.answer(&created.session);
     }
     Ok(Exit::Completed)
 }
@@ -132,7 +132,6 @@ pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
         .topology(&mut view)
         .await
         .map_err(|error| Failure::from_error("read the agent tree", &error))?;
-    connection.close().await;
     // An idle session has nothing queued; a busy one's queue arrives only
     // with its next commit, so it may be unknown.
     let queue = match (&view.queue, view.busy) {
@@ -189,12 +188,11 @@ pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
 }
 
 pub async fn interrupt(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
-    let (mut connection, row, mut view) = attached(host, &target).await?;
+    let (mut connection, row, view) = attached(host, &target).await?;
     connection
-        .control(&mut view, SessionIntent::Interrupt)
+        .control(&view, SessionIntent::Interrupt)
         .await
         .map_err(|error| Failure::from_error("interrupt the turn", &error))?;
-    connection.close().await;
     Ok(done(
         out,
         "interrupted",
@@ -213,7 +211,6 @@ pub async fn stop(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
         })
         .await
         .map_err(|error| Failure::from_error("stop the session", &error))?;
-    connection.close().await;
     Ok(done(
         out,
         "stopped",
@@ -223,12 +220,11 @@ pub async fn stop(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
 }
 
 pub async fn compact(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
-    let (mut connection, row, mut view) = attached(host, &target).await?;
+    let (mut connection, row, view) = attached(host, &target).await?;
     connection
-        .control(&mut view, SessionIntent::Compact)
+        .control(&view, SessionIntent::Compact)
         .await
         .map_err(|error| Failure::from_error("compact the session", &error))?;
-    connection.close().await;
     Ok(done(
         out,
         "compacting",
@@ -238,9 +234,9 @@ pub async fn compact(out: &Out, host: Option<&str>, target: Target) -> Result<Ex
 }
 
 pub async fn fork(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
-    let (mut connection, row, mut view) = attached(host, &target).await?;
+    let (mut connection, row, view) = attached(host, &target).await?;
     let node = connection
-        .fork(&mut view, None)
+        .fork(&view)
         .await
         .map_err(|error| Failure::from_error("fork the session", &error))?;
     // The fork answers its node; the directory names its session.
@@ -251,7 +247,6 @@ pub async fn fork(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
         .into_iter()
         .find(|row| row.node.tree_id == node.tree_id)
         .map_or(node.tree_id, |row| row.session);
-    connection.close().await;
     if out.json {
         out.object(&json!({"type": "forked", "session": row.session, "fork": fork}));
     } else {
@@ -271,7 +266,6 @@ pub async fn rename(out: &Out, host: Option<&str>, args: RenameArgs) -> Result<E
         })
         .await
         .map_err(|error| Failure::from_error("rename the session", &error))?;
-    connection.close().await;
     Ok(done(
         out,
         "renamed",
@@ -291,7 +285,6 @@ pub async fn archive(out: &Out, host: Option<&str>, args: ArchiveArgs) -> Result
         })
         .await
         .map_err(|error| Failure::from_error("archive the session", &error))?;
-    connection.close().await;
     let (kind, verb) = if args.undo {
         ("unarchived", "restored")
     } else {
@@ -390,7 +383,6 @@ pub async fn queue(out: &Out, host: Option<&str>, args: QueueArgs) -> Result<Exi
                     out.line(&queue_line(at, item));
                 }
             }
-            connection.close().await;
             return Ok(Exit::Completed);
         }
         QueueAction::Edit { id, text } => {
@@ -453,7 +445,6 @@ pub async fn queue(out: &Out, host: Option<&str>, args: QueueArgs) -> Result<Exi
         .edit_queue(&mut view, intent, &id)
         .await
         .map_err(|error| Failure::from_error("edit the queue", &error))?;
-    connection.close().await;
     if !applied {
         return Err(Failure {
             refusal: Some("queue_edit_refused".to_owned()),
@@ -521,7 +512,6 @@ pub async fn agents(out: &Out, host: Option<&str>, args: AgentsArgs) -> Result<E
         .await
         .map_err(|error| Failure::from_error("read the agent tree", &error))?;
     let Some(action) = args.action else {
-        connection.close().await;
         for node in &tree.nodes {
             if out.json {
                 out.object(&agent_object(node));
@@ -570,10 +560,9 @@ pub async fn agents(out: &Out, host: Option<&str>, args: AgentsArgs) -> Result<E
         }
     };
     connection
-        .control(&mut view, intent)
+        .control(&view, intent)
         .await
         .map_err(|error| Failure::from_error(&format!("control agent {target}"), &error))?;
-    connection.close().await;
     if out.json {
         out.object(&json!({"type": "agent_control", "session": row.session, "agent": target, "control": verb}));
     } else {

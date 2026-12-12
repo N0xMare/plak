@@ -1,6 +1,7 @@
 //! `plak`: the Plak command line. Argument parsing and output only; the
 //! connection, credentials and session logic are `plak-client`'s.
 
+use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,7 +25,8 @@ pub const BINARY_ID: &str = concat!("plak/", env!("CARGO_PKG_VERSION"));
     about = "Drive sessions on a Plak host.",
     after_help = "Example: plak run \"run the tests and summarize failures\"\n\
                   Exit codes: 0 completed, 1 turn error, 2 bad arguments, 3 refused,\n\
-                  4 interrupted, 5 timed out, 6 could not connect."
+                  4 interrupted, 5 timed out, 6 could not connect (nothing was sent),\n\
+                  7 outcome unknown (the prompt may have been delivered; do not resend)."
 )]
 struct Cli {
     /// The configured host to use.
@@ -158,6 +160,8 @@ pub enum Exit {
     Interrupted = 4,
     Timeout = 5,
     Connect = 6,
+    /// The prompt may have been delivered: read the transcript, never resend.
+    Unknown = 7,
 }
 
 /// A failed command: its exit code and one line for stderr.
@@ -194,27 +198,35 @@ impl Failure {
     pub fn from_error(what: &str, error: &Error) -> Self {
         let (exit, hint, refusal) = match error {
             Error::Config(_) => (Exit::Usage, None, None),
-            Error::Connect { .. } | Error::Closed(_) | Error::Handshake(_) => {
-                (Exit::Connect, Some("plak status".to_owned()), None)
-            }
+            Error::Connect { .. }
+            | Error::Socket(_)
+            | Error::Closed(_)
+            | Error::Handshake(_)
+            | Error::Decode(_) => (Exit::Connect, Some("plak status".to_owned()), None),
             Error::Auth { .. } => (
                 Exit::Connect,
-                Some("check the host's bearer_file or access token with plak host ls".to_owned()),
+                Some(
+                    "check the host's bearer_file, access_file or access_env in plak host ls"
+                        .to_owned(),
+                ),
                 None,
             ),
             Error::Protocol(_) => (Exit::TurnError, None, None),
-            Error::Refused(refusal) => (
-                Exit::Refused,
-                refusal_hint(&refusal.name, &refusal.detail),
-                Some(refusal.name.clone()),
-            ),
+            Error::Refused(refusal) => (Exit::Refused, refusal_hint(refusal), Some(refusal.name())),
             Error::Http { status, .. } if *status >= 500 => (Exit::Connect, None, None),
             Error::Http { .. } => (Exit::Refused, None, None),
             Error::Timeout(_) => (Exit::Timeout, None, None),
+            Error::OutcomeUnknown(_) => (Exit::Unknown, None, None),
         };
+        let mut message = format!("{what}: {error}");
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            let _ = write!(message, ": {cause}");
+            source = cause.source();
+        }
         Self {
             exit,
-            message: format!("{what}: {error}"),
+            message,
             refusal,
             hint,
         }
@@ -222,12 +234,12 @@ impl Failure {
 }
 
 /// The command to try after a refusal, by its wire name.
-fn refusal_hint(name: &str, detail: &str) -> Option<String> {
+fn refusal_hint(refusal: &plak_client::Refusal) -> Option<String> {
+    if refusal.busy() {
+        return Some("plak interrupt SESSION, or plak wait SESSION".to_owned());
+    }
     Some(
-        match name {
-            "session_lifecycle_refused" if detail.contains("busy") => {
-                "plak interrupt SESSION, or plak rm SESSION --wait"
-            }
+        match refusal.name().as_str() {
             "session_archived" => "plak archive SESSION --undo",
             "placement_refused" => "plak machines",
             "account_choice_required" | "account_choice_invalid" => {

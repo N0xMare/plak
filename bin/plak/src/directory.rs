@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use plak_client::config::HostConfig;
-use plak_client::{Answer, Config, Connection, Error, Host, routes};
+use plak_client::{Config, Connection, Error, Host, routes};
 use plakd_wire_types::v14::SessionRow;
 use plakd_wire_types::wire;
 use serde_json::{Value, json};
@@ -59,8 +59,12 @@ pub struct HostAdd {
     #[arg(long, value_parser = crate::absolute, conflicts_with = "access_file")]
     pub bearer_file: Option<PathBuf>,
     /// The Access service token file: client ID and secret on two lines.
-    #[arg(long, value_parser = crate::absolute)]
+    #[arg(long, value_parser = crate::absolute, conflicts_with = "access_env")]
     pub access_file: Option<PathBuf>,
+    /// Take the Access service token from `PLAK_ACCESS_CLIENT_ID` and
+    /// `PLAK_ACCESS_CLIENT_SECRET`.
+    #[arg(long, conflicts_with = "bearer_file")]
+    pub access_env: bool,
     /// The default machine for new sessions.
     #[arg(long)]
     pub machine: Option<String>,
@@ -122,21 +126,12 @@ pub async fn ls(out: &Out, host: Option<&str>, args: LsArgs) -> Result<Exit, Fai
             .await
             .map_err(|error| Failure::from_error("list sessions", &error))?;
         rows.iter().for_each(print);
-        connection.close().await;
         return Ok(Exit::Completed);
     }
-    let watching = connection
-        .call(wire::Op::WatchSessions {
-            include_archived: args.all,
-        })
+    let attachment = connection
+        .watch(args.all)
         .await
         .map_err(|error| Failure::from_error("watch sessions", &error))?;
-    let Answer::Wire(wire::Answer::Watching { attachment }) = watching else {
-        return Err(Failure::new(
-            Exit::TurnError,
-            "watch sessions: unexpected answer",
-        ));
-    };
     loop {
         let frame = connection
             .next()
@@ -172,9 +167,7 @@ pub async fn delete(
             .await;
         match result {
             Err(Error::Refused(refusal))
-                if refusal.name == "session_lifecycle_refused"
-                    && refusal.detail.contains("busy")
-                    && deadline.is_some_and(|deadline| Instant::now() < deadline) =>
+                if refusal.busy() && deadline.is_some_and(|deadline| Instant::now() < deadline) =>
             {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -196,14 +189,11 @@ pub async fn rm(out: &Out, host: Option<&str>, args: RmArgs) -> Result<Exit, Fai
     .await
     .map_err(|error| {
         let failure = Failure::from_error("delete the session", &error);
-        match failure.refusal.as_deref() {
-            Some("session_lifecycle_refused") => Failure {
-                hint: Some(format!(
-                    "plak interrupt {0}, or plak rm {0} --wait",
-                    row.session
-                )),
-                ..failure
-            },
+        match &error {
+            Error::Refused(refusal) if refusal.busy() => failure.hint(format!(
+                "plak interrupt {0}, or plak rm {0} --wait",
+                row.session
+            )),
             _ => failure,
         }
     })?;
@@ -212,7 +202,6 @@ pub async fn rm(out: &Out, host: Option<&str>, args: RmArgs) -> Result<Exit, Fai
     } else {
         out.line(&format!("deleted {}", row.session));
     }
-    connection.close().await;
     Ok(Exit::Completed)
 }
 
@@ -220,7 +209,6 @@ pub async fn status(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
     let host = crate::host(host)?;
     let connection = crate::connect(&host).await?;
     let welcome = connection.welcome().clone();
-    connection.close().await;
     let gateway = routes::get(&host, "/api/gateway/accounts")
         .await
         .map_err(|error| Failure::from_error("read the gateway", &error))?;
@@ -284,6 +272,7 @@ pub fn host_command(out: &Out, command: HostCommand) -> Result<Exit, Failure> {
                 url: add.url.trim_end_matches('/').to_owned(),
                 bearer_file: add.bearer_file,
                 access_file: add.access_file,
+                access_env: add.access_env,
                 machine: add.machine,
                 workspace: add.workspace,
                 profile: add.profile,

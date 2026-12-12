@@ -24,41 +24,49 @@ pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub(crate) type Stream = Box<dyn Io>;
 
-async fn dial(host: &Host) -> Result<Stream> {
-    let failed = |detail: String| Error::Connect {
+/// A connection failure to `host`, keeping its cause.
+fn failed(host: &Host, source: impl Into<crate::Source>) -> Error {
+    Error::Connect {
         url: host.origin(),
-        detail,
-    };
+        source: source.into(),
+    }
+}
+
+fn timed_out(what: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{what} timed out"))
+}
+
+async fn dial(host: &Host) -> Result<Stream> {
+    let failed = |source: crate::Source| failed(host, source);
     let name = host.url.host_str().unwrap_or_default().to_owned();
     let port = host.url.port_or_known_default().unwrap_or(443);
     let connect = async {
         let tcp = TcpStream::connect((name.trim_matches(['[', ']']), port))
             .await
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| failed(error.into()))?;
         tcp.set_nodelay(true)
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| failed(error.into()))?;
         if host.url.scheme() == "http" {
             return Ok(Box::new(tcp) as Stream);
         }
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
-            .map_err(|error| failed(error.to_string()))?
+            .map_err(|error| failed(error.into()))?
             .with_root_certificates(rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             })
             .with_no_client_auth();
-        let server =
-            ServerName::try_from(name.clone()).map_err(|error| failed(error.to_string()))?;
+        let server = ServerName::try_from(name.clone()).map_err(|error| failed(error.into()))?;
         let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(server, tcp)
             .await
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| failed(error.into()))?;
         Ok(Box::new(tls) as Stream)
     };
     tokio::time::timeout(DIAL, connect)
         .await
-        .map_err(|_| failed("timed out".into()))?
+        .map_err(|_| failed(timed_out("the connection").into()))?
 }
 
 fn header(value: &str) -> Result<HeaderValue> {
@@ -99,20 +107,11 @@ pub(crate) async fn websocket(host: &Host) -> Result<WebSocketStream<Stream>> {
             if matches!(status, 401 | 403) {
                 Err(Error::Auth { status })
             } else {
-                Err(Error::Connect {
-                    url: host.origin(),
-                    detail: format!("the upgrade answered HTTP {status}"),
-                })
+                Err(failed(host, format!("the upgrade answered HTTP {status}")))
             }
         }
-        Ok(Err(error)) => Err(Error::Connect {
-            url: host.origin(),
-            detail: error.to_string(),
-        }),
-        Err(_) => Err(Error::Connect {
-            url: host.origin(),
-            detail: "the upgrade timed out".into(),
-        }),
+        Ok(Err(error)) => Err(failed(host, error)),
+        Err(_) => Err(failed(host, timed_out("the upgrade"))),
     }
 }
 
@@ -131,15 +130,12 @@ pub(crate) async fn http(
     extra: &[(&str, String)],
     body: Option<Vec<u8>>,
 ) -> Result<Reply> {
-    let failed = |detail: String| Error::Connect {
-        url: host.origin(),
-        detail,
-    };
+    let failed = |source: crate::Source| failed(host, source);
     let stream = dial(host).await?;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
             .await
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| failed(error.into()))?;
     tokio::spawn(connection);
     let authority = host.url[url::Position::BeforeHost..url::Position::AfterPort].to_owned();
     let mut request = hyper::Request::builder()
@@ -163,7 +159,7 @@ pub(crate) async fn http(
         let response = sender
             .send_request(request)
             .await
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| failed(error.into()))?;
         let status = response.status().as_u16();
         let etag = response
             .headers()
@@ -174,14 +170,14 @@ pub(crate) async fn http(
             .into_body()
             .collect()
             .await
-            .map_err(|error| failed(error.to_string()))?
+            .map_err(|error| failed(error.into()))?
             .to_bytes()
             .to_vec();
         Ok(Reply { status, etag, body })
     };
     let reply = tokio::time::timeout(Duration::from_secs(60), exchange)
         .await
-        .map_err(|_| failed("the request timed out".into()))??;
+        .map_err(|_| failed(timed_out("the request").into()))??;
     if matches!(reply.status, 401 | 403) {
         return Err(Error::Auth {
             status: reply.status,

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Args;
-use plak_client::session::{self, End, Mode, NewSession, Row, Until, View};
+use plak_client::session::{self, Finished, Mode, NewSession, Outcome, Row, Sent, Until, View};
 use plak_client::{Connection, Error};
 use plakd_wire_types::intent::DraftImage;
 use plakd_wire_types::observation::TurnPhase;
@@ -196,10 +196,7 @@ fn pair<'a>(text: &'a str, what: &str) -> Result<(&'a str, &'a str), Failure> {
 }
 
 /// Creates a session from the arguments and the host's defaults.
-pub async fn create(
-    connection: &mut Connection,
-    args: &NewArgs,
-) -> Result<(String, wire::NodeAddress, String), Failure> {
+pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Created, Failure> {
     let defaults = connection.host().config.clone();
     let machine = args.machine.clone().or(defaults.machine).ok_or_else(|| {
         Failure::usage("no machine given").hint("--machine NAME, or set one with plak host add")
@@ -264,7 +261,21 @@ pub async fn create(
         })
         .await
         .map_err(|error| Failure::from_error("create the session", &error))?;
-    Ok((session, node, machine))
+    Ok(Created {
+        session,
+        node,
+        machine,
+        profile,
+    })
+}
+
+/// A session `create` made.
+pub struct Created {
+    pub session: String,
+    pub node: wire::NodeAddress,
+    pub machine: String,
+    /// The profile it runs as; none for an inline template.
+    pub profile: Option<String>,
 }
 
 pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, Failure> {
@@ -272,12 +283,11 @@ pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, F
     let text = prompt_text(args.prompt.as_deref())?;
     let images = images(&args.image)?;
     let mut connection = crate::connect(&host).await?;
-    let (session, node, machine) = create(&mut connection, &args.new).await?;
+    let created = create(&mut connection, &args.new).await?;
+    let session = created.session;
     if out.json {
-        out.object(
-            &json!({"type": "session", "session": session, "machine": machine,
-            "profile": args.new.profile.as_deref().or(host.config.profile.as_deref())}),
-        );
+        out.object(&json!({"type": "session", "session": session,
+            "machine": created.machine, "profile": created.profile}));
     } else {
         out.note(&format!("session {session}"));
     }
@@ -292,35 +302,56 @@ pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, F
     }
     let started = Instant::now();
     let mut view = connection
-        .attach(&node)
+        .attach(&created.node)
         .await
         .map_err(|error| Failure::from_error("attach the session", &error))?;
-    connection
-        .submit(&mut view, Mode::Prompt, text.clone(), images)
-        .await
-        .map_err(|error| Failure::from_error("send the prompt", &error))?;
+    let sent = submit(&mut connection, &view, &session, Mode::Prompt, text, images).await?;
     if args.detach {
-        return Ok(detached(out, &session));
+        return detach(
+            &mut connection,
+            &mut view,
+            &session,
+            sent,
+            args.timeout,
+            out,
+        )
+        .await;
     }
-    let exit = finish(
+    let result = finish(
         out,
         &mut connection,
         &mut view,
         &session,
-        &text,
-        Until::Turn,
+        Some(sent),
         args.timeout,
         started,
     )
-    .await?;
-    if args.rm && exit != Exit::Timeout {
-        crate::directory::delete(&mut connection, &session, Some(Duration::from_secs(30)))
-            .await
-            .map_err(|error| Failure::from_error("delete the session", &error))?;
-        out.note(&format!("deleted {session}"));
+    .await;
+    // A turn that ended, however it ended, leaves an idle session to delete.
+    let ended = match &result {
+        Ok(_) => true,
+        Err(failure) => matches!(
+            failure.exit,
+            Exit::TurnError | Exit::Refused | Exit::Interrupted
+        ),
+    };
+    if args.rm && ended {
+        let deleted =
+            crate::directory::delete(&mut connection, &session, Some(Duration::from_secs(30)))
+                .await;
+        match (deleted, result) {
+            (Ok(()), result) => {
+                out.note(&format!("deleted {session}"));
+                return result;
+            }
+            (Err(error), Ok(_)) => return Err(Failure::from_error("delete the session", &error)),
+            (Err(error), Err(mut failure)) => {
+                let _ = write!(failure.message, "; the session was not deleted: {error}");
+                return Err(failure);
+            }
+        }
     }
-    connection.close().await;
-    Ok(exit)
+    result
 }
 
 pub async fn send(out: &Out, host: Option<&str>, mut args: SendArgs) -> Result<Exit, Failure> {
@@ -341,31 +372,47 @@ pub async fn send(out: &Out, host: Option<&str>, mut args: SendArgs) -> Result<E
         .attach(&row.node)
         .await
         .map_err(|error| Failure::from_error("attach the session", &error))?;
-    let (mode, until) = match (args.queue, args.steer) {
-        (true, _) => (Mode::FollowUp, Until::Idle),
-        (_, true) => (Mode::Steer, Until::Turn),
-        _ => (Mode::Prompt, Until::Turn),
+    let mode = match (args.queue, args.steer) {
+        (true, _) => Mode::FollowUp,
+        (_, true) => Mode::Steer,
+        _ => Mode::Prompt,
     };
-    connection
-        .submit(&mut view, mode, text.clone(), images)
-        .await
-        .map_err(|error| Failure::from_error("send the prompt", &error))?;
-    if args.detach {
-        return Ok(detached(out, &row.session));
+    // A plain prompt starts a turn; the session refuses it while one runs.
+    if mode == Mode::Prompt && view.busy != Some(false) {
+        return Err(Failure {
+            refusal: Some("busy".to_owned()),
+            ..Failure::new(
+                Exit::Refused,
+                format!("session {} is busy; nothing was sent", row.session),
+            )
+            .hint(format!(
+                "plak send {0} --queue PROMPT, or plak send {0} --steer PROMPT",
+                row.session
+            ))
+        });
     }
-    let exit = finish(
+    let sent = submit(&mut connection, &view, &row.session, mode, text, images).await?;
+    if args.detach {
+        return detach(
+            &mut connection,
+            &mut view,
+            &row.session,
+            sent,
+            args.timeout,
+            out,
+        )
+        .await;
+    }
+    finish(
         out,
         &mut connection,
         &mut view,
         &row.session,
-        &text,
-        until,
+        Some(sent),
         args.timeout,
         started,
     )
-    .await?;
-    connection.close().await;
-    Ok(exit)
+    .await
 }
 
 pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit, Failure> {
@@ -377,34 +424,111 @@ pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit,
         .attach(&row.node)
         .await
         .map_err(|error| Failure::from_error("attach the session", &error))?;
-    let exit = if view.busy == Some(false) {
-        let rows = view.last_turn();
-        report(out, &row.session, &rows, &view, "idle", started);
-        Exit::Completed
-    } else {
-        finish(
+    if view.busy == Some(false) {
+        // An attach never replays the last terminal: the rows tell how the
+        // last turn ended, where they show it.
+        let start = view.last_prompt();
+        let finished = Finished {
+            outcome: Outcome::Ended {
+                phase: session::read_phase(&view.turn(start)),
+                model_error_kind: None,
+                seen: false,
+            },
+            start,
+            reconnected: false,
+        };
+        return conclude(
             out,
             &mut connection,
-            &mut view,
+            &view,
             &row.session,
-            "",
-            Until::Idle,
-            args.timeout,
+            finished,
+            None,
             started,
         )
-        .await?
-    };
-    connection.close().await;
-    Ok(exit)
+        .await;
+    }
+    finish(
+        out,
+        &mut connection,
+        &mut view,
+        &row.session,
+        None,
+        args.timeout,
+        started,
+    )
+    .await
 }
 
-fn detached(out: &Out, session: &str) -> Exit {
-    if out.json {
-        out.object(&json!({"type": "accepted", "session": session}));
+/// Sends the draft once. A connection lost once it may have left exits 7.
+async fn submit(
+    connection: &mut Connection,
+    view: &View,
+    session: &str,
+    mode: Mode,
+    text: String,
+    images: Vec<DraftImage>,
+) -> Result<Sent, Failure> {
+    connection
+        .submit(view, mode, text, images)
+        .await
+        .map_err(|error| unknown_hint(Failure::from_error("send the prompt", &error), session))
+}
+
+/// Points an outcome-unknown failure at the transcript.
+fn unknown_hint(failure: Failure, session: &str) -> Failure {
+    if failure.exit == Exit::Unknown {
+        failure.hint(format!("plak log {session}"))
     } else {
-        out.answer(session);
+        failure
     }
-    Exit::Completed
+}
+
+/// A connection lost while waiting on a delivered prompt: its outcome is
+/// unknown, and it must not be sent again.
+fn lost(error: &Error, session: &str, delivered: bool) -> Failure {
+    let failure = Failure::from_error("wait for the turn", error);
+    if delivered && matches!(failure.exit, Exit::Connect | Exit::Timeout) {
+        return Failure::new(
+            Exit::Unknown,
+            format!(
+                "{}; the prompt was delivered: do not resend it",
+                failure.message
+            ),
+        )
+        .hint(format!("plak log {session}"));
+    }
+    unknown_hint(failure, session)
+}
+
+/// `--detach`: returns once the prompt's turn is admitted, or refused.
+async fn detach(
+    connection: &mut Connection,
+    view: &mut View,
+    session: &str,
+    sent: Sent,
+    timeout: Option<Duration>,
+    out: &Out,
+) -> Result<Exit, Failure> {
+    let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    let finished = connection
+        .wait_sent(view, sent, Until::Admitted, deadline, &mut |_| {})
+        .await
+        .map_err(|error| lost(&error, session, true))?;
+    let (name, exit) = verdict(&finished.outcome);
+    // A turn that already ended was admitted.
+    if exit == Exit::Completed || matches!(finished.outcome, Outcome::Ended { .. }) {
+        if out.json {
+            out.object(&json!({"type": "accepted", "session": session}));
+        } else {
+            out.answer(session);
+        }
+        return Ok(Exit::Completed);
+    }
+    if out.json {
+        out.object(&json!({"type": "result", "session": session, "outcome": name}));
+    }
+    Err(failure(&finished.outcome, session, timeout))
 }
 
 /// The session the target names.
@@ -418,125 +542,173 @@ pub async fn resolve(
         .map_err(|error| Failure::from_error("find the session", &error))
 }
 
-/// Waits for the turn or idle, then prints the answer and maps the outcome.
-#[allow(clippy::too_many_arguments, reason = "one call site per command")]
+/// An outcome's name and exit code.
+fn verdict(outcome: &Outcome) -> (&'static str, Exit) {
+    match outcome {
+        Outcome::Admitted => ("admitted", Exit::Completed),
+        Outcome::Ended { phase, .. } => match phase {
+            TurnPhase::Completed => ("completed", Exit::Completed),
+            TurnPhase::Cancelled => ("cancelled", Exit::Interrupted),
+            TurnPhase::Refused => ("refused", Exit::Refused),
+            TurnPhase::Failed => ("failed", Exit::TurnError),
+            TurnPhase::RecoveryRequired => ("recovery_required", Exit::TurnError),
+            TurnPhase::Unresolved | TurnPhase::Admitted => ("unresolved", Exit::TurnError),
+        },
+        Outcome::Rejected(_) => ("rejected", Exit::Refused),
+        Outcome::Withdrawn => ("withdrawn", Exit::Interrupted),
+        Outcome::Deadline => ("timeout", Exit::Timeout),
+    }
+}
+
+/// The failure line for an outcome that did not complete.
+fn failure(outcome: &Outcome, session: &str, timeout: Option<Duration>) -> Failure {
+    let (name, exit) = verdict(outcome);
+    let message = match outcome {
+        Outcome::Deadline => {
+            let waited = timeout.unwrap_or_default().as_secs();
+            return Failure::new(
+                exit,
+                format!("timed out after {waited}s; session {session} keeps running"),
+            )
+            .hint(format!("plak wait {session}"));
+        }
+        Outcome::Rejected(notice) => format!("the session refused the prompt: {notice}"),
+        Outcome::Withdrawn => "the prompt was withdrawn before it started".to_owned(),
+        Outcome::Ended {
+            model_error_kind,
+            seen,
+            ..
+        } => {
+            let mut message = format!("the turn ended {name}");
+            if let Some(kind) = model_error_kind {
+                let _ = write!(message, " ({kind})");
+            }
+            if !seen {
+                message.push_str(", as its transcript shows");
+            }
+            message
+        }
+        Outcome::Admitted => String::new(),
+    };
+    let refusal = match outcome {
+        Outcome::Rejected(_) => Some("prompt_not_admitted".to_owned()),
+        _ => (exit == Exit::Refused).then(|| name.to_owned()),
+    };
+    Failure {
+        refusal,
+        ..Failure::new(exit, message).hint(format!("plak log {session}"))
+    }
+}
+
+/// Waits for the prompt's turn to end, or for the session to go idle when
+/// no prompt was sent, then reports it.
 async fn finish(
     out: &Out,
     connection: &mut Connection,
     view: &mut View,
     session: &str,
-    prompt: &str,
-    until: Until,
+    sent: Option<Sent>,
     timeout: Option<Duration>,
     started: Instant,
 ) -> Result<Exit, Failure> {
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
-    let mut shown = HashSet::new();
+    let delivered = sent.is_some();
+    // Progress shows only what appears after the wait begins.
+    let mut shown: HashSet<String> = view
+        .rows()
+        .filter_map(|row| progress_line(&row.row, &mut HashSet::new()))
+        .collect();
     let mut progress = |view: &View| {
         if out.progress && !out.json {
-            for row in turn_rows(view, prompt) {
+            for row in view.rows() {
                 if let Some(line) = progress_line(&row.row, &mut shown) {
                     out.note(&line);
                 }
             }
         }
     };
-    let end: End = match connection
-        .follow(view, until, deadline, &mut progress)
-        .await
-    {
-        Ok(end) => end,
-        Err(Error::Timeout(_)) => {
-            let waited = timeout.unwrap_or_default().as_secs();
-            if out.json {
-                out.object(
-                    &json!({"type": "result", "session": session, "outcome": "timeout",
-                    "duration_ms": duration_ms(started)}),
-                );
-            }
-            return Err(Failure::new(
-                Exit::Timeout,
-                format!("timed out after {waited}s; session {session} keeps running"),
-            )
-            .hint(format!("plak wait {session}")));
+    let finished = match sent {
+        Some(sent) => {
+            connection
+                .wait_sent(view, sent, Until::Ended, deadline, &mut progress)
+                .await
         }
-        Err(error) => return Err(Failure::from_error("wait for the turn", &error)),
-    };
-    let (outcome, exit) = match end.phase() {
-        Some(TurnPhase::Completed) => ("completed", Exit::Completed),
-        Some(TurnPhase::Cancelled) => ("cancelled", Exit::Interrupted),
-        Some(TurnPhase::Refused) => ("refused", Exit::Refused),
-        Some(TurnPhase::Failed) => ("failed", Exit::TurnError),
-        Some(TurnPhase::RecoveryRequired) => ("recovery_required", Exit::TurnError),
-        Some(TurnPhase::Unresolved | TurnPhase::Admitted) => ("unresolved", Exit::TurnError),
-        // An idle wait ended without a terminal: the session was already
-        // past its turn. A dropped connection never infers the outcome.
-        None if end.reconnected => ("unknown", Exit::TurnError),
-        None => ("idle", Exit::Completed),
-    };
-    let rows = turn_rows(view, prompt);
-    report(out, session, &rows, view, outcome, started);
-    if exit == Exit::Completed {
-        return Ok(exit);
+        None => connection.wait_idle(view, deadline, &mut progress).await,
     }
-    let mut message = if end.lifecycle.is_none() {
-        format!("the connection dropped and the turn's outcome was lost; session {session} is idle")
-    } else {
-        format!("the turn ended {outcome}")
-    };
-    if let Some(kind) = end
-        .lifecycle
-        .as_ref()
-        .and_then(|lifecycle| lifecycle.model_error_kind.as_ref())
-    {
-        let _ = write!(message, " ({kind})");
-    }
-    Err(Failure {
-        refusal: (exit == Exit::Refused).then(|| "refused".to_owned()),
-        ..Failure::new(exit, message).hint(format!("plak log {session}"))
-    })
+    .map_err(|error| lost(&error, session, delivered))?;
+    conclude(out, connection, view, session, finished, timeout, started).await
 }
 
-fn turn_rows<'a>(view: &'a View, prompt: &str) -> Vec<&'a Row> {
-    if prompt.is_empty() {
-        view.last_turn()
+/// Prints the turn's answer, and in JSON mode its rows and result, then
+/// maps its outcome to an exit code.
+async fn conclude(
+    out: &Out,
+    connection: &mut Connection,
+    view: &View,
+    session: &str,
+    finished: Finished,
+    timeout: Option<Duration>,
+    started: Instant,
+) -> Result<Exit, Failure> {
+    let (name, exit) = verdict(&finished.outcome);
+    if finished.outcome == Outcome::Deadline {
+        if out.json {
+            out.object(
+                &json!({"type": "result", "session": session, "outcome": name,
+                "duration_ms": duration_ms(started)}),
+            );
+        }
+        return Err(failure(&finished.outcome, session, timeout));
+    }
+    let rows = view.turn(finished.start);
+    // A row the page cut is read whole before it is printed.
+    let answer = match session::answer_row(&rows) {
+        Some(row) => Some(
+            connection
+                .whole(view, row)
+                .await
+                .map_err(|error| Failure::from_error("read the answer", &error))?,
+        ),
+        None => None,
+    };
+    let text = answer.and_then(|row| match row.row {
+        TranscriptRow::Assistant { text } => Some(text),
+        _ => None,
+    });
+    if out.json {
+        for row in &rows {
+            out.object(&row_object(row));
+        }
+        out.object(
+            &json!({"type": "result", "session": session, "outcome": name,
+            "text": text, "usage": view.usage, "duration_ms": duration_ms(started)}),
+        );
     } else {
-        view.turn_of(prompt)
+        if let Some(text) = &text {
+            out.answer(text);
+        }
+        let mut closing = format!(
+            "session {session} {name} in {:.1}s",
+            started.elapsed().as_secs_f64()
+        );
+        if let Some(usage) = view.usage {
+            let _ = write!(
+                closing,
+                ", {} in / {} out tokens",
+                usage.input_tokens, usage.output_tokens
+            );
+        }
+        out.note(&closing);
+    }
+    if exit == Exit::Completed {
+        Ok(exit)
+    } else {
+        Err(failure(&finished.outcome, session, timeout))
     }
 }
 
 fn duration_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
-/// Prints the answer, and in JSON mode the turn's rows and its result.
-fn report(out: &Out, session: &str, rows: &[&Row], view: &View, outcome: &str, started: Instant) {
-    let text = session::final_text(rows);
-    if out.json {
-        for row in rows {
-            out.object(&row_object(row));
-        }
-        out.object(
-            &json!({"type": "result", "session": session, "outcome": outcome,
-            "text": text, "usage": view.usage, "duration_ms": duration_ms(started)}),
-        );
-        return;
-    }
-    if let Some(text) = &text {
-        out.answer(text);
-    }
-    let mut closing = format!(
-        "session {session} {outcome} in {:.1}s",
-        started.elapsed().as_secs_f64()
-    );
-    if let Some(usage) = view.usage {
-        let _ = write!(
-            closing,
-            ", {} in / {} out tokens",
-            usage.input_tokens, usage.output_tokens
-        );
-    }
-    out.note(&closing);
 }
 
 /// A row key as `anchor:lane:ordinal`.
@@ -700,18 +872,16 @@ pub async fn log(out: &Out, host: Option<&str>, args: LogArgs) -> Result<Exit, F
     let rows: Vec<Row> = match since {
         Some(since) => view.rows().filter(|row| row.key > since).cloned().collect(),
         None if args.full => view.rows().cloned().collect(),
-        None => view.last_turn().into_iter().cloned().collect(),
+        None => view.turn(view.last_prompt()).into_iter().cloned().collect(),
     };
     let mut lines = Vec::new();
     let mut printed = HashSet::new();
-    for mut row in rows {
-        if args.full
-            && row.truncated.is_some()
-            && let Ok(text) = connection.row_text(&view, row.key).await
-        {
-            replace_body(&mut row.row, text);
-            row.truncated = None;
-        }
+    for row in rows {
+        // A row the page cut is read whole before it is printed.
+        let row = connection
+            .whole(&view, &row)
+            .await
+            .map_err(|error| Failure::from_error("read a row", &error))?;
         printed.insert(key_text(row.key));
         if out.json {
             lines.push(row_object(&row).to_string());
@@ -721,7 +891,6 @@ pub async fn log(out: &Out, host: Option<&str>, args: LogArgs) -> Result<Exit, F
     }
     print_capped(out, &lines, args.max_bytes);
     if !args.follow {
-        connection.close().await;
         return Ok(Exit::Completed);
     }
     follow(out, &mut connection, &mut view, printed, args.full).await
@@ -745,7 +914,7 @@ async fn follow(
         .collect();
     loop {
         let mut live = |view: &View| {
-            for row in view.last_turn() {
+            for row in view.turn(view.last_prompt()) {
                 if let TranscriptRow::Tool(tool) = &row.row
                     && calls.insert(tool.call_id.clone())
                 {
@@ -759,7 +928,7 @@ async fn follow(
             }
         };
         connection
-            .follow(view, Until::Idle, None, &mut live)
+            .wait_idle(view, None, &mut live)
             .await
             .map_err(|error| Failure::from_error("follow the session", &error))?;
         for row in view.rows() {
@@ -772,18 +941,6 @@ async fn follow(
                 out.line(&text);
             }
         }
-    }
-}
-
-fn replace_body(row: &mut TranscriptRow, text: String) {
-    match row {
-        TranscriptRow::User { text: body, .. }
-        | TranscriptRow::Steer { text: body, .. }
-        | TranscriptRow::Assistant { text: body } => *body = text,
-        TranscriptRow::Thinking(thinking) => thinking.text = text,
-        TranscriptRow::Tool(tool) => tool.detail = Some(text),
-        TranscriptRow::Notice(notice) => notice.text = text,
-        _ => {}
     }
 }
 

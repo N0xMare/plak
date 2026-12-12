@@ -20,7 +20,11 @@ mod transport;
 pub mod wire;
 
 pub use config::{Config, Host};
+pub use session::Outcome;
 pub use wire::{Answer, Connection, Refusal};
+
+/// A lower-level error kept as a typed source.
+pub type Source = Box<dyn std::error::Error + Send + Sync>;
 
 /// What a client operation could not do.
 #[derive(Debug, thiserror::Error)]
@@ -28,18 +32,28 @@ pub enum Error {
     /// The configuration or an argument it names is unusable.
     #[error("{0}")]
     Config(String),
-    /// The host could not be reached.
-    #[error("could not connect to {url}: {detail}")]
-    Connect { url: String, detail: String },
+    /// The host could not be reached; nothing was sent.
+    #[error("could not connect to {url}")]
+    Connect {
+        url: String,
+        #[source]
+        source: Source,
+    },
     /// The host refused the credentials.
     #[error("the host refused the credentials (HTTP {status})")]
     Auth { status: u16 },
     /// The host refused the Hello.
     #[error("the host refused the hello: {0}")]
     Handshake(String),
-    /// The connection ended.
+    /// The socket failed.
+    #[error("the connection failed")]
+    Socket(#[source] tokio_tungstenite::tungstenite::Error),
+    /// The connection ended or stopped answering.
     #[error("the connection closed: {0}")]
     Closed(String),
+    /// A frame or a route's body did not decode.
+    #[error("the host sent what this client cannot read")]
+    Decode(#[source] Source),
     /// A frame did not follow protocol 14.
     #[error("protocol error: {0}")]
     Protocol(String),
@@ -56,6 +70,20 @@ pub enum Error {
     /// A wait passed its deadline.
     #[error("timed out waiting for {0}")]
     Timeout(&'static str),
+    /// The connection failed after a draft went out: the host may have
+    /// taken it. Never resend it; read the transcript instead.
+    #[error("the prompt may have been delivered")]
+    OutcomeUnknown(#[source] Box<Error>),
+}
+
+impl Error {
+    /// The connection is gone or unusable, so a new one may help.
+    pub(crate) const fn disconnected(&self) -> bool {
+        matches!(
+            self,
+            Self::Connect { .. } | Self::Socket(_) | Self::Closed(_)
+        )
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

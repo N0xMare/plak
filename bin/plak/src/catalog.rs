@@ -115,7 +115,6 @@ pub async fn profiles(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
         .options()
         .await
         .map_err(|error| Failure::from_error("read the session options", &error))?;
-    connection.close().await;
     let current = options.profiles.current.as_deref();
     for profile in &options.profiles.rows {
         let root = &profile.root;

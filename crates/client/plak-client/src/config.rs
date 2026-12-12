@@ -12,9 +12,10 @@
 //! ```
 //!
 //! A Cloudflare host names `access_file`, a private file with the Access
-//! service token's client ID and secret on two lines, or takes them from
-//! `PLAK_ACCESS_CLIENT_ID` and `PLAK_ACCESS_CLIENT_SECRET`. A self-hosted
-//! `workerd` host names `bearer_file`, its browser token.
+//! service token's client ID and secret on two lines, or sets `access_env`
+//! to take them from `PLAK_ACCESS_CLIENT_ID` and `PLAK_ACCESS_CLIENT_SECRET`.
+//! A self-hosted `workerd` host names `bearer_file`, its browser token.
+//! Plain `http` is accepted only for a loopback host.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,10 @@ pub struct HostConfig {
     /// A private file holding the Access service token's ID and secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_file: Option<PathBuf>,
+    /// Take the Access service token from `PLAK_ACCESS_CLIENT_ID` and
+    /// `PLAK_ACCESS_CLIENT_SECRET`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub access_env: bool,
     /// The default machine (paired runner name) for new sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
@@ -155,9 +160,33 @@ impl Host {
             || url.host_str().is_none()
             || url.path() != "/"
             || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
         {
             return Err(Error::Config(format!(
                 "host {name}: url must be an origin such as https://plak.example.com"
+            )));
+        }
+        let loopback = match url.host() {
+            Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        };
+        if url.scheme() == "http" && !loopback {
+            return Err(Error::Config(format!(
+                "host {name}: plain http sends the credential in the clear; use https"
+            )));
+        }
+        let sources = [
+            config.bearer_file.is_some(),
+            config.access_file.is_some(),
+            config.access_env,
+        ];
+        if sources.iter().filter(|set| **set).count() > 1 {
+            return Err(Error::Config(format!(
+                "host {name}: give one of bearer_file, access_file and access_env"
             )));
         }
         Ok(Self { name, config, url })
@@ -185,12 +214,18 @@ impl Host {
             let token = read_private(path)?;
             return Ok(vec![("authorization", format!("Bearer {}", token.trim()))]);
         }
+        if !self.config.access_env {
+            return Ok(Vec::new());
+        }
         match (
             std::env::var("PLAK_ACCESS_CLIENT_ID"),
             std::env::var("PLAK_ACCESS_CLIENT_SECRET"),
         ) {
             (Ok(id), Ok(secret)) => Ok(access(&id, &secret)),
-            _ => Ok(Vec::new()),
+            _ => Err(Error::Config(format!(
+                "host {}: set PLAK_ACCESS_CLIENT_ID and PLAK_ACCESS_CLIENT_SECRET",
+                self.name
+            ))),
         }
     }
 }
@@ -282,35 +317,33 @@ mod tests {
     }
 
     #[test]
-    fn a_host_url_is_an_origin() {
-        for url in ["https://plak.example.com", "http://127.0.0.1:8788/"] {
-            assert!(
-                Host::new(
-                    "h".into(),
-                    HostConfig {
-                        url: url.into(),
-                        ..HostConfig::default()
-                    }
-                )
-                .is_ok()
-            );
+    fn a_host_url_is_an_origin_without_cleartext_or_userinfo() {
+        let host = |url: &str| {
+            Host::new(
+                "h".into(),
+                HostConfig {
+                    url: url.into(),
+                    ..HostConfig::default()
+                },
+            )
+        };
+        for url in [
+            "https://plak.example.com",
+            "http://127.0.0.1:8788/",
+            "http://localhost:8788",
+            "http://[::1]:8788",
+        ] {
+            assert!(host(url).is_ok(), "{url}");
         }
         for url in [
             "https://plak.example.com/wire",
             "ftp://plak.example.com",
             "https://x.example?a=1",
+            "https://user:secret@plak.example.com",
+            "http://plak.example.com",
+            "http://10.0.0.2:8788",
         ] {
-            assert!(
-                Host::new(
-                    "h".into(),
-                    HostConfig {
-                        url: url.into(),
-                        ..HostConfig::default()
-                    }
-                )
-                .is_err(),
-                "{url}"
-            );
+            assert!(host(url).is_err(), "{url}");
         }
     }
 }

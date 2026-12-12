@@ -16,7 +16,7 @@ fn json(path: &str, reply: &Reply, accept: &[u16]) -> Result<Value> {
             body: text.chars().take(200).collect(),
         });
     }
-    serde_json::from_str(&text).map_err(|error| Error::Protocol(format!("{path}: {error}")))
+    serde_json::from_str(&text).map_err(|error| Error::Decode(error.into()))
 }
 
 /// `GET` a JSON route. The gateway routes also answer `503` with a body.

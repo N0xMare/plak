@@ -1,7 +1,10 @@
 //! Sessions over a [`Connection`]: the directory, a transcript view built
-//! from snapshot pages and patches, prompts, and waiting for a turn to end.
+//! from snapshot pages and patches, prompts, and waiting for a prompt's turn
+//! to end.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::ops::Bound::{Excluded, Unbounded};
+use std::time::Duration;
 
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::{Draft, DraftImage, SessionIntent};
@@ -11,7 +14,9 @@ use plakd_wire_types::v14::{
     TranscriptStream,
 };
 use plakd_wire_types::views::TreeView;
-use plakd_wire_types::views::transcript::{RowKey, TranscriptRow, TranscriptScope};
+use plakd_wire_types::views::transcript::{
+    Lane, NoticeTone, RowKey, TranscriptRow, TranscriptScope,
+};
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 use serde::Serialize;
 use tokio::time::Instant;
@@ -19,24 +24,31 @@ use tokio::time::Instant;
 use crate::{Answer, Connection, Error, Result};
 
 /// How long an attach may take to deliver its first page.
-const ATTACH_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
-/// How many times one wait opens a new connection.
-const RECONNECTS: u32 = 4;
-/// How long the idle state may trail a turn's terminal lifecycle.
-const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+const ATTACH_WAIT: Duration = Duration::from_secs(45);
+/// How many connections one reconnect tries before it gives up; the count
+/// starts again after every successful attach.
+const RECONNECT_ATTEMPTS: u32 = 8;
+/// The longest pause between two reconnect attempts.
+const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
+/// Rows at or past this anchor are the host's live row, never committed.
+const LIVE_ANCHOR: u64 = 1 << 63;
+/// The lead of the host's notice for a prompt the session refused.
+const NOT_ADMITTED: &str = "prompt was not admitted";
+/// The lead of the host's notice for a prompt withdrawn before it started.
+const WITHDRAWN: &str = "prompt was withdrawn before it started";
 
 /// What an event frame observed, by attachment.
-pub enum Seen<'a> {
+pub(crate) enum Seen<'a> {
     /// A common session observation.
     Session(&'a SessionObservation),
-    /// Live assistant or reasoning text at a row.
+    /// Live text for a row.
     Stream(&'a TranscriptStream),
-    /// A protocol 14 observation the client does not read.
+    /// Another protocol 14 observation.
     Other,
 }
 
 /// The attachment and observation of an event frame.
-pub fn seen(frame: &HostFrame) -> Option<(u64, Seen<'_>)> {
+pub(crate) fn seen(frame: &HostFrame) -> Option<(u64, Seen<'_>)> {
     let HostFrame::Draft(draft) = frame else {
         return None;
     };
@@ -62,7 +74,7 @@ pub fn seen(frame: &HostFrame) -> Option<(u64, Seen<'_>)> {
 
 /// The attachment a frame ended, and why: `detached`, `moved` or
 /// `resync_required`.
-pub fn ended(frame: &HostFrame) -> Option<(u64, &'static str)> {
+fn ended(frame: &HostFrame) -> Option<(u64, &'static str)> {
     let HostFrame::Shared(shared) = frame else {
         return None;
     };
@@ -88,8 +100,28 @@ pub struct Usage {
 pub struct Row {
     pub key: RowKey,
     pub row: TranscriptRow,
-    /// Body bytes the page omitted; read them with [`Connection::row_text`].
+    /// Body bytes the page omitted; [`Connection::whole`] reads them.
     pub truncated: Option<u64>,
+}
+
+impl Row {
+    /// The row with `text` as its body.
+    fn with_body(mut self, text: String) -> Self {
+        match &mut self.row {
+            TranscriptRow::User { text: body, .. }
+            | TranscriptRow::Steer { text: body, .. }
+            | TranscriptRow::Assistant { text: body } => *body = text,
+            TranscriptRow::Thinking(thinking) => thinking.text = text,
+            TranscriptRow::Notice(notice) => notice.text = text,
+            TranscriptRow::Tool(tool) => tool.detail = Some(text),
+            TranscriptRow::Process(process) => process.subject = Some(text),
+            TranscriptRow::Retry(retry) => retry.cause = text,
+            TranscriptRow::Milestone(milestone) => milestone.text = Some(text),
+            _ => {}
+        }
+        self.truncated = None;
+        self
+    }
 }
 
 /// One attachment's transcript and state, as its frames left them.
@@ -98,15 +130,17 @@ pub struct View {
     pub attachment: u64,
     /// The node attached.
     pub node: NodeAddress,
-    pub scope: TranscriptScope,
+    scope: TranscriptScope,
     rows: BTreeMap<RowKey, Row>,
     parts: Option<Vec<Row>>,
-    pub has_older: bool,
-    pub older_cursor: Option<HistoryCursor>,
+    has_older: bool,
+    older_cursor: Option<HistoryCursor>,
     /// Whether a first page has been assembled.
-    pub paged: bool,
+    paged: bool,
     /// The latest `set_busy`.
     pub busy: Option<bool>,
+    /// The turn the host last reported admitted and not yet ended.
+    turn: Option<String>,
     /// The latest queue snapshot.
     pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
     pub usage: Option<Usage>,
@@ -124,13 +158,14 @@ impl View {
             older_cursor: None,
             paged: false,
             busy: None,
+            turn: None,
             queue: None,
             usage: None,
         }
     }
 
     /// Applies one frame of this attachment; other frames are ignored.
-    pub fn apply(&mut self, frame: &HostFrame) {
+    fn apply(&mut self, frame: &HostFrame) {
         if let HostFrame::Draft(draft) = frame
             && let HostFrameV14::Snapshot(page) = &**draft
         {
@@ -187,6 +222,13 @@ impl View {
             }
             Seen::Stream(stream) => self.append(stream),
             Seen::Session(SessionObservation::SetBusy(busy)) => self.busy = Some(*busy),
+            Seen::Session(SessionObservation::TurnLifecycle(lifecycle)) => {
+                if lifecycle.phase == TurnPhase::Admitted {
+                    self.turn = Some(lifecycle.turn_id.clone());
+                } else if self.turn.as_ref() == Some(&lifecycle.turn_id) {
+                    self.turn = None;
+                }
+            }
             Seen::Session(SessionObservation::QueueSnapshot { items, drain }) => {
                 self.queue = Some((items.clone(), *drain));
             }
@@ -232,42 +274,83 @@ impl View {
         self.rows.values()
     }
 
-    /// The rows of the last turn: from its user row to the end.
-    pub fn last_turn(&self) -> Vec<&Row> {
-        let rows: Vec<&Row> = self.rows.values().collect();
-        let start = rows
-            .iter()
-            .rposition(|row| matches!(row.row, TranscriptRow::User { .. }))
-            .unwrap_or(0);
-        rows[start..].to_vec()
+    /// The key of the last user row.
+    pub fn last_prompt(&self) -> Option<RowKey> {
+        self.rows
+            .values()
+            .rev()
+            .find(|row| matches!(row.row, TranscriptRow::User { .. }))
+            .map(|row| row.key)
     }
 
-    /// The rows of the turn the prompt `text` started: from the last user
-    /// row with that text, else the last user row, to the end.
-    pub fn turn_of(&self, text: &str) -> Vec<&Row> {
-        let rows: Vec<&Row> = self.rows.values().collect();
-        let start = rows
-            .iter()
-            .rposition(|row| matches!(&row.row, TranscriptRow::User { text: sent, .. } if sent.trim() == text.trim()));
-        match start {
-            Some(start) => rows[start..].to_vec(),
-            None => self.last_turn().into_iter().collect(),
-        }
+    /// The rows of the turn whose prompt row is `start`, up to the next
+    /// prompt or host wake; every row when `start` is `None`.
+    pub fn turn(&self, start: Option<RowKey>) -> Vec<&Row> {
+        let Some(start) = start else {
+            return self.rows.values().collect();
+        };
+        let mut rows = self.rows.range(start..).map(|(_, row)| row);
+        let mut turn: Vec<&Row> = rows.next().into_iter().collect();
+        turn.extend(rows.take_while(|row| {
+            !matches!(
+                row.row,
+                TranscriptRow::User { .. } | TranscriptRow::AutoContinue(_)
+            )
+        }));
+        turn
+    }
+
+    /// The newest committed key: what a later row is compared against.
+    fn committed_end(&self) -> Option<RowKey> {
+        self.rows
+            .range(..RowKey::new(LIVE_ANCHOR, Lane::Runtime, 0))
+            .next_back()
+            .map(|(key, _)| *key)
+    }
+
+    /// Committed rows after `end`.
+    fn after(&self, end: Option<RowKey>) -> impl Iterator<Item = &Row> {
+        let range = match end {
+            Some(end) => self.rows.range((Excluded(end), Unbounded)),
+            None => self.rows.range(..),
+        };
+        range
+            .map(|(_, row)| row)
+            .filter(|row| row.key.anchor < LIVE_ANCHOR)
     }
 }
 
 /// The last assistant prose of `rows`.
-pub fn final_text(rows: &[&Row]) -> Option<String> {
-    rows.iter().rev().find_map(|row| match &row.row {
-        TranscriptRow::Assistant { text } => Some(text.clone()),
-        _ => None,
-    })
+pub fn answer_row<'a>(rows: &[&'a Row]) -> Option<&'a Row> {
+    rows.iter()
+        .rev()
+        .copied()
+        .find(|row| matches!(row.row, TranscriptRow::Assistant { .. }))
+}
+
+/// A turn's phase as its rows show it: an interrupted row, an error notice,
+/// a refusal notice, else completed.
+pub fn read_phase(rows: &[&Row]) -> TurnPhase {
+    let mut phase = TurnPhase::Completed;
+    for row in rows {
+        match &row.row {
+            TranscriptRow::Interrupted => return TurnPhase::Cancelled,
+            TranscriptRow::Notice(notice) if notice.text.starts_with(NOT_ADMITTED) => {
+                phase = TurnPhase::Refused;
+            }
+            TranscriptRow::Notice(notice) if notice.tone == NoticeTone::Error => {
+                phase = TurnPhase::Failed;
+            }
+            _ => {}
+        }
+    }
+    phase
 }
 
 /// How a draft enters the session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
-    /// Start a turn.
+    /// Start a turn on an idle session.
     Prompt,
     /// Queue a follow-up behind the running turn.
     FollowUp,
@@ -275,29 +358,265 @@ pub enum Mode {
     Steer,
 }
 
-/// What a wait waits for.
+/// What a wait for a sent prompt waits for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Until {
-    /// The terminal lifecycle of the first turn admitted after the wait began.
-    Turn,
-    /// The session going idle after it was seen busy.
-    Idle,
+    /// The prompt's turn admitted, or the prompt refused.
+    Admitted,
+    /// The prompt's turn ended, or the prompt refused.
+    Ended,
 }
 
 /// How a wait ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    /// The prompt is admitted: queued, steering, or its turn runs.
+    Admitted,
+    /// The turn ended. `seen` says whether the host's terminal lifecycle
+    /// was observed; otherwise `phase` is what the rows show.
+    Ended {
+        phase: TurnPhase,
+        model_error_kind: Option<String>,
+        seen: bool,
+    },
+    /// The session refused the prompt before a turn started.
+    Rejected(String),
+    /// The prompt was withdrawn before it started.
+    Withdrawn,
+    /// The deadline passed first.
+    Deadline,
+}
+
+impl Outcome {
+    fn seen(lifecycle: &TurnLifecycle) -> Self {
+        Self::Ended {
+            phase: lifecycle.phase,
+            model_error_kind: lifecycle.model_error_kind.clone(),
+            seen: true,
+        }
+    }
+
+    fn read(rows: &[&Row]) -> Self {
+        Self::Ended {
+            phase: read_phase(rows),
+            model_error_kind: None,
+            seen: false,
+        }
+    }
+}
+
+/// A finished wait: how it ended and where the turn's rows start.
 #[derive(Clone, Debug)]
-pub struct End {
-    /// The terminal lifecycle seen, if one was.
-    pub lifecycle: Option<TurnLifecycle>,
-    /// Whether the connection dropped and the client attached again; a
-    /// terminal lost with the connection is not inferred.
+pub struct Finished {
+    pub outcome: Outcome,
+    /// The prompt row the turn began with, when the view holds it.
+    pub start: Option<RowKey>,
+    /// Whether the wait opened a new connection.
     pub reconnected: bool,
 }
 
-impl End {
-    /// The terminal phase, if a lifecycle was seen.
-    pub fn phase(&self) -> Option<TurnPhase> {
-        self.lifecycle.as_ref().map(|lifecycle| lifecycle.phase)
+/// A prompt the host accepted, and what tells its turn apart.
+#[derive(Clone, Debug)]
+pub struct Sent {
+    mode: Mode,
+    text: String,
+    images: usize,
+    /// The newest committed row when it was sent.
+    end: Option<RowKey>,
+    /// The turn running when it was sent.
+    running: Option<String>,
+}
+
+/// Whether `row` is the row the host builds for prompt `text` with
+/// `images` images: the text, then one `[image: …]` line per image. A row
+/// the page cut must be a prefix of it.
+fn is_prompt(row: &Row, text: &str, images: usize) -> bool {
+    let (TranscriptRow::User { text: body, .. } | TranscriptRow::Steer { text: body, .. }) =
+        &row.row
+    else {
+        return false;
+    };
+    if row.truncated.is_some() {
+        return text.starts_with(body.as_str());
+    }
+    let mut body = body.as_str();
+    for _ in 0..images {
+        let (head, line) = body.rsplit_once('\n').unwrap_or(("", body));
+        if !(line.starts_with("[image: ") && line.ends_with(']')) {
+            return false;
+        }
+        body = head;
+    }
+    body.trim() == text.trim()
+}
+
+/// The state of one wait: which turn is the prompt's, and when it ended.
+/// A prompt never starts more than one turn and is never sent again.
+#[derive(Debug)]
+pub(crate) struct Tracker {
+    /// The prompt waited on; `None` waits for the session to go idle.
+    sent: Option<Sent>,
+    /// The prompt's row, once the view holds it.
+    row: Option<RowKey>,
+    /// The prompt's turn, once known.
+    ours: Option<String>,
+    /// Turns admitted before the prompt's row appeared.
+    before: HashSet<String>,
+    /// An idle wait has seen the session busy.
+    busy_seen: bool,
+    /// An idle wait's latest terminal.
+    last: Option<TurnLifecycle>,
+}
+
+impl Tracker {
+    pub(crate) fn new(sent: Option<Sent>) -> Self {
+        let ours = sent
+            .as_ref()
+            .filter(|sent| sent.mode == Mode::Steer)
+            .and_then(|sent| sent.running.clone());
+        Self {
+            sent,
+            row: None,
+            ours,
+            before: HashSet::new(),
+            busy_seen: false,
+            last: None,
+        }
+    }
+
+    fn finished(&self, outcome: Outcome) -> Finished {
+        Finished {
+            outcome,
+            start: self.row,
+            reconnected: false,
+        }
+    }
+
+    /// Looks for the prompt's row and, before it, a refusal notice.
+    fn rows(&mut self, view: &View) -> Option<Outcome> {
+        let sent = self.sent.as_ref()?;
+        if self.row.is_none() {
+            self.row = view
+                .after(sent.end)
+                .find(|row| is_prompt(row, &sent.text, sent.images))
+                .map(|row| row.key);
+        }
+        if self.row.is_some() {
+            return None;
+        }
+        view.after(sent.end).find_map(|row| match &row.row {
+            TranscriptRow::Notice(notice) if notice.text.starts_with(NOT_ADMITTED) => {
+                Some(Outcome::Rejected(notice.text.clone()))
+            }
+            TranscriptRow::Notice(notice) if notice.text.starts_with(WITHDRAWN) => {
+                Some(Outcome::Withdrawn)
+            }
+            _ => None,
+        })
+    }
+
+    /// Takes one lifecycle of the view's attachment.
+    fn lifecycle(&mut self, lifecycle: &TurnLifecycle, until: Until) -> Option<Outcome> {
+        let turn = &lifecycle.turn_id;
+        let Some(sent) = &self.sent else {
+            self.busy_seen = true;
+            if lifecycle.phase != TurnPhase::Admitted {
+                self.last = Some(lifecycle.clone());
+            }
+            return None;
+        };
+        let new = sent.running.as_ref() != Some(turn) && !self.before.contains(turn);
+        if lifecycle.phase == TurnPhase::Admitted {
+            if self.ours.is_none() && new {
+                // A follow-up's turn is the one that starts with its row.
+                if sent.mode == Mode::FollowUp && self.row.is_none() {
+                    self.before.insert(turn.clone());
+                } else {
+                    self.ours = Some(turn.clone());
+                }
+            }
+            return (until == Until::Admitted && self.ours.as_ref() == Some(turn))
+                .then_some(Outcome::Admitted);
+        }
+        let ours = match &self.ours {
+            Some(ours) => ours == turn,
+            // A turn that started and ended between two reads has no
+            // admission of its own.
+            None => new && (sent.mode == Mode::Prompt || self.row.is_some()),
+        };
+        ours.then(|| Outcome::seen(lifecycle))
+    }
+
+    /// Takes one frame's observation after the view applied it.
+    pub(crate) fn step(
+        &mut self,
+        view: &View,
+        observed: Option<&SessionObservation>,
+        until: Until,
+    ) -> Option<Finished> {
+        if let Some(outcome) = self.rows(view) {
+            return Some(self.finished(outcome));
+        }
+        let outcome = match observed {
+            Some(SessionObservation::TurnLifecycle(lifecycle)) => self.lifecycle(lifecycle, until),
+            Some(SessionObservation::SetBusy(true)) => {
+                self.busy_seen = true;
+                None
+            }
+            Some(SessionObservation::SetBusy(false)) => self.idle(view),
+            _ => None,
+        };
+        let outcome = outcome.or_else(|| self.admitted(view, until));
+        outcome.map(|outcome| self.finished(outcome))
+    }
+
+    /// The session went idle without the terminal this wait needs.
+    fn idle(&self, view: &View) -> Option<Outcome> {
+        match &self.sent {
+            None if self.busy_seen => Some(self.last.as_ref().map_or_else(
+                || Outcome::read(&view.turn(view.last_prompt())),
+                Outcome::seen,
+            )),
+            // The prompt's turn ran: read how it ended from its rows.
+            Some(_) if self.row.is_some() => Some(Outcome::read(&view.turn(self.row))),
+            _ => None,
+        }
+    }
+
+    /// Admission that shows only in the view: the prompt's row, or a
+    /// follow-up in the queue.
+    fn admitted(&self, view: &View, until: Until) -> Option<Outcome> {
+        let sent = self.sent.as_ref().filter(|_| until == Until::Admitted)?;
+        let queued = sent.mode == Mode::FollowUp
+            && view.queue.as_ref().is_some_and(|(items, _)| {
+                items
+                    .iter()
+                    .any(|item| item.text.trim() == sent.text.trim())
+            });
+        (self.row.is_some() || queued).then_some(Outcome::Admitted)
+    }
+
+    /// Takes a fresh attach after a reconnect: its running turn and its
+    /// busy state stand in for the frames the old connection lost.
+    pub(crate) fn resume(&mut self, view: &View, until: Until) -> Option<Finished> {
+        if let Some(turn) = &view.turn {
+            let admitted = TurnLifecycle {
+                turn_id: turn.clone(),
+                phase: TurnPhase::Admitted,
+                model_error_kind: None,
+                http_status: None,
+                usage_limit: None,
+            };
+            let observed = SessionObservation::TurnLifecycle(admitted);
+            if let Some(finished) = self.step(view, Some(&observed), until) {
+                return Some(finished);
+            }
+        }
+        let observed = view.busy.map(SessionObservation::SetBusy);
+        if self.sent.is_none() && view.busy == Some(false) {
+            self.busy_seen = true;
+        }
+        self.step(view, observed.as_ref(), until)
     }
 }
 
@@ -326,6 +645,17 @@ impl Connection {
         {
             Answer::V14(v14::AnswerV14::Sessions { rows }) => Ok(rows),
             other => Err(unexpected("list_sessions", &other)),
+        }
+    }
+
+    /// Starts watching the directory; returns the watch's attachment.
+    pub async fn watch(&mut self, include_archived: bool) -> Result<u64> {
+        match self
+            .call(wire::Op::WatchSessions { include_archived })
+            .await?
+        {
+            Answer::Wire(wire::Answer::Watching { attachment }) => Ok(attachment),
+            other => Err(unexpected("watch_sessions", &other)),
         }
     }
 
@@ -434,9 +764,9 @@ impl Connection {
     }
 
     /// Sends an intent on the view's attachment and waits for its answer.
-    pub async fn intent(
+    async fn intent(
         &mut self,
-        view: &mut View,
+        view: &View,
         intent: SessionIntent,
         client_id: Option<ClientDraftId>,
         blobs: Vec<String>,
@@ -452,67 +782,66 @@ impl Connection {
         self.answer(id).await
     }
 
-    /// Submits a draft once. A lost answer is never retried: the caller
-    /// attaches again and reads what the transcript shows.
+    /// Submits a draft once. A connection that fails once the draft may
+    /// have left answers [`Error::OutcomeUnknown`]: the host may hold it, so
+    /// it is never sent again.
     pub async fn submit(
         &mut self,
-        view: &mut View,
+        view: &View,
         mode: Mode,
         text: String,
         mut images: Vec<DraftImage>,
-    ) -> Result<()> {
+    ) -> Result<Sent> {
+        let sent = Sent {
+            mode,
+            text: text.clone(),
+            images: images.len(),
+            end: view.committed_end(),
+            running: view.turn.clone(),
+        };
         let client_id = ClientDraftId::new();
+        let draft = Draft::new(text, std::mem::take(&mut images));
         let mut intent = match mode {
-            Mode::Prompt => SessionIntent::Prompt(Draft::new(text, std::mem::take(&mut images))),
-            Mode::FollowUp => {
-                SessionIntent::FollowUp(Draft::new(text, std::mem::take(&mut images)))
-            }
-            Mode::Steer => SessionIntent::Steer(Draft::new(text, std::mem::take(&mut images))),
+            Mode::Prompt => SessionIntent::Prompt(draft),
+            Mode::FollowUp => SessionIntent::FollowUp(draft),
+            Mode::Steer => SessionIntent::Steer(draft),
         };
         let taken = wire::take_images(&mut intent, &client_id.to_string());
+        // Blobs alone start nothing: a failure here sent no draft.
         for chunk in taken.chunks {
             self.send_blob(chunk).await?;
         }
+        let unknown = |error: Error| {
+            if error.disconnected() {
+                Error::OutcomeUnknown(Box::new(error))
+            } else {
+                error
+            }
+        };
         match self
             .intent(view, intent, Some(client_id), taken.ids)
-            .await?
+            .await
+            .map_err(unknown)?
         {
-            Answer::Wire(wire::Answer::Accepted { .. }) => Ok(()),
+            Answer::Wire(wire::Answer::Accepted { .. }) => Ok(sent),
             other => Err(unexpected("intent", &other)),
         }
     }
 
-    /// Reads frames into `view` until the wait ends or `deadline` passes.
-    /// `progress` sees the view after each frame.
-    pub async fn wait(
+    /// Reads frames into `view` until `tracker` finishes or `deadline`
+    /// passes. `progress` sees the view after each frame.
+    async fn track(
         &mut self,
         view: &mut View,
+        tracker: &mut Tracker,
         until: Until,
         deadline: Option<Instant>,
         progress: &mut dyn FnMut(&View),
-    ) -> Result<End> {
-        let mut turn: Option<String> = None;
-        let mut terminal: Option<TurnLifecycle> = None;
-        let mut worked = view.busy == Some(true);
-        let mut settle: Option<Instant> = None;
+    ) -> Result<Finished> {
         loop {
-            if let Some(lifecycle) = &terminal
-                && (view.busy == Some(false) || settle.is_some_and(|at| Instant::now() >= at))
-            {
-                return Ok(End {
-                    lifecycle: Some(lifecycle.clone()),
-                    reconnected: false,
-                });
-            }
-            let limit = match (deadline, settle) {
-                (Some(deadline), Some(settle)) => Some(deadline.min(settle)),
-                (deadline, settle) => deadline.or(settle),
-            };
-            let frame = match limit {
-                Some(limit) => match self.until(limit, "the turn").await {
-                    Err(Error::Timeout(_)) if settle.is_some_and(|at| Instant::now() >= at) => {
-                        continue;
-                    }
+            let frame = match deadline {
+                Some(deadline) => match self.until(deadline, "the turn").await {
+                    Err(Error::Timeout(_)) => return Ok(tracker.finished(Outcome::Deadline)),
                     other => other?,
                 },
                 None => self.next().await?,
@@ -520,96 +849,96 @@ impl Connection {
             check_ended(view, &frame)?;
             view.apply(&frame);
             progress(view);
-            let Some((attachment, Seen::Session(observed))) = seen(&frame) else {
-                continue;
+            let observed = match seen(&frame) {
+                Some((attachment, Seen::Session(observed))) if attachment == view.attachment => {
+                    Some(observed)
+                }
+                _ => None,
             };
-            if attachment != view.attachment {
-                continue;
-            }
-            match observed {
-                SessionObservation::TurnLifecycle(lifecycle)
-                    if lifecycle.phase == TurnPhase::Admitted =>
-                {
-                    worked = true;
-                    turn.get_or_insert_with(|| lifecycle.turn_id.clone());
-                }
-                SessionObservation::TurnLifecycle(lifecycle) => {
-                    worked = true;
-                    let ours = turn.as_ref().is_none_or(|turn| *turn == lifecycle.turn_id);
-                    if until == Until::Turn && ours {
-                        terminal = Some(lifecycle.clone());
-                        settle = Some(Instant::now() + SETTLE_WAIT);
-                        // Busy may already read false from before the turn.
-                        view.busy = None;
-                    } else if until == Until::Idle {
-                        terminal = Some(lifecycle.clone());
-                    }
-                }
-                SessionObservation::SetBusy(true) => worked = true,
-                SessionObservation::SetBusy(false) if until == Until::Idle && worked => {
-                    return Ok(End {
-                        lifecycle: terminal,
-                        reconnected: false,
-                    });
-                }
-                _ => {}
+            if let Some(finished) = tracker.step(view, observed, until) {
+                return Ok(finished);
             }
         }
     }
 
-    /// [`Connection::wait`] that survives a dropped connection: it opens a
-    /// new one, attaches the node again and keeps waiting while the session
-    /// is busy. Nothing is resent; an idle session after a reconnect ends the
-    /// wait with no terminal.
-    pub async fn follow(
+    /// Waits for `sent`'s turn to be admitted or to end, or for the
+    /// session to refuse it. A dropped connection is replaced and the node
+    /// attached again; nothing is sent twice.
+    pub async fn wait_sent(
         &mut self,
         view: &mut View,
+        sent: Sent,
         until: Until,
         deadline: Option<Instant>,
         progress: &mut dyn FnMut(&View),
-    ) -> Result<End> {
+    ) -> Result<Finished> {
+        self.follow(view, Tracker::new(Some(sent)), until, deadline, progress)
+            .await
+    }
+
+    /// Waits until the session, seen busy, goes idle.
+    pub async fn wait_idle(
+        &mut self,
+        view: &mut View,
+        deadline: Option<Instant>,
+        progress: &mut dyn FnMut(&View),
+    ) -> Result<Finished> {
+        let mut tracker = Tracker::new(None);
+        tracker.busy_seen = view.busy == Some(true);
+        self.follow(view, tracker, Until::Ended, deadline, progress)
+            .await
+    }
+
+    async fn follow(
+        &mut self,
+        view: &mut View,
+        mut tracker: Tracker,
+        until: Until,
+        deadline: Option<Instant>,
+        progress: &mut dyn FnMut(&View),
+    ) -> Result<Finished> {
         let mut reconnected = false;
         loop {
-            match self.wait(view, until, deadline, progress).await {
-                Ok(mut end) => {
-                    end.reconnected = reconnected;
-                    return Ok(end);
+            match self
+                .track(view, &mut tracker, until, deadline, progress)
+                .await
+            {
+                Ok(mut finished) => {
+                    finished.reconnected = reconnected;
+                    return Ok(finished);
                 }
-                Err(Error::Closed(_)) if !reconnected || self.reconnects < RECONNECTS => {}
+                Err(error) if error.disconnected() => {}
                 Err(error) => return Err(error),
             }
             reconnected = true;
             *view = self.reattach(&view.node.clone()).await?;
             progress(view);
-            if view.busy == Some(false) {
-                return Ok(End {
-                    lifecycle: None,
-                    reconnected,
-                });
+            if let Some(mut finished) = tracker.resume(view, until) {
+                finished.reconnected = true;
+                return Ok(finished);
             }
         }
     }
 
-    /// Opens a new connection to the same host and attaches `node`, trying
-    /// a few times with a growing pause.
+    /// Opens a new connection to the same host and attaches `node`, with a
+    /// growing pause between attempts.
     async fn reattach(&mut self, node: &NodeAddress) -> Result<View> {
         let (host, binary_id) = (self.host().clone(), self.binary_id().to_owned());
-        let mut reconnects = self.reconnects;
-        let mut pause = std::time::Duration::from_secs(1);
+        let mut pause = Duration::from_secs(1);
+        let mut attempt = 1;
         loop {
-            reconnects += 1;
-            let attempt = match Connection::open(&host, &binary_id).await {
+            let opened = match Connection::open(&host, &binary_id).await {
                 Ok(connection) => {
                     *self = connection;
-                    self.reconnects = reconnects;
                     self.attach(node).await
                 }
                 Err(error) => Err(error),
             };
-            match attempt {
-                Err(Error::Closed(_) | Error::Connect { .. }) if reconnects < RECONNECTS => {
+            match opened {
+                Err(error) if error.disconnected() && attempt < RECONNECT_ATTEMPTS => {
                     tokio::time::sleep(pause).await;
-                    pause *= 2;
+                    pause = (pause * 2).min(RECONNECT_PAUSE);
+                    attempt += 1;
                 }
                 other => return other,
             }
@@ -622,8 +951,10 @@ impl Connection {
             .map_err(|_| Error::Timeout(what))?
     }
 
-    /// Prepends older pages until `enough` holds or none is left.
+    /// Prepends older pages until `enough` holds or none is left. A
+    /// baseline that lands meanwhile keeps the rows already read.
     pub async fn older(&mut self, view: &mut View, enough: &dyn Fn(&View) -> bool) -> Result<()> {
+        let mut held = view.rows.clone();
         while view.has_older && !enough(view) {
             let Some(cursor) = view.older_cursor.clone() else {
                 break;
@@ -639,7 +970,6 @@ impl Connection {
                 other => return Err(unexpected("older_history", &other)),
             }
             let deadline = Instant::now() + ATTACH_WAIT;
-            let mut items = Vec::new();
             loop {
                 let frame = self.until(deadline, "an older page").await?;
                 if let HostFrame::Draft(draft) = &frame
@@ -653,11 +983,13 @@ impl Connection {
                     } = &**draft
                     && *page_id == id
                 {
-                    items.extend(page.iter().map(|item| Row {
-                        key: item.key,
-                        row: item.row.0.clone(),
-                        truncated: item.truncated_bytes,
-                    }));
+                    for item in page {
+                        held.entry(item.key).or_insert_with(|| Row {
+                            key: item.key,
+                            row: item.row.0.clone(),
+                            truncated: item.truncated_bytes,
+                        });
+                    }
                     if *last {
                         view.has_older = *has_older;
                         view.older_cursor.clone_from(older_cursor);
@@ -668,22 +1000,31 @@ impl Connection {
                 check_ended(view, &frame)?;
                 view.apply(&frame);
             }
-            for row in items {
-                view.rows.entry(row.key).or_insert(row);
+            // Committed rows before the current page are history; the
+            // page itself, live row included, is the newest word.
+            let first = view.rows.keys().next().copied();
+            for (key, row) in &held {
+                if first.is_none_or(|first| *key < first) && key.anchor < LIVE_ANCHOR {
+                    view.rows.entry(*key).or_insert_with(|| row.clone());
+                }
             }
+            held.clone_from(&view.rows);
         }
         Ok(())
     }
 
-    /// The whole body of a row the page truncated, read slice by slice.
-    pub async fn row_text(&mut self, view: &View, key: RowKey) -> Result<String> {
+    /// `row` with its whole body: a row the page cut is read slice by slice.
+    pub async fn whole(&mut self, view: &View, row: &Row) -> Result<Row> {
+        if row.truncated.is_none() {
+            return Ok(row.clone());
+        }
         let mut text = String::new();
         let mut offset = 0;
         loop {
             match self
                 .request(v14::Op::Draft(OpV14::ReadTranscriptRow {
                     attachment: view.attachment,
-                    row: key,
+                    row: row.key,
                     offset,
                 }))
                 .await?
@@ -696,7 +1037,7 @@ impl Connection {
                 }) => {
                     text.push_str(&slice);
                     if last || end <= offset {
-                        return Ok(text);
+                        return Ok(row.clone().with_body(text));
                     }
                     offset = end;
                 }
@@ -726,11 +1067,9 @@ impl Connection {
             }
         }
     }
-}
 
-impl Connection {
     /// Sends a control intent that answers `accepted` or `stopped`.
-    pub async fn control(&mut self, view: &mut View, intent: SessionIntent) -> Result<()> {
+    pub async fn control(&mut self, view: &View, intent: SessionIntent) -> Result<()> {
         match self
             .intent(view, intent, Some(ClientDraftId::new()), Vec::new())
             .await?
@@ -741,9 +1080,9 @@ impl Connection {
     }
 
     /// Forks the idle root into a new session; returns its root node.
-    pub async fn fork(&mut self, view: &mut View, account: Option<String>) -> Result<NodeAddress> {
+    pub async fn fork(&mut self, view: &View) -> Result<NodeAddress> {
         let intent = SessionIntent::ForkSession {
-            account,
+            account: None,
             compact: false,
         };
         match self
@@ -815,7 +1154,7 @@ fn unexpected(operation: &str, answer: &Answer) -> Error {
 #[cfg(test)]
 mod tests {
     use plakd_wire_types::observation::ObservationClass;
-    use plakd_wire_types::views::transcript::Lane;
+    use plakd_wire_types::views::transcript::NoticeScope;
     use plakd_wire_types::wire::FramedTranscriptRow;
 
     use super::*;
@@ -920,5 +1259,218 @@ mod tests {
         assert_eq!(texts(&view), ["hello"]);
         view.apply(&stream(1, 5, " world"));
         assert_eq!(texts(&view), ["hello world"]);
+    }
+
+    fn node() -> NodeAddress {
+        NodeAddress {
+            tree_id: "t".into(),
+            agent_id: "t".into(),
+        }
+    }
+
+    fn user(text: &str) -> TranscriptRow {
+        TranscriptRow::User {
+            text: text.into(),
+            sent_at_ms: None,
+        }
+    }
+
+    fn assistant(text: &str) -> TranscriptRow {
+        TranscriptRow::Assistant { text: text.into() }
+    }
+
+    /// A view holding `rows` at anchors 1, 2, ….
+    fn view_of(rows: Vec<TranscriptRow>) -> View {
+        let mut view = View::new(1, node());
+        for row in rows {
+            push(&mut view, row);
+        }
+        view
+    }
+
+    fn push(view: &mut View, row: TranscriptRow) {
+        let anchor = view.rows.keys().next_back().map_or(1, |key| key.anchor + 1);
+        view.rows.insert(
+            key(anchor),
+            Row {
+                key: key(anchor),
+                row,
+                truncated: None,
+            },
+        );
+    }
+
+    fn sent(view: &View, mode: Mode, text: &str, running: Option<&str>) -> Sent {
+        Sent {
+            mode,
+            text: text.into(),
+            images: 0,
+            end: view.committed_end(),
+            running: running.map(Into::into),
+        }
+    }
+
+    fn lifecycle(turn: &str, phase: TurnPhase) -> SessionObservation {
+        SessionObservation::TurnLifecycle(TurnLifecycle {
+            turn_id: turn.into(),
+            phase,
+            model_error_kind: None,
+            http_status: None,
+            usage_limit: None,
+        })
+    }
+
+    fn ended(phase: TurnPhase, seen: bool) -> Outcome {
+        Outcome::Ended {
+            phase,
+            model_error_kind: None,
+            seen,
+        }
+    }
+
+    /// The answer of the finished wait's turn.
+    fn answer(view: &View, finished: &Finished) -> Option<String> {
+        match &answer_row(&view.turn(finished.start))?.row {
+            TranscriptRow::Assistant { text } => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_follow_up_waits_for_its_own_turn_and_answers_from_its_rows() {
+        let mut view = view_of(vec![user("first"), assistant("echo first")]);
+        let sent = sent(&view, Mode::FollowUp, "second", Some("t1"));
+        let mut tracker = Tracker::new(Some(sent));
+        // The running turn ends: it is not the follow-up's.
+        push(&mut view, assistant("echo first, more"));
+        let done = lifecycle("t1", TurnPhase::Completed);
+        assert!(tracker.step(&view, Some(&done), Until::Ended).is_none());
+        // The follow-up's row lands, then its turn runs and fails.
+        push(&mut view, user("second"));
+        let admitted = lifecycle("t2", TurnPhase::Admitted);
+        assert!(tracker.step(&view, Some(&admitted), Until::Ended).is_none());
+        push(&mut view, assistant("echo second"));
+        let failed = lifecycle("t2", TurnPhase::Failed);
+        let finished = tracker.step(&view, Some(&failed), Until::Ended);
+        let finished = finished.expect("the follow-up's turn ended");
+        assert_eq!(finished.outcome, ended(TurnPhase::Failed, true));
+        assert_eq!(answer(&view, &finished).as_deref(), Some("echo second"));
+    }
+
+    #[test]
+    fn a_turn_that_ended_unseen_is_read_from_its_rows_never_timed_out() {
+        // The turn ran between two reads: no lifecycle reached the wait.
+        let mut view = view_of(vec![user("old"), assistant("echo old")]);
+        let mut tracker = Tracker::new(Some(sent(&view, Mode::Prompt, "new", None)));
+        push(&mut view, user("new"));
+        push(&mut view, assistant("partial"));
+        push(&mut view, TranscriptRow::Interrupted);
+        let idle = SessionObservation::SetBusy(false);
+        let finished = tracker.step(&view, Some(&idle), Until::Ended);
+        let finished = finished.expect("idle after the prompt's row ends the wait");
+        assert_eq!(finished.outcome, ended(TurnPhase::Cancelled, false));
+        assert_eq!(answer(&view, &finished).as_deref(), Some("partial"));
+        // Idle before the prompt's row appears is someone else's turn.
+        let view = view_of(vec![user("old")]);
+        let mut tracker = Tracker::new(Some(sent(&view, Mode::Prompt, "new", None)));
+        assert!(tracker.step(&view, Some(&idle), Until::Ended).is_none());
+    }
+
+    #[test]
+    fn a_prompt_the_session_refused_ends_the_wait_with_its_notice() {
+        let mut view = view_of(vec![user("old"), assistant("echo old")]);
+        let mut tracker = Tracker::new(Some(sent(&view, Mode::Prompt, "new", None)));
+        let text = "prompt was not admitted: the session is busy";
+        push(&mut view, TranscriptRow::error(NoticeScope::Turn, text));
+        let finished = tracker.step(&view, None, Until::Admitted);
+        assert_eq!(
+            finished.map(|finished| finished.outcome),
+            Some(Outcome::Rejected(text.into()))
+        );
+        // The same notice before the wait began is history.
+        let mut tracker = Tracker::new(Some(sent(&view, Mode::Prompt, "again", None)));
+        assert!(tracker.step(&view, None, Until::Admitted).is_none());
+    }
+
+    #[test]
+    fn a_steer_belongs_to_the_turn_it_steered() {
+        let mut view = view_of(vec![user("long"), assistant("working")]);
+        let mut tracker = Tracker::new(Some(sent(&view, Mode::Steer, "faster", Some("t1"))));
+        push(
+            &mut view,
+            TranscriptRow::Steer {
+                text: "faster".into(),
+                sent_at_ms: None,
+            },
+        );
+        let finished = tracker.step(&view, None, Until::Admitted);
+        assert_eq!(
+            finished.map(|finished| finished.outcome),
+            Some(Outcome::Admitted)
+        );
+        let done = lifecycle("t1", TurnPhase::Completed);
+        let finished = tracker.step(&view, Some(&done), Until::Ended);
+        assert_eq!(
+            finished.map(|finished| finished.outcome),
+            Some(ended(TurnPhase::Completed, true))
+        );
+    }
+
+    #[test]
+    fn an_idle_wait_reports_the_last_terminal_it_saw() {
+        let view = view_of(vec![user("x")]);
+        let mut tracker = Tracker::new(None);
+        let idle = SessionObservation::SetBusy(false);
+        // Idle before anything ran is not the end of a turn.
+        assert!(tracker.step(&view, Some(&idle), Until::Ended).is_none());
+        let failed = lifecycle("t1", TurnPhase::Failed);
+        assert!(tracker.step(&view, Some(&failed), Until::Ended).is_none());
+        let finished = tracker.step(&view, Some(&idle), Until::Ended);
+        assert_eq!(
+            finished.map(|finished| finished.outcome),
+            Some(ended(TurnPhase::Failed, true))
+        );
+    }
+
+    #[test]
+    fn a_prompt_row_matches_the_host_s_image_lines_and_a_cut_prefix() {
+        let row = |text: &str, truncated| Row {
+            key: key(1),
+            row: user(text),
+            truncated,
+        };
+        let two = row(
+            "look\n[image: png 1280x720 412 KB]\n[image: gif 1x1 1 KB]",
+            None,
+        );
+        assert!(is_prompt(&two, "look", 2));
+        assert!(!is_prompt(&two, "look", 1));
+        assert!(!is_prompt(&two, "look", 0));
+        // With no text the row is the image lines alone.
+        assert!(is_prompt(&row("[image: a.png]", None), "", 1));
+        assert!(!is_prompt(&row("look again", None), "look", 0));
+        // A row the page cut is a prefix of the prompt.
+        assert!(is_prompt(&row("long pro", Some(9)), "long prompt text", 0));
+        assert!(!is_prompt(&row("other", Some(9)), "long prompt text", 0));
+    }
+
+    #[test]
+    fn read_phase_takes_an_interruption_over_an_error_notice() {
+        let notice = TranscriptRow::error(NoticeScope::Turn, "the model failed");
+        let view = view_of(vec![user("x"), notice.clone()]);
+        assert_eq!(
+            read_phase(&view.turn(view.last_prompt())),
+            TurnPhase::Failed
+        );
+        let view = view_of(vec![user("x"), notice, TranscriptRow::Interrupted]);
+        assert_eq!(
+            read_phase(&view.turn(view.last_prompt())),
+            TurnPhase::Cancelled
+        );
+        let view = view_of(vec![user("x"), assistant("fine")]);
+        assert_eq!(
+            read_phase(&view.turn(view.last_prompt())),
+            TurnPhase::Completed
+        );
     }
 }
