@@ -6,7 +6,7 @@ pub(super) use drift::{contract_drift, raw_contract_drift};
 use super::{
     BTreeMap, BTreeSet, CODEX_REFERENCE_CAPACITY_REVISION, CODEX_REFERENCE_MEASUREMENT_REVISION,
     CapacityCertificate, CapacityRule, ContextContract, ContextEvidenceSource,
-    CountCertificateKind, CredentialFence, Deserialize, Digest, DigestDomain, EvidenceFreshness,
+    CountCertificateKind, CredentialFence, Deserialize, Digest, EvidenceFreshness,
     MAX_SERVICE_TIER_DESCRIPTION_BYTES, MAX_SERVICE_TIER_ID_BYTES, MAX_SERVICE_TIER_NAME_BYTES,
     MeasurementCertificate, NativeCodexAuthError, NativeCodexCatalogWitness, NonZeroU8, NonZeroU32,
     OPENAI_CODEX_SOURCE_REVISION, ProtocolId, RESPONSES_CANONICAL_PROJECTION_REVISION,
@@ -305,6 +305,17 @@ impl CodexCatalogCapacityFacts {
             .map_or(derived, |explicit| explicit.get().min(derived))
     }
 
+    /// The capacity a session acts on: the window its context contract
+    /// reports, the input it may project and its auto-compaction threshold.
+    /// Raw fields that leave these unchanged do not move a binding.
+    pub(super) fn acted_on(self) -> Result<CodexCapacityBinding, NativeCodexAuthError> {
+        Ok(CodexCapacityBinding {
+            context_window: self.resolved_context_window().get(),
+            reserved_input: self.provider_reserved_input()?,
+            auto_compact_input: self.effective_auto_compact_token_limit(),
+        })
+    }
+
     pub(super) fn provider_reserved_input(self) -> Result<u64, NativeCodexAuthError> {
         u64::from(self.resolved_context_window().get())
             .checked_mul(u64::from(self.effective_context_window_percent.get()))
@@ -312,6 +323,15 @@ impl CodexCatalogCapacityFacts {
             .filter(|tokens| *tokens != 0)
             .ok_or(NativeCodexAuthError::Catalog)
     }
+}
+
+/// The capacity facts a Codex session binding records; see
+/// [`CodexCatalogCapacityFacts::acted_on`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(super) struct CodexCapacityBinding {
+    pub(super) context_window: u32,
+    pub(super) reserved_input: u64,
+    pub(super) auto_compact_input: u32,
 }
 
 pub(super) fn reference_client_envelope_context_contract(
@@ -434,19 +454,6 @@ pub(super) enum CatalogReasoningEffort {
 }
 
 impl CatalogReasoningEffort {
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Self::Minimal => "minimal",
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Xhigh => "xhigh",
-            Self::Max => "max",
-            Self::Ultra => "ultra",
-            Self::Other(label) => label,
-        }
-    }
-
     pub(super) const fn portable(&self) -> Option<ReasoningEffort> {
         match self {
             Self::Low => Some(ReasoningEffort::Low),
@@ -526,8 +533,9 @@ impl CodexReasoningEffortSet {
             != 0
     }
 
-    pub(super) const fn identity_byte(self) -> u8 {
-        self.0
+    /// Whether every level of `other` is also in this set.
+    pub(super) const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
     }
 }
 
@@ -563,19 +571,6 @@ impl<'de> Deserialize<'de> for CatalogShellType {
             "shell_command" => Self::ShellCommand,
             other => Self::Other(other.to_owned()),
         })
-    }
-}
-
-impl CatalogShellType {
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Self::Default => "default",
-            Self::Disabled => "disabled",
-            Self::Local => "local",
-            Self::UnifiedExec => "unified_exec",
-            Self::ShellCommand => "shell_command",
-            Self::Other(label) => label,
-        }
     }
 }
 
@@ -649,16 +644,6 @@ impl<'de> Deserialize<'de> for CatalogVisibility {
 }
 
 impl CatalogVisibility {
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Self::List => "list",
-            Self::Hide => "hide",
-            Self::None => "none",
-            Self::Missing => "<missing>",
-            Self::Other(label) => label,
-        }
-    }
-
     pub(super) const fn recognized(&self) -> Option<CodexCatalogVisibility> {
         match self {
             Self::List => Some(CodexCatalogVisibility::List),
@@ -697,16 +682,6 @@ impl<'de> Deserialize<'de> for CatalogToolMode {
 }
 
 impl CatalogToolMode {
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Self::Direct => "direct",
-            Self::CodeMode => "code_mode",
-            Self::CodeModeOnly => "code_mode_only",
-            Self::Missing => "<missing>",
-            Self::Other(label) => label,
-        }
-    }
-
     pub(super) const fn recognized(&self) -> Option<CodexCatalogToolMode> {
         match self {
             Self::Direct => Some(CodexCatalogToolMode::Direct),
@@ -730,17 +705,6 @@ impl<'de> Deserialize<'de> for CatalogInputModality {
             "audio" => Self::Audio,
             other => Self::Other(other.to_owned()),
         })
-    }
-}
-
-impl CatalogInputModality {
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Self::Text => "text",
-            Self::Image => "image",
-            Self::Audio => "audio",
-            Self::Other(label) => label,
-        }
     }
 }
 
@@ -804,7 +768,7 @@ pub(super) fn catalog_content_filter_guidance(model: &CatalogModelWire) -> Optio
         .filter(|text| !text.trim().is_empty() && text.len() <= 512)
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub(super) struct CatalogServiceTierWire {
     pub(super) id: String,
     pub(super) name: String,
@@ -849,57 +813,6 @@ pub(super) fn catalog_service_tiers(
     Ok((tiers, default))
 }
 
-pub(super) fn catalog_enum_fingerprint(
-    model: &CatalogModelWire,
-) -> Result<Digest, NativeCodexAuthError> {
-    #[derive(Serialize)]
-    struct EnumLabels<'a> {
-        visibility: &'a str,
-        priority: i32,
-        supported_in_api: bool,
-        shell_type: &'a str,
-        input_modalities: Vec<&'a str>,
-        supported_reasoning_levels: Vec<&'a str>,
-        default_reasoning_level: Option<&'a str>,
-        service_tiers: &'a [CatalogServiceTierWire],
-        default_service_tier: Option<&'a str>,
-        tool_mode: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        content_filter_guidance: Option<&'a str>,
-    }
-    let bytes = serde_json::to_vec(&EnumLabels {
-        visibility: model.visibility.label(),
-        priority: model.priority,
-        supported_in_api: model.supported_in_api,
-        shell_type: model.shell_type.label(),
-        input_modalities: model
-            .input_modalities
-            .iter()
-            .map(CatalogInputModality::label)
-            .collect(),
-        supported_reasoning_levels: model
-            .supported_reasoning_levels
-            .iter()
-            .map(|level| level.effort.label())
-            .collect(),
-        default_reasoning_level: model
-            .default_reasoning_level
-            .as_ref()
-            .map(CatalogReasoningEffort::label),
-        service_tiers: &model.service_tiers,
-        default_service_tier: model.default_service_tier.as_deref(),
-        tool_mode: model.tool_mode.label(),
-        content_filter_guidance: catalog_content_filter_guidance(model),
-    })
-    .map_err(|_| NativeCodexAuthError::Catalog)?;
-    Digest::sha256(
-        DigestDomain::ModelBinding,
-        4,
-        &[b"plak-native-codex-catalog-row-facts-v4", &bytes],
-    )
-    .map_err(|_| NativeCodexAuthError::Catalog)
-}
-
 #[derive(Clone)]
 pub(super) struct WitnessedDescriptor {
     pub(super) descriptor: ResolvedModelDescriptor,
@@ -909,7 +822,6 @@ pub(super) struct WitnessedDescriptor {
     pub(super) tool_mode: Option<CodexCatalogToolMode>,
     pub(super) responses_lite: bool,
     pub(super) content_filter_guidance: Option<String>,
-    pub(super) catalog_enum_fingerprint: Digest,
     pub(super) catalog_receipt: Digest,
     pub(super) observed_at: Timestamp,
     pub(super) expires_at: Timestamp,

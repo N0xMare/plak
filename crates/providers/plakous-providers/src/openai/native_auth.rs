@@ -75,8 +75,8 @@ pub use resolver::CodexModelResolver;
 
 use catalog::{
     CatalogDocument, CatalogInputModality, CatalogModelWire, CatalogShellType,
-    CodexReasoningEffortSet, CodexResponsesWireMode, ResolvedCatalog, WitnessedDescriptor,
-    catalog_content_filter_guidance, catalog_enum_fingerprint, catalog_service_tiers,
+    CodexCapacityBinding, CodexReasoningEffortSet, CodexResponsesWireMode, ResolvedCatalog,
+    WitnessedDescriptor, catalog_content_filter_guidance, catalog_service_tiers,
     reference_client_envelope_context_contract,
 };
 pub use catalog::{

@@ -1,9 +1,9 @@
 //! Credential-free evidence for one native Codex model resolution.
 
 use super::{
-    CodexCatalogCapacityFacts, CodexCatalogToolMode, CodexReasoningEffortSet, Digest,
-    ProviderConfigurationError, ProviderSemanticEvidence, ReasoningEffort, ResolvedModelDescriptor,
-    Serialize, Timestamp,
+    CodexCapacityBinding, CodexCatalogCapacityFacts, CodexCatalogToolMode, CodexReasoningEffortSet,
+    Digest, ProviderConfigurationError, ProviderSemanticEvidence, ReasoningEffort,
+    ResolvedModelDescriptor, Serialize, Timestamp,
 };
 
 /// Credential-free exact evidence for one native Codex model resolution.
@@ -31,7 +31,6 @@ pub struct CodexModelResolutionEvidence {
     pub(super) responses_lite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) content_filter_guidance: Option<String>,
-    pub(super) catalog_enum_fingerprint: Digest,
     pub(super) adapter_revision: &'static str,
     pub(super) catalog_observed_at: Timestamp,
     pub(super) catalog_expires_at: Timestamp,
@@ -102,7 +101,7 @@ impl CodexModelResolutionEvidence {
     pub fn validated_descriptor(
         &self,
     ) -> Result<&ResolvedModelDescriptor, ProviderConfigurationError> {
-        if self.evidence_revision != 5
+        if self.evidence_revision != 6
             || self
                 .descriptor
                 .binding_digest()
@@ -166,9 +165,15 @@ impl CodexModelResolutionEvidence {
     /// Returns the provider-owned semantic evidence projection used by
     /// effective configuration identity.
     ///
+    /// It holds only what Plak's requests, tools, accounting and admission
+    /// for the session act on: the adapter and profile revisions, the capacity
+    /// the context contract uses, the tool mode, the wire mode and the
+    /// model-visible content-filter text. Picker presentation (visibility,
+    /// priority, descriptions, tier names), the row's full effort, modality
+    /// and tier lists and the reference pin are not inputs: the session's own
+    /// effort and tier are admitted against the row when it is configured.
     /// Credential generation, selection epoch, receipt nonce, observation,
-    /// and expiry remain fresh execution authority and are intentionally not
-    /// present in this projection.
+    /// and expiry remain fresh execution authority and are not present either.
     pub fn semantic_provider_evidence(
         &self,
     ) -> Result<ProviderSemanticEvidence, ProviderConfigurationError> {
@@ -178,30 +183,26 @@ impl CodexModelResolutionEvidence {
             evidence_revision: u32,
             adapter_revision: &'a str,
             profile_revision: &'a str,
-            reference_client_version: &'a str,
-            catalog_source_revision: &'a str,
-            capacity_facts: CodexCatalogCapacityFacts,
-            reasoning_efforts: u8,
+            capacity: CodexCapacityBinding,
             tool_mode: Option<CodexCatalogToolMode>,
             responses_lite: bool,
-            catalog_enum_fingerprint: Digest,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            content_filter_guidance: Option<&'a str>,
         }
         crate::auth::native_auth::semantic_provider_evidence(
-            6,
+            7,
             &SemanticCodexEvidence {
-                schema: "plakous-openai/codex-semantic-evidence-v6",
+                schema: "plakous-openai/codex-semantic-evidence-v7",
                 evidence_revision: self.evidence_revision,
                 adapter_revision: self.adapter_revision,
                 profile_revision: self.profile_revision,
-                reference_client_version:
-                    crate::openai::config::OPENAI_CODEX_BINDING_CLIENT_VERSION,
-                catalog_source_revision:
-                    crate::openai::config::OPENAI_CODEX_BINDING_SOURCE_REVISION,
-                capacity_facts: self.capacity_facts,
-                reasoning_efforts: self.reasoning_efforts.identity_byte(),
+                capacity: self
+                    .capacity_facts
+                    .acted_on()
+                    .map_err(|_| ProviderConfigurationError::Identity)?,
                 tool_mode: self.tool_mode,
                 responses_lite: self.responses_lite,
-                catalog_enum_fingerprint: self.catalog_enum_fingerprint,
+                content_filter_guidance: self.content_filter_guidance.as_deref(),
             },
         )
     }

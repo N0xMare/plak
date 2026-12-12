@@ -189,11 +189,6 @@ async fn gpt63_astra_live_row_is_admitted_with_its_named_levels() -> TestResult 
     Ok(())
 }
 
-/// Semantic provider evidence identity of the Direct `gpt-5.6-luna` fixture
-/// row, printed by the build at `4b56e2dfe` (reference pin 0.173.0).
-const PIN_0173_LUNA_DIRECT_IDENTITY: &str =
-    "fa1e2968744885138f52f3e55bcce21bfc770878b42602e5273b0ac194c6ad84";
-
 async fn semantic_identity(row: serde_json::Value) -> TestResult<String> {
     let slug = row["slug"].as_str().ok_or("row slug")?.to_owned();
     let (_dir, resolver, _) = resolver_for_catalog_values("account-binding", vec![row]).await?;
@@ -204,28 +199,65 @@ async fn semantic_identity(row: serde_json::Value) -> TestResult<String> {
         .to_string())
 }
 
-/// A Codex session freezes this provider evidence. Its value for a fixed row
-/// was recorded by the build at reference pin 0.173.0, so a reference-pin
-/// move leaves it, and the sessions bound to it, unchanged. Each mirrored
-/// behavior input still moves it.
+/// Semantic provider evidence identity of the fixture row served as
+/// `code_mode_only`, recorded when the binding stopped carrying presentation.
+const CODE_MODE_ONLY_ROW_IDENTITY: &str =
+    "e29803dd1616684d8264deeae5df0a1c599db5e1a5cd986ffddf2a7673563b0c";
+
+fn code_mode_only_row(slug: &str) -> serde_json::Value {
+    let mut row = catalog_model_value(slug);
+    row["tool_mode"] = serde_json::json!("code_mode_only");
+    row
+}
+
+/// A Codex session freezes this provider evidence, so it holds only what
+/// Plak's requests, tools, accounting and admission act on. Picker
+/// presentation, grown lists and the reference pin leave it; behavior moves it.
 #[tokio::test]
-async fn codex_binding_ignores_the_reference_pin_and_binds_behavior() -> TestResult {
-    let base = || {
-        let mut row = catalog_model_value("gpt-5.6-luna");
-        row["tool_mode"] = serde_json::json!("direct");
-        row
-    };
+async fn codex_binding_records_only_what_plak_acts_on() -> TestResult {
+    let base = || code_mode_only_row("gpt-5.6-luna");
     let recorded = semantic_identity(base()).await?;
-    assert_eq!(recorded, PIN_0173_LUNA_DIRECT_IDENTITY);
-    for (field, value) in [
-        ("context_window", serde_json::json!(200_000)),
+    assert_eq!(recorded, CODE_MODE_ONLY_ROW_IDENTITY);
+    let mut tiered = base();
+    tiered["service_tiers"] =
+        serde_json::json!([{"id": "priority", "name": "Fast", "description": "One wording"}]);
+    let tiered_identity = semantic_identity(tiered.clone()).await?;
+    let kept: [(&str, serde_json::Value); 9] = [
+        ("priority", serde_json::json!(7)),
+        ("visibility", serde_json::json!("hide")),
+        ("supported_in_api", serde_json::json!(false)),
+        (
+            "description",
+            serde_json::json!("Previous generation model"),
+        ),
+        ("default_reasoning_level", serde_json::json!("low")),
+        ("shell_type", serde_json::json!("unified_exec")),
         ("max_context_window", serde_json::json!(900_000)),
+        ("input_modalities", serde_json::json!(["text", "audio"])),
         (
             "supported_reasoning_levels",
-            serde_json::json!([{"effort": "medium"}]),
+            serde_json::json!([{"effort": "low"}, {"effort": "persistent"}, {"effort": "max"}]),
         ),
-        ("tool_mode", serde_json::json!("code_mode_only")),
+    ];
+    for (field, value) in kept {
+        let mut row = base();
+        row[field] = value;
+        assert_eq!(semantic_identity(row).await?, recorded, "{field}");
+    }
+    let mut renamed_tier = tiered;
+    renamed_tier["service_tiers"][0]["name"] = serde_json::json!("Faster");
+    renamed_tier["service_tiers"][0]["description"] = serde_json::json!("Another wording");
+    assert_eq!(semantic_identity(renamed_tier).await?, tiered_identity);
+    for (field, value) in [
+        ("context_window", serde_json::json!(200_000)),
+        ("effective_context_window_percent", serde_json::json!(90)),
+        ("auto_compact_token_limit", serde_json::json!(200_000)),
+        ("tool_mode", serde_json::json!("direct")),
         ("use_responses_lite", serde_json::json!(true)),
+        (
+            "model_messages",
+            serde_json::json!({"content_filter_guidance": "Offer another option."}),
+        ),
     ] {
         let mut row = base();
         row[field] = value;
@@ -234,32 +266,52 @@ async fn codex_binding_ignores_the_reference_pin_and_binds_behavior() -> TestRes
     Ok(())
 }
 
-/// Semantic provider evidence identity of the fixture row served as
-/// `code_mode_only`, printed by the name-enrolled build at `4d179a7ae`.
-const ENROLLED_CODE_MODE_ONLY_IDENTITY: &str =
-    "437c06d18a22266e3bd9f68e6926be4c312274b76c99bc379cc72eda3a793c0c";
-
-/// Format admission leaves the session binding of every model the
-/// name-enrolled build admitted unchanged, so their sessions still reopen.
+/// Every reviewed model in its 2026-12-12 live shape binds the same way: the
+/// slug is bound through the descriptor, not the provider evidence, and the
+/// hidden `gpt-5.6-sol` and `gpt-5.6-terra` resolve by exact id, unlisted.
 #[tokio::test]
-async fn format_admission_keeps_reviewed_model_bindings() -> TestResult {
-    for slug in [
-        "gpt-6.3-astra",
-        "gpt-6.2-sol",
-        "gpt-6.2-astra",
-        "gpt-6-astra",
-        "gpt-6.1-sol",
-        "gpt-6-sol",
-        "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
+async fn reviewed_live_rows_bind_alike_and_hidden_ones_resolve_by_id() -> TestResult {
+    for (slug, visibility) in [
+        ("gpt-6.3-astra", "list"),
+        ("gpt-6.2-sol", "list"),
+        ("gpt-6.2-astra", "list"),
+        ("gpt-6-astra", "list"),
+        ("gpt-6.1-sol", "list"),
+        ("gpt-6-sol", "list"),
+        ("gpt-6-luna", "list"),
+        ("gpt-5.6-sol", "hide"),
+        ("gpt-5.6-terra", "hide"),
+        ("gpt-5.6-luna", "list"),
     ] {
-        let mut row = catalog_model_value(slug);
-        row["tool_mode"] = serde_json::json!("code_mode_only");
+        let mut row = code_mode_only_row(slug);
+        row["visibility"] = serde_json::json!(visibility);
+        row["shell_type"] = serde_json::json!("unified_exec");
+        let (_dir, resolver, catalog) = resolver_for_catalog_values(
+            "account-live-shape",
+            vec![row.clone(), catalog_model_value("gpt-6.1-terra")],
+        )
+        .await?;
+        let entry = catalog
+            .entries()
+            .iter()
+            .find(|entry| entry.model_id() == slug)
+            .ok_or("reviewed row admitted")?;
+        assert_eq!(
+            entry.visibility(),
+            Some(if visibility == "hide" {
+                CodexCatalogVisibility::Hide
+            } else {
+                CodexCatalogVisibility::List
+            })
+        );
+        let (_, evidence) = resolver.resolve_with_evidence(slug)?;
+        assert_eq!(
+            evidence.tool_mode(),
+            Some(CodexCatalogToolMode::CodeModeOnly)
+        );
         assert_eq!(
             semantic_identity(row).await?,
-            ENROLLED_CODE_MODE_ONLY_IDENTITY,
+            CODE_MODE_ONLY_ROW_IDENTITY,
             "{slug}"
         );
     }
@@ -417,48 +469,5 @@ async fn an_unseen_name_needing_a_newer_client_is_drift() -> TestResult {
         Err(NativeCodexAuthError::CompatibilityDrift(_))
     ));
     assert!(resolver.resolve("gpt-5.6-luna").is_ok());
-    Ok(())
-}
-
-/// Semantic provider evidence identity of the live hidden row shape
-/// (`hide`, `code_mode_only`, `unified_exec`), printed at `2d59c5b99`.
-const HIDDEN_REVIEWED_ROW_IDENTITY: &str =
-    "20ee9df854518077d8578d5b27421ab5e81862c321679cf0a84ae7f2a7eeb30a";
-
-/// The live catalog serves the reviewed `gpt-5.6-sol` and `gpt-5.6-terra` as
-/// `hide` rows (2026-12-12). Sessions and templates that name them resolve
-/// them by exact id, unlisted, and keep a binding that sessions reopen under.
-#[tokio::test]
-async fn hidden_reviewed_rows_resolve_by_exact_id() -> TestResult {
-    let hidden = |slug: &str| {
-        let mut row = catalog_model_value(slug);
-        row["visibility"] = serde_json::json!("hide");
-        row["tool_mode"] = serde_json::json!("code_mode_only");
-        row["shell_type"] = serde_json::json!("unified_exec");
-        row
-    };
-    for slug in ["gpt-5.6-sol", "gpt-5.6-terra"] {
-        let (_dir, resolver, catalog) = resolver_for_catalog_values(
-            "account-hidden",
-            vec![hidden(slug), catalog_model_value("gpt-6.2-sol")],
-        )
-        .await?;
-        let entry = catalog
-            .entries()
-            .iter()
-            .find(|entry| entry.model_id() == slug)
-            .ok_or("hidden row admitted")?;
-        assert_eq!(entry.visibility(), Some(CodexCatalogVisibility::Hide));
-        let (_, evidence) = resolver.resolve_with_evidence(slug)?;
-        assert_eq!(
-            evidence.tool_mode(),
-            Some(CodexCatalogToolMode::CodeModeOnly)
-        );
-        assert_eq!(
-            semantic_identity(hidden(slug)).await?,
-            HIDDEN_REVIEWED_ROW_IDENTITY,
-            "{slug}"
-        );
-    }
     Ok(())
 }

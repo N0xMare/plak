@@ -1672,41 +1672,6 @@ async fn executable_catalog_rows_fail_closed_on_invalid_service_tiers_and_defaul
     Ok(())
 }
 
-#[test]
-fn catalog_fingerprint_binds_service_tiers_and_reasoning_default() -> TestResult {
-    let mut base = catalog_model_value("gpt-catalog-fingerprint");
-    base["supported_reasoning_levels"] = serde_json::json!([{"effort":"low"}, {"effort":"medium"}]);
-    base["default_reasoning_level"] = serde_json::json!("low");
-    base["service_tiers"] = serde_json::json!([{
-        "id":"priority","name":"Fast","description":"provider description"
-    }]);
-    let baseline = catalog_enum_fingerprint(&serde_json::from_value(base.clone())?)?;
-    for changed in [
-        ("default_reasoning_level", serde_json::json!("medium")),
-        ("default_service_tier", serde_json::json!("priority")),
-    ] {
-        let mut model = base.clone();
-        model[changed.0] = changed.1;
-        assert_ne!(
-            baseline,
-            catalog_enum_fingerprint(&serde_json::from_value(model)?)?
-        );
-    }
-    for (field, value) in [
-        ("id", "priority-v2"),
-        ("name", "Faster"),
-        ("description", "changed provider description"),
-    ] {
-        let mut model = base.clone();
-        model["service_tiers"][0][field] = serde_json::json!(value);
-        assert_ne!(
-            baseline,
-            catalog_enum_fingerprint(&serde_json::from_value(model)?)?
-        );
-    }
-    Ok(())
-}
-
 #[tokio::test]
 async fn catalog_tool_mode_defaults_missing_to_direct_and_rejects_unknown() -> TestResult {
     let mut code_mode = catalog_model_value("gpt-5.5");
@@ -1923,47 +1888,6 @@ async fn codex_0159_catalog_projection_preserves_visibility_mode_and_oauth_rows(
             })
         );
     }
-    Ok(())
-}
-
-#[test]
-fn catalog_tool_mode_rotates_exact_enum_fingerprint() -> TestResult {
-    let wire = |tool_mode: Option<&str>| -> TestResult<CatalogModelWire> {
-        let mut value = catalog_model_value("gpt-tool-mode-identity");
-        if let Some(tool_mode) = tool_mode {
-            value["tool_mode"] = serde_json::json!(tool_mode);
-        }
-        Ok(serde_json::from_value(value)?)
-    };
-    let direct = wire(Some("direct"))?;
-    let code_mode = wire(Some("code_mode"))?;
-    let code_mode_only = wire(Some("code_mode_only"))?;
-    let missing = wire(None)?;
-    let future = wire(Some("future_code_mode_v2"))?;
-    let fingerprints = [
-        catalog_enum_fingerprint(&direct)?,
-        catalog_enum_fingerprint(&code_mode)?,
-        catalog_enum_fingerprint(&code_mode_only)?,
-        catalog_enum_fingerprint(&missing)?,
-        catalog_enum_fingerprint(&future)?,
-    ];
-    for (index, fingerprint) in fingerprints.iter().enumerate() {
-        for other in &fingerprints[index + 1..] {
-            assert_ne!(fingerprint, other);
-        }
-    }
-    let mut changed_priority = catalog_model_value("gpt-tool-mode-identity");
-    changed_priority["priority"] = serde_json::json!(2);
-    let mut changed_api_support = catalog_model_value("gpt-tool-mode-identity");
-    changed_api_support["supported_in_api"] = serde_json::json!(false);
-    assert_ne!(
-        catalog_enum_fingerprint(&missing)?,
-        catalog_enum_fingerprint(&serde_json::from_value(changed_priority)?)?
-    );
-    assert_ne!(
-        catalog_enum_fingerprint(&missing)?,
-        catalog_enum_fingerprint(&serde_json::from_value(changed_api_support)?)?
-    );
     Ok(())
 }
 
@@ -2543,21 +2467,6 @@ async fn resolution_evidence_is_exact_after_the_review_is_due() -> TestResult {
             first.account_fingerprint(),
             first.credential_authority_binding(),
             drifted_capacity,
-            issued.reasoning_efforts,
-            issued.catalog_enum_fingerprint,
-            issued.responses_lite,
-        )?,
-        first.route_fingerprint()
-    );
-    assert_ne!(
-        resolution_route_fingerprint(
-            &resolver.route,
-            &issued.descriptor,
-            first.account_fingerprint(),
-            first.credential_authority_binding(),
-            capacity_facts,
-            CodexReasoningEffortSet(CodexReasoningEffortSet::LOW),
-            issued.catalog_enum_fingerprint,
             issued.responses_lite,
         )?,
         first.route_fingerprint()
@@ -4328,16 +4237,13 @@ async fn content_filtered_compaction_is_single_dispatch_terminal_policy() -> Tes
 }
 
 #[test]
-fn catalog_content_filter_guidance_is_optional_bounded_and_identity_bearing() -> TestResult {
+fn catalog_content_filter_guidance_is_optional_and_bounded() -> TestResult {
     let base = catalog_model_value("gpt-5.6-luna");
-    let model: CatalogModelWire = serde_json::from_value(base.clone())?;
-    let baseline = catalog_enum_fingerprint(&model)?;
     for text in [String::new(), " \n".to_owned(), "x".repeat(513)] {
         let mut value = base.clone();
         value["model_messages"] = serde_json::json!({"content_filter_guidance":text});
         let model = serde_json::from_value(value)?;
         assert_eq!(catalog_content_filter_guidance(&model), None);
-        assert_eq!(catalog_enum_fingerprint(&model)?, baseline);
     }
     let mut value = base;
     value["model_messages"] =
@@ -4347,7 +4253,6 @@ fn catalog_content_filter_guidance_is_optional_bounded_and_identity_bearing() ->
         catalog_content_filter_guidance(&model),
         Some("Offer another option.")
     );
-    assert_ne!(catalog_enum_fingerprint(&model)?, baseline);
     Ok(())
 }
 
@@ -6664,7 +6569,7 @@ fn acceptance_jose_jwk_and_catalog_negative_matrix_is_strict() -> TestResult {
 fn catalog_reasoning_efforts_preserve_all_named_facts_and_fail_closed() -> TestResult {
     let wire = parse_strict_json::<CatalogModelWire>(br#"{"slug":"m","visibility":"list","priority":1,"supported_in_api":true,"supported_reasoning_levels":[{"effort":"minimal"},{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"future"}],"shell_type":"shell_command","input_modalities":["text"],"context_window":272000,"max_context_window":1000000,"effective_context_window_percent":95,"auto_compact_token_limit":240000}"#)?;
     let efforts = CodexReasoningEffortSet::from_catalog(&wire.supported_reasoning_levels);
-    assert_eq!(efforts.identity_byte(), u8::MAX);
+    assert_eq!(efforts.0, u8::MAX);
     assert!(efforts.supports_named_reasoning());
     for effort in [
         ReasoningEffort::Low,
@@ -6682,7 +6587,7 @@ fn catalog_reasoning_efforts_preserve_all_named_facts_and_fail_closed() -> TestR
 
     let empty = parse_strict_json::<CatalogModelWire>(br#"{"slug":"m","visibility":"list","priority":1,"supported_in_api":true,"supported_reasoning_levels":[],"shell_type":"shell_command","input_modalities":["text"],"context_window":272000,"max_context_window":1000000,"effective_context_window_percent":95,"auto_compact_token_limit":240000}"#)?;
     let empty = CodexReasoningEffortSet::from_catalog(&empty.supported_reasoning_levels);
-    assert_eq!(empty.identity_byte(), 0);
+    assert_eq!(empty.0, 0);
     assert!(!empty.supports_named_reasoning());
     for effort in [
         ReasoningEffort::Low,
@@ -8010,34 +7915,29 @@ async fn a_running_model_refuses_an_earlier_build_record_without_any_dispatch() 
     Ok(())
 }
 
-#[tokio::test]
-async fn a_renewal_refuses_a_changed_catalog_row_before_inference() -> TestResult {
-    let subject = "renew-row-subject";
-    let mut changed: serde_json::Value = serde_json::from_slice(&catalog_body(&[RENEW_MODEL])?)?;
-    changed["models"][0]["max_context_window"] = serde_json::json!(400_000);
-    let mut then = refresh_exchange(subject)?;
+/// Renews `RENEW_MODEL`'s receipt against `changed`, its row as the server
+/// now serves it, and returns the renewal outcome.
+async fn renew_against(
+    account: &str,
+    changed: impl FnOnce(&mut serde_json::Value),
+) -> TestResult<Result<(), RuntimeModelAuthorityError>> {
+    let subject = format!("{account}-subject");
+    let mut body: serde_json::Value = serde_json::from_slice(&catalog_body(&[RENEW_MODEL])?)?;
+    changed(&mut body["models"][0]);
+    let mut then = refresh_exchange(&subject)?;
     then.push(response(
         "200 OK",
         "application/json",
-        &serde_json::to_vec(&changed)?,
+        &serde_json::to_vec(&body)?,
         "",
     ));
-    let (fixture, peers, server) = renew_fixture(
-        "renew-row-account",
-        subject,
-        now_unix_secs() + 3_600,
-        1,
-        then,
-    )
-    .await?;
+    let (fixture, peers, server) =
+        renew_fixture(account, &subject, now_unix_secs() + 3_600, 1, then).await?;
     peers[0].refresh_after_rejection().await?;
     let result = Arc::clone(&fixture.model)
         .revalidate_runtime_authority(review_timestamp())
-        .await;
-    assert_eq!(
-        result.err(),
-        Some(RuntimeModelAuthorityError::ForeignAuthority)
-    );
+        .await
+        .map(|_| ());
     let (requests, unexpected) = server.await??;
     assert_eq!(
         request_kinds(&requests),
@@ -8048,6 +7948,43 @@ async fn a_renewal_refuses_a_changed_catalog_row_before_inference() -> TestResul
         dispatched(&fixture.gate, SubscriptionRequestClass::Inference)?,
         0
     );
+    Ok(result)
+}
+
+#[tokio::test]
+async fn a_renewal_refuses_a_changed_catalog_row_before_inference() -> TestResult {
+    let result = renew_against("renew-row-account", |row| {
+        row["context_window"] = serde_json::json!(200_000);
+    })
+    .await?;
+    assert_eq!(result, Err(RuntimeModelAuthorityError::ForeignAuthority));
+    let result = renew_against("renew-dropped-effort", |row| {
+        row["supported_reasoning_levels"] = serde_json::json!([{"effort": "low"}]);
+    })
+    .await?;
+    assert_eq!(result, Err(RuntimeModelAuthorityError::ForeignAuthority));
+    Ok(())
+}
+
+/// A running model keeps renewing across picker presentation and a grown
+/// effort list: none of it changes what Plak sends.
+#[tokio::test]
+async fn a_renewal_survives_presentation_and_an_added_effort() -> TestResult {
+    renew_against("renew-presentation", |row| {
+        row["priority"] = serde_json::json!(4);
+        row["visibility"] = serde_json::json!("hide");
+        row["supported_in_api"] = serde_json::json!(false);
+        row["supported_reasoning_levels"]
+            .as_array_mut()
+            .expect("levels")
+            .push(serde_json::json!({"effort": "xhigh"}));
+        // Audio is a modality Plak does not act on. Adding image would grant
+        // the ImageInput capability, which the descriptor binds.
+        row["input_modalities"] = serde_json::json!(["text", "audio"]);
+        row["service_tiers"] =
+            serde_json::json!([{"id": "priority", "name": "Fast", "description": "Reworded"}]);
+    })
+    .await??;
     Ok(())
 }
 

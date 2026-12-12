@@ -2,11 +2,11 @@
 
 use super::custodied::CustodiedLogin;
 use super::{
-    AccountBinding, Arc, CodexCatalogCapacityFacts, CodexCatalogSource, CodexCatalogToolMode,
-    CodexReasoningEffortSet, CodexSubscriptionCredentialManager, CredentialFence, CredentialStatus,
-    Digest, DigestDomain, Duration, Instant, Mutex, NativeCodexAuthError, NonZeroU32,
-    OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, OpenAiRoute, OpenAiTarget, RefreshForce,
-    ResolvedModelDescriptor, RuntimeModelAuthorityError, StorageMode, Timestamp,
+    AccountBinding, Arc, CodexCapacityBinding, CodexCatalogCapacityFacts, CodexCatalogSource,
+    CodexCatalogToolMode, CodexReasoningEffortSet, CodexSubscriptionCredentialManager,
+    CredentialFence, CredentialStatus, Digest, DigestDomain, Duration, Instant, Mutex,
+    NativeCodexAuthError, OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, OpenAiRoute, OpenAiTarget,
+    RefreshForce, ResolvedModelDescriptor, RuntimeModelAuthorityError, StorageMode, Timestamp,
     WitnessedDescriptor,
 };
 
@@ -40,44 +40,26 @@ pub(super) fn credential_selection_epoch(
     .map_err(|_| NativeCodexAuthError::Catalog)
 }
 
+/// The catalog receipt: the route, account, model and profile a session runs
+/// on, with the capacity and wire mode its context contract depends on. It
+/// carries no picker presentation and no reference pin, so a reordered or
+/// re-shown row or a pin move renews the same receipt.
 pub(super) fn resolution_route_fingerprint(
     route: &OpenAiRoute,
     descriptor: &ResolvedModelDescriptor,
     account_fingerprint: Digest,
     credential_authority_binding: Digest,
     capacity_facts: CodexCatalogCapacityFacts,
-    reasoning_efforts: CodexReasoningEffortSet,
-    catalog_enum_fingerprint: Digest,
     responses_lite: bool,
 ) -> Result<Digest, NativeCodexAuthError> {
     let account = account_fingerprint.identity_bytes();
     let authority = credential_authority_binding.identity_bytes();
-    let has_context_window = [u8::from(capacity_facts.context_window().is_some())];
-    let context_window = capacity_facts
-        .context_window()
-        .map_or(0, NonZeroU32::get)
-        .to_be_bytes();
-    let has_max_context_window = [u8::from(capacity_facts.max_context_window().is_some())];
-    let max_context_window = capacity_facts
-        .max_context_window()
-        .map_or(0, NonZeroU32::get)
-        .to_be_bytes();
-    let effective_context_window_percent =
-        [capacity_facts.effective_context_window_percent().get()];
-    let has_auto_compact_token_limit = [u8::from(
-        capacity_facts.auto_compact_token_limit().is_some(),
-    )];
-    let auto_compact_token_limit = capacity_facts
-        .auto_compact_token_limit()
-        .map_or(0, NonZeroU32::get)
-        .to_be_bytes();
-    let reasoning_efforts = [reasoning_efforts.identity_byte()];
-    let catalog_enum_fingerprint = catalog_enum_fingerprint.identity_bytes();
+    let capacity = capacity_facts.acted_on()?;
     Digest::sha256(
         DigestDomain::ModelBinding,
-        4,
+        5,
         &[
-            b"plak-native-codex-resolution-route-v4",
+            b"plak-native-codex-resolution-route-v5",
             route.id().as_str().as_bytes(),
             route.origin().as_str().as_bytes(),
             route.responses_path().as_bytes(),
@@ -88,17 +70,9 @@ pub(super) fn resolution_route_fingerprint(
             &authority,
             descriptor.requested_model().as_str().as_bytes(),
             descriptor.profile().as_str().as_bytes(),
-            crate::openai::config::OPENAI_CODEX_BINDING_CLIENT_VERSION.as_bytes(),
-            crate::openai::config::OPENAI_CODEX_BINDING_SOURCE_REVISION.as_bytes(),
-            &has_context_window,
-            &context_window,
-            &has_max_context_window,
-            &max_context_window,
-            &effective_context_window_percent,
-            &has_auto_compact_token_limit,
-            &auto_compact_token_limit,
-            &reasoning_efforts,
-            &catalog_enum_fingerprint,
+            &capacity.context_window.to_be_bytes(),
+            &capacity.reserved_input.to_be_bytes(),
+            &capacity.auto_compact_input.to_be_bytes(),
             &[u8::from(responses_lite)],
         ],
     )
@@ -182,16 +156,15 @@ impl CodexRenewalFloor {
 }
 
 /// The behavior-bearing facts of one admitted catalog row. A renewed receipt
-/// must carry the same row, or it installs nothing.
+/// must carry the same facts, or it installs nothing (see [`Self::renews`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::openai) struct CodexRowSemantics {
     pub(super) descriptor: Digest,
-    pub(super) capacity_facts: CodexCatalogCapacityFacts,
+    pub(super) capacity: CodexCapacityBinding,
     pub(super) reasoning_efforts: CodexReasoningEffortSet,
     pub(super) tool_mode: Option<CodexCatalogToolMode>,
     pub(super) responses_lite: bool,
     pub(super) content_filter_guidance: Option<String>,
-    pub(super) catalog_enum_fingerprint: Digest,
     pub(super) catalog_receipt: Digest,
 }
 
@@ -202,14 +175,24 @@ impl CodexRowSemantics {
                 .descriptor
                 .semantic_binding_digest()
                 .map_err(|_| NativeCodexAuthError::Catalog)?,
-            capacity_facts: issued.capacity_facts,
+            capacity: issued.capacity_facts.acted_on()?,
             reasoning_efforts: issued.reasoning_efforts,
             tool_mode: issued.tool_mode,
             responses_lite: issued.responses_lite,
             content_filter_guidance: issued.content_filter_guidance.clone(),
-            catalog_enum_fingerprint: issued.catalog_enum_fingerprint,
             catalog_receipt: issued.catalog_receipt,
         })
+    }
+
+    /// A renewed row may add reasoning levels, since the running model's
+    /// configured effort stays admitted, but may not drop one it was
+    /// admitted with; every other fact must be unchanged.
+    pub(super) fn renews(&self, renewed: &Self) -> bool {
+        renewed.reasoning_efforts.contains(self.reasoning_efforts)
+            && Self {
+                reasoning_efforts: self.reasoning_efforts,
+                ..renewed.clone()
+            } == *self
     }
 }
 
@@ -420,8 +403,9 @@ impl CodexReceiptRenewal {
             .get(&self.model_id)
             .ok_or(RuntimeModelAuthorityError::ForeignAuthority)?;
         if issued.witness.credential_selection_epoch() != selection_epoch
-            || CodexRowSemantics::of(issued).map_err(|_| RuntimeModelAuthorityError::Invalid)?
-                != self.semantics
+            || !self.semantics.renews(
+                &CodexRowSemantics::of(issued).map_err(|_| RuntimeModelAuthorityError::Invalid)?,
+            )
         {
             return Err(RuntimeModelAuthorityError::ForeignAuthority);
         }

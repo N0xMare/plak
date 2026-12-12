@@ -14,10 +14,10 @@ use super::{
     OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, OPENAI_CODEX_MODELS_PATH, OpenAiRoute,
     RESPONSES_FAMILY_ID, ReasoningEffort, RefreshForce, ResolvedCatalog, ResolvedModelDescriptor,
     RouteId, RuntimeModelAuthority, StatusCode, Support, Timestamp, WitnessedDescriptor,
-    bearer_headers, catalog_content_filter_guidance, catalog_enum_fingerprint,
-    catalog_service_tiers, credential_selection_epoch, execute_catalog_bounded, parse_catalog_json,
-    parse_stored, reference_client_envelope_context_contract, require_json_media_type,
-    require_status, resolution_route_fingerprint, sensitive_header_value, validate_identifier,
+    bearer_headers, catalog_content_filter_guidance, catalog_service_tiers,
+    credential_selection_epoch, execute_catalog_bounded, parse_catalog_json, parse_stored,
+    reference_client_envelope_context_contract, require_json_media_type, require_status,
+    resolution_route_fingerprint, sensitive_header_value, validate_identifier,
 };
 use super::{
     CredentialFence, Digest, HeaderMap, ReadyCredentialLease, StoredCredential, base_headers,
@@ -348,7 +348,6 @@ impl CodexCatalogSource {
             let Ok((service_tiers, default_service_tier)) = catalog_service_tiers(&model) else {
                 continue;
             };
-            let catalog_enum_fingerprint = catalog_enum_fingerprint(&model)?;
             let tool_mode = model.tool_mode.recognized();
             let reasoning = reasoning_efforts.supports_named_reasoning();
             let mut features = BTreeMap::new();
@@ -438,8 +437,6 @@ impl CodexCatalogSource {
                 account_fingerprint,
                 credential_authority_binding,
                 capacity_facts,
-                reasoning_efforts,
-                catalog_enum_fingerprint,
                 model.use_responses_lite,
             )?;
             let descriptor = descriptor_without_context.with_context_contract(
@@ -470,7 +467,6 @@ impl CodexCatalogSource {
                     responses_lite: model.use_responses_lite,
                     content_filter_guidance: catalog_content_filter_guidance(&model)
                         .map(str::to_owned),
-                    catalog_enum_fingerprint,
                     catalog_receipt,
                     observed_at: observed,
                     expires_at: expires,

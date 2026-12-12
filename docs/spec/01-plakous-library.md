@@ -1966,8 +1966,8 @@ credential or protocol. HTTP is restricted to the numeric loopback origins in
 Section 13.1; LAN requires HTTPS. Opt-in visible reasoning and strict function
 annotations do not imply opaque replay or a provider effort contract.
 
-Codex binds the reviewed reference revision and the authenticated row its
-format check admitted, with bundled and server-delivered rows distinguished. Subscription windows do
+Codex binds the authenticated row its format check admitted, with bundled
+and server-delivered rows distinguished. Subscription windows do
 not establish API limits; a catalog comparison is not a native capture or
 live qualification. Review dates are advisory (Section 7.2). Hidden test
 support alone exposes the shared consent, catalog, token and side-request
@@ -1991,14 +1991,24 @@ fallback or paid compaction retries are adopted. Unknown terminal errors are
 conservative; in-band `response.failed` error headers do not supply retry
 delay. Call and result identities persist. The OpenAI manifest and fixtures
 check API tool-mode enrollment against reviewed reference, authenticated or
-explicit API-only evidence, not OAuth facts alone. A reference pin move
-changes the catalog `client_version` and the minimum client version a row
-may require (Section 7.2), not a frozen
-Codex binding: the binding records fixed reference labels that move only at
-a declared format cut (chapter 00, Persisted versions). Mirrored behavior
-rotates the binding through its own inputs: adapter and profile revisions,
-the row's capacity, efforts, tool mode, Responses Lite and catalog
-fingerprint. A pin move that changes none of them keeps sessions openable.
+explicit API-only evidence, not OAuth facts alone.
+
+A Codex session binding records only what Plak's request, tool surface,
+accounting and admission for the session act on: the adapter and profile
+revisions, the route, account and model, the context window, projected input
+and auto-compaction threshold the context contract uses, the tool mode, the
+Standard or Lite wire mode and the model-visible content-filter text. It does
+not record picker presentation (visibility, priority, descriptions, tier
+names), the row's full effort, modality or tier lists, or the reference pin,
+which changes only the catalog `client_version` and the minimum client
+version a row may require (Section 7.2). A session survives a reorder, a
+`list`/`hide` change, an added effort, tier or audio input, reworded text and
+a pin move. It is refused when what it uses is gone or changed: its tool mode,
+wire mode or capacity changes, or its selected effort or service tier is no
+longer served, which configuration admits against the fresh row. Image input
+is a model capability the session descriptor binds, so a row that gains or
+loses it is refused as a capability change. A running model's receipt renewal
+applies the same rule.
 
 A sampling `content_filter` incomplete is typed `ContentFilteredIncomplete`.
 Commit one user-role guidance instruction with turn-derived id and the

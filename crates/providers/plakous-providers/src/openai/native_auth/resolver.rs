@@ -288,7 +288,6 @@ impl CodexModelResolver {
         let reasoning_efforts = issued.reasoning_efforts;
         let tool_mode = issued.tool_mode;
         let responses_lite = issued.responses_lite;
-        let catalog_enum_fingerprint = issued.catalog_enum_fingerprint;
         let now = self.clock.now();
         let compaction_namespace = NamespaceId::new(CODEX_NATIVE_COMPACTION_NAMESPACE)
             .map_err(|_| NativeCodexAuthError::Catalog)?;
@@ -329,7 +328,7 @@ impl CodexModelResolver {
             .credential_authority_binding()
             .map_err(|_| NativeCodexAuthError::Catalog)?;
         let evidence = CodexModelResolutionEvidence {
-            evidence_revision: 5,
+            evidence_revision: 6,
             account_fingerprint,
             credential_authority_binding,
             selected_credential_generation: catalog.credential_fence.generation().get(),
@@ -340,8 +339,6 @@ impl CodexModelResolver {
                 account_fingerprint,
                 credential_authority_binding,
                 capacity_facts,
-                reasoning_efforts,
-                catalog_enum_fingerprint,
                 responses_lite,
             )?,
             descriptor: descriptor.clone(),
@@ -354,7 +351,6 @@ impl CodexModelResolver {
             tool_mode,
             responses_lite,
             content_filter_guidance: issued.content_filter_guidance,
-            catalog_enum_fingerprint,
             adapter_revision: OPENAI_RESPONSES_ADAPTER_REVISION,
             catalog_observed_at: issued.observed_at,
             catalog_expires_at: issued.expires_at,
