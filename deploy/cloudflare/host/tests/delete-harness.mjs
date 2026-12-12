@@ -3,8 +3,10 @@
 // runner-link relay. The turn's terminal fails to reach the Tree for a
 // while, as canceled Tree calls do; the delete still succeeds. A connection that
 // moves from one session to another attaches the second without the first
-// being reported as gone from the host.
+// being reported as gone from the host. A Claude turn whose terminal the
+// Tree commits and then fails to answer still reaches the attached socket.
 import { Home, Tree as E2eTree, Line, wireClient } from "./e2e.mjs";
+import { TreeBinding } from "./plakd_cloudflare.js";
 
 export { Home, Line };
 export { FakeRunner } from "./runner-harness.mjs";
@@ -25,6 +27,22 @@ export class Tree extends E2eTree {
     }
 }
 
+// Fails the Tree's delivery calls that carry a turn's terminal for
+// `FAIL_MS` from the first, after the Tree committed them: the Line sees a
+// failed delivery and redelivers, as with a later message the Tree rejects.
+let failAfterCommit = false;
+let failedAt = 0;
+const deliver = TreeBinding.prototype.deliver;
+TreeBinding.prototype.deliver = function (stream, batch, ack, now) {
+    const replies = deliver.call(this, stream, batch, ack, now);
+    if ((failAfterCommit || Date.now() < failedAt + FAIL_MS) && batch.includes("\"turn_terminal\"")) {
+        if (failAfterCommit) failedAt = Date.now();
+        failAfterCommit = false;
+        throw new Error("injected failure after the tree committed");
+    }
+    return replies;
+};
+
 const MACHINE = "fixture-machine";
 const WORK = "/work";
 
@@ -34,60 +52,68 @@ function check(condition, message, detail) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// Settings with one root template on `route`, a paired fake runner, and
+// wire helpers whose shell prompts call `tool`.
+async function host(env, route, tool) {
+    const home = env.HOME.getByName("home");
+    const fake = env.FAKE_RUNNER.getByName("machine");
+    const exp = Math.floor(Date.now() / 1000) + 600;
+    const owner = { principal: "pair-owner", exp };
+    const member = { principal: "member@example.invalid", exp };
+    const template = { ...route, composition: "direct", protocol: "auto", description: "Root coder",
+        max_tier: "mutate", tools: [], spawns: [], may_adopt: false, delegation: "explicit",
+        requires_native_mint: false, show_model: false };
+    const settings = { revision: 1, default_profile: { root: "coder", working_set: [] }, profiles: {},
+        templates: { coder: template }, prompts: { variant: "parity" }, principals: [member.principal],
+        subagents: true, max_model_rounds: 16, compaction_enabled: false,
+        tools: { web_search_max_uses: 1, web_search_allowed_domains: [], web_search_blocked_domains: [],
+            x_search_allowed_handles: [] } };
+    const body = value => new Response(JSON.stringify(value)).body;
+    check((await home.admin(owner, { kind: "putSettings", expectedRevision: "0" }, body(settings))).status === 204,
+        "settings pushed");
+    await fake.start();
+    check((await home.admin(owner, { kind: "pair", runner: "fake" },
+        body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }))).status === 200, "paired");
+
+    const connect = async () => {
+        const { kind, ticket } = await home.openWire(member);
+        check(kind === "upgrade", "Home issued a wire ticket", kind);
+        const upgrade = await home.fetch("https://home.invalid/wire/" + ticket, { headers: { upgrade: "websocket" } });
+        check(upgrade.status === 101, "Home upgraded the socket", upgrade.status);
+        upgrade.webSocket.accept();
+        const client = wireClient(upgrade.webSocket);
+        client.hello();
+        await client.read(frame => frame.frame === "welcome", "welcome");
+        return client;
+    };
+    let id = 0;
+    const ask = async (client, op, what, timeout) => {
+        const at = ++id;
+        client.req(at, op);
+        return (await client.read(frame => frame.id === at, what, timeout)).outcome;
+    };
+    const start = async client => {
+        const created = (await ask(client, { op: "new_session", request_id: crypto.randomUUID(),
+            runner: { name: "fake", runner_id: MACHINE }, workspace: WORK }, "created")).ok;
+        check(created?.answer === "created", "session created", created);
+        const attached = await ask(client, { op: "attach", node: created.node }, "attach", 15_000);
+        check(attached.ok?.answer === "attached", "the session attached", attached);
+        return { ...created, attachment: attached.ok.attachment };
+    };
+    const shell = async (client, session, command) => {
+        const prompt = await ask(client, { op: "intent", attachment: session.attachment,
+            client_id: crypto.randomUUID(), blobs: [],
+            intent: { kind: "prompt", body: { text: "call:" + tool + " " + JSON.stringify({ command }), images: [] } } },
+        "prompt receipt");
+        check(prompt.ok?.answer === "accepted", "prompt accepted", prompt);
+    };
+    return { home, member, connect, ask, start, shell };
+}
+
 export const deletion = {
     async test(_ctrl, env) {
-        const home = env.HOME.getByName("home");
-        const fake = env.FAKE_RUNNER.getByName("machine");
-        const exp = Math.floor(Date.now() / 1000) + 600;
-        const owner = { principal: "pair-owner", exp };
-        const member = { principal: "member@example.invalid", exp };
-        const template = { account: "openrouter", model: "vendor/model-wide", composition: "direct",
-            protocol: "auto", description: "Root coder", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
-            delegation: "explicit", requires_native_mint: false, show_model: false };
-        const settings = { revision: 1, default_profile: { root: "coder", working_set: [] }, profiles: {},
-            templates: { coder: template }, prompts: { variant: "parity" }, principals: [member.principal],
-            subagents: true, max_model_rounds: 16, compaction_enabled: false,
-            tools: { web_search_max_uses: 1, web_search_allowed_domains: [], web_search_blocked_domains: [],
-                x_search_allowed_handles: [] } };
-        const body = value => new Response(JSON.stringify(value)).body;
-        check((await home.admin(owner, { kind: "putSettings", expectedRevision: "0" }, body(settings))).status === 204,
-            "settings pushed");
-        await fake.start();
-        check((await home.admin(owner, { kind: "pair", runner: "fake" },
-            body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }))).status === 200, "paired");
-
-        const connect = async () => {
-            const { kind, ticket } = await home.openWire(member);
-            check(kind === "upgrade", "Home issued a wire ticket", kind);
-            const upgrade = await home.fetch("https://home.invalid/wire/" + ticket, { headers: { upgrade: "websocket" } });
-            check(upgrade.status === 101, "Home upgraded the socket", upgrade.status);
-            upgrade.webSocket.accept();
-            const client = wireClient(upgrade.webSocket);
-            client.hello();
-            await client.read(frame => frame.frame === "welcome", "welcome");
-            return client;
-        };
-        let id = 0;
-        const ask = async (client, op, what, timeout) => {
-            const at = ++id;
-            client.req(at, op);
-            return (await client.read(frame => frame.id === at, what, timeout)).outcome;
-        };
-        const start = async client => {
-            const created = (await ask(client, { op: "new_session", request_id: crypto.randomUUID(),
-                runner: { name: "fake", runner_id: MACHINE }, workspace: WORK }, "created")).ok;
-            check(created?.answer === "created", "session created", created);
-            const attached = await ask(client, { op: "attach", node: created.node }, "attach", 15_000);
-            check(attached.ok?.answer === "attached", "the session attached", attached);
-            return { ...created, attachment: attached.ok.attachment };
-        };
-        const shell = async (client, session, command) => {
-            const prompt = await ask(client, { op: "intent", attachment: session.attachment,
-                client_id: crypto.randomUUID(), blobs: [],
-                intent: { kind: "prompt", body: { text: "call:bash " + JSON.stringify({ command }), images: [] } } },
-            "prompt receipt");
-            check(prompt.ok?.answer === "accepted", "prompt accepted", prompt);
-        };
+        const { home, member, connect, ask, start, shell } =
+            await host(env, { account: "openrouter", model: "vendor/model-wide" }, "bash");
 
         // The Line ends a shell turn; its terminal's deliveries fail for a
         // while. The delete is sent at once, before the Line's redelivery.
@@ -126,5 +152,27 @@ export const deletion = {
             client.all.filter(frame => frame.frame === "detached"));
         client.socket.close(1000);
         console.log("deletion passed: sessions with runner work delete, and the next session attaches");
+    },
+};
+
+export const publication = {
+    async test(_ctrl, env) {
+        const { connect, start, shell } =
+            await host(env, { account: "claude", model: "claude-sonnet-5", effort: "low" }, "Bash");
+        // A Claude turn with one Bash call; the Tree commits its terminal and
+        // then fails the Line's delivery calls for a while. The attached
+        // socket still shows the committed turn end at once.
+        const client = await connect();
+        const session = await start(client);
+        failAfterCommit = true;
+        await shell(client, session, "pwd");
+        for (const end = Date.now() + 60_000; !failedAt; await sleep(10)) {
+            check(Date.now() < end, "the terminal's delivery failed after its commit");
+        }
+        await client.read(frame => frame.observation?.body?.phase === "completed", "terminal", 60_000);
+        const late = Date.now() - failedAt;
+        check(late < 1_000, "the committed terminal reached the socket while its delivery failed", late);
+        client.socket.close(1000);
+        console.log("publication passed: a terminal the Tree committed reached the socket in " + late + " ms");
     },
 };

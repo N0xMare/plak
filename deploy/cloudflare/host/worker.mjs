@@ -105,8 +105,9 @@ export class Tree extends DurableObject {
                 await this.#schedule(tree);
             }
         });
-        if ("error" in outcome) throw outcome.error;
+        // Home learns what committed even when a later message failed.
         this.ctx.waitUntil(this.#projectDirectory(tree));
+        if ("error" in outcome) throw outcome.error;
         return outcome.replies;
     }
 

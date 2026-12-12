@@ -113,6 +113,10 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # through the real Home, Tree and Line.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:deletion"
+# A Claude turn with one Bash call whose terminal the Tree commits and then
+# fails to answer reaches the attached socket at once.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:publication"
 # The Tree's VCS stages: two forked children seal, one lands, the other
 # conflicts and is discarded, across a Tree reset mid-mint.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

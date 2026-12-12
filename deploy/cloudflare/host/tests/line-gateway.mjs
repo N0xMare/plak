@@ -195,6 +195,24 @@ function messagesEvents(model, text) {
     ];
 }
 
+// One Anthropic Messages stream that calls one tool, its input in two deltas.
+function messagesToolEvents(model, name, args) {
+    const event = (type, body) => `event: ${type}\ndata: ${JSON.stringify({ type, ...body })}\n\n`;
+    const input = JSON.stringify(args);
+    const delta = part => event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: part } });
+    return [
+        event("message_start", { message: { id: "msg_fixture_tool", type: "message", role: "assistant", model,
+            content: [], stop_reason: null, usage: { input_tokens: 8, output_tokens: 0 } } }),
+        event("content_block_start", { index: 0,
+            content_block: { type: "tool_use", id: "toolu_fixture_" + (++nextId), name, input: {} } }),
+        delta(input.slice(0, 4)),
+        delta(input.slice(4)),
+        event("content_block_stop", { index: 0 }),
+        event("message_delta", { delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 4 } }),
+        event("message_stop", {}),
+    ];
+}
+
 // One xAI Responses stream whose text arrives in two deltas.
 function responsesEvents(model, text) {
     const message = { type: "message", id: "msg_fixture", status: "completed", role: "assistant",
@@ -534,6 +552,15 @@ export default {
                 const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];
                 return response(200, "text/event-stream", responsesToolEvents(selected.model, [[name, JSON.parse(args)]]),
                     false);
+            }
+            const messages = ["anthropic", "claude"].includes(envelope.account);
+            const last = messages ? selected.messages?.at(-1)?.content : null;
+            if (Array.isArray(last) && last.some(part => part.type === "tool_result")) {
+                return response(200, "text/event-stream", messagesEvents(selected.model, "tool done"), false);
+            }
+            if (messages && text.startsWith("call:")) {
+                const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];
+                return response(200, "text/event-stream", messagesToolEvents(selected.model, name, JSON.parse(args)), false);
             }
             if (responses && text.startsWith("calls:")) {
                 return response(200, "text/event-stream",

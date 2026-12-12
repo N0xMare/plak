@@ -853,7 +853,8 @@ attachment loss accounting.
   optional runner, workspace and archived filters. `watch_sessions` sends a
   snapshot of every row and then the rows that change; a second watch is
   `one_in_flight`. Tree objects publish directory rows to Home as
-  latest-wins projections fenced by tree revision; a missing row is a
+  latest-wins projections fenced by tree revision, after every delivery,
+  also one that fails after earlier messages committed; a missing row is a
   tombstone whose revision still fences delayed updates. Rows report
   `environment: host` and never `hosted_elsewhere`. A row is `resident`
   unless its session is archived: Home holds every session it lists, and an
