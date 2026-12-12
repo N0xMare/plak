@@ -874,6 +874,40 @@ async fn store_values_and_python_globals_outlive_their_cell() -> TestResult {
     Ok(())
 }
 
+/// Stored Python globals that cannot be restored are dropped: the cell
+/// that found them runs without them and says so, and the globals it
+/// leaves serve the next cell.
+#[tokio::test]
+async fn python_globals_that_cannot_be_restored_are_reset() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    store.save("state:python", b"not a globals snapshot")?;
+    let first = session(&store, &target, false)?
+        .exec(
+            Language::Python,
+            "x = 41\nprint('ran')",
+            None,
+            &outer.context,
+        )
+        .await?;
+    assert_eq!(error(&first), "");
+    let said = texts(&first.output);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].starts_with("Python globals from earlier cells could not be restored")
+            && said[0].ends_with("so they were reset; this cell starts without them"),
+        "{said:?}"
+    );
+    assert_eq!(said[1], "ran");
+    let later = session(&store, &target, false)?
+        .exec(Language::Python, "print(x + 1)", None, &outer.context)
+        .await?;
+    assert_eq!(error(&later), "");
+    assert_eq!(texts(&later.output), ["42"]);
+    Ok(())
+}
+
 /// Retained state past its bound is not kept, and the cell that stored it
 /// still finishes with its result; earlier values stay.
 #[tokio::test]
@@ -917,6 +951,58 @@ async fn state_past_its_bound_is_refused_and_the_cell_still_finishes() -> TestRe
         )
         .await?;
     assert_eq!(texts(&later.output), ["1 undefined"]);
+    Ok(())
+}
+
+/// Python globals past the state bound are not kept: the cell that made
+/// them finishes and says so, and the next cell starts without any.
+#[tokio::test]
+async fn python_globals_past_their_bound_are_dropped_and_the_cell_still_finishes() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    let open = || {
+        session_with(
+            &store,
+            vec![tool("double", ToolEffect::Mutating, &target)?],
+            Arc::new(AlwaysAllowPolicy),
+            CellSessionOptions {
+                max_state_bytes: 4096,
+                ..CellSessionOptions::default()
+            },
+        )
+    };
+    let small = open()?
+        .exec(Language::Python, "x = 1", None, &outer.context)
+        .await?;
+    assert_eq!(error(&small), "");
+    assert!(texts(&small.output).is_empty(), "{:?}", small.output);
+    let big = open()?
+        .exec(
+            Language::Python,
+            "big = 'x' * 100000\nprint('made')",
+            None,
+            &outer.context,
+        )
+        .await?;
+    assert_eq!(error(&big), "");
+    let output = texts(&big.output);
+    assert_eq!(output[0], "made");
+    assert!(
+        output[1].starts_with("Python globals were not kept")
+            && output[1].ends_with("the next cell starts without them"),
+        "{output:?}"
+    );
+    let later = open()?
+        .exec(
+            Language::Python,
+            "try:\n    print(x)\nexcept NameError:\n    print('reset')",
+            None,
+            &outer.context,
+        )
+        .await?;
+    assert_eq!(error(&later), "");
+    assert_eq!(texts(&later.output), ["reset"]);
     Ok(())
 }
 

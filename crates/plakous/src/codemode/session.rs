@@ -718,7 +718,7 @@ impl CellSession {
         context: &ToolContext,
     ) -> Result<Observation, CellSessionError> {
         let cell = driving.cell.as_str();
-        let record = Record {
+        let mut record = Record {
             python: language == Language::Python,
             origin_run: context.run_id().to_string(),
             origin_turn: context.turn_id().to_string(),
@@ -738,7 +738,12 @@ impl CellSession {
             .save(cell, &record, None)
             .and_then(|()| self.begin(&record, source));
         let live = match begun {
-            Ok(live) => live,
+            Ok((live, notice)) => {
+                if let Some(text) = notice {
+                    record.output.push(OutputItem::Notify { text });
+                }
+                live
+            }
             Err(error) => {
                 self.forget(cell);
                 return Err(error);
@@ -1284,10 +1289,16 @@ impl CellSession {
         }
     }
 
-    /// A new cell of `source`, with the session's retained state.
-    fn begin(&self, record: &Record, source: &str) -> Result<Cell, CellSessionError> {
+    /// A new cell of `source`, with the session's retained state, and a
+    /// notice for its output when that state could not be restored.
+    fn begin(
+        &self,
+        record: &Record,
+        source: &str,
+    ) -> Result<(Cell, Option<String>), CellSessionError> {
         let settings = self.settings(record);
-        Ok(match record.language() {
+        let mut notice = None;
+        let cell = match record.language() {
             Language::JavaScript => {
                 let globals = super::presentation::javascript_globals(
                     self.nested.iter().map(NestedTool::name),
@@ -1340,23 +1351,30 @@ impl CellSession {
                         input: PythonInput::Dictionary,
                     });
                 }
-                let mut session = PythonSession::new(
-                    Some(self.python_bootstrap.clone().unwrap_or(PythonBootstrap {
-                        source: bootstrap,
-                        bindings,
-                    })),
-                    settings,
-                )
-                .map_err(failed)?;
+                let bootstrap = self.python_bootstrap.clone().unwrap_or(PythonBootstrap {
+                    source: bootstrap,
+                    bindings,
+                });
+                let mut session = PythonSession::new(Some(bootstrap.clone()), settings.clone())
+                    .map_err(failed)?;
                 if self.options.retain_state
                     && let Some(globals) = self.store.load(PYTHON_STATE).map_err(failed)?
+                    && let Err(error) = session.import_globals(&globals)
                 {
-                    session.import_globals(&globals).map_err(failed)?;
+                    // Globals that cannot be restored would fail every
+                    // later cell: drop them and start this one without.
+                    self.store.remove(PYTHON_STATE);
+                    session = PythonSession::new(Some(bootstrap), settings).map_err(failed)?;
+                    notice = Some(format!(
+                        "Python globals from earlier cells could not be restored ({error}), so \
+                         they were reset; this cell starts without them"
+                    ));
                 }
                 session.start(source).map_err(failed)?;
                 Cell::Python(Box::new(session))
             }
-        })
+        };
+        Ok((cell, notice))
     }
 
     fn settings(&self, record: &Record) -> Settings {
