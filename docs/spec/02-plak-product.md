@@ -1319,10 +1319,13 @@ actors and is not a second runtime.
   under its own call id derived from the calling call, the cell and the
   request ordinal (chapter 01 section 9.1). A fenced child's tier admits the
   Code Mode tools by their registered ids (`plak.hosted.code-mode.*`) and
-  fences each nested call by its own name and effect. A nested runner call
+  fences each nested call as a direct call of the same tool: a call through
+  the route's projection under its canonical tool. A nested runner call
   carries the calling call's claim, and the line's runner journal keys it by
   its derived id, so a cell restored after a reset sends it again and gets
-  the recorded answer: a nested command never runs twice. After a restart,
+  the recorded answer; that resend is only looked up, so a call whose row
+  the journal has since pruned is reported unknown and not sent: a nested
+  command never runs twice. After a restart,
   only the answer of an edit across very many files can be reported as not
   kept, because reads are never journaled and every other keyed answer is
   small. A template whose composition is `js-ptc` or `py-ptc` may not also

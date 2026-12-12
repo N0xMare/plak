@@ -342,6 +342,7 @@ pub struct RunnerCall {
     cancellation: CancellationToken,
     preempt: tokio::sync::watch::Receiver<ToolPreempt>,
     claim_evidence: Option<Digest>,
+    lookup_only: bool,
 }
 
 impl RunnerCall {
@@ -372,6 +373,7 @@ impl RunnerCall {
             cancellation: control.cancellation().clone(),
             preempt: control.preempt().clone(),
             claim_evidence: control.claim_evidence(),
+            lookup_only: control.lookup_only(),
         }
     }
 
@@ -449,6 +451,13 @@ impl RunnerCall {
         self.claim_evidence
     }
 
+    /// Whether the link may only look this keyed effect up: its tool call
+    /// may have sent it before, so a key with no record is not sent as new.
+    #[must_use]
+    pub const fn lookup_only(&self) -> bool {
+        self.lookup_only
+    }
+
     /// The caller's cancellation: the link asks the runner to cancel once it
     /// fires.
     #[must_use]
@@ -504,6 +513,7 @@ impl RunnerCall {
             cancellation: self.cancellation.clone(),
             preempt: self.preempt.clone(),
             claim_evidence: self.claim_evidence,
+            lookup_only: self.lookup_only,
         }
     }
 }

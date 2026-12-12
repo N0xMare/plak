@@ -67,6 +67,12 @@ export class FakeRunner extends DurableObject {
         this.#state.leaseMs = ms;
     }
 
+    /** Forgets every key it ran, as a runner restarted since then, or past
+     * its retention, has. */
+    forgetKeys() {
+        this.#state.journal.clear();
+    }
+
     /** Stores a workspace file of `size` bytes that starts with `head`. */
     seed(path, head, size) {
         this.#state.files.set(path, encoder.encode(head + "x".repeat(size - head.length)));
@@ -1581,14 +1587,13 @@ export const sessions = {
     },
 };
 
-// A Code Mode cell nests the line's runner coding tools (\`runner-fixture\`
-// \`exec_js\`/\`wait_js\`). It starts two processes; the line resets once the
-// first is sent. A \`wait_js\` in a later turn restores the cell, sends the
-// first again under its own derived call id, and the runner answers it
-// from its journal: each command runs once, under two journal keys.
-// A Pi-route line's cells on its runner: each cell runs two commands
-// through the route's `bash`, the line resets after the first is sent, and
-// `wait` in a later turn finishes the cell, each command having run once.
+// A Pi-route line's Code Mode cells on its runner. Each cell runs two
+// commands through the route's `bash`; the line resets after the first is
+// sent, and a `wait` in a later turn finishes the cell, each command having
+// run once under its own derived call id. In the `forgotten` variant the
+// line's journal has dropped the first call's settled row and the runner
+// has forgotten its key before the `wait`: the restored cell may only look
+// the call up, so it learns the outcome is unknown and nothing runs again.
 const CELLS_ON_RUNNER = {
     js: { template: "cells", exec: "exec_js", wait: "wait_js", running: "Script running",
         source: (one, two) => ({ yield_time_ms: 10_000, source: [
@@ -1604,85 +1609,138 @@ const CELLS_ON_RUNNER = {
         ].join("\n") }) },
 };
 
-const cellsOnRunner = label => ({
+/** A runner line of `template` on `model` and the turns it is driven by. */
+async function runnerLine(env, label, template, model = "vendor/model-wide") {
+    const tree = env.TREE.getByName("tree:t1");
+    const fake = env.FAKE_RUNNER.getByName("machine");
+    const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+        headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+    const executions = async command => (await fake.report()).executions.filter(run => run === command).length;
+    await fake.start();
+    await fake.lease(60_000);
+    const operation = `tree:t1:cells-runner-${label}:create`;
+    const id = line_for_operation(operation);
+    const key = "line:" + id;
+    const stub = () => env.LINE.getByName(key);
+    const probe = async () => {
+        try { return await stub().testState(); } catch { return { state: {}, runner: { calls: [] } }; }
+    };
+    let n = 0;
+    const turn = async (text, cut) => {
+        const command = `cells-${label}-cmd-` + (++n);
+        if (cut) await stub().testCut(cut);
+        const reply = await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, text));
+        check(applied(reply) === "accepted", "accepted " + command, reply);
+        await waitFor("terminal " + command, async () => {
+            await probe();
+            return terminals(await tree.facts(), command).length > 0;
+        }, 60_000).catch(async error => {
+            throw new Error(error.message + " " + JSON.stringify({ fake: await fake.report(),
+                line: await probe(), counts: await counts(), facts: factsOf(await tree.facts()).slice(-8) }));
+        });
+        await waitFor("settled " + command, async () => (await probe()).state.turn === null);
+        return (await counts()).toolResults.at(-1) ?? "";
+    };
+    check(applied(await tree.send(key, "create", {}, create(id, operation, template, model)))
+        ?.line === id, label + " create");
+    await waitFor(label + " created", async () => (await probe()).state.created);
+    await turn("hello");
+    return { stub, probe, turn, fake, counts, executions };
+}
+
+/** The process starts the line journaled, by derived call id. */
+const starts = async line => (await line.probe()).runner.calls.filter(call => call.verb === "process.start");
+
+const cellsOnRunner = (label, { forgotten = false } = {}) => ({
     async test(_ctrl, env) {
         initSync({ module: wasm });
-        const tree = env.TREE.getByName("tree:t1");
-        const fake = env.FAKE_RUNNER.getByName("machine");
-        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
-            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
-        const executions = async command => (await fake.report()).executions.filter(run => run === command).length;
-        await fake.start();
-        await fake.lease(60_000);
+        const { template, exec, wait, running, source } = CELLS_ON_RUNNER[label];
+        const name = label + (forgotten ? "-forgotten" : "");
+        const line = await runnerLine(env, name, template);
+        const { stub, turn, fake, counts, executions } = line;
+        const [one, two] = [`echo ${name} cell one`, `echo ${name} cell two`];
 
-        const passed = {};
-        {
-            const { template, exec, wait, running, source } = CELLS_ON_RUNNER[label];
-            const operation = `tree:t1:cells-runner-${label}:create`;
-            const id = line_for_operation(operation);
-            const key = "line:" + id;
-            const stub = () => env.LINE.getByName(key);
-            const probe = async () => {
-                try { return await stub().testState(); } catch { return { state: {}, runner: { calls: [] } }; }
-            };
-            let n = 0;
-            const turn = async (text, cut) => {
-                const command = `cells-${label}-cmd-` + (++n);
-                if (cut) await stub().testCut(cut);
-                const reply = await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, text));
-                check(applied(reply) === "accepted", "accepted " + command, reply);
-                await waitFor("terminal " + command, async () => {
-                    await probe();
-                    return terminals(await tree.facts(), command).length > 0;
-                }, 60_000).catch(async error => {
-                    throw new Error(error.message + " " + JSON.stringify({ fake: await fake.report(),
-                        line: await probe(), counts: await counts(), facts: factsOf(await tree.facts()).slice(-8) }));
-                });
-                await waitFor("settled " + command, async () => (await probe()).state.turn === null);
-                return terminals(await tree.facts(), command)[0];
-            };
-            const [one, two] = [`echo ${label} cell one`, `echo ${label} cell two`];
-            check(applied(await tree.send(key, "create", {}, create(id, operation, template, "vendor/model-wide")))
-                ?.line === id, label + " create");
-            await waitFor(label + " created", async () => (await probe()).state.created);
-            await turn("hello");
+        await turn(`call:${exec} ` + JSON.stringify(source(one, two)), "runner_sent");
+        const cells = (await stub().testCells()).map(row => row.call);
+        const cell = cells.find(call => call.startsWith("cell:"))?.slice(5);
+        check(cell !== undefined && cells.includes(`sent:${cell}:1`) && !cells.includes(`sent:${cell}:2`),
+            name + ": the cell was kept with its first call sent", cells);
+        check(await executions(one) === 1 && await executions(two) === 0,
+            name + ": only the first command ran before the reset", (await fake.report()).executions);
 
-            await turn(`call:${exec} ` + JSON.stringify(source(one, two)), "runner_sent");
-            const cells = (await stub().testCells()).map(row => row.call);
-            const cell = cells.find(call => call.startsWith("cell:"))?.slice(5);
-            check(cell !== undefined && cells.includes(`sent:${cell}:1`) && !cells.includes(`sent:${cell}:2`),
-                label + ": the cell was kept with its first call sent", cells);
+        // Recovery finalized the first call as unknown; its late answer
+        // reaches the next turn as a steer that names the nested call.
+        await turn("after the reset");
+        const steer = (await counts()).prompts.findLast(text => text.includes("The runner has since answered"));
+        check(steer?.includes("process.start") && steer.includes("a1b2c3d4e5f60718"),
+            name + ": the late answer was steered", (await counts()).prompts.slice(-3));
+        if (forgotten) {
+            check(await stub().testPruneSettledRunnerCalls() === 1, name + ": the settled row was pruned",
+                await starts(line));
+            await fake.forgetKeys();
+            const result = await turn(`call:${wait} ` + JSON.stringify({ cell_id: cell, yield_time_ms: 20_000 }));
+            check(result.includes("outcome is unknown") && !result.includes("two "),
+                name + ": the restored cell learned the first call's outcome is unknown", result);
             check(await executions(one) === 1 && await executions(two) === 0,
-                label + ": only the first command ran before the reset", (await fake.report()).executions);
-
-            // Recovery finalized the first call as unknown; its late answer
-            // reaches the next turn as a steer that names the nested call.
-            await turn("after the reset");
-            const steer = (await counts()).prompts.findLast(text => text.includes("The runner has since answered"));
-            check(steer?.includes("process.start") && steer.includes("a1b2c3d4e5f60718"),
-                label + ": the late answer was steered", (await counts()).prompts.slice(-3));
-            let result = "";
-            for (let waits = 0; waits < 5 && !result.includes("two "); waits++) {
-                await turn(`call:${wait} ` + JSON.stringify({ cell_id: cell, yield_time_ms: 20_000 }));
-                result = (await counts()).toolResults.at(-1) ?? "";
-                check(result.startsWith(running) || result.includes("two "), label + ": wait", result);
-            }
-            check(result.includes("one ") && result.includes(`out:${one}`) && result.includes(`out:${two}`),
-                label + ": the restored cell got both answers", (await counts()).toolResults.slice(-3));
-            check(await executions(one) === 1 && await executions(two) === 1,
-                label + ": each command ran once", (await fake.report()).executions);
-            const starts = (await probe()).runner.calls.filter(call => call.verb === "process.start");
-            check(starts.length === 2 && new Set(starts.map(call => call.call)).size === 2
-                && starts.every(call => call.answered), label + ": two journal rows under two derived call ids",
-                starts);
-            // A Python session keeps the globals a finished cell left.
-            check((await stub().testCells()).every(row => row.call === "index" || row.call === "state:python"),
-                label + ": the finished cell left storage", await stub().testCells());
-            passed[label] = { cell, starts: starts.map(call => call.call), result };
+                name + ": no command ran again", (await fake.report()).executions);
+            console.log(`code mode runner ${name} passed: ` + JSON.stringify({ cell, result }));
+            return;
         }
-        console.log(`code mode runner ${label} passed: ` + JSON.stringify(passed));
+        let result = "";
+        for (let waits = 0; waits < 5 && !result.includes("two "); waits++) {
+            result = await turn(`call:${wait} ` + JSON.stringify({ cell_id: cell, yield_time_ms: 20_000 }));
+            check(result.startsWith(running) || result.includes("two "), name + ": wait", result);
+        }
+        check(result.includes("one ") && result.includes(`out:${one}`) && result.includes(`out:${two}`),
+            name + ": the restored cell got both answers", (await counts()).toolResults.slice(-3));
+        check(await executions(one) === 1 && await executions(two) === 1,
+            name + ": each command ran once", (await fake.report()).executions);
+        const started = await starts(line);
+        check(started.length === 2 && new Set(started.map(call => call.call)).size === 2
+            && started.every(call => call.answered), name + ": two journal rows under two derived call ids",
+            started);
+        // A Python session keeps the globals a finished cell left.
+        check((await stub().testCells()).every(row => row.call === "index" || row.call === "state:python"),
+            name + ": the finished cell left storage", await stub().testCells());
+        console.log(`code mode runner ${name} passed: ` + JSON.stringify({ cell, starts: started, result }));
     },
 });
 
 export const codemode_runner = cellsOnRunner("js");
 export const codemode_runner_py = cellsOnRunner("py");
+export const codemode_runner_forgotten = cellsOnRunner("js", { forgotten: true });
+
+// A `code_mode` line's `code_js` nests the runner coding tools under their
+// canonical names. The line resets after the cell's first start is sent:
+// neither command runs again. A later cell's two starts run once each,
+// journaled under two derived call ids.
+export const codemode_runner_code_js = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const line = await runnerLine(env, "code-js", "codemode", "vendor/model-v1");
+        const { turn, fake, executions } = line;
+        const start = command => `await tools.process_session_start({ command: "${command}", workdir: ".",
+            login: false, tty: false, keep_stdin_open: false, yield_time_ms: 2000, max_output_bytes: 4000 })`;
+        const cell = (one, two) => "call:code_js " + JSON.stringify({ code: [
+            `const one = ${start(one)};`, `const two = ${start(two)};`,
+            "text(one.output ?? JSON.stringify(one)); text(two.output ?? JSON.stringify(two));",
+        ].join("\n") });
+        const cut = ["echo code_js one", "echo code_js two"];
+        await turn(cell(...cut), "runner_sent");
+        check(await executions(cut[0]) === 1 && await executions(cut[1]) === 0,
+            "code_js: only the first command ran before the reset", (await fake.report()).executions);
+        await turn("after the reset");
+        const before = (await starts(line)).map(call => call.call);
+        const fresh = ["echo code_js three", "echo code_js four"];
+        const result = await turn(cell(...fresh));
+        check(result.includes(`out:${fresh[0]}`) && result.includes(`out:${fresh[1]}`),
+            "code_js: the cell got both answers", result);
+        check(await executions(cut[0]) === 1 && await executions(cut[1]) === 0
+            && await executions(fresh[0]) === 1 && await executions(fresh[1]) === 1,
+            "code_js: each command ran once", (await fake.report()).executions);
+        const added = (await starts(line)).filter(call => !before.includes(call.call));
+        check(added.length === 2 && new Set(added.map(call => call.call)).size === 2
+            && added.every(call => call.answered), "code_js: two journal rows under two derived call ids", added);
+        console.log("code mode runner code_js passed: " + JSON.stringify({ added, result }));
+    },
+};

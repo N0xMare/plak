@@ -234,10 +234,12 @@ impl NestedTool {
     }
 
     /// Marks the tool replay-safe: its target answers a call id it already
-    /// ran with that run's outcome instead of running it again. A cell
-    /// restored after a reset sends such a call again under the same id; a
-    /// call of any other tool that was sent but never answered answers the
-    /// cell that its outcome is unknown, and is not sent again.
+    /// ran with that run's outcome instead of running it again, and in a
+    /// [lookup-only](ToolContext::lookup_only) context runs nothing for a
+    /// call id it holds no record of. A cell restored after a reset sends
+    /// such a call again under the same id in that context; a call of any
+    /// other tool that was sent but never answered answers the cell that its
+    /// outcome is unknown, and is not sent again.
     #[must_use]
     pub const fn replay_safe(mut self) -> Self {
         self.replay_safe = true;

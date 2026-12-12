@@ -22,8 +22,11 @@
 //!
 //! A cell restored after a reset sends a request that was never sent. One
 //! that was sent but never answered is sent again only when its tool is
-//! [replay-safe](NestedTool::replay_safe); any other tool's call answers the
-//! cell that its outcome is unknown, so no effect runs twice. Work a cell
+//! [replay-safe](NestedTool::replay_safe), and then in a
+//! [lookup-only](ToolContext::lookup_only) context: its target answers from
+//! what it recorded under the call's id, and one that may have dropped that
+//! record runs nothing for an id it holds none of. Any other tool's call answers the cell that its outcome is
+//! unknown, so no effect runs twice. Work a cell
 //! computed after its last snapshot is redone from that snapshot and the
 //! stored answers.
 //!
@@ -1038,12 +1041,15 @@ impl CellSession {
         }
         let origin = CallId::from_str(&record.origin_call).map_err(failed)?;
         let id = nested_call_id(origin, cell, ordinal).map_err(failed)?;
-        let (nested_context, cancel) = match self.admit(record, nested, id, &input, context).await?
-        {
-            Ok(admitted) => admitted,
-            Err(refusal) => return Ok(Dispatch::Answer(Err(refusal))),
-        };
-        if !sent {
+        let (mut nested_context, cancel) =
+            match self.admit(record, nested, id, &input, context).await? {
+                Ok(admitted) => admitted,
+                Err(refusal) => return Ok(Dispatch::Answer(Err(refusal))),
+            };
+        if sent {
+            // Sent before under this id: its target may only look it up.
+            nested_context = plakous_tools::internal::bind_lookup_only(nested_context);
+        } else {
             self.store
                 .save(&sent_key(cell, ordinal), SENT)
                 .map_err(|error| failed(format!("the call could not be marked sent: {error}")))?;

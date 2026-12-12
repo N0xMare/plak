@@ -22,6 +22,8 @@ const config :Workerd.Config = (
                 (name = "RUNNER_LINK", durableObjectNamespace = (className = "RunnerLink", serviceName = "relay")),
                 (name = "GATEWAY", service = "gateway"),
                 (name = "GATEWAY_KEY", text = "offline-line-gateway"),
+                # Code Mode's `code_js` and `code_py` for the `codemode` template.
+                (name = "LINE_TOOLS", text = "{\"templates\":{\"codemode\":{\"code_mode\":true}}}"),
                 (name = "HOME_ID", text = "00000000-0000-4000-8000-0000000000aa"),
                 (name = "RELAY_URL", text = "wss://relay.test/v1/test/c2860307d791f8c906d07dff32e4db814e37106010fd655ae217a4dbba8c3063/00000000-0000-4000-8000-0000000000aa"),
                 (name = "RUNNER_EDGE_KEY", text = "@HOST_KEY@"),

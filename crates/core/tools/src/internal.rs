@@ -51,6 +51,15 @@ pub mod runner {
     ) -> crate::OperationContext {
         operation.with_claim_evidence(Some(claim))
     }
+
+    /// `operation` marked [lookup-only](crate::OperationContext::lookup_only),
+    /// as a resent call's executor operation carries it.
+    #[must_use]
+    pub const fn with_operation_lookup_only(
+        operation: crate::OperationContext,
+    ) -> crate::OperationContext {
+        operation.with_lookup_only(true)
+    }
 }
 
 use plakous_model::{AttemptId, CancellationToken, Clock, Digest, RunId, Timestamp, TurnId};
@@ -804,6 +813,14 @@ pub fn bind_effect_dispatch(
 /// under, so operations it sends carry it.
 pub fn bind_claim_evidence(context: ToolContext, claim_evidence_digest: Digest) -> ToolContext {
     context.with_claim_evidence(claim_evidence_digest)
+}
+
+/// Marks an executor's context [lookup-only](ToolContext::lookup_only): its
+/// call was sent before under the same key, so a keyed effect it sends is
+/// only looked up.
+#[must_use]
+pub fn bind_lookup_only(context: ToolContext) -> ToolContext {
+    context.with_lookup_only()
 }
 
 pub use crate::visual_read::VisualReadSession;

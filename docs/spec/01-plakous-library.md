@@ -5533,7 +5533,11 @@ call's cancellation answers the cell nothing; the call stays sent.
 
 A cell restored after a reset sends a request again under the same id only
 when its tool is replay-safe (`NestedTool::replay_safe`): its target answers
-an id it already ran with that run's outcome. A sent, unanswered call of any
+an id it already ran with that run's outcome. The resend's context is
+lookup-only (`ToolContext::lookup_only`), and a runner link carries the mark
+on the operation: a target that may have dropped its record of the id, as a
+line's runner journal prunes settled calls, answers that the outcome is
+unknown and sends nothing. A sent, unanswered call of any
 other tool answers the cell that its outcome is unknown and is never sent
 again. A cell computing between observations when its activation ended, or
 before its first wait, is reported lost by the next `wait`, and stays open

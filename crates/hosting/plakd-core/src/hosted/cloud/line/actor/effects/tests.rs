@@ -590,6 +590,30 @@ impl Fixture {
         })
     }
 
+    /// Tool call `call`'s process execution, sent again under its key by a
+    /// caller that may only look it up.
+    fn lookup_call(&self, fence: u64, call: &str) -> RunnerCall {
+        let call = call_id(call);
+        self.capture(|environment| async move {
+            environment
+                .execute_literal_process(
+                    LiteralProcessRequest::new(
+                        "/bin/sh",
+                        [
+                            "-c".to_owned(),
+                            "echo ran >> count; wc -l < count".to_owned(),
+                        ],
+                        ".",
+                        Vec::new(),
+                        LiteralProcessIntent::new(true, true),
+                    )
+                    .unwrap(),
+                    plakous::tools::runner::with_operation_lookup_only(context(fence, &call)),
+                )
+                .await
+        })
+    }
+
     fn runs(&self) -> usize {
         std::fs::read_to_string(self.root.join("count")).map_or(0, |text| text.lines().count())
     }
@@ -929,6 +953,29 @@ fn a_call_sent_again_carries_the_claim_of_the_operation_sending_it() {
         let calls = journal_calls(&successor);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].claim, Some(later));
+    });
+}
+
+/// A call sent again by a caller that may only look it up, as a Code Mode
+/// cell resends a nested call after a reset: a recorded key answers with its
+/// record, and a key whose record the journal pruned is not sent at all.
+#[test]
+fn a_lookup_only_call_runs_nothing_for_a_key_with_no_record() {
+    local(async {
+        let fixture = Fixture::new();
+        let (actor, _) = fixture.activate();
+        let first = actor.dispatch(&fixture.call(1, "call-1")).await;
+        let looked_up = actor.dispatch(&fixture.lookup_call(1, "call-1")).await;
+        assert_eq!(text(&looked_up), text(&first));
+        let pruned = actor.dispatch(&fixture.lookup_call(1, "call-2")).await;
+        assert!(
+            matches!(&pruned, Err(RunnerFailure::OutcomeUnknown(detail))
+                if detail.contains("no longer holds its record")),
+            "{}",
+            text(&pruned)
+        );
+        assert_eq!(fixture.runs(), 1);
+        assert_eq!(journal_calls(&actor).len(), 1);
     });
 }
 

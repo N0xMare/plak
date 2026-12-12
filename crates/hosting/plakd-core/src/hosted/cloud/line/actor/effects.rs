@@ -690,6 +690,15 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| journal::reclaim(protocol, key, evidence))
                 .map_err(|error| store_failure(&error))?;
         }
+        // A call that may have been sent before under this key, such as a
+        // Code Mode cell's nested call restored after a reset, is only
+        // looked up: with its record pruned, whether it ran is unknown.
+        if known.is_none() && call.lookup_only() {
+            return Err(unknown(
+                "it was sent before the line restarted, and the line no longer holds its \
+                 record, so it was not sent again",
+            ));
+        }
         if known.is_none() {
             // Nothing is sent before the claim: failures here prove no effect.
             let link = self.owned_link(Some(owner)).await?;

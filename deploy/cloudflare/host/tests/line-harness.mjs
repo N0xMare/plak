@@ -69,6 +69,17 @@ export class TestLine extends Line {
         this.ctx.storage.sql.exec("INSERT INTO line_code_cells VALUES('orphan', 0, x'00')");
     }
 
+    /** Drops every settled runner call, as the journal's pruning does once
+     * enough later calls settle; returns how many it dropped. */
+    testPruneSettledRunnerCalls() {
+        const dropped = this.ctx.storage.sql.exec(
+            "DELETE FROM line_runner_effect WHERE consumed=1 AND acked=1").rowsWritten;
+        this.ctx.storage.sql.exec(`DELETE FROM line_runner_part WHERE NOT EXISTS (SELECT 1 FROM
+            line_runner_effect e WHERE e.call=line_runner_part.call AND e.attempt=line_runner_part.attempt
+            AND e.verb=line_runner_part.verb)`);
+        return dropped;
+    }
+
     /** Whether this object holds an admitted activation. */
     testActive() {
         return this[lineHooks.held]() !== undefined;

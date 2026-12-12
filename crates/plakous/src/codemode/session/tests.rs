@@ -133,10 +133,13 @@ struct Seen {
     attempt: AttemptId,
     claim: Option<Digest>,
     deadline: Option<Timestamp>,
+    lookup_only: bool,
 }
 
 /// Doubles `n`, counting each time it does. A `keyed` target is
-/// replay-safe: it answers a call id it already ran from its record. With
+/// replay-safe: it answers a call id it already ran from its record, and a
+/// lookup-only call of an id it holds no record of with an unknown outcome,
+/// running nothing. With
 /// `hang` a call runs and then never returns, as when the activation dies
 /// before its answer arrives; with `hold` it waits for `release` (or its
 /// cancellation) before it runs.
@@ -189,6 +192,7 @@ impl NestedCall for Target {
                 attempt: context.attempt_id(),
                 claim: context.claim_evidence(),
                 deadline: context.deadline(),
+                lookup_only: context.lookup_only(),
             });
             let outer = self.cancel_outer.lock().unwrap().take();
             if let Some(outer) = outer {
@@ -199,6 +203,9 @@ impl NestedCall for Target {
                 && let Some(answer) = self.answers.lock().unwrap().get(&call).cloned()
             {
                 return Ok(CellValue::from(answer));
+            }
+            if self.keyed && context.lookup_only() {
+                return Err("its outcome is unknown: no record of it is kept".to_owned());
             }
             if self.hold.load(Ordering::Acquire) {
                 tokio::select! {
@@ -531,8 +538,49 @@ async fn a_resent_call_keeps_the_starting_calls_key_under_a_later_attempt() -> T
     assert_eq!(sent[1].claim, Some(waiter.claim));
     assert_eq!(sent[1].deadline, Some(waiter.deadline));
     assert_ne!(outer.claim, waiter.claim);
+    // Only the resend is lookup-only.
+    assert_eq!(
+        sent.iter().map(|seen| seen.lookup_only).collect::<Vec<_>>(),
+        [false, true]
+    );
     assert_eq!(target.executions().len(), 1);
     assert_eq!(store.keys(), [INDEX]);
+    Ok(())
+}
+
+/// A replay-safe call ran, the activation died before its answer arrived,
+/// and its target has since dropped its record of the call id: the
+/// restored cell's resend may only look it up, so the cell learns its
+/// outcome is unknown and nothing runs twice.
+#[tokio::test]
+async fn a_resent_call_whose_record_was_dropped_runs_nothing() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::keyed());
+    let outer = outer_call(ORIGIN)?;
+    target.hang.store(true, Ordering::Release);
+    let cell = {
+        let first = session(&store, &target, true)?;
+        let exec = pin!(first.exec(
+            Language::JavaScript,
+            "const a = await tools.double({n: 5}); text(`a=${a.doubled}`);",
+            None,
+            &outer.context,
+        ));
+        run_until(exec, || !target.sent().is_empty()).await;
+        store.open_cells()?.pop().ok_or("no open cell")?
+    };
+    target.hang.store(false, Ordering::Release);
+    target.answers.lock().unwrap().clear();
+    let waiter = outer_call(LATER)?;
+    let observed = session(&store, &target, true)?
+        .wait(&cell, None, false, &waiter.context)
+        .await?;
+    assert!(
+        error(&observed).contains("outcome is unknown"),
+        "{observed:?}"
+    );
+    assert_eq!(texts(&observed.output), Vec::<String>::new());
+    assert_eq!(target.executions().len(), 1);
     Ok(())
 }
 

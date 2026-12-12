@@ -60,7 +60,8 @@ pub fn operation_context(context: &ToolContext) -> OperationContext {
             call_id: context.call_id(),
             attempt_id: context.attempt_id(),
         })
-        .with_claim_evidence(context.claim_evidence());
+        .with_claim_evidence(context.claim_evidence())
+        .with_lookup_only(context.lookup_only());
     if let Some(owner) = context.environment().line_owner() {
         operation = operation.with_owner(owner);
     }

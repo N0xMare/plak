@@ -98,6 +98,7 @@ pub struct OperationContext {
     cancellation: CancellationToken,
     preempt: tokio::sync::watch::Receiver<crate::ToolPreempt>,
     claim_evidence: Option<Digest>,
+    lookup_only: bool,
 }
 
 impl OperationContext {
@@ -112,6 +113,7 @@ impl OperationContext {
             cancellation,
             preempt: tokio::sync::watch::channel(crate::ToolPreempt::None).1,
             claim_evidence: None,
+            lookup_only: false,
         }
     }
 
@@ -159,6 +161,21 @@ impl OperationContext {
     #[must_use]
     pub const fn claim_evidence(&self) -> Option<Digest> {
         self.claim_evidence
+    }
+
+    /// Carries the calling tool call's [lookup-only](crate::ToolContext::lookup_only)
+    /// mark.
+    #[must_use]
+    pub(crate) const fn with_lookup_only(mut self, lookup_only: bool) -> Self {
+        self.lookup_only = lookup_only;
+        self
+    }
+
+    /// Whether this keyed effect may only be looked up under its key, never
+    /// sent as new: its tool call may have sent it before.
+    #[must_use]
+    pub const fn lookup_only(&self) -> bool {
+        self.lookup_only
     }
 
     /// The line head this operation runs for, when one started it.

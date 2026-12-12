@@ -506,6 +506,7 @@ pub struct ToolContext {
     authorization_grant: EffectAuthorizationGrant,
     progress: ProgressSink,
     claim_evidence: Option<Digest>,
+    lookup_only: bool,
 }
 
 impl fmt::Debug for ToolContext {
@@ -521,6 +522,7 @@ impl fmt::Debug for ToolContext {
             .field("environment", &"<bound>")
             .field("authorization_grant", &self.authorization_grant)
             .field("progress", &self.progress)
+            .field("lookup_only", &self.lookup_only)
             .finish_non_exhaustive()
     }
 }
@@ -552,7 +554,24 @@ impl ToolContext {
             authorization_grant,
             progress,
             claim_evidence: None,
+            lookup_only: false,
         }
+    }
+
+    /// Marks this call as one that may already have been sent under its
+    /// key: a keyed effect may only look up what its key recorded, and an
+    /// effect whose key nothing recorded is not sent.
+    #[must_use]
+    pub(crate) const fn with_lookup_only(mut self) -> Self {
+        self.lookup_only = true;
+        self
+    }
+
+    /// Whether a keyed effect of this call may only be looked up, never
+    /// sent as new: it was sent before under its key.
+    #[must_use]
+    pub const fn lookup_only(&self) -> bool {
+        self.lookup_only
     }
 
     /// Binds the session's persisted claim evidence for this invocation's
