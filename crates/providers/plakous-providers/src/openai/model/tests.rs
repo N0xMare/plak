@@ -124,8 +124,31 @@ fn catalog_tool_mode_admits_only_its_exact_tool_shape() {
         ToolPresentationMode::LocalComposition,
         &["exec", "wait", "exec_command"]
     ));
+    // A hosted line presents Codex Code Mode as the line's own Direct
+    // `exec` and `wait`: exactly those two, never beside other tools, and
+    // only on a CodeModeOnly row.
+    assert!(codex_tool_mode_accepts(
+        Some(CodexCatalogToolMode::CodeModeOnly),
+        ToolPresentationMode::Direct,
+        &controls
+    ));
     assert!(!codex_tool_mode_accepts(
         Some(CodexCatalogToolMode::CodeModeOnly),
+        ToolPresentationMode::Direct,
+        &["exec", "wait", "exec_command"]
+    ));
+    assert!(!codex_tool_mode_accepts(
+        Some(CodexCatalogToolMode::CodeModeOnly),
+        ToolPresentationMode::Direct,
+        &["exec"]
+    ));
+    assert!(!codex_tool_mode_accepts(
+        Some(CodexCatalogToolMode::Direct),
+        ToolPresentationMode::Direct,
+        &controls
+    ));
+    assert!(!codex_tool_mode_accepts(
+        Some(CodexCatalogToolMode::CodeMode),
         ToolPresentationMode::Direct,
         &controls
     ));

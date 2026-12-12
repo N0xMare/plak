@@ -2415,7 +2415,10 @@ carries is admitted when this build drives its minimum client version,
 visibility, tool mode and consumed wire fields. Visibility `list` offers the
 row, `hide` resolves it by exact id without listing it, and `none` refuses
 it outright. The row's own tool mode, with a missing one read as Direct,
-selects Direct, Code Mode or CodeModeOnly. A row that needs a newer client,
+selects Direct, Code Mode or CodeModeOnly. A CodeModeOnly row admits either
+ordinary Direct tools without `exec` or `wait`, or exactly `exec` and `wait`
+under the Direct tool mode, which is how a hosted line presents Code Mode as
+its own tools. A row that needs a newer client,
 names an unrecognized visibility or tool mode, or loses text, local tools or
 named reasoning is contract drift, typed `CompatibilityDrift`, not absence
 or permission to adapt. If none survives and any drifted, refuse the route

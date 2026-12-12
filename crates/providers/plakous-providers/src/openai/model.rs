@@ -1001,8 +1001,13 @@ fn codex_tool_mode_accepts(
     let hybrid_code_mode_surface =
         has_exec && has_wait && names.iter().any(|name| !matches!(*name, "exec" | "wait"));
     match mode {
+        // A hosted line presents Code Mode as its own Direct `exec` and
+        // `wait`, exactly those two.
         Some(CodexCatalogToolMode::CodeModeOnly) => {
-            (selected == ToolPresentationMode::LocalCompositionOnly && exact_code_mode_controls)
+            (matches!(
+                selected,
+                ToolPresentationMode::LocalCompositionOnly | ToolPresentationMode::Direct
+            ) && exact_code_mode_controls)
                 || (selected == ToolPresentationMode::Direct && !has_exec && !has_wait)
         }
         Some(CodexCatalogToolMode::Direct) => {
