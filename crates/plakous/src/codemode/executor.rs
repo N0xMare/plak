@@ -173,6 +173,26 @@ impl NestedTool {
         ))
     }
 
+    /// A registered tool, run by its own executor under the nested call's
+    /// context, as a direct call of it would run: its input is validated
+    /// against its definition and its outcome bounded by its own contract.
+    /// It is not replay-safe; mark it so when its executor answers a call id
+    /// it already ran with that run's outcome.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registration error when the tool forms no valid registry.
+    pub fn from_registration(registration: &ToolRegistration) -> Result<Self, ToolRuntimeError> {
+        let mut registry = plakous_tools::ToolRegistryBuilder::default();
+        registry.register(registration.clone())?;
+        Ok(Self::from_definition(
+            registration.definition(),
+            Arc::new(RegisteredNested {
+                registry: registry.freeze(),
+            }),
+        ))
+    }
+
     /// The tool's name.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -182,6 +202,56 @@ impl NestedTool {
     /// The member and function name a cell calls this tool by.
     pub(super) fn member(&self) -> String {
         self.name().replace('-', "_")
+    }
+}
+
+/// A registered tool's executor, over a registry of that one tool.
+struct RegisteredNested {
+    registry: plakous_tools::FrozenToolRegistry,
+}
+
+impl NestedCall for RegisteredNested {
+    fn call<'a>(
+        &'a self,
+        input: Value,
+        _site: NestedCallSite,
+        context: &'a ToolContext,
+    ) -> NestedCallFuture<'a> {
+        Box::pin(async move {
+            let definition = self
+                .registry
+                .definitions()
+                .first()
+                .ok_or("the nested tool is not registered")?;
+            let raw = match (definition.input(), input) {
+                (ToolInputContract::Utf8(_), Value::String(text)) => text,
+                (_, input) => input.to_string(),
+            };
+            let invocation = self
+                .registry
+                .prepare(plakous_tools::ToolInvocationRequest::new(
+                    context.run_id(),
+                    context.turn_id(),
+                    context.attempt_id(),
+                    // The nested call's derived id, which its context carries.
+                    context.call_id(),
+                    definition.name().clone(),
+                    plakous_model::ToolCorrelation::default(),
+                    raw,
+                ))
+                .map_err(|error| error.to_string())?;
+            let executor = plakous_tools::internal::executor(&self.registry, &invocation)
+                .map_err(|error| error.to_string())?;
+            let outcome = executor
+                .execute(invocation, context.clone())
+                .await
+                .map_err(|error| error.to_string())?;
+            let text = outcome.joined_text();
+            if outcome.kind() != plakous_tools::ToolOutcomeKind::Success {
+                return Err(text);
+            }
+            Ok(serde_json::from_str::<Value>(&text).map_or(CellValue::Str(text), CellValue::from))
+        })
     }
 }
 

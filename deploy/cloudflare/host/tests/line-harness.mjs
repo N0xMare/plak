@@ -863,7 +863,8 @@ export const codemode_mcp = {
 // sent before a reset is sent again under its own id after it and the tree
 // runs it once; a nested MCP call in flight when the line releases its
 // activation is not kept, so its cell is told the outcome is unknown; and a
-// fenced child's tier denies it the cell tool.
+// fenced child's cell reads through its tier's fence and is denied a
+// mutating call.
 export const codemode_cells = {
     async test(_ctrl, env) {
         initSync({ module: wasm });
@@ -894,10 +895,12 @@ export const codemode_cells = {
             const stored = async () => {
                 try { return (await stub().testCells()).map(row => row.call); } catch { return null; }
             };
-            const turn = async (command, tool, input) => {
+            const turn = async (command, tool, input, ...then) => {
+                const prompt = [`call:${tool} ` + JSON.stringify(input),
+                    ...then.map(([next, args]) => `then:${next} ` + JSON.stringify(args))].join("\n");
                 // A send racing a reset is delivered again under its sequence.
                 const { seq } = await tree.send(key, command, { attempt: ATTEMPT },
-                    submit(id, "cmd-" + command, `call:${tool} ` + JSON.stringify(input)));
+                    submit(id, "cmd-" + command, prompt));
                 const reply = await waitFor(command + " sent", async () => {
                     const sent = await tree.resend(key, seq);
                     return sent.delivery && sent;
@@ -948,6 +951,25 @@ export const codemode_cells = {
         check(JSON.stringify(await topoLine.stored()) === JSON.stringify(["index"]),
             "finished cell left storage", await topoLine.stored());
 
+        // An MCP call is in flight when the `exec` window ends, and the
+        // model calls `wait` in the same turn: the wait gets the answer of
+        // the one call.
+        const sameLine = await open("cells-same");
+        await sameLine.turn("same", "exec_js", { yield_ms: 300, code: [
+            "const found = await tools.mcp__lebop__search({ q: \"hold-same\" });",
+            "text(`same ${found.hits.join(\",\")}`);",
+        ].join("\n") }, ["wait_js", { cell_id: "$cell", yield_ms: 20_000 }]);
+        await waitFor("same window ended", async () =>
+            (await counts()).toolResults.some(result => result.includes("Script running with cell ID")));
+        check((await lebop("/fixture/state")).held === 1, "the same-turn call is in flight");
+        check((await lebop("/fixture/release", { method: "POST" })).released === 1, "release the same-turn call");
+        const same = await finished("same");
+        check(same.includes("same hold-same-a,hold-same-b"), "the wait got the answer", same);
+        const sameCalls = (await lebop("/fixture/state")).seen.filter(entry => entry.rpc === "tools/call");
+        check(sameCalls.length === 1, "the same-turn call ran once", sameCalls);
+        check(JSON.stringify(await sameLine.stored()) === JSON.stringify(["index"]),
+            "the waited cell left storage", await sameLine.stored());
+
         // An MCP call is in flight when the `exec` window ends; the cell is
         // kept and the turn settles.
         const heldLine = await open("cells-held");
@@ -965,27 +987,33 @@ export const codemode_cells = {
         await heldLine.turn("held_wait", "wait_js", { cell_id: heldCell, yield_ms: 5_000 });
         const after = await finished("held_wait");
         check(after.includes("the outcome of this mcp__lebop__search call is unknown")
-            && after.includes("lost when the session restarted"), "the flight was not kept", after);
+            && after.includes("stopped before it answered"), "the flight was not kept", after);
         check((await lebop("/fixture/release", { method: "POST" })).released === 1, "release the stale call");
         const calls = (await lebop("/fixture/state")).seen.filter(entry => entry.rpc === "tools/call");
-        check(calls.length === 1, "the mcp call was sent once", calls);
+        check(calls.length === 2, "the mcp call was sent once", calls);
         check(JSON.stringify(await heldLine.stored()) === JSON.stringify(["index"]), "lost cell left storage",
             await heldLine.stored());
 
-        // A fenced child's tier denies the cell tool itself, as it denies
-        // `code_js` and `code_py`: no cell runs and nothing reaches the
-        // server. Its nested calls would be fenced too, under the same policy.
+        // A fenced child runs a cell: its nested read passes the tier's
+        // fence, and its nested mutating MCP call is denied in the cell,
+        // with nothing reaching the server.
         const fenced = await open("cells-fenced", "read_only");
-        await fenced.turn("fenced", "exec_js", { yield_ms: 20_000,
-            code: "await tools.mcp__lebop__search({ q: \"fenced\" }); text(\"allowed\");" });
+        await fenced.turn("fenced", "exec_js", { yield_ms: 20_000, code: [
+            "const agents = await tools.list_agents({});",
+            "text(`read ${agents.agents.length}`);",
+            "try { await tools.mcp__lebop__search({ q: \"fenced\" }); text(\"allowed\"); }",
+            "catch (error) { text(`refused ${error?.message ?? error}`); }",
+        ].join("\n") });
         const refused = await finished("fenced");
-        check(refused.includes("occupancy fence denies") && !refused.includes("allowed"),
-            "the fence denies the cell", refused);
-        check(JSON.stringify(await fenced.stored()) === "[]", "no cell was opened", await fenced.stored());
+        check(refused.includes("read 1") && refused.includes("refused mcp__lebop__search was denied")
+            && refused.includes("occupancy fence denies") && !refused.includes("allowed"),
+            "the fence admits the cell and denies its mutating call", refused);
+        check(JSON.stringify(await fenced.stored()) === JSON.stringify(["index"]), "the fenced cell finished",
+            await fenced.stored());
         const afterFence = (await lebop("/fixture/state")).seen.filter(entry => entry.rpc === "tools/call");
-        check(afterFence.length === 1, "the fenced child sent nothing", afterFence);
+        check(afterFence.length === 2, "the fenced child sent nothing", afterFence);
         console.log("line code mode cells passed: " + JSON.stringify({
-            cell, held, topo: topo.outcome, resumed, heldCell, after, refused }));
+            cell, held, topo: topo.outcome, resumed, same, heldCell, after, refused }));
     },
 };
 

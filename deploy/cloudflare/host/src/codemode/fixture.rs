@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::CellJournal;
 
-const PREFIX: &str = "plak.hosted.code-mode-fixture";
+const PREFIX: &str = "plak.hosted.code-mode.fixture";
 
 /// `exec_js` and `wait_js` over one session in `journal`.
 pub(crate) fn registrations(

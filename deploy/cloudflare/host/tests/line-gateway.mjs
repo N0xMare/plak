@@ -596,14 +596,27 @@ export default {
             : message.content?.map(part => part.text ?? "").join("") ?? "")
             .filter(content => content.includes("<process_notice")).join("\n"));
         const last = selected.messages.at(-1);
+        // `call:<tool> <json>`, then one `then:<tool> <json>` line per later
+        // call of the same turn; `$cell` names the cell id the previous
+        // result reported.
+        const steps = text?.startsWith("call:") ? text.slice(5).split("\nthen:") : [];
+        const results = selected.messages.slice(selected.messages.lastIndexOf(users.at(-1)) + 1)
+            .filter(message => message.role === "tool");
         if (last?.role === "tool") {
-            counts.toolResults.push(typeof last.content === "string" ? last.content
-                : last.content?.map(part => part.text).join(""));
+            const result = typeof last.content === "string" ? last.content
+                : last.content?.map(part => part.text).join("");
+            counts.toolResults.push(result);
             reservations.delete(id);
+            if (results.length < steps.length) {
+                const [, name, args] = /^(\S+) (.*)$/su.exec(steps[results.length]) ?? [];
+                const cell = /cell ID (\S+)/u.exec(result)?.[1] ?? "";
+                return response(200, "text/event-stream",
+                    toolChunks(name, JSON.parse(args.replaceAll("$cell", cell)), selected.model), false);
+            }
             return response(200, "text/event-stream", chunks("tool done", selected.model), false);
         }
-        if (text.startsWith("call:")) {
-            const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];
+        if (steps.length > 0) {
+            const [, name, args] = /^(\S+) (.*)$/su.exec(steps[0]) ?? [];
             reservations.delete(id);
             return response(200, "text/event-stream", toolChunks(name, JSON.parse(args), selected.model), false);
         }

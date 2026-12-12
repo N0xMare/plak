@@ -811,7 +811,8 @@ fn failure_error(failure: RunnerFailure) -> ExecutionBackendError {
         }
         RunnerFailure::Spent => ExecutionBackendError::new(
             ExecutionBackendErrorKind::RecoveryRequired,
-            "the runner ran this call and its answer was already taken, so its outcome is unknown",
+            "this call already ran and was not run again; its output was not kept, so it \
+             cannot be shown",
         ),
         RunnerFailure::Refused(detail) => ExecutionBackendError::new(
             ExecutionBackendErrorKind::InvalidRequest,

@@ -52,6 +52,20 @@ fn is_process_presentation_tool(name: &str) -> bool {
     )
 }
 
+/// The registered id prefix of the line's Code Mode cell tools. A cell has
+/// no effect of its own beyond its nested calls, which the session admits
+/// under this same fence, and its retained state, so every tier may run
+/// one. The registered id, not the name, admits it: an MCP server may name
+/// a tool `exec_js`, but its registered id is the MCP pack's.
+pub const CELL_TOOL_ID_PREFIX: &str = "plak.hosted.code-mode.";
+
+/// Whether a non-`mutate` tier may run the registered tool `id`, presented
+/// as `name` with `effect`.
+#[must_use]
+pub fn occupancy_allows(id: &str, name: &str, effect: ToolEffect) -> bool {
+    id.starts_with(CELL_TOOL_ID_PREFIX) || occupancy_read_only_allows(name, effect)
+}
+
 /// Whether a non-`mutate` tier may run the tool `name` with `effect`.
 #[must_use]
 pub fn occupancy_read_only_allows(name: &str, effect: ToolEffect) -> bool {
@@ -91,7 +105,8 @@ impl ToolPolicy for OccupancyReadOnlyPolicy {
     }
 
     fn evaluate(&self, request: ToolPolicyRequest) -> ToolPolicyFuture {
-        let allowed = occupancy_read_only_allows(
+        let allowed = occupancy_allows(
+            request.invocation().identity().tool_id().as_str(),
             request.definition().name().as_str(),
             request.definition().effect(),
         );
@@ -215,6 +230,30 @@ mod tests {
         // An MCP tool that writes is fenced like a file write.
         assert!(!occupancy_read_only_allows(
             "github__create_issue",
+            ToolEffect::Mutating
+        ));
+    }
+
+    #[test]
+    fn every_tier_runs_cell_tools_by_registered_id_not_by_name() {
+        for name in [
+            "code_js", "code_py", "exec_js", "wait_js", "exec_py", "wait_py",
+        ] {
+            assert!(occupancy_allows(
+                &format!("plak.hosted.code-mode.{name}.v1"),
+                name,
+                ToolEffect::Mutating
+            ));
+            // An MCP tool of the same name keeps the MCP fence.
+            assert!(!occupancy_allows(
+                &format!("plakous.mcp.lebop.{name}"),
+                name,
+                ToolEffect::Mutating
+            ));
+        }
+        assert!(!occupancy_allows(
+            "plak.hosted.code-modes.exec_js.v1",
+            "exec_js",
             ToolEffect::Mutating
         ));
     }

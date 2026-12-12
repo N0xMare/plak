@@ -125,6 +125,9 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:
 # Tree's alarm publishes it again and the socket shows the end.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:repair"
+# A cell's two nested process starts run once each across a reset after send.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner"
 # The Tree's VCS stages: two forked children seal, one lands, the other
 # conflicts and is discarded, across a Tree reset mid-mint.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

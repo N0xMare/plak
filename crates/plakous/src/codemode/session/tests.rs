@@ -295,16 +295,25 @@ struct Outer {
 
 fn outer_call(ids: Ids) -> TestResult<Outer> {
     let workspace = tempfile::tempdir()?;
-    let run = RunId::from_str(RUN)?;
-    let turn = TurnId::from_str(ids.turn)?;
-    let attempt = AttemptId::from_str(ids.attempt)?;
-    let call = CallId::from_str(ids.call)?;
     let environment = Arc::new(ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run),
+        ExecutionEnvironmentScope::Run(RunId::from_str(RUN)?),
         workspace.path(),
         workspace.path(),
         ExecutionEnvironmentConfig::default(),
     )?);
+    outer_call_in(ids, environment, workspace)
+}
+
+/// [`outer_call`] in `environment`, over `workspace`.
+fn outer_call_in(
+    ids: Ids,
+    environment: Arc<ExecutionEnvironment>,
+    workspace: tempfile::TempDir,
+) -> TestResult<Outer> {
+    let run = RunId::from_str(RUN)?;
+    let turn = TurnId::from_str(ids.turn)?;
+    let attempt = AttemptId::from_str(ids.attempt)?;
+    let call = CallId::from_str(ids.call)?;
     let mut builder = ToolRegistryBuilder::default();
     for registration in super::super::code_mode_registrations(
         &(Arc::new(Rows::default()) as Arc<dyn CellStore>),
@@ -557,7 +566,7 @@ async fn a_sent_call_of_a_tool_that_is_not_replay_safe_is_not_sent_again() -> Te
         error.contains("outcome of this double call is unknown"),
         "{error}"
     );
-    assert!(error.contains("lost when the session restarted"), "{error}");
+    assert!(error.contains("stopped before it answered"), "{error}");
     assert_eq!(target.sent().len(), 1);
     assert_eq!(target.executions().len(), 1);
     assert_eq!(store.keys(), [INDEX]);
@@ -984,5 +993,169 @@ fn nested_call_ids_are_stable_and_distinct() -> TestResult {
         assert_ne!(id, different);
     }
     assert_eq!(id.as_uuid().get_version_num(), 8);
+    Ok(())
+}
+
+/// Runs `double` as a registered executor would, recording the call id of
+/// each invocation and context it gets and the claim evidence it sends
+/// under.
+#[derive(Default)]
+struct Registered(Mutex<Vec<(CallId, CallId, Option<Digest>)>>);
+
+impl ToolExecutor for Registered {
+    fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .map_err(|_| ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, "poisoned"))?
+                .push((
+                    invocation.call_id(),
+                    context.call_id(),
+                    plakous_tools::operation_context(&context).claim_evidence(),
+                ));
+            let n = invocation.arguments().value()["n"].as_i64().unwrap_or(0);
+            plakous_tools::ToolOutcome::success_text(json!({ "doubled": n * 2 }).to_string())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_registered_tool_runs_each_nested_call_under_its_own_id_and_the_claim() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let executor = Arc::new(Registered::default());
+    let definition = tool("double", ToolEffect::Mutating, &Arc::new(Target::default()))?
+        .definition
+        .clone();
+    let registration = ToolRegistration::new(
+        RegisteredToolId::new("test.double.v1")?,
+        ToolExecutorId::new("test.double.executor.v1")?,
+        ToolExecutorBindingIdentity::new(1, &[b"double"])?,
+        definition,
+        Arc::clone(&executor) as Arc<dyn ToolExecutor>,
+    );
+    let session = session_with(
+        &store,
+        vec![NestedTool::from_registration(&registration)?],
+        Arc::new(AlwaysAllowPolicy),
+        CellSessionOptions::default(),
+    )?;
+    let outer = outer_call(ORIGIN)?;
+    let observed = session
+        .exec(
+            Language::JavaScript,
+            "const a = await tools.double({n: 3}); const b = await tools.double({n: a.doubled}); \
+             text(`b=${b.doubled}`);",
+            None,
+            &outer.context,
+        )
+        .await?;
+    assert!(matches!(observed.state, CellState::Done(_)), "{observed:?}");
+    assert_eq!(texts(&observed.output), ["b=12"]);
+    let origin = CallId::from_str(OUTER_CALL)?;
+    let expected = [
+        nested_call_id(origin, &observed.cell, 1)?,
+        nested_call_id(origin, &observed.cell, 2)?,
+    ];
+    let seen = executor.0.lock().map_err(|_| "poisoned")?.clone();
+    assert_eq!(
+        seen,
+        expected.map(|id| (id, id, Some(outer.claim))).to_vec(),
+        "each call runs once under its derived id, with the driving call's claim"
+    );
+    Ok(())
+}
+
+/// Serves every runner call from a host environment, except a workspace
+/// mutation, which it answers as a call that already ran and whose answer
+/// was taken: what a restored cell gets for a large settled answer.
+#[cfg(feature = "coding-tools")]
+struct SpentMutations {
+    runner: ExecutionEnvironment,
+}
+
+#[cfg(feature = "coding-tools")]
+impl plakous_tools::internal::runner::RunnerLink for SpentMutations {
+    fn call(
+        &self,
+        call: plakous_tools::internal::runner::RunnerCall,
+    ) -> plakous_tools::internal::runner::RunnerCallFuture {
+        use plakous_tools::internal::runner::{
+            RunnerFailure, RunnerVerb, ServeFailure, serve, serve_probe,
+        };
+        let served = match call.verb() {
+            RunnerVerb::MutateWorkspace => {
+                return Box::pin(std::future::ready(Err(RunnerFailure::Spent)));
+            }
+            RunnerVerb::ProbeWorkspace => serve_probe(call.payload().clone(), &|_| true),
+            verb => serve(
+                &self.runner,
+                verb.as_str(),
+                call.payload().clone(),
+                plakous_tools::OperationContext::new(call.cancellation().clone()),
+            ),
+        };
+        Box::pin(async move {
+            served.await.map_err(|failure| match failure {
+                ServeFailure::Unsupported => RunnerFailure::Unsupported,
+                ServeFailure::Backend { error, .. } => RunnerFailure::Backend(error),
+            })
+        })
+    }
+}
+
+/// A nested edit whose runner call already ran and whose answer was not
+/// kept tells the cell so, in words, and nothing runs again.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spent_nested_runner_call_tells_the_cell_it_ran_and_was_not_kept() -> TestResult {
+    use plakous_tools::ToolPack as _;
+    use plakous_tools::internal::runner::{RunnerBackend, runner_descriptor, runner_environment};
+    let workspace = tempfile::tempdir()?;
+    let scope = ExecutionEnvironmentScope::Run(RunId::from_str(RUN)?);
+    let runner = ExecutionEnvironment::host(
+        scope,
+        workspace.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+    )?;
+    let descriptor = runner_descriptor(&runner, plakous_tools::RunnerId::new("spent")?)?;
+    let backend = RunnerBackend::new(descriptor, Arc::new(SpentMutations { runner }))?;
+    let environment = Arc::new(runner_environment(
+        scope,
+        workspace.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+        Arc::new(backend),
+    )?);
+    let patch = crate::packs::files::FilesToolPack::default()
+        .registrations()?
+        .into_iter()
+        .find(|registration| registration.name().as_str() == "apply_patch")
+        .ok_or("no apply_patch")?;
+    let store = Arc::new(Rows::default());
+    let session = session_with(
+        &store,
+        vec![NestedTool::from_registration(&patch)?.replay_safe()],
+        Arc::new(AlwaysAllowPolicy),
+        CellSessionOptions::default(),
+    )?;
+    let outer = outer_call_in(ORIGIN, environment, workspace)?;
+    let observed = session
+        .exec(
+            Language::JavaScript,
+            "try { await tools.apply_patch({ file_path: \"a.txt\", old_string: \"\", \
+             new_string: \"hi\" }); text(\"applied\"); } \
+             catch (error) { text(`refused ${error?.message ?? error}`); }",
+            None,
+            &outer.context,
+        )
+        .await?;
+    let output = texts(&observed.output).join("\n");
+    assert!(
+        output.contains("refused")
+            && output
+                .contains("this call already ran and was not run again; its output was not kept"),
+        "{output}"
+    );
     Ok(())
 }

@@ -628,12 +628,17 @@ async fn configure(
         .as_ref()
         .map(|_| policy::presentation_for(account.vertical()));
     if presentation.is_some() {
-        construct::register_coding(
+        // A cell calls them too; the line's runner journal answers a call id
+        // it already ran with that run's answer.
+        for registration in construct::register_coding(
             policy::registers_patch_envelope(account.vertical(), line.protocol),
             FilesToolPack::default(),
             &mut tools,
         )
-        .map_err(refused)?;
+        .map_err(refused)?
+        {
+            nested.push(crate::codemode::runner_tool(&registration).map_err(refused)?);
+        }
     }
     let ports = register_optional_tools(optional, account.vertical(), settings, &mut tools)?;
     // The tree enforces each topology call's grant; a fenced child's tier

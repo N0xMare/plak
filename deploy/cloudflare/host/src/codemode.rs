@@ -1,9 +1,8 @@
 //! In-process Code Mode on a line: the facade's durable `code_js` and
 //! `code_py` tools (`plakous::codemode`), with suspended cells in the
-//! object's SQLite and the line's MCP and topology tools nested.
-//!
-//! The runner's shell tool is not nested: each of its calls is a durably
-//! claimed effect of the session, which a nested call has no claim for.
+//! object's SQLite and the line's MCP, topology and runner coding tools
+//! nested. A nested runner call carries the claim of the call driving the
+//! cell, under its own derived call id.
 
 use std::sync::Arc;
 
@@ -161,6 +160,16 @@ mod fixture;
 
 #[cfg(feature = "runner-fixture")]
 pub(crate) use fixture::registrations;
+
+/// The coding tool `registration`, run on the line's runner by its own
+/// executor. It is replay-safe: the line journals each runner effect under
+/// the call id, attempt and verb it was sent with, and answers a call sent
+/// again under them with the recorded answer; reads have no effect.
+pub(crate) fn runner_tool(
+    registration: &plakous::tools::ToolRegistration,
+) -> Result<NestedTool, plakous::tools::ToolRuntimeError> {
+    Ok(NestedTool::from_registration(registration)?.replay_safe())
+}
 
 /// The `code_js` and `code_py` registrations over `nested`, under the
 /// hosted registry identity sessions already recorded, with each nested

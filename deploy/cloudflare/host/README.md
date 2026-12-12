@@ -393,21 +393,24 @@ With `code_mode`, the line also registers `code_js` (JavaScript or
 TypeScript on djs) and `code_py` (Python on micro-monty). Cells run inside
 the object's Wasm with a 16 MiB heap, a bounded fuel budget, 256 KiB of
 output across the whole cell, the line's UTC clock and a `WebCrypto` seed,
-and call the line's MCP and topology tools. Output past the bound stops the
-cell at once. Between fuel slices a cell yields to the object's event loop
-and checks for a stop, and it is stopped after 30 s of running time. A
-nested MCP call makes the line's own MCP tool checks: the tool's definition
-is still current, a stop reaches the call, and its result is at most
-1 MiB. While a cell waits on its nested calls it exists only as suspended
-bytes in the object's `line_code_cells` table; it is restored from them
-once the calls answer, and its rows are removed when the call ends or is
-dropped. Nested calls run under call ids derived from the cell, so two calls
-of one tool in a cell are distinct, and run under the line's tool policy;
-a fenced child's tier denies `code_js` and `code_py` themselves. The
-cell session's rows outlive an activation; a cell an evicted activation left
-is forgotten by the next `code_js` or `code_py` call, and any other row in
-the table is removed at the next admission. The runner's `shell` tool is not offered to cells: each of its calls is a
-durably claimed session effect, which a nested call has no claim for.
+and call the line's MCP, topology and runner coding tools. Output past the
+bound stops the cell at once. Between fuel slices a cell yields to the
+object's event loop and checks for a stop, and it is stopped after 30 s of
+running time. A nested MCP call makes the line's own MCP tool checks: the
+tool's definition is still current, a stop reaches the call, and its result
+is at most 1 MiB. While a cell waits on its nested calls it exists only as
+suspended bytes in the object's `line_code_cells` table; it is restored from
+them once the calls answer, and its rows are removed when the call ends or
+is dropped. Nested calls run under call ids derived from the cell, so two
+calls of one tool in a cell are distinct, and run under the line's tool
+policy; a fenced child's tier admits `code_js` and `code_py` by their
+registered ids and fences each nested call by its own name and effect. A
+nested runner call carries the calling call's claim and the runner journal
+keys it by its derived id, so a cell restored after a reset gets the
+recorded answer and a nested command never runs twice. The cell session's
+rows outlive an activation; a cell an evicted activation left is forgotten by
+the next `code_js` or `code_py` call, and any other row in the table is
+removed at the next admission.
 
 With `external_agents`, a root line (never a spawned child) also registers
 `external_agent_spawn`, `_list`, `_status`, `_read` and `_send`, which run

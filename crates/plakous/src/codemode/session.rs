@@ -1012,7 +1012,11 @@ impl CellSession {
                 "the call driving the cell was cancelled while it ran, so its answer was \
                  not kept"
             } else {
-                "its answer was lost when the session restarted"
+                // The host ended or unloaded the process holding the call
+                // between observations: a reset, an eviction, or a line
+                // unloaded once its turn settled.
+                "the host running the cell stopped before it answered, so its answer was \
+                 not kept"
             };
             return Ok(Dispatch::Answer(Err(format!(
                 "the outcome of this {tool} call is unknown: it was sent, and {why}; it was \

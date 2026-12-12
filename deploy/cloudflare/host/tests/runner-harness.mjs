@@ -803,12 +803,12 @@ function submit(line, command, text) {
     };
 }
 
-function create(line, operation) {
+function create(line, operation, template = "root", model = "vendor/model-v1") {
     return {
         op: "create", line, operation_id: operation, home_id: "home-test", settings_revision: 1, seed: null,
-        template: "root", runner: "fake", tools: [],
+        template, runner: "fake", tools: [],
         node: { agent_id: "root", parent_agent_id: null, depth: 0, description: "", prompt: "",
-            output_schema_json: "", schema_digest: "", template: null, tuple_id: "vendor/model-v1",
+            output_schema_json: "", schema_digest: "", template: null, tuple_id: model,
             account: "openrouter", effort: null, status: "running", workspace_id: "w", tier: "mutate",
             attempt_id: ATTEMPT, session_locator: null, path: "/work", branch: null, active_turn: false,
             fold_order: 0, line_id: line, epoch_no: 0,
@@ -1578,5 +1578,85 @@ export const sessions = {
             "a re-paired alias does not serve an older session", refusedRead);
         check((await sent()).length === asked, "the new machine was never asked");
         console.log("session reads passed: " + (await sent()).length + " runner reads");
+    },
+};
+
+// A Code Mode cell nests the line's runner coding tools (\`runner-fixture\`
+// \`exec_js\`/\`wait_js\`). It starts two processes; the line resets once the
+// first is sent. A \`wait_js\` in a later turn restores the cell, sends the
+// first again under its own derived call id, and the runner answers it
+// from its journal: each command runs once, under two journal keys.
+export const codemode_runner = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const operation = "tree:t1:cells-runner:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        const tree = env.TREE.getByName("tree:t1");
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const stub = () => env.LINE.getByName(key);
+        const probe = async () => {
+            try { return await stub().testState(); } catch { return { state: {}, runner: { calls: [] } }; }
+        };
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        let n = 0;
+        const turn = async (text, cut) => {
+            const command = "cells-cmd-" + (++n);
+            if (cut) await stub().testCut(cut);
+            const reply = await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, text));
+            check(applied(reply) === "accepted", "accepted " + command, reply);
+            await waitFor("terminal " + command, async () => {
+                await probe();
+                return terminals(await tree.facts(), command).length > 0;
+            }, 60_000).catch(async error => {
+                throw new Error(error.message + " " + JSON.stringify({ fake: await fake.report(),
+                    line: await probe(), counts: await counts(), facts: factsOf(await tree.facts()).slice(-8) }));
+            });
+            await waitFor("settled " + command, async () => (await probe()).state.turn === null);
+            return terminals(await tree.facts(), command)[0];
+        };
+        const executions = async command => (await fake.report()).executions.filter(run => run === command).length;
+        const start = command => `await tools.process_session_start({ command: "${command}", workdir: ".",
+            login: false, tty: false, keep_stdin_open: false, yield_time_ms: 2000, max_output_bytes: 4000 })`;
+
+        await fake.start();
+        await fake.lease(60_000);
+        check(applied(await tree.send(key, "create", {}, create(id, operation, "cells", "vendor/model-wide")))?.line
+            === id, "create");
+        await waitFor("created", async () => (await probe()).state.created);
+        await turn("hello");
+
+        await turn("call:exec_js " + JSON.stringify({ yield_ms: 20_000, code: [
+            `const one = ${start("echo cell one")};`,
+            `const two = ${start("echo cell two")};`,
+            "text(`one ${JSON.stringify(one)}`); text(`two ${JSON.stringify(two)}`);",
+        ].join("\n") }), "runner_sent");
+        const cells = (await stub().testCells()).map(row => row.call);
+        const cell = cells.find(call => call.startsWith("cell:"))?.slice(5);
+        check(cell !== undefined && cells.includes(`sent:${cell}:1`) && !cells.includes(`sent:${cell}:2`),
+            "the cell was kept with its first call sent", cells);
+        check(await executions("echo cell one") === 1 && await executions("echo cell two") === 0,
+            "only the first command ran before the reset", (await fake.report()).executions);
+
+        // Recovery finalized the first call as unknown; its late answer
+        // reaches the next turn as a steer that names the nested call.
+        await turn("after the reset");
+        const steer = (await counts()).prompts.find(text => text.includes("The runner has since answered"));
+        check(steer?.includes("process.start") && steer.includes("a1b2c3d4e5f6071800000000000000"),
+            "the late answer was steered", (await counts()).prompts.slice(-3));
+        await turn("call:wait_js " + JSON.stringify({ cell_id: cell, yield_ms: 20_000 }));
+        const results = (await counts()).toolResults;
+        const result = results.findLast(text => text?.includes("two ")) ?? "";
+        check(result.includes("one ") && result.includes("out:echo cell one") && result.includes("out:echo cell two"),
+            "the restored cell got both answers", results.slice(-3));
+        check(await executions("echo cell one") === 1 && await executions("echo cell two") === 1,
+            "each command ran once", (await fake.report()).executions);
+        const starts = (await probe()).runner.calls.filter(call => call.verb === "process.start");
+        check(starts.length === 2 && new Set(starts.map(call => call.call)).size === 2
+            && starts.every(call => call.answered), "two journal rows under two derived call ids", starts);
+        check(JSON.stringify((await stub().testCells()).map(row => row.call)) === JSON.stringify(["index"]),
+            "the finished cell left storage", await stub().testCells());
+        console.log("code mode runner passed: " + JSON.stringify({ cell, starts: starts.map(call => call.call) }));
     },
 };

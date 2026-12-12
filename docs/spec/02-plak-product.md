@@ -1308,18 +1308,25 @@ actors and is not a second runtime.
   the turn; a missing server or secret refuses the activation. Code Mode
   registers `code_js` (djs) and `code_py` (micro-monty) cells that run inside
   the object's Wasm under heap, fuel, output and running-time bounds, yield
-  between fuel slices so a stop reaches them, and call the line's MCP and
-  topology tools. A cell waiting on nested calls exists only as suspended
-  bytes in the line's storage and is restored when the calls answer. The cell
-  session's rows outlive an activation: a later call forgets a cell an
-  evicted activation left, and the next admission removes any other row.
-  Nested calls are admitted under the line's tool policy; a fenced child's
-  tier denies the Code Mode tools themselves. The runner's
-  `shell` tool is not offered to cells, because each of its calls is a
-  durably claimed session effect that a nested call has no claim for.
-  External agent tools are offered only on a root line and relay through the
-  gateway (section 4.7). The bounds and reserved names are owned by
-  `deploy/cloudflare/host/src/tools.rs` and `deploy/cloudflare/host/src/codemode.rs`.
+  between fuel slices so a stop reaches them, and call the line's MCP,
+  topology and runner coding tools. A cell waiting on nested calls exists
+  only as suspended bytes in the line's storage and is restored when the
+  calls answer. The cell session's rows outlive an activation: a later call
+  forgets a cell an evicted activation left, and the next admission removes
+  any other row. Nested calls are admitted under the line's tool policy, each
+  under its own call id derived from the calling call, the cell and the
+  request ordinal (chapter 01 section 9.1). A fenced child's tier admits the
+  Code Mode tools by their registered ids (`plak.hosted.code-mode.*`) and
+  fences each nested call by its own name and effect. A nested runner call
+  carries the calling call's claim, and the line's runner journal keys it by
+  its derived id, so a cell restored after a reset sends it again and gets
+  the recorded answer: a nested command never runs twice. After a restart,
+  only the answer of an edit across very many files can be reported as not
+  kept, because reads are never journaled and every other keyed answer is
+  small. External agent tools are offered only on a root line and relay
+  through the gateway (section 4.7). The bounds and reserved names are owned
+  by `deploy/cloudflare/host/src/tools.rs` and
+  `deploy/cloudflare/host/src/codemode.rs`.
 - **Not hosted.** Operator terminals, host-local files and VCS, home skills,
   approvals, reload and account management are absent; their requests
   refuse visibly. Workspaces, VCS, processes and project context run on

@@ -349,7 +349,8 @@ pub fn coding_packs(
 
 /// Registers the coding packs' tools on a line, with or without the Codex
 /// freeform patch envelope
-/// ([`registers_patch_envelope`](super::policy::registers_patch_envelope)).
+/// ([`registers_patch_envelope`](super::policy::registers_patch_envelope)),
+/// and returns what it registered.
 ///
 /// # Errors
 /// Refuses what [`coding_packs`] or the registry refuses.
@@ -357,7 +358,8 @@ pub fn register_coding(
     patch_envelope: bool,
     files: plakous::tools::FilesToolPack,
     builder: &mut plakous::tools::ToolRegistryBuilder,
-) -> Result<(), plakous::tools::ToolRuntimeError> {
+) -> Result<Vec<plakous::tools::ToolRegistration>, plakous::tools::ToolRuntimeError> {
+    let mut registered = Vec::new();
     for pack in coding_packs(files)? {
         for registration in pack.registrations()? {
             if patch_envelope
@@ -366,11 +368,12 @@ pub fn register_coding(
                     plakous::model::ToolInputContract::Utf8(_)
                 )
             {
-                builder.register(registration)?;
+                builder.register(registration.clone())?;
+                registered.push(registration);
             }
         }
     }
-    Ok(())
+    Ok(registered)
 }
 
 /// The registered names the coding packs own.
