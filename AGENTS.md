@@ -16,8 +16,11 @@ repository-only `plakd-core` crate (under `crates/hosting/`), which owns the
 hosted object protocol, the actors and the tree store with no supported Rust
 API and builds natively for its tests. It runs on Cloudflare or self-hosted
 under `workerd` (`deploy/cloudflare/host/local`); there is no second runtime
-and no native host binary. Wire DTOs belong in `plakd-wire-types`. No
-application client or UI is shipped here.
+and no native host binary. Wire DTOs belong in `plakd-wire-types`.
+The repository-only `plak-client` crate (under `crates/client/`) owns the
+client side of the wire: host configuration, credentials, connections and the
+session API. `bin/plak` is the command line over it, argument parsing and
+output only. No terminal or web UI is shipped here.
 The repository-only `plakd-runner` host crate owns the runner machine: its
 home, daemon, edge uplink and `git`/`jj` workspaces. `bin/plak-runner` is the
 standalone runner binary over it, with no provider or Code Mode crate.

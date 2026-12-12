@@ -9,11 +9,12 @@ version and is pinned exactly. The registry cohort is defined in §6.5;
 a checkout is a complete build.
 Compatibility is limited to the [persisted-version rules](00-overview.md#persisted-versions).
 
-Three things ship. The `plak-gateway` and `plak-runner` executables ship
+Four things ship. The `plak-gateway` and `plak-runner` executables ship
 as release artifacts: each release tag carries one tarball per supported
 target and `SHA256SUMS` (§6.6). The host ships as source: the owner builds
 the `deploy/cloudflare/host` bundle and deploys it to Cloudflare or runs
-it under the pinned workerd (§6.2). There is no self-update (§6.3).
+it under the pinned workerd (§6.2). The `plak` command-line client ships as
+source and builds from a checkout; it is not a release artifact. There is no self-update (§6.3).
 Provider feature selection grants neither retry nor credential authority;
 the header-free exchange observer is shared across those routes.
 
@@ -55,7 +56,8 @@ Rust inventories; published-internal packages only complete the registry
 cohort. Repository-only packages do not publish to crates.io. The
 executables and host libraries are repository-only and retain their
 release artifact roles; test packages do not enter production. Retired
-packages are not yanked. No retired `plak` alias or shim ships.
+packages are not yanked. The name `plak` belongs to the command-line
+client; no retired alias or shim ships under it.
 
 Cargo metadata owns layout, layers, classes and edges; directory placement
 grants no dependency permission. The checker refuses unreviewed changes and
@@ -99,9 +101,9 @@ by their external consumer fixtures. The facade pins its curated SDK;
 agent pins typed construction, turns, control and observations, not
 store/host authority; model and tools pin Custom construction and
 registration. Being public outside these inventories is not support.
-The host pins its wire protocol 14 schema; `plak-gateway` and
-`plak-runner` pin their command lines and exit behavior, not their
-direct Rust libraries.
+The host pins its wire protocol 14 schema; `plak-gateway`,
+`plak-runner` and `plak` pin their command lines and exit behavior, not
+their direct Rust libraries.
 
 ### 3.2 Withheld authority
 
@@ -141,7 +143,8 @@ and is included in `full`. Without that native feature, `plakous-runner`
 has empty defaults and exposes only the portable `protocol` module.
 
 Git and JJ support are always present in `plak-runner`; each drives its
-own CLI. No terminal UI, clipboard, or application client ships.
+own CLI. The `plak` command line is the one client that ships; no terminal
+or web UI or clipboard capture does.
 Each package declares its own features, including UUID uses in tests;
 workspace unification does not prove standalone builds.
 

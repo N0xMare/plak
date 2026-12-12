@@ -1,13 +1,14 @@
 # The Plak product
 
-Plak ships one actor host and two standalone executables. The host is the
+Plak ships one actor host, two standalone executables and a command-line
+client. The host is the
 hosted actor host of section 4.8: the `Home`, `Tree` and `Line` Durable
 Objects and a `RunnerLink` relay, built to wasm32 over `plakd-core` and
 deployed from `deploy/cloudflare/host/`. It runs on Cloudflare Workers or,
 self-hosted, under the pinned `workerd` (section 4.6). `plak-gateway` is the
 credential gateway (section 4.7) and `plak-runner` is the runner machine
 (section 2.1). External clients speak wire protocol 14 to the host (section
-4.4); the repository ships no application client. This chapter governs what
+4.4); the `plak` command line is one of them (section 5). This chapter governs what
 the product stores, accepts, presents to models and operators, and refuses.
 
 Chapter 00 owns layering and persisted versions, chapter 01 the library,
@@ -39,7 +40,8 @@ Release, into a versioned directory with links in the user's binary
 directory. It refuses a release that ships `plakd` and names that release's
 own installer instead.
 
-There is no terminal UI, clipboard capture or bundled application client.
+There is no terminal UI, web UI or clipboard capture; the `plak` command
+line is the one bundled client (section 5).
 Clients own appearance, input editing, navigation and rendering; the host
 owns catalogs, settings, admission, stores and every authority decision
 (section 5).
@@ -1325,9 +1327,12 @@ actors and is not a second runtime.
 
 ## 5. External client boundary
 
-The product ships no terminal or web application client. Independently
-maintained clients speak wire protocol 14 (section 4.4); a deployment may
-serve an operator-supplied web build behind the same ingress (section 4.5).
+The product ships one client, the `plak` command line, over the
+repository-only `plak-client` crate, and no terminal or web UI. `plak`
+reaches only operations the host serves to a browser principal and holds no
+authority a browser lacks. Other clients are maintained independently and
+speak wire protocol 14 (section 4.4); a deployment may serve an
+operator-supplied web build behind the same ingress (section 4.5).
 
 The host keeps catalog construction, attachment eligibility, settings,
 credential use through the gateway, runner authority, stores and admission.

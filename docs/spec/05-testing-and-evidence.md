@@ -105,7 +105,7 @@ paperwork or source-size quota. Canonical groups:
 | tests-durability | core crash and SQLite SIGKILL profile |
 | tests-serial | wall-clock bounded profile |
 | tests-install | complete install profile including exclusive indexed campaigns |
-| cloudflare | `plakd-cloudflare` wasm build and offline workerd suite: home, tree and line object admission across restarts and a refused newer stored revision, and Worker ingress (Access assertions, origin, assets and headers, admin routes and the private Home upgrade) under Node and workerd; compatibility dates match the workerd pin; required tools are pinned and a missing tool fails the group; the Line's shell tool against a fake runner through the runner-link object, with connection cuts, resets, lease lapse, tamper and backpressure |
+| cloudflare | `plakd-cloudflare` wasm build and offline workerd suite: home, tree and line object admission across restarts and a refused newer stored revision, and Worker ingress (Access assertions, origin, assets and headers, admin routes and the private Home upgrade) under Node and workerd; compatibility dates match the workerd pin; required tools are pinned and a missing tool fails the group; the Line's shell tool against a fake runner through the runner-link object, with connection cuts, resets, lease lapse, tamper and backpressure; the built `plak` binary against the local entry and the fake runner, its output and exit codes |
 
 Tiers are not nested. Fast is static and scoped parallel for touched
 packages; batch is static, standalone, contracts, scoped tooling/parallel,
@@ -114,8 +114,8 @@ platform-sensitive test lanes on a shared build. Linux install is builds,
 workspace rustdoc, full tooling/parallel and complete install; Mac
 install-checks runs all four unscoped lanes. Full selects every group
 and ignored retirement soaks; soak alone is selected long evidence.
-Linux batch includes cloudflare when the hosted package or its portable
-dependencies change; Mac batch never does. Batch does not include install. Install-family changes require
+Linux batch includes cloudflare when the hosted package, its portable
+dependencies or the command-line client change; Mac batch never does. Batch does not include install. Install-family changes require
 explicit tests-install before handoff. Steps refuses unknown/empty groups
 and can share batch scope without adding groups implicitly.
 

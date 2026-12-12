@@ -25,9 +25,10 @@ Plakous agents and compose them, but each agent stays an isolated single-agent
 runtime, and multi-agent composition does not enter L0 without a change to this
 chapter.
 
-Except for the product-owned host libraries under `crates/hosting`, every
-other `crates/**` package is a Plakous library **below the facade** —
-`plakous-providers` and the engines — composed behind the facade. Direct
+Except for the product-owned host libraries under `crates/hosting` and the
+client library under `crates/client`, every other `crates/**` package is a
+Plakous library **below the facade** — `plakous-providers` and the
+engines — composed behind the facade. Direct
 package nameability does not confer a support promise. The facade is the
 only L0 complete-workflow surface.
 
@@ -42,7 +43,9 @@ repository-only `plakd-core` dependency owns hosted execution, the agent
 tree and its store; its `plakd-runner` dependency owns the runner machine and
 the `git`/`jj` workspaces it serves; its `plakd-gateway` dependency owns the
 credential gateway service; `plakd-accounts` owns account identity and the
-home's secret files, shared by all of them. The core consumes the facade and
+home's secret files, shared by all of them. The repository-only
+`plak-client` owns the client side of the wire for the `plak` command line
+and depends on `plakd-wire-types` alone among workspace crates. The core consumes the facade and
 `plakd-wire-types` (the host wire and the hosted settings document), selects image normalization
 directly (chapter 06 §3), and never depends on the binary package. Neither
 product library supplies a supported Rust API.

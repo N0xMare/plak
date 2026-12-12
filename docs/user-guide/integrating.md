@@ -1,6 +1,7 @@
 # Integrating a client
 
-No application client ships. A client talks to the Plak host over wire
+The repository ships one client, the [`plak` command line](cli.md). A
+client talks to the Plak host over wire
 protocol 14 on the authenticated `/wire` WebSocket, and reads a few JSON
 routes beside it. The normative contracts are
 [wire protocol 14](../spec/02-plak-product.md#44-wire-protocol-14) and

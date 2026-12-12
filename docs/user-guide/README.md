@@ -1,6 +1,6 @@
 # Plak user guide
 
-Plak is a hosted agent product built on the Plakous library. It ships three
+Plak is a hosted agent product built on the Plakous library. It ships four
 parts:
 
 - **The Plak host**: the `Home`, `Tree` and `Line` Durable Objects in
@@ -11,9 +11,12 @@ parts:
   keys and relays model calls for the host, which never sees a credential.
 - **`plak-runner`**: the runner machine. Hosted lines run their `shell` tool
   there, in a workspace you consent to.
+- **`plak`**: the command line. It runs prompts, waits for answers and reads
+  transcripts on a host, for you, your scripts or an agent.
 
-No application client ships. Clients speak wire protocol 14 over the host's
-authenticated `/wire` WebSocket.
+`plak` is the only client that ships; there is no terminal or web UI.
+Clients speak wire protocol 14 over the host's authenticated `/wire`
+WebSocket.
 
 Start here:
 
@@ -30,6 +33,8 @@ Start here:
   gateway holds and the routes hosted lines use.
 - **[Agents and orchestration](agents-and-orchestration.md)**: templates,
   profiles, the working set and the topology tools.
+- **[The command line](cli.md)**: `plak`, which runs prompts, waits for
+  answers and reads transcripts from a shell, a script or an agent.
 - **[Integrating](integrating.md)**: writing a client for wire protocol 14.
 - **[Embedding](embedding.md)**: building a Rust application on the Plakous
   facade.

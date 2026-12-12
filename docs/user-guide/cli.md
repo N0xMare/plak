@@ -1,0 +1,130 @@
+# The `plak` command line
+
+`plak` drives sessions on a Plak host from a shell, a script or an agent. It
+speaks wire protocol 14 like any other client (see [Integrating](integrating.md))
+and reaches every operation the host serves to a browser principal. Its
+output is short by default: `plak run`, `plak send` and `plak wait` print
+only the final answer on stdout.
+
+## Install
+
+Build it from a checkout:
+
+```sh
+cargo install --locked --path bin/plak
+```
+
+It is not in the release tarballs or `install.sh`.
+
+## Configure a host
+
+Hosts live in `~/.config/plak/config.toml` (or `$XDG_CONFIG_HOME/plak/`, or
+the file `$PLAK_CONFIG` names). `plak host add` writes it with mode `0600`.
+A host can carry a default machine, workspace and profile, so the common
+call is `plak run "prompt"`.
+
+For the self-hosted local host, use its browser token:
+
+```sh
+plak host add local http://127.0.0.1:8788 \
+    --bearer-file ~/.local/state/plak-local/browser-token \
+    --machine build --workspace /home/me/dev/app --profile main --default
+plak status
+```
+
+For a Cloudflare host, use an Access service token: its client ID and secret
+on two lines of a `0600` file given with `--access-file`, or in
+`PLAK_ACCESS_CLIENT_ID` and `PLAK_ACCESS_CLIENT_SECRET`. The host admits a
+service token as a browser principal only when the deployment names it in
+`ACCESS_BROWSER_SERVICE_CLIENT_ID`, which only a preview deployment may do
+(see [Configuration](configuration.md#deployment-variables)). The principal is
+then `service:<client id>`, and the settings document must list it.
+
+`plak` refuses a credential file that others can read. `plak host ls`,
+`plak host use NAME` and `plak host rm NAME` manage the list; `--host NAME`
+picks one for a single command.
+
+## Run a prompt
+
+```sh
+answer=$(plak run "run the tests and summarize failures")
+plak run --machine build --workspace /src/app --profile main - < prompt.txt
+plak run --detach "long task"      # prints the session ID once accepted
+plak send 9f2c "now add a test"    # SESSION is an ID, a unique prefix or --last
+plak send 9f2c --queue "then update the changelog"
+plak send 9f2c --steer "skip the slow suite"
+plak wait 9f2c --timeout 30m
+```
+
+`run` creates a session, sends the prompt and waits for the root turn to end.
+`--template T --model ACCOUNT=MODEL` replaces a profile,
+`--account KIND=ACCOUNT` chooses an account, `--image FILE` attaches an image,
+`--title` names the session and `--rm` deletes it afterwards. Creation is
+idempotent on `--request-id UUID`.
+
+Progress (each tool call and subagent event) goes to stderr only on a
+terminal or with `-v`. If the connection drops, `plak` attaches again and
+reports what the transcript shows. It never sends a prompt twice.
+
+`--last` names the most recently active unarchived session. The directory
+orders sessions by their last change, to the second.
+
+## Read a transcript
+
+```sh
+plak log 9f2c                      # the last turn, one line per tool call
+plak log 9f2c --full               # every turn, with tool detail and thinking
+plak log 9f2c --since 12:runtime:0 --max-bytes 20000
+plak log 9f2c --agent a1 -f        # a subagent's transcript, followed
+```
+
+Row keys come from `--json` output.
+
+## Everything else
+
+| Command | What it does |
+| --- | --- |
+| `plak new` | Create a session and print its ID |
+| `plak ls [--all] [--watch]` | List sessions and their activity |
+| `plak show SESSION` | State, machine, workspace, profile, queue, agents and last usage |
+| `plak interrupt SESSION` | Interrupt the root turn |
+| `plak stop SESSION` | Stop the turn, its processes and its subagents |
+| `plak compact SESSION` | Compact an idle session's history |
+| `plak fork SESSION` | Copy an idle session into a new one and print its ID |
+| `plak rename SESSION [--title T]` | Set or clear the title |
+| `plak archive SESSION [--undo]` | Archive or restore |
+| `plak rm SESSION [--wait]` | Delete; `--wait` retries while the session is busy |
+| `plak queue SESSION [ls\|edit ID TEXT\|mv ID POS\|rm ID\|send-now ID]` | Read and edit queued follow-ups |
+| `plak agents SESSION [interrupt\|close NODE\|mail NODE MESSAGE]` | The agent tree and its controls; `root` names the root |
+| `plak machines [dirs MACHINE [PATH]]` | Paired machines and presence, or directories to pick a workspace from |
+| `plak profiles` | Profiles, templates and accounts a new session can use |
+| `plak accounts [refresh [ACCOUNT]]` | Gateway account readiness and allowance |
+| `plak settings get`, `plak settings put FILE` | The settings document; `put` takes what `get` prints and is refused if the revision moved |
+| `plak status` | Host protocol and build, gateway readiness and machine presence |
+| `plak wire schema` | The protocol 14 JSON Schema of this build |
+| `plak skill` | The agent skill that matches this build |
+
+The hosted host sends a session's queue with its next transcript change, not
+when a client attaches. So `plak queue` on a busy session can wait up to 30
+seconds, until the turn next writes a row. It delivers operator mail only to
+the root, and refuses mail to a subagent.
+
+## Output and exit codes
+
+`--json` writes one compact JSON object per line. Transcript rows are the
+wire's own rows, inside `{"type": "row", "key", "row"}`. A run ends with
+`{"type": "result", "session", "outcome", "text", "usage", "duration_ms"}`.
+
+A failure is one line on stderr: what failed, the host's refusal name when it
+refused, and the command to try next. With `--json` it is also a
+`{"type": "error", "exit", "refusal", "message", "hint"}` object on stdout.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The root turn completed, or the command succeeded |
+| 1 | The turn ended in an error |
+| 2 | Bad arguments, or no such session |
+| 3 | The host refused the request |
+| 4 | The turn was interrupted or stopped |
+| 5 | `--timeout` passed; the session keeps running and its ID is printed |
+| 6 | Could not connect or authenticate |

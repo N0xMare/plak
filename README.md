@@ -5,8 +5,9 @@ Plak hosts software-engineering agents on one actor host: `Home`, `Tree` and
 one WebAssembly bundle under [`deploy/cloudflare/host/`](deploy/cloudflare/host/).
 The same bundle deploys to Cloudflare Workers or runs on your own machine
 under `workerd`. Plakous is the embeddable Rust harness library underneath
-it. The repository ships no terminal or web application client: integrators
-build and maintain their own against the host wire protocol.
+it. The repository ships one client, the `plak` command line, and no
+terminal or web UI: integrators build their own against the host wire
+protocol.
 
 Plakous owns the single-agent loop, tools, providers, admission, persistence
 and recovery. The host adds product settings, hosted sessions, paired runners
@@ -46,14 +47,25 @@ route; use it at your own risk. See
 [providers and accounts](docs/user-guide/providers-and-accounts.md) for login,
 review notices, exact model selection and supported compositions.
 
+## Drive the host from a shell
+
+`plak` runs prompts, waits for answers, reads transcripts and reaches every
+operation the host serves, with short output and stable exit codes for
+scripts and agents. See [the command line](docs/user-guide/cli.md).
+
+```sh
+plak run "run the tests and summarize failures"
+```
+
 ## Build your own client
 
 The host serves wire protocol 14 on its authenticated `/wire` WebSocket, with
 no version negotiation. Clients own rendering, navigation, input and local
 preferences; settings, credential operations, admission and durable authority
 remain on the host. Start with [Integrating](docs/user-guide/integrating.md)
-for a handshake/attach transcript and client responsibilities. There is no
-bundled application-client SDK.
+for a handshake/attach transcript and client responsibilities. The
+`plak-client` crate behind `plak` is repository-only and offers no supported
+Rust API.
 
 ## Embed Plakous
 
