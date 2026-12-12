@@ -76,6 +76,7 @@ mod vertical;
 #[path = "subscriptions/vertical_unavailable.rs"]
 mod vertical;
 
+pub use crate::native_provider::NativeToolMode;
 pub use error::NativeSubscriptionError;
 pub use login_types::{
     CompatibilityNotice, NativeDeviceCode, NativeLoginCompletion, NativeLoginEffects,
@@ -85,7 +86,7 @@ pub use login_types::{
 use models::require_exact_native_tool_mode;
 pub use models::{
     CatalogPublicationSkipped, NativeModelCatalog, NativeModelSelector, NativeModelSelectorError,
-    NativeModelSummary, NativeModelVisibility, NativeServiceTierSummary, NativeToolMode,
+    NativeModelSummary, NativeModelVisibility, NativeServiceTierSummary,
     NativeToolModeRequirementError,
 };
 pub use paths::SubscriptionPaths;

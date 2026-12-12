@@ -492,7 +492,7 @@ pub mod subscriptions;
 /// subscription request gate.
 #[cfg(target_arch = "wasm32")]
 pub mod subscriptions {
-    pub use crate::native_provider::NativeProvider;
+    pub use crate::native_provider::{NativeProvider, NativeToolMode};
     pub use plakous_model::subscription_limit::{
         InMemorySubscriptionRequestGate, SubscriptionGateClock, SubscriptionRequestGate,
         SubscriptionRequestLimits, TurnScopedSubscriptionRequestGate,
@@ -512,8 +512,6 @@ pub mod subscriptions {
     mod scope;
     #[cfg(all(feature = "gateway-client", feature = "claude"))]
     pub use gateway_routes::claude_with_gateway;
-    #[cfg(all(feature = "gateway-client", feature = "codex"))]
-    pub use gateway_routes::codex_with_gateway;
     #[cfg(all(feature = "gateway-client", feature = "grok"))]
     pub use gateway_routes::grok_with_gateway;
     #[cfg(all(
@@ -523,6 +521,8 @@ pub mod subscriptions {
     pub use gateway_routes::{
         GatewaySubscriptionError, GatewaySubscriptionRoute, gateway_route_selection,
     };
+    #[cfg(all(feature = "gateway-client", feature = "codex"))]
+    pub use gateway_routes::{codex_tool_mode_with_gateway, codex_with_gateway};
 }
 
 /// Curated Anthropic integration configuration.

@@ -297,27 +297,18 @@ pub async fn claude_with_gateway(
     })
 }
 
-/// Configures `selected`, the catalog-admitted Codex subscription route of
-/// [`gateway_route_selection`], for the gateway-held `account`: Responses
-/// dispatch over the gateway, every catalog permit from `request_gate` and
-/// each turn's inference permits from its own scope of it.
-///
-/// # Errors
-/// Refuses a login whose gateway consent is not current, a login the
-/// custodian does not hold Ready, a catalog that does not admit the model,
-/// a behavior the route does not admit, and relay failures.
+/// The Codex model resolver for the gateway-held `account`, its catalog
+/// read once, every catalog permit from `request_gate`.
 #[cfg(feature = "codex")]
-pub async fn codex_with_gateway(
+async fn codex_resolver(
     gateway: &GatewayCustody,
-    clock: Arc<dyn Clock>,
+    clock: &Arc<dyn Clock>,
     account: &str,
-    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
-    selected: &SelectedProviderConfiguration,
-) -> Result<GatewaySubscriptionRoute> {
+    request_gate: &Arc<TurnScopedSubscriptionRequestGate>,
+) -> Result<plakous_providers::openai::CodexModelResolver> {
     use plakous_providers::openai::{
         CodexCompatibilityAcceptance, CodexModelResolver, CodexSubscriptionCredentialManager,
         CodexSubscriptionIntegrationProfile, StandardOpenAiHttpConfig,
-        compile_codex_subscription_configuration,
     };
     let profile = CodexSubscriptionIntegrationProfile;
     let (slot, accepted_at) = accepted(
@@ -350,6 +341,52 @@ pub async fn codex_with_gateway(
         StandardOpenAiHttpConfig::default(),
     )?;
     resolver.refresh_catalog().await?;
+    Ok(resolver)
+}
+
+/// The tool mode the gateway-held `account`'s Codex catalog gives `model`,
+/// read as [`codex_with_gateway`] reads it; `None` when the row names none
+/// this build recognizes.
+///
+/// # Errors
+/// Refuses as [`codex_with_gateway`] does before it configures.
+#[cfg(feature = "codex")]
+pub async fn codex_tool_mode_with_gateway(
+    gateway: &GatewayCustody,
+    clock: Arc<dyn Clock>,
+    account: &str,
+    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
+    model: &str,
+) -> Result<Option<super::NativeToolMode>> {
+    use plakous_providers::openai::CodexCatalogToolMode;
+    let resolver = codex_resolver(gateway, &clock, account, &request_gate).await?;
+    let (_, evidence, _, _) = resolver.resolve_with_retrieval(model)?;
+    Ok(evidence.tool_mode().map(|mode| match mode {
+        CodexCatalogToolMode::Direct => super::NativeToolMode::Direct,
+        CodexCatalogToolMode::CodeMode => super::NativeToolMode::CodeMode,
+        CodexCatalogToolMode::CodeModeOnly => super::NativeToolMode::CodeModeOnly,
+    }))
+}
+
+/// Configures `selected`, the catalog-admitted Codex subscription route of
+/// [`gateway_route_selection`], for the gateway-held `account`: Responses
+/// dispatch over the gateway, every catalog permit from `request_gate` and
+/// each turn's inference permits from its own scope of it.
+///
+/// # Errors
+/// Refuses a login whose gateway consent is not current, a login the
+/// custodian does not hold Ready, a catalog that does not admit the model,
+/// a behavior the route does not admit, and relay failures.
+#[cfg(feature = "codex")]
+pub async fn codex_with_gateway(
+    gateway: &GatewayCustody,
+    clock: Arc<dyn Clock>,
+    account: &str,
+    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
+    selected: &SelectedProviderConfiguration,
+) -> Result<GatewaySubscriptionRoute> {
+    use plakous_providers::openai::compile_codex_subscription_configuration;
+    let resolver = codex_resolver(gateway, &clock, account, &request_gate).await?;
     let (model, evidence, retrieval, images) =
         resolver.resolve_with_retrieval(selected.route().requested_model().as_str())?;
     // As a native Codex resolution: a content-filtered round retries once

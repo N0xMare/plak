@@ -1,6 +1,6 @@
 //! Account-admitted model summaries, selectors and native tool modes.
 
-use super::{Error, ModelId, NativeProvider, ReasoningEffort, fmt};
+use super::{Error, ModelId, NativeProvider, NativeToolMode, ReasoningEffort, fmt};
 
 /// Credential-free summary of one exact account-admitted native model.
 ///
@@ -237,21 +237,6 @@ impl NativeModelSelector {
         }
         Ok(())
     }
-}
-
-/// Exact provider-advertised native tool presentation admitted for a resolved model.
-///
-/// This facade-owned type deliberately does not expose provider catalog types. A
-/// value is present only when fresh, authenticated evidence for the exact
-/// resolved model supplied one of the closed modes understood by this release.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum NativeToolMode {
-    /// Expose the ordinary qualified direct tool catalog.
-    Direct,
-    /// Expose both the ordinary direct catalog and local Code Mode controls.
-    CodeMode,
-    /// Expose only the local Code Mode controls.
-    CodeModeOnly,
 }
 
 /// Provider-authored visibility of an authenticated native model row.
