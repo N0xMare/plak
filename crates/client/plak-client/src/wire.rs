@@ -25,7 +25,7 @@ const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// The host waits 10 seconds for Hello; the client waits as long for Welcome.
 const WELCOME_WAIT: Duration = Duration::from_secs(10);
 /// The longest a request waits for its answer.
-pub const REQUEST_WAIT: Duration = Duration::from_secs(60);
+const REQUEST_WAIT: Duration = Duration::from_secs(60);
 
 /// An admitted request's answer.
 #[derive(Clone, Debug)]

@@ -173,6 +173,9 @@ check(hosts.stdout.startsWith("* local  " + origin), "host ls names the default"
 const status = cli(["status"]);
 expectExit(status, 0, "status");
 check(status.stdout.includes("protocol 14") && /machine fake online/.test(status.stdout), "status", status.stdout);
+const statusJson = cli(["status", "--json"]).lines()[0];
+check(typeof statusJson.host_generation === "string" && /^[0-9]+$/.test(statusJson.host_generation),
+    "status --json keeps the host generation exact as text", statusJson);
 
 // One-shot run with a tool call, in JSON.
 const run = cli(["run", "--json", bash("echo cli-one")]);
@@ -281,7 +284,7 @@ const runningId = running.stdout.trim();
 await sleep(2000);
 expectExit(cli(["stop", runningId]), 0, "stop");
 const stopped = cli(["wait", runningId, "--timeout", "30s"]);
-check(stopped.code === 0 || stopped.code === 4, "a stopped turn ends interrupted or idle", stopped);
+expectExit(stopped, 4, "wait on a stopped turn");
 
 // A plain prompt to a busy session is refused before anything is sent;
 // a steer joins the running turn, a non-detached follow-up waits for its own.

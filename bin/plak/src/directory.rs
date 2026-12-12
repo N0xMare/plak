@@ -218,7 +218,7 @@ pub async fn status(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
     if out.json {
         out.object(&json!({"type": "status", "host": host.name, "url": host.origin(),
             "proto": welcome.proto, "binary_id": welcome.binary_id,
-            "host_generation": welcome.host_generation, "gateway": gateway, "runners": runners["runners"]}));
+            "host_generation": welcome.host_generation.to_string(), "gateway": gateway, "runners": runners["runners"]}));
         return Ok(Exit::Completed);
     }
     out.line(&format!(

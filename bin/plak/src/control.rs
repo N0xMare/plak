@@ -103,14 +103,46 @@ async fn attached(
     Ok((connection, row, view))
 }
 
-/// Prints `{"type": kind, "session": session}` or the line `text`.
-fn done(out: &Out, kind: &str, session: &str, text: &str) -> Exit {
+/// Prints `{"type": kind, "session": session}` or the line `verb session`.
+fn done(out: &Out, kind: &str, verb: &str, session: &str) -> Exit {
     if out.json {
         out.object(&json!({"type": kind, "session": session}));
     } else {
-        out.line(text);
+        out.line(&format!("{verb} {session}"));
     }
     Exit::Completed
+}
+
+/// Sends the target session the operation `op` builds; returns its ID.
+async fn session_op(
+    host: Option<&str>,
+    target: &Target,
+    what: &str,
+    op: impl FnOnce(String) -> wire::Op,
+) -> Result<String, Failure> {
+    let host = crate::host(host)?;
+    let mut connection = crate::connect(&host).await?;
+    let row = crate::turn::resolve(&mut connection, target).await?;
+    connection
+        .call(op(row.session.clone()))
+        .await
+        .map_err(|error| Failure::from_error(what, &error))?;
+    Ok(row.session)
+}
+
+/// Sends the target session's root `intent`; returns the session's ID.
+async fn session_intent(
+    host: Option<&str>,
+    target: &Target,
+    what: &str,
+    intent: SessionIntent,
+) -> Result<String, Failure> {
+    let (mut connection, row, view) = attached(host, target).await?;
+    connection
+        .control(&view, intent)
+        .await
+        .map_err(|error| Failure::from_error(what, &error))?;
+    Ok(row.session)
 }
 
 pub async fn new(out: &Out, host: Option<&str>, args: NewArgs) -> Result<Exit, Failure> {
@@ -188,49 +220,28 @@ pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
 }
 
 pub async fn interrupt(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
-    let (mut connection, row, view) = attached(host, &target).await?;
-    connection
-        .control(&view, SessionIntent::Interrupt)
-        .await
-        .map_err(|error| Failure::from_error("interrupt the turn", &error))?;
-    Ok(done(
-        out,
-        "interrupted",
-        &row.session,
-        &format!("interrupted {}", row.session),
-    ))
+    let session = session_intent(
+        host,
+        &target,
+        "interrupt the turn",
+        SessionIntent::Interrupt,
+    )
+    .await?;
+    Ok(done(out, "interrupted", "interrupted", &session))
 }
 
 pub async fn stop(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
-    let host = crate::host(host)?;
-    let mut connection = crate::connect(&host).await?;
-    let row = crate::turn::resolve(&mut connection, &target).await?;
-    connection
-        .call(wire::Op::StopSession {
-            session: row.session.clone(),
-        })
-        .await
-        .map_err(|error| Failure::from_error("stop the session", &error))?;
-    Ok(done(
-        out,
-        "stopped",
-        &row.session,
-        &format!("stopped {}", row.session),
-    ))
+    let session = session_op(host, &target, "stop the session", |session| {
+        wire::Op::StopSession { session }
+    })
+    .await?;
+    Ok(done(out, "stopped", "stopped", &session))
 }
 
 pub async fn compact(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
-    let (mut connection, row, view) = attached(host, &target).await?;
-    connection
-        .control(&view, SessionIntent::Compact)
-        .await
-        .map_err(|error| Failure::from_error("compact the session", &error))?;
-    Ok(done(
-        out,
-        "compacting",
-        &row.session,
-        &format!("compacting {}", row.session),
-    ))
+    let session =
+        session_intent(host, &target, "compact the session", SessionIntent::Compact).await?;
+    Ok(done(out, "compacting", "compacting", &session))
 }
 
 pub async fn fork(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
@@ -256,46 +267,25 @@ pub async fn fork(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
 }
 
 pub async fn rename(out: &Out, host: Option<&str>, args: RenameArgs) -> Result<Exit, Failure> {
-    let host = crate::host(host)?;
-    let mut connection = crate::connect(&host).await?;
-    let row = crate::turn::resolve(&mut connection, &args.target).await?;
-    connection
-        .call(wire::Op::RenameSession {
-            session: row.session.clone(),
-            title: args.title,
-        })
-        .await
-        .map_err(|error| Failure::from_error("rename the session", &error))?;
-    Ok(done(
-        out,
-        "renamed",
-        &row.session,
-        &format!("renamed {}", row.session),
-    ))
+    let title = args.title;
+    let session = session_op(host, &args.target, "rename the session", |session| {
+        wire::Op::RenameSession { session, title }
+    })
+    .await?;
+    Ok(done(out, "renamed", "renamed", &session))
 }
 
 pub async fn archive(out: &Out, host: Option<&str>, args: ArchiveArgs) -> Result<Exit, Failure> {
-    let host = crate::host(host)?;
-    let mut connection = crate::connect(&host).await?;
-    let row = crate::turn::resolve(&mut connection, &args.target).await?;
-    connection
-        .call(wire::Op::ArchiveSession {
-            session: row.session.clone(),
-            archived: !args.undo,
-        })
-        .await
-        .map_err(|error| Failure::from_error("archive the session", &error))?;
-    let (kind, verb) = if args.undo {
-        ("unarchived", "restored")
+    let archived = !args.undo;
+    let session = session_op(host, &args.target, "archive the session", |session| {
+        wire::Op::ArchiveSession { session, archived }
+    })
+    .await?;
+    Ok(if archived {
+        done(out, "archived", "archived", &session)
     } else {
-        ("archived", "archived")
-    };
-    Ok(done(
-        out,
-        kind,
-        &row.session,
-        &format!("{verb} {}", row.session),
-    ))
+        done(out, "unarchived", "restored", &session)
+    })
 }
 
 fn queue_object(item: &QueueItem) -> Value {
