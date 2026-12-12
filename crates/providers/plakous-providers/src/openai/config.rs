@@ -90,11 +90,11 @@ pub(in crate::openai) const OPENAI_CODEX_MODELS_PATH: &str = "/backend-api/codex
 /// The backend versions the returned model projection from this value. It is
 /// therefore compatibility identity, not Plak's package version or a minimum
 /// version floor.
-pub const OPENAI_CODEX_REFERENCE_CLIENT_VERSION: &str = "0.177.1";
+pub const OPENAI_CODEX_REFERENCE_CLIENT_VERSION: &str = "0.177.3";
 /// Official Codex revision defining the pinned catalog contract.
 #[cfg(feature = "openai-native-auth")]
 pub(in crate::openai) const OPENAI_CODEX_CATALOG_SOURCE_REVISION: &str =
-    "68bee04c62461278e97c4b88a9b04770aaa8539b";
+    "58a34cdec07973026e933ce8ee6d436df11d22b9";
 /// Reference labels a Codex session binding records in place of the pin.
 ///
 /// Moving [`OPENAI_CODEX_REFERENCE_CLIENT_VERSION`] changes what Plak sends,

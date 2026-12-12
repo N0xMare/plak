@@ -8,8 +8,8 @@
   "codex": {
     "source": {"kind": "github", "repo": "openai/codex", "tag_prefix": "rust-v"},
     "install_package": "@openai/codex",
-    "version": "0.177.1",
-    "reviewed_at": "2026-12-11",
+    "version": "0.177.3",
+    "reviewed_at": "2026-12-12",
     "binding": {"file": "crates/providers/plakous-providers/src/openai/config.rs", "selector": "const OPENAI_CODEX_REFERENCE_CLIENT_VERSION"}
   },
   "grok": {

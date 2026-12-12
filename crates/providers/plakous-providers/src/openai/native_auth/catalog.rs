@@ -96,7 +96,7 @@ impl CodexCatalogEntry {
 
     /// Returns the exact recognized `tool_mode` advertised by this row.
     ///
-    /// The pinned Codex 0.177.1 reference client defaults an omitted value to
+    /// The pinned Codex 0.177.3 reference client defaults an omitted value to
     /// Direct. Unknown future values return `None`; callers must not infer a
     /// mode from the model slug, shell type, or neighboring rows.
     #[must_use]
@@ -712,7 +712,7 @@ impl CatalogToolMode {
             Self::Direct => Some(CodexCatalogToolMode::Direct),
             Self::CodeMode => Some(CodexCatalogToolMode::CodeMode),
             Self::CodeModeOnly => Some(CodexCatalogToolMode::CodeModeOnly),
-            // Exact Codex 0.177.1 reference-client semantics.
+            // Exact Codex 0.177.3 reference-client semantics.
             Self::Missing => Some(CodexCatalogToolMode::Direct),
             Self::Other(_) => None,
         }
