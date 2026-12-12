@@ -78,7 +78,7 @@ range, and refuse the rest when the line is built.
 | `model` | string | The exact model id. See [Providers and accounts](providers-and-accounts.md#hosted-routes). |
 | `effort` | string or `null` | `none`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. The `anthropic` and `xai-api` routes require one the model publishes. |
 | `processing_tier` | string or `null` | Subscription routes only: `null` for Standard, `priority` or `ultrafast`. Must be `null` on API routes and OpenRouter. |
-| `composition` | composition | `direct` or `plakous-default`, which resolves to `direct`. Every other composition is refused. |
+| `composition` | composition | `direct`, `plakous-default` (which resolves to `direct`), `js-ptc` or `py-ptc`. `native-ptc` and `py-sdk` are refused. |
 | `protocol` | `auto`, `chat`, `responses`, `messages` | Must be `auto` except on OpenRouter, whose hosted lines use Chat. |
 | `description` | string | The card a spawning model reads. |
 | `max_tier` | `read_only`, `execute`, `mutate` | The template's capability ceiling. |
@@ -95,7 +95,15 @@ range, and refuse the rest when the line is built.
 | `display_name`, `summary`, `tags` | optional | Human text for a client to show; see [Human metadata](#human-metadata). |
 
 Composition values are `direct`, `plakous-default`, `native-ptc`, `js-ptc`,
-`py-ptc` and `py-sdk`; only the first two build a hosted line.
+`py-ptc` and `py-sdk`; all but `native-ptc` and `py-sdk` build a hosted line.
+A `js-ptc` line shows the model only `exec_js` and `wait_js`, and a `py-ptc`
+line only `exec_py` and `wait_py`: the model writes a JavaScript or Python
+cell that calls the line's other tools, the runner's coding tools under the
+route's names among them. A cell that is still running when its yield window
+ends keeps running; the model observes it with `wait_js` or `wait_py`, in the
+same turn or a later one. A `js-ptc` or `py-ptc` template may not enable
+`code_mode` or select `image_gen`, and on a root line it may not enable
+`external_agents` yet.
 
 ### Human metadata
 
@@ -160,6 +168,7 @@ production keys start with `PLAK_HOST_` and the preview environment's with
 | `ASSETS_DIR` | Optional absolute path to a web client build. |
 | `RUNNER_LINK_SCRIPT`, `HOME_ID`, `RUNNERS`, `RUNNER_EDGE_KEY_FILE` | Runner pairing; see [Runners](runners.md). |
 | `LINE_TOOLS` | Optional one-line JSON: MCP servers and Code Mode per template. |
+| `CODE_MODE_HEAP_MIB` | Optional JSON such as `{"javascript": 16, "python": 32}`: the heap bound in MiB of each JavaScript cell and each Python session of a `js-ptc` or `py-ptc` line, 1 to 4096. The defaults fit Cloudflare; a self-hosted workerd may raise them. |
 | `HOME_TEST_HOOKS`, `ACCESS_BROWSER_SERVICE_CLIENT_ID` | Preview only; `check-config.py` refuses them elsewhere. |
 
 `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` come from the process
@@ -190,8 +199,9 @@ server the document lacks, or that sets an `Authorization` header instead of
 - `binding` and `bearer_secret` may not name the Worker's own bindings,
   secrets or variables.
 - `code_mode` registers `code_js` (JavaScript or TypeScript) and `code_py`
-  (Python), which run inside the line's Wasm and call the line's MCP and
-  topology tools. A cell runs at most 30 s and prints at most 256 KiB.
+  (Python), which run inside the line's Wasm and call the line's MCP,
+  topology and runner coding tools. A cell runs at most 30 s and prints at
+  most 256 KiB.
 - `external_agents` gives a root line `external_agent_spawn`, `_list`,
   `_status`, `_read` and `_send`, which run Amp threads with the gateway's
   `amp` key and spend that account's credits.

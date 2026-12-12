@@ -1,21 +1,29 @@
-//! In-process Code Mode on a line: the facade's durable `code_js` and
-//! `code_py` tools (`plakous::codemode`), with suspended cells in the
-//! object's SQLite and the line's MCP, topology and runner coding tools
-//! nested. A nested runner call carries the claim of the call driving the
-//! cell, under its own derived call id.
+//! In-process Code Mode on a line (`plakous::codemode`), with cells in the
+//! object's SQLite: a `js-ptc` or `py-ptc` line's `exec`/`wait` tools over
+//! a cell session that outlives each call, whose cells call the line's
+//! other tools under its prompt's names, and the durable `code_js` and
+//! `code_py` of a template that enables `code_mode`, which nest the line's
+//! MCP, topology and runner coding tools. A nested runner call carries the
+//! claim of the call driving the cell, under its own derived call id.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use js_sys::Function;
+use plakd_core::hosted::binding::CompositionSelection;
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::sql::{Bind, Database as _, Error, Sql as _};
 pub(crate) use plakous::codemode::NestedTool;
 use plakous::codemode::{
-    CellStore, CellStoreError, CellValue, NestedCall, NestedCallFuture, NestedCallSite,
-    is_session_key,
+    CellSession, CellSessionOptions, CellStore, CellStoreError, CellValue, NestedCall,
+    NestedCallFuture, NestedCallSite, Ptc, PtcCells, is_session_key, presentation, ptc_custom,
+    ptc_pack, ptc_registrations,
 };
-use plakous::model::ToolDefinition;
-use plakous::tools::{ToolContext, ToolOutcomeKind};
+use plakous::model::{Clock, ToolDefinition};
+use plakous::tools::{
+    CodingPresentation, CompiledSurface, FrozenToolRegistry, ToolContext, ToolOutcomeKind,
+    ToolPack, ToolPolicy, ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
+};
 use serde_json::Value;
 
 use crate::database::DoDatabase;
@@ -155,32 +163,23 @@ pub(crate) fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) ->
     .replay_safe()
 }
 
-#[cfg(feature = "runner-fixture")]
-mod fixture;
-
-#[cfg(feature = "runner-fixture")]
-pub(crate) use fixture::registrations;
-
 /// The coding tool `registration`, run on the line's runner by its own
 /// executor. It is replay-safe: the line journals each runner effect under
 /// the call id, attempt and verb it was sent with, and answers a call sent
 /// again under them with the recorded answer; reads have no effect.
-pub(crate) fn runner_tool(
-    registration: &plakous::tools::ToolRegistration,
-) -> Result<NestedTool, plakous::tools::ToolRuntimeError> {
+pub(crate) fn runner_tool(registration: &ToolRegistration) -> Result<NestedTool, ToolRuntimeError> {
     Ok(NestedTool::from_registration(registration)?.replay_safe())
 }
 
 /// The `code_js` and `code_py` registrations over `nested`, under the
 /// hosted registry identity sessions already recorded, with each nested
 /// call admitted under the line's `policy`.
-#[cfg(not(feature = "runner-fixture"))]
 pub(crate) fn registrations(
     journal: &CellJournal,
-    clock: &Arc<dyn plakous::model::Clock>,
+    clock: &Arc<dyn Clock>,
     nested: Vec<NestedTool>,
-    policy: &Arc<dyn plakous::tools::ToolPolicy>,
-) -> Result<Vec<plakous::tools::ToolRegistration>, plakous::tools::ToolRuntimeError> {
+    policy: &Arc<dyn ToolPolicy>,
+) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
     use plakous::codemode::{CodeModeToolOptions, code_mode_registrations};
     let options = CodeModeToolOptions {
         id_prefix: "plak.hosted.code-mode".to_owned(),
@@ -193,4 +192,188 @@ pub(crate) fn registrations(
         nested,
         &options,
     )
+}
+
+/// A `js-ptc` or `py-ptc` line's cells: the model sees only their `exec`
+/// and `wait` tools, and a cell calls the line's other tools under the
+/// names the line's prompt lists, its route's coding vocabulary among them.
+pub(crate) struct PtcLine {
+    ptc: Ptc,
+    custom: bool,
+    cells: PtcCells,
+    journal: CellJournal,
+    clock: Arc<dyn Clock>,
+    policy: Arc<dyn ToolPolicy>,
+    options: CellSessionOptions,
+    /// The registered names whose calls the line answers again from its
+    /// record: the topology tools and the runner coding tools.
+    replay_safe: BTreeSet<String>,
+    /// The line's nested tools a cell calls under their own names, as
+    /// `code_js` does: the topology and MCP tools.
+    direct: Mutex<Vec<NestedTool>>,
+}
+
+impl PtcLine {
+    /// The cells of a line resolved to `composition`, or `None` for a
+    /// Direct line. `presentation` is the route's coding vocabulary;
+    /// `heap` the deployment's heap bounds, in bytes, of a JavaScript cell
+    /// and a Python session. Each nested call is admitted under `policy`.
+    /// A cell calls `direct` by their own names; it calls every other tool
+    /// through the surface's projection.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each input is one distinct fact of the line's cells"
+    )]
+    pub(crate) fn new(
+        composition: CompositionSelection,
+        presentation: CodingPresentation,
+        journal: CellJournal,
+        clock: &Arc<dyn Clock>,
+        policy: &Arc<dyn ToolPolicy>,
+        heap: CellHeap,
+        replay_safe: BTreeSet<String>,
+        direct: Vec<NestedTool>,
+    ) -> Option<Self> {
+        let ptc = match composition {
+            CompositionSelection::JsPtc => Ptc::JavaScript,
+            CompositionSelection::PyPtc => Ptc::Python,
+            _ => return None,
+        };
+        let mut options = CellSessionOptions::default();
+        options.javascript.memory_bytes = heap.javascript;
+        options.python.memory_bytes = heap.python;
+        options.python.output_bytes = presentation::PYTHON_MAX_OUTPUT_BYTES;
+        Some(Self {
+            ptc,
+            custom: ptc_custom(ptc, presentation),
+            cells: PtcCells::default(),
+            journal,
+            clock: Arc::clone(clock),
+            policy: Arc::clone(policy),
+            options,
+            replay_safe,
+            direct: Mutex::new(direct),
+        })
+    }
+
+    /// The line's `exec` and `wait` registrations, whose binding identity
+    /// names the registry its cells nest.
+    pub(crate) fn registrations(
+        &self,
+        nested: &FrozenToolRegistry,
+    ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
+        ptc_registrations(
+            self.ptc,
+            self.custom,
+            &self.cells,
+            "plak.hosted.code-mode",
+            &nested.registry_identity_digest()?.identity_bytes(),
+        )
+    }
+
+    /// Binds the cells over the compiled `surface` of the tools they nest,
+    /// one nested tool per exposed name in its order, and returns the pack
+    /// that presents the line's cell tools with that catalog.
+    pub(crate) fn bind(
+        &self,
+        surface: &CompiledSurface,
+    ) -> Result<Arc<dyn ToolPack>, ToolRuntimeError> {
+        let projection = surface.projection();
+        let mut direct =
+            std::mem::take(&mut *self.direct.lock().unwrap_or_else(PoisonError::into_inner));
+        let tools = surface
+            .exposed_names()
+            .iter()
+            .map(|name| {
+                if let Some(at) = direct.iter().position(|tool| tool.name() == name.as_str()) {
+                    return Ok(direct.swap_remove(at));
+                }
+                let tool = NestedTool::projected(projection, name, surface.registry())?;
+                let replayed = projection.by_exposed(name).is_some_and(|entry| {
+                    entry
+                        .canonical_operations()
+                        .values()
+                        .all(|identity| self.replay_safe.contains(identity.name().as_str()))
+                });
+                Ok(if replayed { tool.replay_safe() } else { tool })
+            })
+            .collect::<Result<Vec<_>, ToolRuntimeError>>()?;
+        let catalog = tools.iter().map(NestedTool::catalog).collect::<Vec<_>>();
+        let mut session = CellSession::new(
+            Arc::new(self.journal.clone()) as Arc<dyn CellStore>,
+            Arc::clone(&self.clock),
+            tools,
+            Arc::clone(&self.policy),
+            self.options.clone(),
+        )?;
+        if let Some(bootstrap) = self.ptc.bootstrap(&catalog).map_err(|error| {
+            ToolRuntimeError::new(ToolRuntimeErrorKind::InvalidDefinition, error)
+        })? {
+            session = session.with_python_bootstrap(bootstrap);
+        }
+        self.cells.bind(Arc::new(session))?;
+        Ok(ptc_pack(self.ptc, self.custom, catalog))
+    }
+}
+
+/// The deployment's heap bounds of Code Mode cells, in bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CellHeap {
+    /// Of each JavaScript cell.
+    pub(crate) javascript: u64,
+    /// Of each Python session.
+    pub(crate) python: u64,
+}
+
+impl Default for CellHeap {
+    /// Cloudflare's bounds in a 128 MiB isolate: 16 MiB per JavaScript
+    /// cell and 32 MiB per Python session.
+    fn default() -> Self {
+        let defaults = CellSessionOptions::default();
+        Self {
+            javascript: defaults.javascript.memory_bytes,
+            python: defaults.python.memory_bytes,
+        }
+    }
+}
+
+impl CellHeap {
+    /// Most MiB a deployment may set either bound to.
+    const MAX_MIB: u64 = 4096;
+
+    /// The bounds `document` sets, such as `{"javascript": 64, "python":
+    /// 128}` in MiB; each omitted bound keeps its default. An empty
+    /// document sets none.
+    ///
+    /// # Errors
+    /// Names a document that is not that object, or a bound outside 1 to
+    /// 4096 MiB.
+    pub(crate) fn parse(document: &str) -> Result<Self, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Mib {
+            javascript: Option<u64>,
+            python: Option<u64>,
+        }
+        let mut heap = Self::default();
+        if document.trim().is_empty() {
+            return Ok(heap);
+        }
+        let mib: Mib = serde_json::from_str(document).map_err(|error| error.to_string())?;
+        for (bound, set) in [
+            (&mut heap.javascript, mib.javascript),
+            (&mut heap.python, mib.python),
+        ] {
+            if let Some(set) = set {
+                if !(1..=Self::MAX_MIB).contains(&set) {
+                    return Err(format!(
+                        "a cell heap bound is 1 to {} MiB, not {set}",
+                        Self::MAX_MIB
+                    ));
+                }
+                *bound = set * 1024 * 1024;
+            }
+        }
+        Ok(heap)
+    }
 }

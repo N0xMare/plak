@@ -27,7 +27,7 @@ use plakous::model::Clock;
 use plakous::tools::{McpServerName, ToolPack as _, ToolPolicy, ToolRegistryBuilder};
 use wasm_bindgen::prelude::*;
 
-use crate::codemode::{self, CellJournal, NestedTool};
+use crate::codemode::{self, CellHeap, CellJournal, NestedTool};
 use crate::gateway::McpFetchTransport;
 
 /// Bound on connecting to a server and its `initialize`.
@@ -70,6 +70,7 @@ pub struct LineTools {
     external_agent_default_mode: Option<String>,
     templates: BTreeMap<String, HostedTemplateTools>,
     servers: BTreeMap<String, Arc<Server>>,
+    heap: CellHeap,
 }
 
 #[wasm_bindgen]
@@ -164,13 +165,35 @@ impl LineTools {
             .external_agent_default_mode
             .map(|mode| mode.trim().to_owned())
             .filter(|mode| !mode.is_empty());
+        // The deployment's own variable, never the settings document's.
+        let heap = js_sys::Reflect::get(&env, &JsValue::from_str("CODE_MODE_HEAP_MIB"))
+            .ok()
+            .and_then(|value| value.as_string())
+            .map_or_else(
+                || Ok(CellHeap::default()),
+                |document| CellHeap::parse(&document),
+            )
+            .map_err(|reason| Unresolved::Invalid(format!("CODE_MODE_HEAP_MIB: {reason}")))?;
         Ok(Self {
             env,
             root_external_agents: document.root_external_agents,
             external_agent_default_mode,
             templates: document.templates,
             servers,
+            heap,
         })
+    }
+
+    /// The deployment's heap bounds of Code Mode cells.
+    pub(crate) const fn cell_heap(&self) -> CellHeap {
+        self.heap
+    }
+
+    /// Whether `template` enables `code_js` and `code_py`.
+    pub(crate) fn code_mode(&self, template: Option<&str>) -> bool {
+        template
+            .and_then(|template| self.templates.get(template))
+            .is_some_and(|tools| tools.code_mode)
     }
 
     /// Whether `template` offers the external agent tools, which spend the
@@ -193,7 +216,8 @@ impl LineTools {
     /// nested calls reach those tools. A server that does not answer fails
     /// the configuration; a retry may succeed.
     /// `nested` holds the line's other tools a cell may call, each call
-    /// admitted under `policy` as the line's direct call of it is.
+    /// admitted under `policy` as the line's direct call of it is. Returns
+    /// `nested` with the MCP tools added, unless the cells took them.
     pub(crate) async fn register(
         &self,
         template: Option<&str>,
@@ -202,9 +226,9 @@ impl LineTools {
         clock: &Arc<dyn Clock>,
         policy: &Arc<dyn ToolPolicy>,
         tools: &mut ToolRegistryBuilder,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<Vec<NestedTool>, Box<dyn std::error::Error>> {
         let Some(enabled) = template.and_then(|template| self.templates.get(template)) else {
-            return Ok(());
+            return Ok(nested);
         };
         for name in &enabled.mcp {
             let server = self
@@ -239,7 +263,8 @@ impl LineTools {
             for registration in codemode::registrations(&journal()?, clock, nested, policy)? {
                 tools.register(registration)?;
             }
+            return Ok(Vec::new());
         }
-        Ok(())
+        Ok(nested)
     }
 }

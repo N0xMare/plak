@@ -9,7 +9,7 @@ use js_sys::{Function, Promise};
 use std::num::{NonZeroU32, NonZeroU64};
 
 use plakd_core::hosted::account::{AccountRef, Vertical, VerticalRoute as _};
-use plakd_core::hosted::binding::ResolvedProtocol;
+use plakd_core::hosted::binding::{CompositionSelection, ResolvedProtocol};
 use plakd_core::hosted::cloud::call_detail::{self, CanonicalRead};
 use plakd_core::hosted::cloud::home::{HistoryBatch, HistoryToolReply};
 use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure};
@@ -575,8 +575,40 @@ async fn configure(
         })?;
     let line_tools = settings_tools.as_ref().unwrap_or(line_tools);
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
+    let template = binding.template.as_deref();
+    let external_agents = !binding.spawned_child && line_tools.external_agents(template);
+    // A `js-ptc` or `py-ptc` line presents only its cells' `exec` and
+    // `wait`; every tool its cells call registers apart, in `cell_tools`.
+    let ptc = matches!(
+        line.composition,
+        CompositionSelection::JsPtc | CompositionSelection::PyPtc
+    );
+    if ptc && external_agents {
+        return Err(refused(format!(
+            "a {} template cannot enable the external agent tools: a cell cannot call them yet",
+            line.composition.as_str()
+        )));
+    }
+    if ptc && line.optional_tools.contains(&OptionalTool::ImageGen) {
+        return Err(refused(format!(
+            "a {} template cannot select image_gen: a cell cannot receive images yet",
+            line.composition.as_str()
+        )));
+    }
+    if ptc && line_tools.code_mode(template) {
+        return Err(refused(format!(
+            "a {} template cannot also enable code_mode",
+            line.composition.as_str()
+        )));
+    }
     let mut tools = ToolRegistryBuilder::default();
+    let mut cell_tools = ToolRegistryBuilder::default();
     let mut nested = Vec::new();
+    // The names a cell's call of which the line answers again from its
+    // record after a reset: the topology and runner coding tools.
+    let mut replay_safe = std::collections::BTreeSet::new();
+    let mut coding = std::collections::BTreeSet::new();
+    let line_registry = if ptc { &mut cell_tools } else { &mut tools };
     for registration in
         topology::topology_registrations(&binding.tools, topology).map_err(refused)?
     {
@@ -584,20 +616,21 @@ async fn configure(
             registration.definition(),
             topology,
         ));
-        tools.register(registration).map_err(refused)?;
+        replay_safe.insert(registration.name().as_str().to_owned());
+        line_registry.register(registration).map_err(refused)?;
     }
     // Root lines may read the home's session history; spawned children stay
     // scoped to their delegated task without cross-session history exposure.
     if !binding.spawned_child {
         for registration in history::history_registrations(history).map_err(refused)? {
-            tools.register(registration).map_err(refused)?;
+            line_registry.register(registration).map_err(refused)?;
         }
     }
     // A root line whose template opts in may hand work to Amp with the
     // gateway's `amp` token; the line holds no token. Registration sends
     // nothing: each call reads the account's facts, so a gateway without a
     // ready token answers that call alone and the line starts as before.
-    if !binding.spawned_child && line_tools.external_agents(binding.template.as_deref()) {
+    if external_agents {
         let amp = AmpExternalAgent::through_gateway(&gateway).map_err(refused)?;
         let mut pack = ExternalAgentsPack::new(vec![Arc::new(amp)]).map_err(refused)?;
         if let Some(mode) = line_tools.external_agent_default_mode() {
@@ -606,7 +639,7 @@ async fn configure(
         for registration in pack.registrations().map_err(refused)? {
             // The line's menu presents nested-eligible tools; cells reach only
             // the `nested` list, which holds no Amp tool.
-            tools
+            line_registry
                 .register(registration.nested_eligible())
                 .map_err(refused)?;
         }
@@ -616,7 +649,7 @@ async fn configure(
     // that build did not offer.
     let legacy = runner.legacy.is_some();
     if let Some(shell) = runner.legacy.as_ref() {
-        tools
+        line_registry
             .register(shell.registration.clone())
             .map_err(transient)?;
     }
@@ -633,14 +666,16 @@ async fn configure(
         for registration in construct::register_coding(
             policy::registers_patch_envelope(account.vertical(), line.protocol),
             FilesToolPack::default(),
-            &mut tools,
+            line_registry,
         )
         .map_err(refused)?
         {
+            replay_safe.insert(registration.name().as_str().to_owned());
+            coding.insert(registration.name().as_str().to_owned());
             nested.push(crate::codemode::runner_tool(&registration).map_err(refused)?);
         }
     }
-    let ports = register_optional_tools(optional, account.vertical(), settings, &mut tools)?;
+    let ports = register_optional_tools(optional, account.vertical(), settings, line_registry)?;
     // The tree enforces each topology call's grant; a fenced child's tier
     // keeps it from writing files.
     // A cell's nested calls are admitted under the same policy.
@@ -652,20 +687,47 @@ async fn configure(
     };
     // MCP servers answer over the network, so their listing may recover; a
     // server definition no request can fix refuses the line.
-    line_tools
+    let nested = line_tools
         .register(
-            binding.template.as_deref(),
+            template,
             nested,
             || CellJournal::new(sql.clone()),
             &utc,
             &tool_policy,
-            &mut tools,
+            line_registry,
         )
         .await
         .map_err(|error| match error.downcast_ref::<McpError>() {
             Some(mcp) if mcp.kind() == McpErrorKind::Definition => refused(&error),
             _ => transient(&error),
         })?;
+    // The cells bind once their tools' surface compiles with the route.
+    let cells = if ptc {
+        // A cell calls the topology and MCP tools as `code_js` does; it
+        // calls the coding tools under the route's names.
+        let direct = nested
+            .into_iter()
+            .filter(|tool| !coding.contains(tool.name()))
+            .collect();
+        let cells = crate::codemode::PtcLine::new(
+            line.composition,
+            policy::presentation_for(account.vertical()),
+            CellJournal::new(sql.clone()).map_err(transient)?,
+            &utc,
+            &tool_policy,
+            line_tools.cell_heap(),
+            replay_safe,
+            direct,
+        )
+        .ok_or_else(|| refused("the line's composition has no cells"))?;
+        let cell_registry = cell_tools.freeze();
+        for registration in cells.registrations(&cell_registry).map_err(refused)? {
+            tools.register(registration).map_err(refused)?;
+        }
+        Some((cells, cell_registry))
+    } else {
+        None
+    };
     let registry = tools.freeze();
     // Every registered tool is presented directly and executed locally, in
     // the canonical-name order of the agent's exposure map.
@@ -745,6 +807,13 @@ async fn configure(
         None => Vec::new(),
     };
     let job_config = JobConfig::default();
+    let bind_cells = |surface: &plakous::tools::CompiledSurface| match &cells {
+        Some((cells, _)) => cells.bind(surface),
+        None => Err(plakous::tools::ToolRuntimeError::new(
+            plakous::tools::ToolRuntimeErrorKind::Registration,
+            "the line has no cells",
+        )),
+    };
     let line_plan = construct::harness_plan(
         &line,
         settings.subagents,
@@ -759,6 +828,10 @@ async fn configure(
             presentation,
             sources: &sources,
             job_config,
+        }),
+        cells.as_ref().map(|(_, registry)| construct::Cells {
+            registry,
+            bind: &bind_cells,
         }),
     )
     .map_err(refused)?;

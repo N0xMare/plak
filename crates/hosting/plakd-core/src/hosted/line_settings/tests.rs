@@ -652,3 +652,72 @@ fn an_openrouter_template_keeps_its_selected_wire() {
         ));
     }
 }
+
+#[test]
+fn a_line_binds_the_harness_ptc_compositions_and_refuses_the_others() {
+    let bind = |composition: CompositionSelection,
+                account: &str,
+                root: Option<CompositionSelection>,
+                child: bool| {
+        let mut settings = settings();
+        let lead = settings.templates.get_mut("lead").unwrap();
+        lead.composition = composition.into();
+        if account == "openrouter" {
+            lead.account = "openrouter".into();
+            lead.effort = None;
+            lead.tools.clear();
+        }
+        let template = settings.templates["lead"].clone();
+        resolve_line(
+            &settings,
+            &template,
+            account.parse().expect("account"),
+            "build",
+            root,
+            child,
+            CompositionSelection::Direct,
+        )
+        .map(|line| line.composition)
+    };
+    for account in ["openai", "openrouter"] {
+        for composition in [CompositionSelection::JsPtc, CompositionSelection::PyPtc] {
+            assert_eq!(bind(composition, account, None, false), Ok(composition));
+            // A child binds its own template's composition.
+            assert_eq!(bind(composition, account, None, true), Ok(composition));
+        }
+        // Until the catalog composition is hosted, `plakous-default` is Direct.
+        assert_eq!(
+            bind(CompositionSelection::FollowCatalog, account, None, false),
+            Ok(CompositionSelection::Direct)
+        );
+        for composition in [CompositionSelection::NativePtc, CompositionSelection::PySdk] {
+            for child in [false, true] {
+                assert_eq!(
+                    bind(composition, account, None, child),
+                    Err(HostedSettingsError::Unsupported {
+                        feature: format!("{} composition", composition.as_str()),
+                    })
+                );
+            }
+        }
+    }
+    // A root's profile composition replaces its template's; a child's never.
+    assert_eq!(
+        bind(
+            CompositionSelection::Direct,
+            "openai",
+            Some(CompositionSelection::PyPtc),
+            false
+        ),
+        Ok(CompositionSelection::PyPtc)
+    );
+    assert_eq!(
+        bind(
+            CompositionSelection::Direct,
+            "openai",
+            Some(CompositionSelection::PyPtc),
+            true
+        ),
+        Ok(CompositionSelection::Direct)
+    );
+}

@@ -235,13 +235,30 @@ pub struct Coding<'a> {
     pub job_config: JobConfig,
 }
 
+/// A PTC line's cells: the registry of the tools they nest, and how the
+/// line binds them once that registry's surface compiles.
+#[derive(Clone, Copy)]
+pub struct Cells<'a> {
+    /// The tools the cells call, apart from the line's own registry.
+    pub registry: &'a FrozenToolRegistry,
+    /// Binds the cells over their compiled surface, whose exposed names are
+    /// the catalog a cell calls, and returns the pack that presents the
+    /// line's cell tools with that catalog.
+    pub bind: &'a BindCells<'a>,
+}
+
+/// Binds a PTC line's cells over their compiled surface; see [`Cells`].
+pub type BindCells<'a> = dyn Fn(&CompiledSurface) -> Result<std::sync::Arc<dyn ToolPack>, plakous::tools::ToolRuntimeError>
+    + 'a;
+
 /// A compiled plan and, for a line with coding tools, the projection that
 /// shows them under the route's names.
 pub struct LinePlan {
     /// The agent's harness plan.
     pub plan: ResolvedHarnessPlan,
     /// The exact V2 projection the agent presents, when the line has coding
-    /// tools; without them every tool is presented under its canonical name.
+    /// tools or cells; without them every tool is presented under its
+    /// canonical name.
     pub projection: Option<ToolProjectionMap>,
 }
 
@@ -273,6 +290,7 @@ pub fn harness_plan(
     os: Option<&str>,
     host_wakes: bool,
     coding: Option<Coding<'_>>,
+    cells: Option<Cells<'_>>,
 ) -> Result<LinePlan, ConstructError> {
     let configuration = configured.configuration();
     let effective = configuration.effective();
@@ -291,7 +309,26 @@ pub fn harness_plan(
         configuration.effective_identity(),
         PROCESS_TOOL_PROJECTION_REVISION,
     )?;
-    let surface = prompt_surface(registry, target, host_wakes, coding)?;
+    // A PTC line's prompt names its cells' catalog; the model sees only
+    // the cell tools, presented by the pack the bound cells return.
+    let surface = prompt_surface(
+        cells.map_or(registry, |cells| cells.registry),
+        target.clone(),
+        host_wakes,
+        coding,
+    )?;
+    let presented = cells
+        .map(|cells| {
+            let pack = (cells.bind)(&surface)?;
+            plakous::tools::compile_over(
+                &[pack],
+                coding.map_or(CodingPresentation::Pi, |coding| coding.presentation),
+                registry.clone(),
+                target,
+            )
+            .map(CompiledSurface::into_projection)
+        })
+        .transpose()?;
     let (root, cwd) = placement.map_or((Path::new("/"), Path::new("/")), |placement| {
         (Path::new(&placement.root), Path::new(&placement.cwd))
     });
@@ -317,7 +354,7 @@ pub fn harness_plan(
     )?;
     Ok(LinePlan {
         plan,
-        projection: coding.map(|_| surface.into_projection()),
+        projection: presented.or_else(|| coding.map(|_| surface.into_projection())),
     })
 }
 

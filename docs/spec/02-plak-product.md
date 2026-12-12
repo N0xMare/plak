@@ -686,7 +686,9 @@ effort, the settings prompt is compiled into the harness plan, and
 topology tools with the create; the line presents them directly and each call travels to the tree through the outbox
 (section 4.3).
 
-A hosted line compiles the Direct composition only. Template tool
+A hosted line compiles the Direct composition, or a template's `js-ptc` or
+`py-ptc` composition (section 6.5); `plakous-default` resolves to Direct,
+and `native-ptc` and `py-sdk` refuse line settings. Template tool
 selections the route or deployment does not support, a template without a
 paired runner, an `openai-compat` template in a home whose settings name no
 endpoint, and native mint configuration on a spawned
@@ -1323,9 +1325,16 @@ actors and is not a second runtime.
   the recorded answer: a nested command never runs twice. After a restart,
   only the answer of an edit across very many files can be reported as not
   kept, because reads are never journaled and every other keyed answer is
-  small. External agent tools are offered only on a root line and relay
-  through the gateway (section 4.7). The bounds and reserved names are owned
-  by `deploy/cloudflare/host/src/tools.rs` and
+  small. A template whose composition is `js-ptc` or `py-ptc` may not also
+  enable `code_mode`. External agent tools are offered only on a root line
+  and relay through the gateway (section 4.7); a `js-ptc` or `py-ptc`
+  template that enables them, or that selects `image_gen`, refuses the line,
+  because a cell cannot call the former or receive images yet. The deployment variable `CODE_MODE_HEAP_MIB`, a JSON object such
+  as `{"javascript": 16, "python": 32}`, sets the heap bound of each
+  JavaScript cell and each Python session of a `js-ptc` or `py-ptc` line in
+  MiB, from 1 to 4096; the defaults, 16 and 32, fit Cloudflare's isolate, and
+  a self-hosted workerd may raise them. The bounds and reserved names are
+  owned by `deploy/cloudflare/host/src/tools.rs` and
   `deploy/cloudflare/host/src/codemode.rs`.
 - **Not hosted.** Operator terminals, host-local files and VCS, home skills,
   approvals, reload and account management are absent; their requests
@@ -1725,9 +1734,23 @@ vocabulary in Home settings and templates, but the native agent runs only
 Direct tools (chapter 01 section 9.2); the facade keeps the PTC instruction
 text the hosted prompt assembly reads, not a local PTC driver.
 
-The hosted host binds only Direct (section 4.1); a template that selects
-another composition refuses line settings. Hosted Code Mode cells are line
-tools (section 4.8), not a composition.
+The hosted host binds Direct, `js-ptc` and `py-ptc` (section 4.1); a
+template that selects `native-ptc` or `py-sdk` refuses line settings. A
+line binds the composition of its template at the settings revision its tree
+was created under, so a later settings change never changes a live line's
+tools; a root line's profile composition is not read. A `js-ptc` or
+`py-ptc` line presents only its cells' `exec` and `wait` tools
+(`plakous::codemode`, chapter 01 section 9.1) and registers every other tool
+it has, the runner coding tools in the route's vocabulary among them, as the
+cells' nested catalog, which the PTC base instruction lists. A Codex model's
+catalog row admits that Direct presentation when the route configures:
+`direct` and `code_mode_only` rows admit it, a `code_mode` row refuses it.
+A cell calls the topology and MCP tools as a `code_js` cell does and gets
+their results as values, and calls every other tool through the route's
+projection and gets its canonical result text (chapter 01 section 9.1). The
+cells' session and nested calls behave as `code_js` and `code_py` cells do
+(section 4.8), except that a cell outlives the call that started it: the
+model observes it with `wait` in a later call or turn.
 
 ### 6.6 The template card
 

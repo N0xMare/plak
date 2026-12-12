@@ -44,6 +44,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:h
 # MCP over a service binding and Code Mode cells suspended to SQLite.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_mcp"
+# `js-ptc` and `py-ptc` cells across a line reset and a released activation.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_cells"
 # Each route's optional tools, `fetch_url` over Fetch, and refused tools.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:optional_tools"
@@ -67,20 +70,10 @@ workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:ou
 
 # The Line's coding tools against a fake runner through the real relay object,
 # with connection cuts and object resets. The fixture build adds the fake
-# runner's carrier end and, in place of `code_js` and `code_py`, Code Mode's
-# windowed `exec_js` and `wait_js`; it generates this run's endpoint keys.
+# runner's carrier end; it generates this run's endpoint keys.
 runner=$(mktemp -d)
 trap 'rm -rf -- "$bundle" "$line" "$runner"' EXIT
 PLAK_CLOUDFLARE_FEATURES=runner-fixture sh "$host/build.sh" "$runner"
-# Code Mode cells across a line reset and a released activation.
-cells=$(mktemp -d)
-trap 'rm -rf -- "$bundle" "$line" "$runner" "$cells"' EXIT
-cp "$runner"/*.mjs "$runner"/*.js "$runner"/*.wasm "$cells/"
-mkdir -p "$cells/src" "$cells/durable"
-cp "$runner"/src/*.mjs "$cells/src/"
-cp "$host/tests/line.capnp" "$host/tests/line-harness.mjs" "$host/tests/line-gateway.mjs" \
-    "$host/tests/lebop-mcp.mjs" "$cells/"
-workerd test --verbose -d "disk=$cells/durable" "$cells/line.capnp" "config:host:codemode_cells"
 mkdir -p "$runner/durable"
 cp "$host/tests/runner.capnp" "$host/tests/runner-harness.mjs" "$host/tests/line-harness.mjs" \
     "$host/tests/line-gateway.mjs" "$host/tests/keys.capnp" "$host/tests/runner-keys.mjs" \
@@ -125,9 +118,12 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:
 # Tree's alarm publishes it again and the socket shows the end.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:repair"
-# A cell's two nested process starts run once each across a reset after send.
+# A `js-ptc` and a `py-ptc` cell's two nested `bash` calls run once each
+# across a reset after the first is sent.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner"
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_py"
 # The Tree's VCS stages: two forked children seal, one lands, the other
 # conflicts and is discarded, across a Tree reset mid-mint.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

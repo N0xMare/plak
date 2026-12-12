@@ -211,13 +211,14 @@ const TRANSPORT_HEADERS: [&str; 6] = [
 /// `line_tools` server's `binding` or `bearer_secret` may not name one: a
 /// bearer secret is sent to the server, and a binding is called with the
 /// server's requests.
-pub const DEPLOYMENT_NAMES: [&str; 23] = [
+pub const DEPLOYMENT_NAMES: [&str; 24] = [
     "ACCESS_ADMIN_AUD",
     "ACCESS_ADMIN_CLIENT_ID",
     "ACCESS_BROWSER_AUD",
     "ACCESS_BROWSER_SERVICE_CLIENT_ID",
     "ACCESS_ISSUER",
     "ASSETS",
+    "CODE_MODE_HEAP_MIB",
     "GATEWAY",
     "GATEWAY_KEY",
     "HOME",
@@ -441,6 +442,8 @@ pub struct LineSettings<'a> {
     pub target: TargetSelection,
     /// Base prompt variant selected at export.
     pub prompt_variant: PromptVariant,
+    /// The resolved composition: `direct`, `js-ptc` or `py-ptc`.
+    pub composition: CompositionSelection,
     /// Optional tools to append to the product core tools, in bind order.
     pub optional_tools: Vec<OptionalTool>,
     /// Resolved options for the optional tool adapters.
@@ -474,7 +477,9 @@ impl LineSettings<'_> {
             .map_err(|_| HostedSettingsError::InvalidInput("invalid processing tier".into()))
     }
 
-    /// Compiles the Direct prompt against the line's real tool surface.
+    /// Compiles the line's prompt for its composition against `surface`:
+    /// the line's own tools, or under a PTC composition its cells' nested
+    /// tools.
     ///
     /// # Errors
     /// Refuses a profile that does not validate.
@@ -492,7 +497,7 @@ impl LineSettings<'_> {
                 self.effort,
                 None,
                 subagents,
-                CompositionSelection::Direct,
+                self.composition,
                 surface,
                 workspace,
                 self.prompt_variant,
@@ -500,7 +505,7 @@ impl LineSettings<'_> {
         } else {
             super::line_profile::api_product_profile(
                 &self.account,
-                CompositionSelection::Direct,
+                self.composition,
                 self.effort,
                 self.protocol,
                 self.model.as_str(),
@@ -592,7 +597,13 @@ pub fn resolve_line<'a>(
     } else {
         configured
     };
-    if composition != CompositionSelection::Direct {
+    // The harness PTC compositions run on every vertical; a Codex model's
+    // catalog row admits their Direct presentation when the route
+    // configures. Codex Code Mode and the typed Python SDK are not hosted.
+    if !matches!(
+        composition,
+        CompositionSelection::Direct | CompositionSelection::JsPtc | CompositionSelection::PyPtc
+    ) {
         return Err(Unsupported {
             feature: format!("{} composition", composition.as_str()),
         });
@@ -635,6 +646,7 @@ pub fn resolve_line<'a>(
             HostedPromptVariant::Parity => PromptVariant::Parity,
             HostedPromptVariant::Legacy => PromptVariant::Legacy,
         },
+        composition,
         optional_tools,
         tool_policy: &settings.tools,
         openai_compat,

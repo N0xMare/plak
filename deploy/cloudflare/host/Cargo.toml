@@ -17,9 +17,7 @@ neutral = false
 crate-type = ["cdylib"]
 
 [features]
-# The workerd tests' fixtures, never deployed: the offline fake runner and
-# Code Mode's windowed `exec_js` and `wait_js` in place of `code_js` and
-# `code_py`.
+# The workerd tests' fixtures, never deployed: the offline fake runner.
 runner-fixture = []
 
 # The runner edge carrier and relay leg also build natively for their tests.

@@ -142,8 +142,10 @@ const SETTINGS = {
         compat: template("openai-compat", "local-model"),
         // `LINE_TOOLS` gives this template the lebop MCP server and Code Mode.
         codemode: template("openrouter", "vendor/model-v1"),
-        // Code Mode across activations, with room for the cells' results.
-        cells: template("openrouter", "vendor/model-wide"),
+        // JavaScript and Python PTC across activations, with room for the
+        // cells' results; `LINE_TOOLS` gives them the lebop MCP server.
+        cells: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
+        cells_py: { ...template("openrouter", "vendor/model-wide"), composition: "py-ptc" },
         // The fixture's wide-window model, so Amp tool results are not withheld.
         amp: template("openrouter", "vendor/model-wide"),
         // Each route with every optional tool native `plakd` served on it.
@@ -857,14 +859,15 @@ export const codemode_mcp = {
     },
 };
 
-// Code Mode cells across activations, over the test build's `exec_js` and
-// `wait_js` (`runner-fixture`), which take a yield window. A cell outlives
-// the call that started it and the line's reset; a nested topology call
-// sent before a reset is sent again under its own id after it and the tree
-// runs it once; a nested MCP call in flight when the line releases its
-// activation is not kept, so its cell is told the outcome is unknown; and a
-// fenced child's cell reads through its tier's fence and is denied a
-// mutating call.
+// Code Mode cells across activations: a `js-ptc` line's `exec_js` and
+// `wait_js`, and a `py-ptc` line's `exec_py` and `wait_py`, which take a
+// yield window. A cell outlives the call that started it and the line's
+// reset; a nested topology call sent before a reset is sent again under its
+// own id after it and the tree runs it once; a nested MCP call in flight
+// when the line releases its activation is not kept, so its cell is told
+// the outcome is unknown; and a fenced child's cell reads through its
+// tier's fence and is denied a mutating call. Topology and MCP results
+// reach a cell as values.
 export const codemode_cells = {
     async test(_ctrl, env) {
         initSync({ module: wasm });
@@ -873,12 +876,12 @@ export const codemode_cells = {
             headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
         const lebop = async (path, init) => (await env.LEBOP.fetch("https://lebop.example" + path, init)).json();
         // A Code Mode line granted `list_agents`, one per part.
-        const open = async (label, tier = null) => {
+        const open = async (label, tier = null, template = "cells") => {
             const operation = `tree:t1:${label}:create`;
             const id = line_for_operation(operation);
             const key = "line:" + id;
             const stub = () => env.LINE.getByName(key);
-            const created = create(id, operation, null, "cells");
+            const created = create(id, operation, null, template);
             if (tier) {
                 created.node.agent_id = "child";
                 created.node.parent_agent_id = "root";
@@ -925,7 +928,7 @@ export const codemode_cells = {
         // The cell sends a topology call the tree holds, and the line resets.
         const topoLine = await open("cells-topo");
         check(await tree.testHoldTopology(true) === 0, "nothing held yet");
-        await topoLine.turn("topo", "exec_js", { yield_ms: 20_000, code: [
+        await topoLine.turn("topo", "exec_js", { yield_time_ms: 10_000, source: [
             "const agents = await tools.list_agents({});",
             "text(`agents ${JSON.stringify(agents)}`);",
         ].join("\n") });
@@ -942,11 +945,12 @@ export const codemode_cells = {
         const topo = await settled("topo");
         // The restored cell sends its call again under the same id; the line
         // answers it with the reply the tree recorded once.
-        await topoLine.turn("topo_wait", "wait_js", { cell_id: cell, yield_ms: 20_000 });
+        await topoLine.turn("topo_wait", "wait_js", { cell_id: cell, yield_time_ms: 20_000 });
         const resumed = await finished("topo_wait");
         const ran = (await tree.facts()).filter(body => body.kind === "topology");
         check(ran.length === 1 && ran[0].tool?.name === "list_agents", "the tree ran the call once", ran);
-        check(resumed.includes(`agents {"agents":[{"agent_id":"root"}],"call":"${ran[0].call}"}`),
+        check(resumed.startsWith("Script completed\nWall time ")
+            && resumed.includes(`agents {"agents":[{"agent_id":"root"}],"call":"${ran[0].call}"}`),
             "the restored cell got the recorded reply", resumed);
         check(JSON.stringify(await topoLine.stored()) === JSON.stringify(["index"]),
             "finished cell left storage", await topoLine.stored());
@@ -955,10 +959,10 @@ export const codemode_cells = {
         // model calls `wait` in the same turn: the wait gets the answer of
         // the one call.
         const sameLine = await open("cells-same");
-        await sameLine.turn("same", "exec_js", { yield_ms: 300, code: [
+        await sameLine.turn("same", "exec_js", { yield_time_ms: 300, source: [
             "const found = await tools.mcp__lebop__search({ q: \"hold-same\" });",
             "text(`same ${found.hits.join(\",\")}`);",
-        ].join("\n") }, ["wait_js", { cell_id: "$cell", yield_ms: 20_000 }]);
+        ].join("\n") }, ["wait_js", { cell_id: "$cell", yield_time_ms: 20_000 }]);
         await waitFor("same window ended", async () =>
             (await counts()).toolResults.some(result => result.includes("Script running with cell ID")));
         check((await lebop("/fixture/state")).held === 1, "the same-turn call is in flight");
@@ -973,7 +977,7 @@ export const codemode_cells = {
         // An MCP call is in flight when the `exec` window ends; the cell is
         // kept and the turn settles.
         const heldLine = await open("cells-held");
-        await heldLine.turn("held", "exec_js", { yield_ms: 300, code: [
+        await heldLine.turn("held", "exec_js", { yield_time_ms: 300, source: [
             "const found = await tools.mcp__lebop__search({ q: \"hold-cell\" });",
             "text(`held ${found.hits.join(\",\")}`);",
         ].join("\n") });
@@ -984,7 +988,7 @@ export const codemode_cells = {
         check((await lebop("/fixture/state")).held === 1, "the mcp call is in flight");
         // The settled line releases its activation, and the flight with it.
         await waitFor("activation released", async () => !(await heldLine.stub().testActive()));
-        await heldLine.turn("held_wait", "wait_js", { cell_id: heldCell, yield_ms: 5_000 });
+        await heldLine.turn("held_wait", "wait_js", { cell_id: heldCell, yield_time_ms: 5_000 });
         const after = await finished("held_wait");
         check(after.includes("the outcome of this mcp__lebop__search call is unknown")
             && after.includes("stopped before it answered"), "the flight was not kept", after);
@@ -998,7 +1002,7 @@ export const codemode_cells = {
         // fence, and its nested mutating MCP call is denied in the cell,
         // with nothing reaching the server.
         const fenced = await open("cells-fenced", "read_only");
-        await fenced.turn("fenced", "exec_js", { yield_ms: 20_000, code: [
+        await fenced.turn("fenced", "exec_js", { yield_time_ms: 10_000, source: [
             "const agents = await tools.list_agents({});",
             "text(`read ${agents.agents.length}`);",
             "try { await tools.mcp__lebop__search({ q: \"fenced\" }); text(\"allowed\"); }",
@@ -1012,8 +1016,52 @@ export const codemode_cells = {
             await fenced.stored());
         const afterFence = (await lebop("/fixture/state")).seen.filter(entry => entry.rpc === "tools/call");
         check(afterFence.length === 2, "the fenced child sent nothing", afterFence);
+
+        // A `py-ptc` line: the cell's keyword call of the held topology tool
+        // survives the reset, `wait_py` resumes it with the recorded reply,
+        // and the globals it left serve the next cell.
+        const pyLine = await open("cells-py", null, "cells_py");
+        const ranBefore = (await tree.facts()).filter(body => body.kind === "topology").length;
+        const heldBefore = await tree.testHoldTopology(true);
+        await pyLine.turn("py", "exec_py", { yield_time_ms: 10_000, code: [
+            "agents = await list_agents()",
+            "print('py agents', len(agents['agents']))",
+        ].join("\n") });
+        await waitFor("python topology call held",
+            async () => await tree.testHoldTopology(true) > heldBefore);
+        const [pyCell] = (await pyLine.stored()).filter(call => call.startsWith("cell:"))
+            .map(call => call.slice(5));
+        check(pyCell !== undefined, "suspended python cell stored", await pyLine.stored());
+        try { await pyLine.stub().testEvict(); } catch { /* The eviction ends this call. */ }
+        await waitFor("python readmitted", pyLine.stored);
+        await tree.testHoldTopology(false);
+        await settled("py");
+        await pyLine.turn("py_wait", "wait_py", { cell_id: pyCell, yield_time_ms: 20_000 });
+        const pyResumed = await finished("py_wait");
+        check(pyResumed.startsWith("Python cell completed\n") && pyResumed.includes("py agents 1"),
+            "the restored python cell got the recorded reply", pyResumed);
+        const pyRan = (await tree.facts()).filter(body => body.kind === "topology");
+        check(pyRan.length === ranBefore + 1, "the tree ran the python cell's call once", pyRan);
+        await pyLine.turn("py_next", "exec_py", { code: "len(agents['agents']) + 41" });
+        const pyNext = await finished("py_next");
+        check(pyNext === "Python cell completed\n42\n", "globals outlive their cell", pyNext);
+
+        // The deployment's `CODE_MODE_HEAP_MIB` bounds a JavaScript cell at
+        // 8 MiB, which this allocation passes; the Python bound it omits
+        // keeps its 32 MiB default, which the same allocation fits.
+        const heapLine = await open("cells-heap");
+        await heapLine.turn("heap_js", "exec_js", { source:
+            "const big = []; for (let i = 0; i < 60000; i++) big.push(\"x\".repeat(100) + i); text(`kept ${big.length}`);" });
+        const heapJs = await finished("heap_js");
+        check(heapJs.includes("Script failed\nWall time ") && heapJs.includes("memory limit reached")
+            && !heapJs.includes("kept"), "the deployment's javascript heap bound stops the cell", heapJs);
+        await pyLine.turn("heap_py", "exec_py", { code:
+            "big = []\nfor i in range(60000):\n    big.append('x' * 100 + str(i))\nprint('kept', len(big))\ndel big" });
+        const heapPy = await finished("heap_py");
+        check(heapPy.startsWith("Python cell completed\nkept 60000"), "python keeps its default heap", heapPy);
         console.log("line code mode cells passed: " + JSON.stringify({
-            cell, held, topo: topo.outcome, resumed, same, heldCell, after, refused }));
+            cell, held, topo: topo.outcome, resumed, same, heldCell, after, refused, pyCell, pyResumed,
+            heapJs, heapPy }));
     },
 };
 
