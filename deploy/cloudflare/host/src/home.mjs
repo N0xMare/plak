@@ -6,7 +6,7 @@ import {
 import wasm from "../plakd_cloudflare_bg.wasm";
 import { RedeliveryFailures, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
 import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "../gateway.mjs";
-import { WireSockets } from "./wire.mjs";
+import { WireSockets, validMark } from "./wire.mjs";
 
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 const SETTINGS_BYTES = 1_000_000;
@@ -338,6 +338,7 @@ export class Home extends DurableObject {
                 for (const key of this.#lineOwners.keys()) {
                     if (JSON.parse(key)[0] === frame.stream.src) this.#lineOwners.delete(key);
                 }
+                this.#wire.forgetQueues(frame.stream.src);
             }
             for (const line of closedLines) this.closeLiveStream(frame.stream.src, line);
             this.#wire.refresh(frame.stream.src.slice(5), true);
@@ -356,7 +357,10 @@ export class Home extends DurableObject {
         if (this.#lineOwners.size >= LINE_OWNER_LIMIT) {
             this.#lineOwners.delete(this.#lineOwners.keys().next().value);
         }
-        owned = objectStub(this.env.TREE, tree).hasLine(line).then(found => found === true, () => false);
+        owned = objectStub(this.env.TREE, tree).hasLine(line).then(found => found === true, error => {
+            console.error(`home line check failed: ${tree} ${line}: ${String(error?.message ?? error)}`);
+            return false;
+        });
         this.#lineOwners.set(key, owned);
         owned.then(found => {
             if (!found && this.#lineOwners.get(key) === owned) this.#lineOwners.delete(key);
@@ -414,10 +418,25 @@ export class Home extends DurableObject {
         return { kind: oversized ? "snapshot_required" : "applied" };
     }
 
+    /**
+     * A root line's queue view, sent by the line whenever it changes. A
+     * later view already held is kept.
+     */
+    async projectQueue({ tree, line, mark, queue }) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (typeof tree !== "string" || !tree.startsWith("tree:") || tree.length <= 5 || tree.length > 64
+            || typeof line !== "string" || !line.startsWith("line:") || line.length <= 5 || line.length > 64
+            || !validMark(mark) || !Array.isArray(queue?.items)) return { kind: "refused" };
+        const key = JSON.stringify({ items: queue.items, paused: Boolean(queue.paused) });
+        return { kind: this.#wire.queueChanged(tree, line, mark, key) ? "applied" : "unchanged" };
+    }
+
     /** Internal hook for a closed line; a later attachment needs a fresh baseline. */
     closeLiveStream(tree, line) {
         this.#liveDeltas.delete(liveKey(tree, line));
         this.#lineOwners.delete(liveKey(tree, line));
+        this.#wire.forgetQueues(tree, line);
     }
 
     /** W15 reads an attached line's newest batch; a missed sequence requires a snapshot. */
@@ -1035,8 +1054,12 @@ export class Home extends DurableObject {
         }
         const due = JSON.parse(this.#activation.due_deliveries(now()));
         if (due.length) {
-            await this.ctx.blockConcurrencyWhile(() => this.#arm(now() + BigInt(RETRY_MS)));
-            for (const dst of due) await this.#deliverToTree(dst);
+            // Every delivery starts before the first reply, so each is one hop
+            // deeper than this alarm, not than a request that arrived since.
+            await this.ctx.blockConcurrencyWhile(async () => {
+                await this.#arm(now() + BigInt(RETRY_MS));
+                return { sent: Promise.all(due.map(dst => this.#deliverToTree(dst))) };
+            }).then(({ sent }) => sent);
         }
         await this.#wire.retry();
         await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());

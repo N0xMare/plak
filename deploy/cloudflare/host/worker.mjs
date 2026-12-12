@@ -19,6 +19,11 @@ export { Home } from "./src/home.mjs";
 const FORGET = "plak:forget";
 const FORGET_RETRY_MS = 2_000;
 const FORGOTTEN = Object.freeze({ kind: "forgotten" });
+// The KV record of a directory revision Home has not acknowledged and when
+// the alarm publishes it again.
+const OWED = "plak:publication_owed";
+// The redelivery-failure key of the Tree's publications to Home.
+const PUBLICATION = "home";
 // While a VCS run is in flight, a step it has not yet re-armed stays due;
 // the alarm waits this long instead of firing at once to find it running.
 const VCS_BUSY_MS = 1_000;
@@ -42,6 +47,10 @@ export class Tree extends DurableObject {
     #vcs = null;
     // The last alarm write; writes run one at a time.
     #scheduled = Promise.resolve();
+    // The owed publication `{ revision, at }`, null when none, undefined
+    // until read; changes run one at a time.
+    #owed;
+    #owing = Promise.resolve();
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -96,17 +105,20 @@ export class Tree extends DurableObject {
         if (batch === "[]") return "[]";
         const outcome = await this.ctx.blockConcurrencyWhile(async () => {
             await this.#armFallback();
+            let outcome;
             try {
-                return { replies: tree.deliver(JSON.stringify(stream), batch, BigInt(ack), BigInt(Date.now())) };
+                outcome = { replies: tree.deliver(JSON.stringify(stream), batch, BigInt(ack), BigInt(Date.now())) };
             } catch (error) {
-                return { error };
-            } finally {
-                // Earlier messages may have committed even if a later one failed.
-                await this.#schedule(tree);
+                outcome = { error };
             }
+            // Home learns what committed, even when a later message failed.
+            // Calling it here, where no other request can enter, makes the
+            // call one hop deeper than this delivery and no more.
+            this.ctx.waitUntil(this.#projectDirectory(tree));
+            // Earlier messages may have committed even if a later one failed.
+            await this.#schedule(tree);
+            return outcome;
         });
-        // Home learns what committed even when a later message failed.
-        this.ctx.waitUntil(this.#projectDirectory(tree));
         if ("error" in outcome) throw outcome.error;
         return outcome.replies;
     }
@@ -205,27 +217,24 @@ export class Tree extends DurableObject {
         return admission.kind === "admitted" && typeof line === "string" && tree.has_line(line);
     }
 
+    // An alarm starts a new chain of calls, and Cloudflare counts a call's
+    // depth from the newest request this object received. So the alarm
+    // makes its calls into Home and the lines before its first wait for a
+    // reply, while no request can have reached it since: each is then one
+    // hop deep however deep the calls that reached this object before. A
+    // stream's later deliveries wait for its earlier ones.
     async alarm() {
         const { tree, admission } = await this.#ready;
         if (admission.kind !== "admitted") return;
         await this.#armFallback();
+        let published;
         try {
             const pending = JSON.parse(tree.alarm(BigInt(Date.now())));
-            for (const { envelope, ack } of pending) {
-                const { stream, seq } = envelope;
-                try {
-                    const replies = await objectStub(this.env.LINE, stream.dst).deliver(stream, [envelope], ack);
-                    const delivery = Array.isArray(replies) ? replies[0] : undefined;
-                    if (delivery?.kind === "receipt" && tree.acknowledge(JSON.stringify(delivery.body), BigInt(Date.now()))) {
-                        await this.#failures.settled(stream.dst);
-                        continue;
-                    }
-                } catch {
-                    // Transport and refused local publication both keep the exact envelope.
-                }
-                const failures = await this.#failures.failed(stream.dst);
-                tree.retry_at(stream.dst, BigInt(seq), BigInt(Date.now() + redeliveryDelay(1000, failures)));
-            }
+            published = this.#projectDirectory(tree);
+            const streams = Map.groupBy(pending, ({ envelope }) => envelope.stream.dst);
+            await Promise.all([...streams.values()].map(async deliveries => {
+                for (const delivery of deliveries) await this.#deliverToLine(tree, delivery);
+            }));
             // A runner step may take minutes; deliveries do not wait on it.
             // Each step re-arms its own timer before it is sent, so a run
             // this object drops is recovered by replay.
@@ -237,7 +246,24 @@ export class Tree extends DurableObject {
             await this.#schedule(tree);
         }
         if (await this.ctx.storage.get(FORGET) && await this.#erase(tree)) return;
-        this.ctx.waitUntil(this.#projectDirectory(tree));
+        await published;
+        await this.#publishLater(tree);
+    }
+
+    async #deliverToLine(tree, { envelope, ack }) {
+        const { stream, seq } = envelope;
+        try {
+            const replies = await objectStub(this.env.LINE, stream.dst).deliver(stream, [envelope], ack);
+            const delivery = Array.isArray(replies) ? replies[0] : undefined;
+            if (delivery?.kind === "receipt" && tree.acknowledge(JSON.stringify(delivery.body), BigInt(Date.now()))) {
+                await this.#failures.settled(stream.dst);
+                return;
+            }
+        } catch {
+            // Transport and refused local publication both keep the exact envelope.
+        }
+        const failures = await this.#failures.failed(stream.dst);
+        tree.retry_at(stream.dst, BigInt(seq), BigInt(Date.now() + redeliveryDelay(1000, failures)));
     }
 
     // Runs the tree's due VCS stages on its runner; each stage records its
@@ -256,10 +282,10 @@ export class Tree extends DurableObject {
         // What the run settled may owe deliveries now.
         try {
             await this.#schedule(tree, false);
+            await this.#publishLater(tree);
         } catch (error) {
             console.error("tree vcs schedule:", error);
         }
-        this.ctx.waitUntil(this.#projectDirectory(tree));
     }
 
     // Erases the lines, then this object, once the runner no longer holds
@@ -298,14 +324,91 @@ export class Tree extends DurableObject {
         return true;
     }
 
+    // Publishes the latest directory snapshot to Home and returns its
+    // revision. A publication Home did not acknowledge is owed: the alarm
+    // publishes the snapshot again, with backoff, until Home does.
     async #projectDirectory(tree) {
+        let update;
         try {
-            const update = JSON.parse(tree.directory());
-            if (!update) return;
-            await objectStub(this.env.HOME, "home").projectDirectory(update.projection, update.closed_lines);
-        } catch {
-            // Latest-wins observation. Home can read the durable snapshot again.
+            update = JSON.parse(tree.directory());
+        } catch (error) {
+            console.error("tree publication: directory:", String(error?.message ?? error));
+            return null;
         }
+        if (!update) return null;
+        const { revision } = update.projection;
+        let failure;
+        try {
+            const reply = await objectStub(this.env.HOME, "home").projectDirectory(update.projection, update.closed_lines);
+            // Home answers `retry_later` until it admits its store.
+            if (reply?.kind === "retry_later") failure = "home is not admitted";
+        } catch (error) {
+            failure = String(error?.message ?? error);
+        }
+        try {
+            if (failure === undefined) {
+                await this.#paid(revision);
+            } else {
+                console.error(`tree publication failed: ${update.projection.stream.src} revision ${revision}: ${failure}`);
+                const failures = await this.#failures.failed(PUBLICATION);
+                await this.#owe(tree, revision, Date.now() + redeliveryDelay(1000, failures), true);
+            }
+        } catch (error) {
+            console.error("tree publication: record:", String(error?.message ?? error));
+        }
+        return revision;
+    }
+
+    // What changed since Home last acknowledged a snapshot is published by
+    // the next alarm, which starts a new chain, rather than by this call.
+    async #publishLater(tree) {
+        try {
+            const revision = JSON.parse(tree.directory())?.projection.revision;
+            if (revision !== undefined && revision > this.#acknowledged) await this.#owe(tree, revision, Date.now());
+        } catch (error) {
+            console.error("tree publication: owe:", String(error?.message ?? error));
+        }
+    }
+
+    // The highest revision Home acknowledged in this activation.
+    #acknowledged = -1;
+
+    #loadOwed() {
+        return this.#owed !== undefined ? this.#owed
+            : this.ctx.storage.get(OWED).then(owed => (this.#owed ??= owed ?? null));
+    }
+
+    // Records that `revision` is owed at `at`. A failed publication sets
+    // its backoff; a newer revision is owed no later than `at`.
+    #owe(tree, revision, at, failed = false) {
+        const change = this.#owing.then(async () => {
+            const { admission } = await this.#ready;
+            if (admission.kind !== "admitted" || revision <= this.#acknowledged) return;
+            const owed = await this.#loadOwed();
+            if (!failed && owed && owed.revision >= revision) return;
+            const next = { revision: Math.max(revision, owed?.revision ?? revision),
+                at: failed ? at : Math.min(at, owed?.at ?? at) };
+            if (owed?.revision === next.revision && owed.at === next.at) return;
+            this.#owed = next;
+            await this.ctx.storage.put(OWED, next);
+            await this.#schedule(tree);
+        });
+        this.#owing = change.catch(() => {});
+        return change;
+    }
+
+    // Home acknowledged `revision`; a publication owed at or below it is paid.
+    #paid(revision) {
+        this.#acknowledged = Math.max(this.#acknowledged, revision);
+        const change = this.#owing.then(async () => {
+            const owed = await this.#loadOwed();
+            if (!owed || owed.revision > revision) return;
+            this.#owed = null;
+            await this.ctx.storage.delete(OWED);
+            await this.#failures.settled(PUBLICATION);
+        });
+        this.#owing = change.catch(() => {});
+        return change;
     }
 
     async #armFallback() {
@@ -330,6 +433,8 @@ export class Tree extends DurableObject {
         const deadline = tree.next_alarm();
         const earliest = Date.now() + (busy ? VCS_BUSY_MS : 0);
         let at = deadline === undefined ? null : Math.max(earliest, Number(deadline));
+        const owed = await this.#loadOwed();
+        if (owed) at = Math.min(at ?? Infinity, owed.at);
         // A deleted tree keeps an alarm until it has erased itself.
         if (at === null && await this.ctx.storage.get(FORGET)) at = Date.now() + FORGET_RETRY_MS;
         if (await this.#alarm.get() === at) return;
@@ -387,6 +492,11 @@ export class Line extends DurableObject {
     #id;
     #calls = 0;
     #forgotten = false;
+    // The owning tree, once a delivery names it.
+    #tree;
+    // The queue view last sent to Home, and the mark of the latest send.
+    #queueSent;
+    #queueMark = { generation: "0", seq: 0 };
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -438,6 +548,38 @@ export class Line extends DurableObject {
         }
     }
 
+    /**
+     * Sends Home this line's queue when it changed since the last send, so
+     * Home never calls back into a line for it while the line's own work
+     * reaches Home. A failed send is retried at the next change check.
+     */
+    #queueChanged(object) {
+        if (!this.env.HOME || !this.#tree || !object) return;
+        let queue;
+        try {
+            queue = JSON.parse(object.queue());
+        } catch {
+            return;
+        }
+        const sent = JSON.stringify(queue);
+        if (sent === this.#queueSent) return;
+        this.#queueSent = sent;
+        const mark = this.#nextQueueMark(object);
+        this.ctx.waitUntil(objectStub(this.env.HOME, "home").projectQueue({
+            tree: this.#tree, line: this.#id, mark, queue,
+        }).then(reply => reply?.kind !== "retry_later", () => false).then(answered => {
+            if (!answered && this.#queueSent === sent) this.#queueSent = undefined;
+        }));
+    }
+
+    // Orders this line's queue views across sends and activations.
+    #nextQueueMark(object) {
+        const generation = String(object.generation);
+        if (generation !== this.#queueMark.generation) this.#queueMark = { generation, seq: 0 };
+        this.#queueMark = { generation, seq: this.#queueMark.seq + 1 };
+        return this.#queueMark;
+    }
+
     #release() {
         const object = this.#object;
         if (this.#calls !== 0 || !object?.idle()) return;
@@ -453,6 +595,10 @@ export class Line extends DurableObject {
                 const reply = await treeStub(env, dst).deliverFacts({ src: this.#id, dst }, batch, ack);
                 if (reply?.kind === "retry_later") return JSON.stringify([{ kind: "retry_later" }]);
                 if (typeof reply !== "string") throw new Error("tree did not accept line facts");
+                // A turn that started or ended may have taken or paused a
+                // queued follow-up.
+                this.#tree ??= dst;
+                this.#queueChanged(this.#object);
                 return reply;
             },
             settingsAt: async revision => JSON.stringify(
@@ -544,11 +690,10 @@ export class Line extends DurableObject {
             }
             object.wake();
             // A command effect may have queued a follow-up, which no feed
-            // fact announces; Home re-reads attached sockets' queue views.
-            if (this.env.HOME && stream.src.startsWith("tree:")
-                && batch.some(envelope => envelope.body?.op === undefined)) {
-                this.ctx.waitUntil(objectStub(this.env.HOME, "home")
-                    .notifyDirectory(stream.src.slice("tree:".length)).catch(() => {}));
+            // fact announces.
+            if (stream.src.startsWith("tree:")) {
+                this.#tree ??= stream.src;
+                if (batch.some(envelope => envelope.body?.op === undefined)) this.#queueChanged(object);
             }
             return deliveries;
         });
@@ -609,15 +754,23 @@ export class Line extends DurableObject {
             object ? { kind: "delivered", idle: await object.deliver_now() } : admission);
     }
 
-    /** The queued follow-ups behind the active turn, in delivery order. */
+    /**
+     * The queued follow-ups behind the active turn, in delivery order, with
+     * the mark of this view: Home ignores an earlier view sent after it.
+     */
     queue() {
-        return this.#call(({ object, admission }) => object ? JSON.parse(object.queue()) : admission);
+        return this.#call(({ object, admission }) => object
+            ? { ...JSON.parse(object.queue()), mark: this.#nextQueueMark(object) } : admission);
     }
 
     /** One operator queue change, applied only at the revision it names. */
     editQueue(edit) {
-        return this.#call(({ object, admission }) =>
-            object ? { kind: "edited", applied: object.edit_queue(JSON.stringify(edit)) } : admission);
+        return this.#call(({ object, admission }) => {
+            if (!object) return admission;
+            const applied = object.edit_queue(JSON.stringify(edit));
+            this.#queueChanged(object);
+            return { kind: "edited", applied };
+        });
     }
 
     /** Records one manual compaction under `operation` and drives it. */

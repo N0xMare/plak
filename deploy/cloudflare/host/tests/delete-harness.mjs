@@ -5,18 +5,110 @@
 // moves from one session to another attaches the second without the first
 // being reported as gone from the host. A Claude turn whose terminal the
 // Tree commits and then fails to answer still reaches the attached socket.
-import { Home, Tree as E2eTree, Line, wireClient } from "./e2e.mjs";
+// A tool turn with many transcript updates stays under Cloudflare's limit
+// on how deep a chain of calls between objects may go.
+//
+// Every object here counts call depth as Cloudflare does, which local
+// workerd does not: a call is one hop deeper than the newest request its
+// object received, an alarm, socket event or fetch starts a chain at 1, and
+// a call deeper than 16 is refused with Cloudflare's error.
+import { Home as E2eHome, Tree as E2eTree, Line as E2eLine, wireClient } from "./e2e.mjs";
 import { TreeBinding } from "./plakd_cloudflare.js";
 
-export { Home, Line };
 export { FakeRunner } from "./runner-harness.mjs";
+
+const DEPTH_LIMIT = 16;
+const DEPTH_ERROR = "Subrequest depth limit exceeded. This request looped back into the Workers runtime too many "
+    + "times. This can happen e.g. if you have a Worker or Durable Object that calls other Workers or objects "
+    + "recursively.";
+const CHAIN = Symbol("call chain");
+// Every call the limit refused, and each tree's applied directory rows.
+const refused = [];
+const published = new Map();
+// Home fails the Tree's publications of an idle session for `FAIL_MS` from
+// the first once armed, as when the depth limit refused them.
+let failIdle = false;
+let failedIdleAt = 0;
+
+// The namespaces an object calls through, each call carrying its depth.
+function chained(env, chain) {
+    const namespace = (inner, kind) => ({
+        getByName(name) {
+            const stub = inner.getByName(name);
+            return new Proxy({}, {
+                get: (_, method) => method === "then" ? undefined : (...args) => {
+                    const depth = chain.depth + 1;
+                    if (depth > DEPTH_LIMIT) {
+                        refused.push({ to: kind + " " + name, method, depth });
+                        return Promise.reject(new Error(DEPTH_ERROR));
+                    }
+                    return stub.chainedCall(depth, method, args);
+                },
+            });
+        },
+    });
+    return { ...env, HOME: namespace(env.HOME, "Home"), TREE: namespace(env.TREE, "Tree"),
+        LINE: namespace(env.LINE, "Line") };
+}
+
+// Adds depth counting to one object class.
+function counted(Base) {
+    return class extends Base {
+        constructor(ctx, env) {
+            const chain = { depth: 1 };
+            super(ctx, chained(env, chain));
+            this[CHAIN] = chain;
+        }
+
+        /** One call from another object, `depth` hops into its chain. */
+        chainedCall(depth, method, args) {
+            this[CHAIN].depth = depth;
+            return this[method](...args);
+        }
+
+        alarm(...args) {
+            this[CHAIN].depth = 1;
+            return super.alarm(...args);
+        }
+    };
+}
+
+export class Home extends counted(E2eHome) {
+    fetch(request) {
+        this[CHAIN].depth = 1;
+        return super.fetch(request);
+    }
+
+    webSocketMessage(socket, message) {
+        this[CHAIN].depth = 1;
+        return super.webSocketMessage(socket, message);
+    }
+
+    webSocketClose(socket, code) {
+        this[CHAIN].depth = 1;
+        return super.webSocketClose(socket, code);
+    }
+
+    async projectDirectory(frame, closedLines) {
+        if ((failIdle || Date.now() < failedIdleAt + FAIL_MS) && frame.body?.busy === false) {
+            if (failIdle) failedIdleAt = Date.now();
+            failIdle = false;
+            throw new Error(DEPTH_ERROR);
+        }
+        const reply = await super.projectDirectory(frame, closedLines);
+        if (reply?.kind === "applied") published.set(frame.stream.src, (published.get(frame.stream.src) ?? 0) + 1);
+        return reply;
+    }
+}
+
+export class Line extends counted(E2eLine) {}
 
 // Fails deliveries of a turn's terminal for `FAIL_MS` from the first, as
 // canceled Tree calls do; the Line then waits out its redelivery backoff.
 const FAIL_MS = 3_000;
 let failTerminal = false;
 let failUntil = 0;
-export class Tree extends E2eTree {
+export class Tree extends counted(E2eTree) {
     async deliverFacts(stream, batch, ack) {
         if ((failTerminal || Date.now() < failUntil) && batch.includes("\"turn_terminal\"")) {
             if (failTerminal) failUntil = Date.now() + FAIL_MS;
@@ -174,5 +266,52 @@ export const publication = {
         check(late < 1_000, "the committed terminal reached the socket while its delivery failed", late);
         client.socket.close(1000);
         console.log("publication passed: a terminal the Tree committed reached the socket in " + late + " ms");
+    },
+};
+
+export const depth = {
+    async test(_ctrl, env) {
+        const { connect, start, shell } =
+            await host(env, { account: "claude", model: "claude-sonnet-5", effort: "low" }, "Bash");
+        // A Claude turn with one Bash call: its admission, the call's
+        // start and result, the answer and the end are transcript updates
+        // the Tree publishes and the socket shows.
+        const client = await connect();
+        const session = await start(client);
+        await shell(client, session, "echo depth");
+        const sent = Date.now();
+        try {
+            await client.read(frame => frame.observation?.body?.phase === "completed", "terminal", 15_000);
+        } catch {
+            check(false, "the socket showed the turn's end; calls refused for depth", refused);
+        }
+        const took = Date.now() - sent;
+        const updates = published.get("tree:" + session.node.tree_id) ?? 0;
+        check(refused.length === 0, "no call went deeper than Cloudflare allows", refused);
+        check(updates >= 8, "the turn published at least eight transcript updates", updates);
+        check(took < 10_000, "the socket showed the turn's end promptly", took);
+        client.socket.close(1000);
+        console.log(`depth passed: ${updates} transcript updates, no call over ${DEPTH_LIMIT} deep, end shown in ${took} ms`);
+    },
+};
+
+export const repair = {
+    async test(_ctrl, env) {
+        const { connect, start, shell } =
+            await host(env, { account: "claude", model: "claude-sonnet-5", effort: "low" }, "Bash");
+        // Home refuses the Tree's publications of the ended turn for a
+        // while and nothing else reaches the Tree: its alarm publishes the
+        // row again, and the socket shows the end.
+        const client = await connect();
+        const session = await start(client);
+        failIdle = true;
+        await shell(client, session, "echo repair");
+        await client.read(frame => frame.observation?.body?.phase === "completed", "terminal", 15_000);
+        check(failedIdleAt > 0, "Home refused the ended turn's publication");
+        const late = Date.now() - failedIdleAt;
+        check(late >= FAIL_MS, "the end reached the socket only after the refusals", late);
+        check(late < FAIL_MS + 8_000, "the Tree published the ended turn again soon after", late);
+        client.socket.close(1000);
+        console.log("repair passed: a refused publication reached the socket " + late + " ms after the first refusal");
     },
 };

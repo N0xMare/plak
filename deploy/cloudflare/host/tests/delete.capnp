@@ -1,7 +1,8 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# A session deleted as soon as its turn with runner work ends, through the real
-# Home, Tree and Line and a fake runner behind the real relay. Endpoint keys
+# A session deleted as soon as its turn with runner work ends, and tool turns
+# under Cloudflare's call depth limit, through the real Home, Tree and Line
+# and a fake runner behind the real relay. Endpoint keys
 # are generated per run; tests/runner-config.mjs fills them in.
 const config :Workerd.Config = (
     services = [

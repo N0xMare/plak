@@ -117,6 +117,14 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:
 # fails to answer reaches the attached socket at once.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:publication"
+# A Claude turn with one Bash call, with every object counting call depth
+# as Cloudflare does: no call goes deeper than its limit of 16.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:depth"
+# Home refuses the Tree's publication of an ended turn for a while; the
+# Tree's alarm publishes it again and the socket shows the end.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:repair"
 # The Tree's VCS stages: two forked children seal, one lands, the other
 # conflicts and is discarded, across a Tree reset mid-mint.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

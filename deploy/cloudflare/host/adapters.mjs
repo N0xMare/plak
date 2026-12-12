@@ -100,8 +100,10 @@ export class RedeliveryFailures {
         this.#storage = storage;
     }
 
-    async #load() {
-        this.#counts ??= new Map(Object.entries(await this.#storage.get(REDELIVERY_FAILURES) ?? {}));
+    // Concurrent deliveries share one read.
+    #load() {
+        this.#counts ??= this.#storage.get(REDELIVERY_FAILURES)
+            .then(counts => new Map(Object.entries(counts ?? {})));
         return this.#counts;
     }
 

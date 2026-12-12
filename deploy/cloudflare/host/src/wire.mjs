@@ -24,8 +24,8 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const revoked = socket => socket.close(1008, "access revoked");
 const identity = ({ principal, exp }) => ({ principal, exp });
 const encode = JSON.stringify;
-// The Line's queue view when nothing is queued.
-const EMPTY_QUEUE = encode({ items: [], paused: false });
+// Lines whose latest queue view Home keeps.
+const QUEUE_LIMIT = 64;
 
 // How long an upload chunk or upgrade ticket outlives its last write.
 const UPLOAD_TTL_MS = 10 * 60 * 1000;
@@ -167,11 +167,27 @@ async function operationId(conn, id) {
     return hex.replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5");
 }
 
+// Whether queue view mark `a` is later than `b`.
+function laterMark(a, b) {
+    if (!b) return true;
+    const [left, right] = [BigInt(a.generation), BigInt(b.generation)];
+    return left > right || (left === right && a.seq > b.seq);
+}
+
+export function validMark(mark) {
+    return typeof mark?.generation === "string" && /^[0-9]{1,20}$/.test(mark.generation)
+        && Number.isSafeInteger(mark.seq) && mark.seq > 0;
+}
+
 export class WireSockets {
     // Identities the current settings admit; a settings write clears it.
     #admitted = new Set();
     #work = new WeakMap();
     #blobs;
+    // Each root line's latest queue view, `{ tree, mark, key }` by line.
+    // Lines send it when it changes, so Home never reads a line's queue on
+    // a path that work in that line started.
+    #queues = new Map();
 
     constructor(ctx, env, home, activation, generation, Binding, arm) {
         this.ctx = ctx;
@@ -305,15 +321,44 @@ export class WireSockets {
         return this.#drain(socket, work);
     }
 
-    refresh(tree, changed, live = false) {
+    /**
+     * A line's queue view, kept unless a later one is already held. Sockets
+     * attached to `tree` are sent it. Answers whether it was kept.
+     */
+    queueChanged(tree, line, mark, key) {
+        if (!this.#rememberQueue(tree, line, mark, key)) return false;
+        this.refresh(tree.slice("tree:".length), false, false, true);
+        return true;
+    }
+
+    #rememberQueue(tree, line, mark, key) {
+        const held = this.#queues.get(line);
+        if (!validMark(mark) || !laterMark(mark, held?.mark)) return false;
+        this.#queues.delete(line);
+        // A view too large for its frame is not kept; clients keep theirs.
+        if (encoder.encode(key).byteLength > MAX_OUTPUT / 2) return false;
+        if (this.#queues.size >= QUEUE_LIMIT) this.#queues.delete(this.#queues.keys().next().value);
+        this.#queues.set(line, { tree, mark, key });
+        return true;
+    }
+
+    /** A closed line's or tree's queue views go with it. */
+    forgetQueues(tree, line) {
+        for (const [key, held] of this.#queues) {
+            if (key === line || (line === undefined && held.tree === tree)) this.#queues.delete(key);
+        }
+    }
+
+    refresh(tree, changed, live = false, queue = false) {
         for (const socket of this.ctx.getWebSockets()) {
             const saved = socket.deserializeAttachment();
             if (socket.readyState !== WebSocket.OPEN || !saved?.generation) continue;
             const work = this.#pending(socket);
             if (saved.node?.tree_id === tree || work.running) {
                 // The request in flight may itself be attaching this tree.
-                work.node ||= !live;
+                work.node ||= !live && !queue;
                 work.live ||= live;
+                work.queue ||= queue;
             }
             if (changed && (saved.watch || work.running)) {
                 work.changed = work.changed === undefined || work.changed === tree ? tree : null;
@@ -325,7 +370,7 @@ export class WireSockets {
     #pending(socket) {
         let work = this.#work.get(socket);
         if (!work) {
-            work = { messages: [], ids: new Set(), bytes: 0, node: false, live: false,
+            work = { messages: [], ids: new Set(), bytes: 0, node: false, live: false, queue: false,
                 changed: undefined, releases: new Set() };
             this.#work.set(socket, work);
         }
@@ -357,23 +402,35 @@ export class WireSockets {
                 work.bytes -= queued.bytes;
                 continue;
             }
-            const { node, live, changed } = work;
+            const { node, live, queue, changed } = work;
             work.node = false;
             work.live = false;
+            work.queue = false;
             work.changed = undefined;
             const woke = state.checked !== this.generation;
             const retry = state.retry <= Date.now();
             const released = work.releases.delete(state.node?.tree_id);
             work.releases.clear();
-            if (!node && !live && changed === undefined && !woke && !released && !retry) return;
+            if (!node && !live && !queue && changed === undefined && !woke && !released && !retry) return;
             if (released) this.#detach(socket, state);
+            let unread = false;
             try {
-                if (woke || node || live || retry) await this.#refreshNode(socket, state, node || retry, live || retry, woke);
+                if (woke || node || live || retry) {
+                    unread = await this.#refreshNode(socket, state, node || retry, live || retry, woke, retry);
+                }
+                if (queue && state.node) await this.#publishQueue(socket, state, state.node, false);
                 if (state.watch && (woke || changed !== undefined || retry)) {
                     this.#publishWatch(socket, state, woke || retry ? null : changed);
                 }
                 state.checked = this.generation;
                 delete state.retry;
+                // Home's alarm starts a new chain of calls, so the queue the
+                // client needs is read from its line there.
+                if (unread) {
+                    state.retry = Date.now();
+                    socket.serializeAttachment(state);
+                    await this.arm(state.retry);
+                }
             } catch {
                 state.retry = Date.now() + REFRESH_RETRY_MS;
                 socket.serializeAttachment(state);
@@ -452,10 +509,13 @@ export class WireSockets {
         return true;
     }
 
-    async #refreshNode(socket, state, committed, live, woke) {
+    // Answers whether the client needs a queue Home does not hold and may
+    // not read here: only `read`, Home's own alarm, reads a line.
+    async #refreshNode(socket, state, committed, live, woke, read) {
         const attached = state.node;
-        if (!attached) return;
+        if (!attached) return false;
         let baseline = false;
+        let unread = false;
         if (committed || woke) {
             // A baseline replaces the live row too. Mid-turn commits land
             // while a later response streams, so the baseline carries the
@@ -464,7 +524,7 @@ export class WireSockets {
             const open = committed && !woke ? await this.#streaming(state, attached) : null;
             const view = await this.#read(state, attached,
                 open ? { seed: { kind: "text", turn: open.prefix.turn, text: open.prefix.text } } : {});
-            if (!this.#applyView(socket, state, attached, view)) return;
+            if (!this.#applyView(socket, state, attached, view)) return false;
             baseline = view.baseline;
             if (open && Number.isSafeInteger(view.live_bytes)) {
                 attached.liveStart = open.prefix.start;
@@ -472,45 +532,55 @@ export class WireSockets {
                 attached.liveChars = open.prefix.text.length;
                 attached.live = open.revision;
             }
-            await this.#publishQueue(socket, state, attached, woke || view.baseline);
+            unread = await this.#publishQueue(socket, state, attached, woke || view.baseline, read);
             if (attached.topologyRev !== undefined) {
                 await this.#publishTopology(socket, state, attached, false);
             }
             await this.#publishAgent(socket, state, attached, false);
         }
-        if (!live && !(woke && attached.live > 0)) return;
+        if (!live && !(woke && attached.live > 0)) return unread;
         const observed = attached.line && await this.home.liveDeltas(
             identity(state), "tree:" + attached.tree_id, attached.line, woke ? 0 : attached.live);
-        if (observed?.kind === "unchanged") return;
+        if (observed?.kind === "unchanged") return unread;
         if (observed?.prefix) {
             await this.#liveText(socket, state, attached, observed.prefix, woke);
         } else if (!baseline && !this.#keyedFrames(socket, state, attached, observed, woke)) {
             this.#applyView(socket, state, attached, await this.#read(state, attached, { cursor: null }));
         }
         attached.live = observed?.revision ?? 0;
+        return unread;
     }
 
     // The root line's queued follow-ups, sent when they changed or with a
-    // new baseline. The Line holds the queue, so it is read here, not in
-    // the Tree's viewport.
-    async #publishQueue(socket, state, attached, force) {
-        if (attached.tree_id !== attached.agent_id || !attached.line) return;
-        // Follow-ups queue only behind a turn; an idle root whose queue was
-        // last seen empty has nothing to read, so its Line is not woken.
-        if (!force && attached.turn === null && attached.queue === EMPTY_QUEUE) return;
-        let view;
-        try { view = await objectStub(this.env.LINE, attached.line).queue(); }
-        catch { return; }
-        if (!Array.isArray(view?.items)) return;
-        const key = encode({ items: view.items, paused: Boolean(view.paused) });
-        if (!force && attached.queue === key) return;
+    // new baseline. The Line holds the queue and sends Home each change.
+    // Only `read`, a client's request or Home's alarm, reads it from the
+    // Line: a call into a line on a path its own work started would make
+    // that line's next calls deeper each time. Answers whether a forced
+    // view is unknown here and must be read.
+    async #publishQueue(socket, state, attached, force, read = false) {
+        if (attached.tree_id !== attached.agent_id || !attached.line) return false;
+        let key = this.#queues.get(attached.line)?.key;
+        if (key === undefined && force && !read) return true;
+        if (read) {
+            let view;
+            try { view = await objectStub(this.env.LINE, attached.line).queue(); }
+            catch { return false; }
+            if (!Array.isArray(view?.items)) return false;
+            key = encode({ items: view.items, paused: Boolean(view.paused) });
+            // A view the line sent after this read is the later one.
+            if (!this.#rememberQueue("tree:" + attached.tree_id, attached.line, view.mark, key)) {
+                key = this.#queues.get(attached.line)?.key ?? key;
+            }
+        }
+        if (key === undefined || (!force && attached.queue === key)) return false;
         const seq = attached.seq + 1;
         const frame = this.Binding.wire_queue(BigInt(attached.attachment), BigInt(seq), key);
-        if (encoder.encode(frame).byteLength > MAX_OUTPUT / 2) return;
+        if (encoder.encode(frame).byteLength > MAX_OUTPUT / 2) return false;
         if (this.#send(socket, state, [frame])) {
             attached.seq = seq;
             attached.queue = key;
         }
+        return false;
     }
 
     // Re-emits the committed tree snapshot when its revision moves so a root
@@ -796,6 +866,13 @@ export class WireSockets {
                 // The new attachment replaces the old without a `detached`
                 // frame: that frame tells the client its session left the host.
                 state.node = this.#applyView(socket, state, node, view) ? node : null;
+                // The client asked for this session, so its queue may be read
+                // from the line when Home holds none; the attachment is saved
+                // first, as without the read.
+                if (state.node) {
+                    socket.serializeAttachment(state);
+                    await this.#publishQueue(socket, state, node, true, !this.#queues.has(node.line));
+                }
                 return;
             }
             case "create": {
@@ -928,7 +1005,7 @@ export class WireSockets {
                 if (result?.kind !== "edited") { reply("refused"); break; }
                 if (!reply("accepted")) break;
                 // The new revisions land before the verdict that names them.
-                await this.#publishQueue(socket, state, attached, true);
+                await this.#publishQueue(socket, state, attached, true, true);
                 // Resume and recover name no item, so no item verdict follows.
                 if (op.edit.id === undefined) break;
                 const seq = attached.seq + 1;
