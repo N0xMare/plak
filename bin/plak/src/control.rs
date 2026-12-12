@@ -18,11 +18,9 @@ use tokio::time::Instant;
 use crate::turn::{NewArgs, one_line, tag};
 use crate::{Exit, Failure, Out, Target};
 
-/// How long `queue` waits for the host's queue snapshot, which the hosted
-/// host sends with the session's next transcript commit, not at attach.
-const QUEUE_WAIT: Duration = Duration::from_secs(30);
-/// How long `queue` waits on an idle session.
-const IDLE_QUEUE_WAIT: Duration = Duration::from_secs(2);
+/// How long `queue` waits for the queue snapshot the host sends with an
+/// attach when the attach itself did not carry it.
+const QUEUE_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Args)]
 pub struct RenameArgs {
@@ -325,45 +323,24 @@ fn queued<'a>(items: &'a [QueueItem], id: &str, session: &str) -> Result<&'a Que
 
 pub async fn queue(out: &Out, host: Option<&str>, args: QueueArgs) -> Result<Exit, Failure> {
     let (mut connection, row, mut view) = attached(host, &args.target).await?;
-    // The host sends the queue with the session's next commit. Follow-ups
-    // queue only behind a turn, so a session that stays idle has none; it
-    // is idle for a moment between two queued turns, so it gets a short wait.
-    let started = Instant::now();
-    while view.queue.is_none() {
-        let wait = if view.busy == Some(true) {
-            QUEUE_WAIT
-        } else {
-            IDLE_QUEUE_WAIT
-        };
-        let read = connection
-            .observe(&mut view, started + wait, "the queue", &mut |observed| {
-                matches!(
-                    observed,
-                    SessionObservation::QueueSnapshot { .. } | SessionObservation::SetBusy(_)
-                )
-                .then_some(())
-            })
-            .await;
-        match read {
-            Ok(()) => {}
-            Err(plak_client::Error::Timeout(_)) => break,
-            Err(error) => return Err(Failure::from_error("read the queue", &error)),
-        }
-    }
-    let items = match (&view.queue, view.busy) {
-        (Some((items, _)), _) => items.clone(),
-        (None, Some(false)) => Vec::new(),
-        (None, _) => {
-            return Err(Failure::new(
-                Exit::Timeout,
-                format!(
-                    "the host sends the queue with the session's next transcript change, and none came in {}s",
-                    QUEUE_WAIT.as_secs()
-                ),
+    // The host sends the session's queue, empty or not, with the attach.
+    if view.queue.is_none() {
+        connection
+            .observe(
+                &mut view,
+                Instant::now() + QUEUE_WAIT,
+                "the queue",
+                &mut |observed| {
+                    matches!(observed, SessionObservation::QueueSnapshot { .. }).then_some(())
+                },
             )
-            .hint(format!("plak queue {} again", row.session)));
-        }
-    };
+            .await
+            .map_err(|error| Failure::from_error("read the queue", &error))?;
+    }
+    let items = view
+        .queue
+        .as_ref()
+        .map_or_default(|(items, _)| items.clone());
     let (intent, id, verb) = match args.action.unwrap_or(QueueAction::Ls) {
         QueueAction::Ls => {
             for (at, item) in items.iter().enumerate() {

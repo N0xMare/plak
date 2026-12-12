@@ -454,14 +454,18 @@ check(watched.lines().every(row => typeof row.session === "string"), "ls --watch
 expectExit(cli(["rm", appeared]), 0, "rm the watched session");
 
 // Queued follow-ups: listed, then edited behind two long ones, so each
-// edit lands while its item still waits. A fresh attach receives the queue
-// with the session's next transcript commit.
+// edit lands while its item still waits. The queue, empty or not, arrives
+// with the attach.
 expectExit(cli(["send", runningId, "--detach", bash("sleep 4")]), 0, "send --detach");
 for (const text of [bash("sleep 8"), bash("sleep 9"), "queued two", "queued three"]) {
     expectExit(cli(["send", runningId, "--queue", "--detach", text]), 0, "send --queue");
 }
 const queued = cli(["queue", runningId, "--json"]);
 expectExit(queued, 0, "queue ls");
+check(queued.ms < 5000, "a busy session's queue arrives with the attach", queued.ms);
+const idleQueue = cli(["queue", first, "--json"]);
+check(idleQueue.code === 0 && idleQueue.stdout === "" && idleQueue.ms < 5000, "an idle session's queue is empty at once",
+    idleQueue);
 const items = queued.lines();
 const two = items.find(item => item.text === "queued two");
 const three = items.find(item => item.text === "queued three");
