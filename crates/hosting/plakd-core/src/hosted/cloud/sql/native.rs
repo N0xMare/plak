@@ -8,18 +8,25 @@ use super::{
 };
 
 /// Native conformance adapter. The caller supplies the connection and owns
-/// its file, pragmas and admission policy.
-pub struct NativeDatabase(Mutex<Connection>);
+/// its file, pragmas and admission policy. A hosted one also refuses a raw
+/// INTEGER cell, as the Durable Object adapter does.
+pub struct NativeDatabase(Mutex<Connection>, bool);
 
 impl NativeDatabase {
     /// Takes ownership of a SQLite connection.
     pub const fn new(connection: Connection) -> Self {
-        Self(Mutex::new(connection))
+        Self(Mutex::new(connection), false)
+    }
+
+    /// Takes ownership of a SQLite connection whose reads read integers only
+    /// through [`sql_i64!`](crate::sql_i64), as in a Durable Object.
+    pub const fn hosted(connection: Connection) -> Self {
+        Self(Mutex::new(connection), true)
     }
 }
 
 /// A closure-scoped native transaction.
-pub struct NativeTransaction<'a>(Transaction<'a>);
+pub struct NativeTransaction<'a>(Transaction<'a>, bool);
 
 impl Database for NativeDatabase {
     type Tx<'a> = NativeTransaction<'a>;
@@ -33,6 +40,7 @@ impl Database for NativeDatabase {
             connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(native_error)?,
+            self.1,
         );
         let value = operation(&tx)?;
         tx.0.commit().map_err(native_error)?;
@@ -121,7 +129,7 @@ impl Sql for NativeTransaction<'_> {
             .map_err(native_error)?;
         while let Some(row) = rows.next().map_err(native_error)? {
             let cells = (0..width)
-                .map(|index| cell(row.get_ref(index).map_err(|_| Error::Shape)?))
+                .map(|index| cell(row.get_ref(index).map_err(|_| Error::Shape)?, self.1))
                 .collect::<Result<_, _>>()?;
             visit(&Row(cells))?;
         }
@@ -139,9 +147,10 @@ fn value(bind: Bind<'_>) -> Value {
     }
 }
 
-fn cell(value: ValueRef<'_>) -> Result<Cell, Error> {
+fn cell(value: ValueRef<'_>, hosted: bool) -> Result<Cell, Error> {
     Ok(match value {
         ValueRef::Null => Cell::Null,
+        ValueRef::Integer(_) if hosted => return Err(Error::Shape),
         ValueRef::Integer(value) => Cell::Integer(value),
         ValueRef::Text(value) => {
             check_cell(value.len())?;

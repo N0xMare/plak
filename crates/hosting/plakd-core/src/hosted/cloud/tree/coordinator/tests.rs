@@ -37,7 +37,7 @@ fn sql(path: &Path) -> NativeDatabase {
     connection
         .pragma_update(None, "foreign_keys", true)
         .unwrap();
-    NativeDatabase::new(connection)
+    NativeDatabase::hosted(connection)
 }
 
 fn reopen(dir: &Path, now: i64) -> TreeCoordinator<NativeDatabase> {
