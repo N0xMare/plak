@@ -21,7 +21,7 @@ pub(crate) const GROK_GET_COMMAND_OUTPUT_DESCRIPTION: &str = "Get the output so 
 
 /// Pi `bash`: a short description of our shell and observation model.
 ///
-/// Condensed from pi 1.9.1's bash description (MIT); see the README License section.
+/// Condensed from pi 1.10.0's bash description (MIT); see the README License section.
 pub(crate) const PI_BASH_DESCRIPTION: &str = "Execute a shell command in the current working directory. Each call is a fresh `/bin/sh -c` (cwd and environment do not persist); timeout is clamped to 600 s; output over 40000 bytes keeps its beginning and end with an omitted byte count. `timeout: 0` starts it in the background; a positive timeout waits without killing it. Use `read` on the `full output:` path if provided, and `wait` only when this turn needs the result.";
 
 /// Pi `wait` where the node has no agent tools: own processes only. On a

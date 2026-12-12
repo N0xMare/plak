@@ -6,7 +6,7 @@ The license text is in vendor/codex-prompt/LICENSE.
 
 Prompt text, tool descriptions and schemas adapted from pi
 (https://github.com/earendil-works/pi), under the MIT License:
-- pi 1.9.1 (current prompt and descriptions): Copyright (c) 2026 Earendil Inc.
+- pi 1.10.0 (current prompt and descriptions): Copyright (c) 2026 Earendil Inc.
 - pi 1.1.0 (preceding descriptions and schemas): Copyright (c) 2025 Mario Zechner.
 The MIT terms are in LICENSE.
 
