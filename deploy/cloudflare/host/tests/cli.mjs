@@ -52,15 +52,40 @@ async function until(what, ready, ms = 60_000) {
     }
 }
 
+/** The first WebSocket frame a client sent in `buffer`, unmasked, if whole. */
+function clientFrame(buffer) {
+    if (buffer.length < 2) return null;
+    let length = buffer[1] & 0x7f;
+    let at = 2;
+    if (length === 126) {
+        if (buffer.length < 4) return null;
+        length = buffer.readUInt16BE(2);
+        at = 4;
+    } else if (length === 127) {
+        if (buffer.length < 10) return null;
+        length = Number(buffer.readBigUInt64BE(2));
+        at = 10;
+    }
+    const key = (buffer[1] & 0x80) === 0 ? null : buffer.subarray(at, at + 4);
+    if (key !== null) at += 4;
+    if (buffer.length < at + length) return null;
+    const payload = Buffer.from(buffer.subarray(at, at + length));
+    if (key !== null) for (let index = 0; index < payload.length; index++) payload[index] ^= key[index % 4];
+    return { size: at + length, text: payload.toString("latin1") };
+}
+
 /**
  * A proxy in front of the host that the test can cut: it rewrites `Host`
  * and `Origin` to the host's own, so the host sees its web origin. `sever()`
  * drops every open connection; with `deny` set, upgrades answer HTTP 401.
+ * With `cutOn` set, the first client frame containing it severs instead of
+ * reaching the host, and sets `deny` when `denyOnCut` is set.
  */
 async function proxy() {
     const target = new URL(origin);
     const open = new Set();
-    const state = { deny: false };
+    const state = { deny: false, cutOn: null, denyOnCut: false };
+    const sever = () => { for (const end of open) end.destroy(); };
     const headers = raw => {
         const out = { ...raw, host: target.host };
         if (out.origin !== undefined) out.origin = origin;
@@ -85,7 +110,20 @@ async function proxy() {
             upstream.write(lines.join("\r\n") + "\r\n\r\n");
             upstream.write(head);
             upstream.pipe(socket);
-            socket.pipe(upstream);
+            let pending = Buffer.alloc(0);
+            socket.on("data", chunk => {
+                pending = Buffer.concat([pending, chunk]);
+                for (let frame = clientFrame(pending); frame !== null; frame = clientFrame(pending)) {
+                    pending = pending.subarray(frame.size);
+                    if (state.cutOn !== null && frame.text.includes(state.cutOn)) {
+                        state.cutOn = null;
+                        state.deny = state.denyOnCut;
+                        sever();
+                        return;
+                    }
+                }
+                upstream.write(chunk);
+            });
         });
         for (const end of [socket, upstream]) {
             open.add(end);
@@ -97,7 +135,7 @@ async function proxy() {
     return {
         origin: `http://127.0.0.1:${server.address().port}`,
         state,
-        sever: () => { for (const end of open) end.destroy(); },
+        sever,
         close: () => new Promise(resolve => server.close(resolve)),
     };
 }
@@ -375,6 +413,29 @@ expectExit(lostDone, 7, "a run whose connection is lost");
 oneLine(lostDone, "the unknown outcome");
 check(lostDone.stderr.includes("do not resend") && lostDone.stderr.includes("; try: plak log "),
     "the unknown outcome says not to resend", lostDone.stderr);
+// A connection lost while the cut answer is read: read again after a new
+// attach. Lost for good, the turn's own outcome, with the answer unread.
+cutter.state.deny = false;
+cutter.state.cutOn = "read_transcript_row";
+const rereadRun = start(["--host", "proxied", "run", "--json", "-"]);
+rereadRun.child.stdin.end(long);
+const reread = await rereadRun.done;
+expectExit(reread, 0, "a run whose connection dropped while reading the answer");
+check(cutter.state.cutOn === null && reread.lines().at(-1).text === "echo " + long,
+    "the answer is read again after the drop", reread.stderr);
+cutter.state.cutOn = "read_transcript_row";
+cutter.state.denyOnCut = true;
+const unreadRun = start(["--host", "proxied", "run", "--json", "-"]);
+unreadRun.child.stdin.end(long);
+const unread = await unreadRun.done;
+cutter.state.denyOnCut = false;
+cutter.state.deny = false;
+expectExit(unread, 0, "a completed run whose answer could not be read");
+oneLine(unread, "the unread answer");
+const unreadResult = unread.lines().at(-1);
+check(unreadResult.outcome === "completed" && unreadResult.text === null && typeof unreadResult.answer_error === "string"
+    && unread.stderr.includes("the turn completed, but its answer could not be read")
+    && unread.stderr.includes("; try: plak log "), "the unread answer names the outcome and plak log", unread);
 await cutter.close();
 expectExit(cli(["host", "rm", "proxied"]), 0, "host rm proxied");
 

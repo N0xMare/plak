@@ -125,7 +125,10 @@ the root, and refuses mail to a subagent.
 
 `--json` writes one compact JSON object per line. Transcript rows are the
 wire's own rows, inside `{"type": "row", "key", "row"}`. A run ends with
-`{"type": "result", "session", "outcome", "text", "usage", "duration_ms"}`.
+`{"type": "result", "session", "outcome", "text", "answer_error", "usage", "duration_ms"}`.
+When the turn ended but its answer could not be read, `text` is null,
+`answer_error` says why, stderr has one line naming `plak log SESSION`, and
+the exit code is still the turn's own.
 
 A failure is one line on stderr: what failed, the host's refusal name when it
 refused, and the command to try next. With `--json` it is also a

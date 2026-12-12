@@ -441,7 +441,7 @@ pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit,
         return conclude(
             out,
             &mut connection,
-            &view,
+            &mut view,
             &row.session,
             finished,
             None,
@@ -655,7 +655,7 @@ async fn finish(
 async fn conclude(
     out: &Out,
     connection: &mut Connection,
-    view: &View,
+    view: &mut View,
     session: &str,
     finished: Finished,
     timeout: Option<Duration>,
@@ -671,15 +671,20 @@ async fn conclude(
         }
         return Err(failure(&finished.outcome, session, timeout));
     }
-    let rows = view.turn(finished.start);
-    // A row the page cut is read whole before it is printed.
-    let answer = match session::answer_row(&rows) {
-        Some(row) => Some(
-            connection
-                .whole(view, row)
-                .await
-                .map_err(|error| Failure::from_error("read the answer", &error))?,
-        ),
+    let rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
+    let usage = view.usage;
+    // A row the page cut is read whole before it is printed. The turn has
+    // ended, so a failure here leaves its outcome known, only its answer
+    // unread.
+    let mut unread = None;
+    let answer = match session::answer_row(&rows.iter().collect::<Vec<_>>()) {
+        Some(row) => match connection.whole(view, row).await {
+            Ok(row) => Some(row),
+            Err(error) => {
+                unread = Some(format!("its answer could not be read: {error}"));
+                None
+            }
+        },
         None => None,
     };
     let text = answer.and_then(|row| match row.row {
@@ -692,7 +697,8 @@ async fn conclude(
         }
         out.object(
             &json!({"type": "result", "session": session, "outcome": name,
-            "text": text, "usage": view.usage, "duration_ms": duration_ms(started)}),
+            "text": text, "answer_error": unread, "usage": usage,
+            "duration_ms": duration_ms(started)}),
         );
     } else {
         if let Some(text) = &text {
@@ -702,7 +708,7 @@ async fn conclude(
             "session {session} {name} in {:.1}s",
             started.elapsed().as_secs_f64()
         );
-        if let Some(usage) = view.usage {
+        if let Some(usage) = usage {
             let _ = write!(
                 closing,
                 ", {} in / {} out tokens",
@@ -711,10 +717,21 @@ async fn conclude(
         }
         out.note(&closing);
     }
-    if exit == Exit::Completed {
-        Ok(exit)
-    } else {
-        Err(failure(&finished.outcome, session, timeout))
+    match (exit, unread) {
+        (Exit::Completed, None) => Ok(exit),
+        (Exit::Completed, Some(unread)) => {
+            out.warn(&format!(
+                "the turn completed, but {unread}; try: plak log {session}"
+            ));
+            Ok(exit)
+        }
+        (_, unread) => {
+            let mut failure = failure(&finished.outcome, session, timeout);
+            if let Some(unread) = unread {
+                let _ = write!(failure.message, "; {unread}");
+            }
+            Err(failure)
+        }
     }
 }
 
@@ -890,7 +907,7 @@ pub async fn log(out: &Out, host: Option<&str>, args: LogArgs) -> Result<Exit, F
     for row in rows {
         // A row the page cut is read whole before it is printed.
         let row = connection
-            .whole(&view, &row)
+            .whole(&mut view, &row)
             .await
             .map_err(|error| Failure::from_error("read a row", &error))?;
         printed.insert(key_text(row.key));

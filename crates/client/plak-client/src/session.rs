@@ -1014,16 +1014,31 @@ impl Connection {
     }
 
     /// `row` with its whole body: a row the page cut is read slice by slice.
-    pub async fn whole(&mut self, view: &View, row: &Row) -> Result<Row> {
+    /// A dropped connection is replaced, `view` attached again and the row
+    /// read again, within the reconnect budget.
+    pub async fn whole(&mut self, view: &mut View, row: &Row) -> Result<Row> {
         if row.truncated.is_none() {
             return Ok(row.clone());
         }
+        let mut attempt = 1;
+        loop {
+            match self.read_row(view.attachment, row).await {
+                Err(error) if error.disconnected() && attempt < RECONNECT_ATTEMPTS => {
+                    *view = self.reattach(&view.node.clone()).await?;
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn read_row(&mut self, attachment: u64, row: &Row) -> Result<Row> {
         let mut text = String::new();
         let mut offset = 0;
         loop {
             match self
                 .request(v14::Op::Draft(OpV14::ReadTranscriptRow {
-                    attachment: view.attachment,
+                    attachment,
                     row: row.key,
                     offset,
                 }))

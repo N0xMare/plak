@@ -226,7 +226,11 @@ impl Failure {
         let mut message = format!("{what}: {error}");
         let mut source = std::error::Error::source(error);
         while let Some(cause) = source {
-            let _ = write!(message, ": {cause}");
+            // Some errors print their cause already.
+            let cause_text = cause.to_string();
+            if !message.ends_with(&cause_text) {
+                let _ = write!(message, ": {cause_text}");
+            }
             source = cause.source();
         }
         Self {
@@ -280,6 +284,11 @@ impl Out {
     /// The answer itself: printed even with `--quiet`.
     pub fn answer(&self, text: &str) {
         let _ = writeln!(std::io::stdout().lock(), "{}", text.trim_end());
+    }
+
+    /// A line on stderr that the result is incomplete, even with `--quiet`.
+    pub fn warn(&self, text: &str) {
+        let _ = writeln!(std::io::stderr().lock(), "plak: {text}");
     }
 
     /// One compact JSON object on stdout.
