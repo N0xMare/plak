@@ -1321,8 +1321,29 @@ fn pi_cells_under(
     FrozenToolRegistry,
     Vec<super::super::presentation::CatalogTool>,
 )> {
+    cells_in(
+        store,
+        ptc,
+        custom,
+        policy,
+        plakous_tools::CodingPresentation::Pi,
+    )
+}
+
+/// The cells of `ptc` over the standard coding tools in `vocabulary`.
+#[cfg(feature = "coding-tools")]
+fn cells_in(
+    store: &Arc<Rows>,
+    ptc: super::super::Ptc,
+    custom: bool,
+    policy: Arc<dyn ToolPolicy>,
+    vocabulary: plakous_tools::CodingPresentation,
+) -> TestResult<(
+    FrozenToolRegistry,
+    Vec<super::super::presentation::CatalogTool>,
+)> {
     use plakous_model::{EffectiveProviderConfigurationId, IntegrationClass};
-    use plakous_tools::{CodingPresentation, ProviderModelProjectionIdentityV2};
+    use plakous_tools::ProviderModelProjectionIdentityV2;
     let mut nested = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
         &crate::coding::standard_coding_packs_in_memory()?,
@@ -1348,7 +1369,7 @@ fn pi_cells_under(
     )?;
     let surface = plakous_tools::compile_over(
         &crate::coding::standard_coding_menus(plakous_tools::JobConfig::default()),
-        CodingPresentation::Pi,
+        vocabulary,
         nested.clone(),
         target,
     )?;
@@ -1698,6 +1719,7 @@ async fn the_ptc_pack_presents_the_full_catalog_text() -> TestResult {
             (Ptc::JavaScript, _) => presentation::javascript_exec_description(&catalog),
             (Ptc::Python, false) => presentation::python_exec_description(&catalog),
             (Ptc::Python, true) => presentation::python_custom_exec_description(&catalog),
+            (Ptc::Codex, _) => unreachable!("not among the compositions above"),
         };
         assert_eq!(exec.description(), expected);
         assert!(expected.len() > 4_096, "{}", expected.len());
@@ -1719,5 +1741,129 @@ async fn the_ptc_pack_presents_the_full_catalog_text() -> TestResult {
         .execute(invocation, outer.context.clone())
         .await?;
     assert_eq!(outcome.joined_text(), "Python cell completed\nraw 42\n");
+    Ok(())
+}
+
+/// A native Codex line's `exec` and `wait`: the projection carries the
+/// restored Codex `exec` text with its Lark grammar and the Codex `wait`
+/// text and schema; `exec` takes raw source under its pragma, nests the
+/// Codex coding names, yields, and `wait` on a fresh session over the same
+/// store finishes the cell.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_exec_presents_the_restored_text_and_wait_resumes_after_a_reset() -> TestResult {
+    use super::super::{Ptc, presentation};
+    use plakous_model::{
+        EffectiveProviderConfigurationId, IntegrationClass, PortableToolSchemaV2,
+        ProjectedCustomToolFormatV2,
+    };
+    use plakous_tools::{CodingPresentation, ProviderModelProjectionIdentityV2};
+    let store = Arc::new(Rows::default());
+    let cells_of = |store: &Arc<Rows>| {
+        cells_in(
+            store,
+            Ptc::Codex,
+            false,
+            Arc::new(AlwaysAllowPolicy),
+            CodingPresentation::Codex,
+        )
+    };
+    let (registry, catalog) = cells_of(&store)?;
+    let names = catalog
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"exec_command"), "{names:?}");
+    let effective: EffectiveProviderConfigurationId =
+        serde_json::from_value(serde_json::to_value(Digest::sha256(
+            DigestDomain::EffectiveProviderConfiguration,
+            5,
+            &[b"codex-test"],
+        )?)?)?;
+    let target = ProviderModelProjectionIdentityV2::new(
+        IntegrationClass::Standard,
+        "openai.responses",
+        "codex",
+        "codex.test",
+        "responses-family",
+        "gpt-test",
+        "gpt-test",
+        effective,
+        plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
+    )?;
+    let surface = plakous_tools::compile_over(
+        &[super::super::ptc_pack(Ptc::Codex, false, catalog.clone())],
+        CodingPresentation::Codex,
+        registry.clone(),
+        target,
+    )?;
+    let view = surface.projection().compile_request_view_v2()?;
+    let exposed = view
+        .definitions()
+        .iter()
+        .map(|definition| definition.exposed_name().as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(exposed, ["exec", "wait"]);
+    let exec = &view.definitions()[0];
+    assert_eq!(
+        exec.description(),
+        presentation::codex_exec_description(&catalog, presentation::CodexCatalog::Minimal)
+    );
+    assert_eq!(
+        exec.presentation().custom_format(),
+        Some(&ProjectedCustomToolFormatV2::lark(
+            presentation::CODEX_EXEC_GRAMMAR
+        )?)
+    );
+    let wait = &view.definitions()[1];
+    assert_eq!(wait.description(), presentation::CODEX_WAIT_DESCRIPTION);
+    assert_eq!(
+        wait.input_schema(),
+        Some(&PortableToolSchemaV2::new(
+            presentation::codex_wait_schema()
+        )?)
+    );
+
+    let outer = outer_call(ORIGIN)?;
+    std::fs::write(outer.workspace.path().join("a.txt"), "hello from a\n")?;
+    let invocation = registry.prepare(ToolInvocationRequest::new(
+        outer.context.run_id(),
+        outer.context.turn_id(),
+        outer.context.attempt_id(),
+        outer.context.call_id(),
+        ToolName::new("exec")?,
+        ToolCorrelation::default(),
+        Arc::<str>::from(
+            "// @exec: {\"yield_time_ms\": 0}\n\
+             const ran = await tools.exec_command({cmd: \"cat a.txt\"}); text(ran.output);",
+        ),
+    ))?;
+    let text = plakous_tools::internal::executor(&registry, &invocation)?
+        .execute(invocation, outer.context.clone())
+        .await?
+        .joined_text();
+    let cell = running_cell(&text, "Script running with cell ID ")?;
+    let (registry, _) = cells_of(&store)?;
+    let waiter = outer_call_in(
+        LATER,
+        Arc::clone(outer.context.environment()),
+        tempfile::tempdir()?,
+    )?;
+    let mut seen = String::new();
+    for _ in 0..50 {
+        let (text, _) = call_outer(
+            &registry,
+            "wait",
+            json!({"cell_id": cell, "yield_time_ms": 10_000}),
+            &waiter,
+        )
+        .await?;
+        seen.push_str(&text);
+        if text.starts_with("Script completed") {
+            break;
+        }
+    }
+    assert!(seen.contains("Script completed"), "{seen}");
+    assert!(seen.contains("hello from a"), "{seen}");
     Ok(())
 }

@@ -5555,7 +5555,11 @@ from its snapshot; the clock a restored cell reads is the restoring host's.
 
 `ptc_registrations` packages a session as a harness PTC composition's
 `exec_js`/`wait_js` or `exec_py`/`wait_py`, with `exec_py` taking raw source
-under its grammar on the Codex vocabulary. Their registrations carry short
+under its grammar on the Codex vocabulary, or as Codex Code Mode's `exec`
+and `wait` (`Ptc::Codex`): `exec` takes raw JavaScript under the Codex Lark
+grammar, whose first-line pragma sets its yield window and output budget,
+and is described with the exact Codex wording only over the frozen
+seven-tool reference catalog, else the minimal wording. Their registrations carry short
 descriptions; `ptc_pack` presents them with the full text over the session's
 catalog through a projection, because that text passes a tool definition's
 description bound. A cell calls a nested tool by the name and input its

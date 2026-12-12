@@ -1,5 +1,6 @@
-//! The harness PTC compositions over one [`CellSession`]: `exec_js` and
-//! `wait_js`, or `exec_py` and `wait_py`, with the model-visible text of
+//! The cell presentations over one [`CellSession`]: the harness PTC
+//! compositions' `exec_js` and `wait_js` or `exec_py` and `wait_py`, and
+//! Codex Code Mode's own `exec` and `wait`, with the model-visible text of
 //! [`super::presentation`] and its result grammars.
 //!
 //! The registrations carry short descriptions; the full text, which embeds
@@ -27,15 +28,16 @@ use serde_json::Value;
 
 use super::executor::{cell_result, cut_to, item_text};
 use super::presentation::{
-    self, CatalogTool, ContentItem, DEFAULT_OUTPUT_TOKENS, DEFAULT_YIELD_MS,
-    JAVASCRIPT_WAIT_DESCRIPTION, PYTHON_CUSTOM_EXEC_GRAMMAR, PYTHON_MAX_OUTPUT_BYTES,
+    self, CODEX_EXEC_GRAMMAR, CODEX_EXEC_MAX_BYTES, CODEX_WAIT_DESCRIPTION, CatalogTool,
+    CodexCatalog, ContentItem, DEFAULT_OUTPUT_TOKENS, DEFAULT_YIELD_MS,
+    JAVASCRIPT_WAIT_DESCRIPTION, MAX_WAIT_MS, PYTHON_CUSTOM_EXEC_GRAMMAR, PYTHON_MAX_OUTPUT_BYTES,
     PYTHON_SOURCE_BYTES, PYTHON_WAIT_DESCRIPTION,
 };
 use super::{
     CellSession, CellSessionError, CellState, Language, Observation, OutputItem, PythonBootstrap,
 };
 
-/// One harness PTC composition.
+/// One cell presentation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ptc {
     /// `exec_js`/`wait_js`, nested tools on the global `tools` object.
@@ -43,12 +45,27 @@ pub enum Ptc {
     /// `exec_py`/`wait_py`, nested tools as injected async functions. On the
     /// Codex vocabulary `exec_py` takes raw Python source under a grammar.
     Python,
+    /// Codex Code Mode's `exec`/`wait`: `exec` takes raw JavaScript under
+    /// the Codex Lark grammar and its first-line pragma.
+    Codex,
 }
+
+/// The frozen Codex reference catalog, in order, which the exact Codex
+/// `exec` wording describes; any other catalog gets the minimal wording.
+const CODEX_EXACT_CATALOG: [&str; 7] = [
+    "exec_command",
+    "write_stdin",
+    "apply_patch",
+    "update_plan",
+    "read_file",
+    "search_repository",
+    "inspect_image",
+];
 
 impl Ptc {
     const fn language(self) -> Language {
         match self {
-            Self::JavaScript => Language::JavaScript,
+            Self::JavaScript | Self::Codex => Language::JavaScript,
             Self::Python => Language::Python,
         }
     }
@@ -57,6 +74,7 @@ impl Ptc {
         match self {
             Self::JavaScript => ("exec_js", "wait_js"),
             Self::Python => ("exec_py", "wait_py"),
+            Self::Codex => ("exec", "wait"),
         }
     }
 
@@ -68,7 +86,7 @@ impl Ptc {
     /// Returns the bootstrap bound `catalog` exceeds.
     pub fn bootstrap(self, catalog: &[CatalogTool]) -> Result<Option<PythonBootstrap>, String> {
         match self {
-            Self::JavaScript => Ok(None),
+            Self::JavaScript | Self::Codex => Ok(None),
             Self::Python => presentation::python_bootstrap(catalog),
         }
     }
@@ -111,7 +129,8 @@ fn invalid(error: impl std::fmt::Display) -> ToolRuntimeError {
 }
 
 /// The `exec` and `wait` registrations of `ptc` over `cells`, under ids
-/// `<id_prefix>.<name>.v1`. `custom` takes `exec_py`'s source as raw UTF-8.
+/// `<id_prefix>.<name>.v1`. `custom` takes `exec_py`'s source as raw UTF-8;
+/// Codex `exec` always takes raw UTF-8.
 /// `identity` names what the cells nest, such as their registry's digest;
 /// it is part of each registration's binding identity.
 ///
@@ -138,10 +157,14 @@ pub fn ptc_registrations(
             ToolInputContract::structured(presentation::javascript_exec_schema())
                 .map_err(invalid)?
         }
+        (Ptc::Codex, _) => {
+            ToolInputContract::Utf8(Utf8TextContractV1::new(CODEX_EXEC_MAX_BYTES).map_err(invalid)?)
+        }
     };
     let wait_input = ToolInputContract::structured(match ptc {
         Ptc::JavaScript => presentation::javascript_wait_schema(),
         Ptc::Python => presentation::python_wait_schema(),
+        Ptc::Codex => presentation::codex_wait_schema(),
     })
     .map_err(invalid)?;
     let language = ptc.language();
@@ -257,6 +280,31 @@ impl ToolPack for PtcPack {
                 presentation::python_exec_description(&self.catalog),
                 presentation::python_exec_schema(),
             )?,
+            (Ptc::Codex, _) => {
+                let names = self.catalog.iter().map(|tool| tool.name.as_str());
+                let wording = if names.eq(CODEX_EXACT_CATALOG) {
+                    CodexCatalog::Exact
+                } else {
+                    CodexCatalog::Minimal
+                };
+                MenuEntry::new(
+                    exec,
+                    vec![MenuBinding::by_effect(
+                        ToolName::new(exec).map_err(invalid)?,
+                    )],
+                    MenuShape::CustomUtf8 {
+                        description: Arc::from(presentation::codex_exec_description(
+                            &self.catalog,
+                            wording,
+                        )),
+                        input: Utf8TextContractV1::new(CODEX_EXEC_MAX_BYTES).map_err(invalid)?,
+                        format: ProjectedCustomToolFormatV2::lark(CODEX_EXEC_GRAMMAR)
+                            .map_err(invalid)?,
+                    },
+                    ToolProjectionLoweringV2::CanonicalPassthrough,
+                )
+                .with_raising(ToolProjectionRaisingV2::ModelContentIdentityV1)
+            }
         };
         let wait_entry = match self.ptc {
             Ptc::JavaScript => structured(
@@ -268,6 +316,11 @@ impl ToolPack for PtcPack {
                 wait,
                 PYTHON_WAIT_DESCRIPTION.to_owned(),
                 presentation::python_wait_schema(),
+            )?,
+            Ptc::Codex => structured(
+                wait,
+                CODEX_WAIT_DESCRIPTION.to_owned(),
+                presentation::codex_wait_schema(),
             )?,
         };
         Ok(vec![exec_entry, wait_entry])
@@ -303,7 +356,12 @@ impl ToolExecutor for Executor {
             let session = self.cells.session()?;
             let input = invocation.arguments().value();
             let number = |key: &str| input.get(key).and_then(Value::as_u64);
-            let window = Duration::from_millis(number("yield_time_ms").unwrap_or(DEFAULT_YIELD_MS));
+            let mut window = number("yield_time_ms").unwrap_or(DEFAULT_YIELD_MS);
+            let mut budget = number(if self.wait {
+                "max_tokens"
+            } else {
+                "max_output_tokens"
+            });
             let started = context.now();
             let observed = if self.wait {
                 let cell = input
@@ -314,37 +372,61 @@ impl ToolExecutor for Executor {
                     .get("terminate")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                session.wait(cell, Some(window), terminate, &context).await
+                if self.ptc == Ptc::Codex {
+                    window = window.min(u64::from(MAX_WAIT_MS));
+                }
+                session
+                    .wait(
+                        cell,
+                        Some(Duration::from_millis(window)),
+                        terminate,
+                        &context,
+                    )
+                    .await
             } else {
-                let source = match &**input {
+                let raw = match &**input {
                     Value::String(source) => source.as_str(),
                     _ => input
                         .get(match self.ptc {
                             Ptc::JavaScript => "source",
                             Ptc::Python => "code",
+                            Ptc::Codex => "",
                         })
                         .and_then(Value::as_str)
                         .unwrap_or_default(),
                 };
+                // Codex `exec` source may open with its pragma line, which
+                // sets the yield window and the output budget.
+                let parsed;
+                let source = if self.ptc == Ptc::Codex {
+                    parsed = match presentation::parse_exec_source(raw) {
+                        Ok(parsed) => parsed,
+                        Err(error) => return ToolOutcome::failure_text(error),
+                    };
+                    window = parsed.yield_time_ms.unwrap_or(DEFAULT_YIELD_MS);
+                    budget = parsed
+                        .max_output_tokens
+                        .and_then(|tokens| u64::try_from(tokens).ok());
+                    parsed.code.as_str()
+                } else {
+                    raw
+                };
                 session
-                    .exec(self.ptc.language(), source, Some(window), &context)
+                    .exec(
+                        self.ptc.language(),
+                        source,
+                        Some(Duration::from_millis(window)),
+                        &context,
+                    )
                     .await
             };
             let wall = elapsed(started, context.now());
             match self.ptc {
-                Ptc::JavaScript => {
-                    let budget = number(if self.wait {
-                        "max_tokens"
-                    } else {
-                        "max_output_tokens"
-                    })
-                    .unwrap_or(DEFAULT_OUTPUT_TOKENS);
-                    javascript_result(
-                        observed,
-                        wall,
-                        usize::try_from(budget).unwrap_or(usize::MAX),
-                    )
-                }
+                Ptc::JavaScript | Ptc::Codex => javascript_result(
+                    observed,
+                    wall,
+                    usize::try_from(budget.unwrap_or(DEFAULT_OUTPUT_TOKENS)).unwrap_or(usize::MAX),
+                ),
                 Ptc::Python => {
                     let budget = number("max_output_bytes").unwrap_or(PYTHON_MAX_OUTPUT_BYTES);
                     python_result(observed, usize::try_from(budget).unwrap_or(usize::MAX))
