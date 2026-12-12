@@ -67,7 +67,7 @@ async fn mixed_jwks_ignores_other_algorithms_on_login_and_refresh() -> TestResul
 }
 
 #[tokio::test]
-async fn reviewed_0177_catalog_extensions_do_not_change_enrollment() -> TestResult {
+async fn reviewed_0177_catalog_extensions_do_not_change_admission() -> TestResult {
     let mut extended = catalog_model_value("gpt-5.6-luna");
     extended["minimal_client_version"] = serde_json::json!("0.177.0");
     extended["web_search_provider"] = serde_json::json!("search_mcp");
@@ -84,22 +84,27 @@ async fn reviewed_0177_catalog_extensions_do_not_change_enrollment() -> TestResu
             "budget_seconds": 3600
         }
     });
-    // The 0.177 server catalog delivers rows this build does not enroll
-    // (`gpt-reserve` in the 2026-12-11 cache); they stay unselectable.
-    let mut unenrolled = catalog_model_value("gpt-reserve");
-    unenrolled["minimal_client_version"] = serde_json::json!("0.177.0");
-    unenrolled["tool_mode"] = serde_json::json!("code_mode_only");
-    unenrolled["supported_reasoning_levels"] =
+    // The 0.177 server catalog delivers `gpt-reserve` (2026-12-11 cache).
+    // A drivable row is admitted by format; its unknown `persistent` level
+    // and unread fields neither refuse it nor grant anything.
+    let mut unlisted = catalog_model_value("gpt-reserve");
+    unlisted["minimal_client_version"] = serde_json::json!("0.177.0");
+    unlisted["tool_mode"] = serde_json::json!("code_mode_only");
+    unlisted["supported_reasoning_levels"] =
         serde_json::json!([{"effort": "max"}, {"effort": "persistent"}]);
     let (_dir, resolver, catalog) =
-        resolver_for_catalog_values("account-extensions", vec![extended, unenrolled]).await?;
+        resolver_for_catalog_values("account-extensions", vec![extended, unlisted]).await?;
     assert!(catalog.drifted_models().is_empty());
     assert!(resolver.resolve("gpt-5.6-luna").is_ok());
+    let (_, evidence) = resolver.resolve_with_evidence("gpt-reserve")?;
+    assert_eq!(
+        evidence.tool_mode(),
+        Some(CodexCatalogToolMode::CodeModeOnly)
+    );
     assert!(matches!(
-        resolver.resolve("gpt-reserve"),
+        resolver.resolve("gpt-6.1-terra"),
         Err(NativeCodexAuthError::Catalog)
     ));
-    assert!(resolver.resolve("gpt-6.1-terra").is_err());
     Ok(())
 }
 
@@ -315,7 +320,11 @@ async fn catalog_drift_refuses_route_when_no_enrolled_row_is_admissible() -> Tes
 
 #[tokio::test]
 async fn drifted_rows_retain_provider_visibility() -> TestResult {
-    for visibility in ["list", "hide", "none"] {
+    for (visibility, expected) in [
+        ("list", Some(CodexCatalogVisibility::List)),
+        ("hide", Some(CodexCatalogVisibility::Hide)),
+        ("none", None),
+    ] {
         let mut changed = catalog_model_value("gpt-6.1-sol");
         changed["minimal_client_version"] = serde_json::json!("99.0.0");
         changed["visibility"] = serde_json::json!(visibility);
@@ -324,18 +333,55 @@ async fn drifted_rows_retain_provider_visibility() -> TestResult {
             vec![changed, catalog_model_value("gpt-5.6-luna")],
         )
         .await?;
-        let expected = match visibility {
-            "list" => CodexCatalogVisibility::List,
-            "hide" => CodexCatalogVisibility::Hide,
-            _ => CodexCatalogVisibility::None,
-        };
-        assert_eq!(catalog.drifted_visibility("gpt-6.1-sol"), Some(expected));
+        assert_eq!(catalog.drifted_visibility("gpt-6.1-sol"), expected);
+        // A `none` row is refused outright, never reported as drift.
+        assert_eq!(
+            catalog.drifted_models().contains_key("gpt-6.1-sol"),
+            expected.is_some()
+        );
     }
     Ok(())
 }
 
+/// `list` rows are offered, `hide` rows resolve by exact id with their
+/// visibility for the picker to omit, and `none` rows are refused.
 #[tokio::test]
-async fn catalog_served_authority_and_unenrolled_changes_are_not_drift() -> TestResult {
+async fn row_visibility_decides_listing_and_resolution() -> TestResult {
+    let row = |slug: &str, visibility: &str| {
+        let mut row = catalog_model_value(slug);
+        row["visibility"] = serde_json::json!(visibility);
+        row
+    };
+    let (_dir, resolver, catalog) = resolver_for_catalog_values(
+        "account-row-visibility",
+        vec![
+            row("gpt-listed", "list"),
+            row("gpt-hidden", "hide"),
+            row("gpt-unpresented", "none"),
+        ],
+    )
+    .await?;
+    let visibility = |slug: &str| {
+        catalog
+            .entries()
+            .iter()
+            .find(|entry| entry.model_id() == slug)
+            .and_then(CodexCatalogEntry::visibility)
+    };
+    assert_eq!(visibility("gpt-listed"), Some(CodexCatalogVisibility::List));
+    assert_eq!(visibility("gpt-hidden"), Some(CodexCatalogVisibility::Hide));
+    assert_eq!(visibility("gpt-unpresented"), None);
+    assert!(resolver.resolve("gpt-hidden").is_ok());
+    assert!(matches!(
+        resolver.resolve("gpt-unpresented"),
+        Err(NativeCodexAuthError::Catalog)
+    ));
+    assert!(catalog.drifted_models().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn catalog_served_authority_changes_are_not_drift() -> TestResult {
     let mut valid = catalog_model_value("gpt-5.6-luna");
     valid["minimal_client_version"] =
         serde_json::json!(crate::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION);
@@ -343,11 +389,33 @@ async fn catalog_served_authority_and_unenrolled_changes_are_not_drift() -> Test
     valid["supported_reasoning_levels"] =
         serde_json::json!([{"effort":"high"},{"effort":"future"}]);
     valid["future_field"] = serde_json::json!({"new":"authority"});
-    let mut unenrolled = catalog_model_value("unenrolled-future-model");
-    unenrolled["minimal_client_version"] = serde_json::json!("99.0.0");
     let (_dir, resolver, catalog) =
-        resolver_for_catalog_values("account-served", vec![valid, unenrolled]).await?;
+        resolver_for_catalog_values("account-served", vec![valid]).await?;
     assert!(catalog.drifted_models().is_empty());
+    assert!(resolver.resolve("gpt-5.6-luna").is_ok());
+    Ok(())
+}
+
+/// A name no build has seen is held to the same format rule as a reviewed
+/// one: it drifts on a newer minimum client version, as `gpt-6.3-astra`
+/// would have under the 0.173.0 pin.
+#[tokio::test]
+async fn an_unseen_name_needing_a_newer_client_is_drift() -> TestResult {
+    let mut unseen = catalog_model_value("gpt-unseen-future");
+    unseen["minimal_client_version"] = serde_json::json!("99.0.0");
+    let (_dir, resolver, catalog) = resolver_for_catalog_values(
+        "account-unseen",
+        vec![unseen, catalog_model_value("gpt-5.6-luna")],
+    )
+    .await?;
+    assert!(matches!(
+        catalog.drifted_models().get("gpt-unseen-future"),
+        Some(CompatibilityDrift::ClientVersion { .. })
+    ));
+    assert!(matches!(
+        resolver.resolve("gpt-unseen-future"),
+        Err(NativeCodexAuthError::CompatibilityDrift(_))
+    ));
     assert!(resolver.resolve("gpt-5.6-luna").is_ok());
     Ok(())
 }

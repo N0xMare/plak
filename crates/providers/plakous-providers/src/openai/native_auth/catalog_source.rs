@@ -16,9 +16,8 @@ use super::{
     RouteId, RuntimeModelAuthority, StatusCode, Support, Timestamp, WitnessedDescriptor,
     bearer_headers, catalog_content_filter_guidance, catalog_enum_fingerprint,
     catalog_service_tiers, credential_selection_epoch, execute_catalog_bounded, parse_catalog_json,
-    parse_stored, reference_client_envelope_context_contract, release_enrolled_codex_model,
-    require_json_media_type, require_status, resolution_route_fingerprint, sensitive_header_value,
-    validate_identifier,
+    parse_stored, reference_client_envelope_context_contract, require_json_media_type,
+    require_status, resolution_route_fingerprint, sensitive_header_value, validate_identifier,
 };
 use super::{
     CredentialFence, Digest, HeaderMap, ReadyCredentialLease, StoredCredential, base_headers,
@@ -244,6 +243,8 @@ impl CodexCatalogSource {
         #[derive(Deserialize)]
         struct CatalogSlug {
             slug: String,
+            #[serde(default)]
+            visibility: serde_json::Value,
         }
         let mut slug_counts = BTreeMap::<String, usize>::new();
         for raw in &document.models {
@@ -260,19 +261,25 @@ impl CodexCatalogSource {
         let mut descriptors = BTreeMap::new();
         let mut drifted_models = BTreeMap::new();
         let mut drifted_visibility = BTreeMap::new();
+        // Admission is by row format, not by name: any row Plak can drive is
+        // admitted, and a row it cannot drive is refused as drift. A `none`
+        // row is never presented or resolved, drifted or not.
         for raw in document.models {
+            let Ok(row) = parse_catalog_json::<CatalogSlug>(raw.get().as_bytes()) else {
+                continue;
+            };
+            if row.visibility.as_str() == Some("none")
+                || ambiguous_slugs.contains(&row.slug)
+                || validate_identifier(&row.slug, MAX_MODEL_ID_BYTES).is_err()
+            {
+                continue;
+            }
             let Ok(model) = parse_catalog_json::<CatalogModelWire>(raw.get().as_bytes()) else {
-                if let Ok(row) = parse_catalog_json::<CatalogSlug>(raw.get().as_bytes())
-                    && release_enrolled_codex_model(&row.slug)
-                    && !ambiguous_slugs.contains(&row.slug)
-                    && let Some(reason) = raw_contract_drift(raw.get(), &row.slug)
-                {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.get())
-                        && let Some(value) = value.get("visibility")
-                        && let Ok(visibility) = serde_json::from_value::<
-                            super::catalog::CatalogVisibility,
-                        >(value.clone())
-                        && let Some(visibility) = visibility.recognized()
+                if let Some(reason) = raw_contract_drift(raw.get(), &row.slug) {
+                    if let Some(visibility) =
+                        serde_json::from_value::<super::catalog::CatalogVisibility>(row.visibility)
+                            .ok()
+                            .and_then(|visibility| visibility.recognized())
                     {
                         drifted_visibility.insert(row.slug.clone(), visibility);
                     }
@@ -280,12 +287,6 @@ impl CodexCatalogSource {
                 }
                 continue;
             };
-            if ambiguous_slugs.contains(&model.slug)
-                || validate_identifier(&model.slug, MAX_MODEL_ID_BYTES).is_err()
-                || !release_enrolled_codex_model(&model.slug)
-            {
-                continue;
-            }
             if let Some(reason) = contract_drift(&model) {
                 if let Some(visibility) = model.visibility.recognized() {
                     drifted_visibility.insert(model.slug.clone(), visibility);
@@ -293,6 +294,7 @@ impl CodexCatalogSource {
                 drifted_models.insert(model.slug.clone(), reason);
                 continue;
             }
+            // `contract_drift` refused an unrecognized visibility.
             let Some(visibility) = model.visibility.recognized() else {
                 continue;
             };
@@ -311,8 +313,8 @@ impl CodexCatalogSource {
             {
                 continue;
             }
-            // `contract_drift` already refused an enrolled row without text
-            // input, local tools, named reasoning or its enrolled tool mode.
+            // `contract_drift` already refused a row without text input, local
+            // tools, named reasoning or a recognized tool mode.
             let text = model.input_modalities.contains(&CatalogInputModality::Text);
             let tools = matches!(
                 model.shell_type,

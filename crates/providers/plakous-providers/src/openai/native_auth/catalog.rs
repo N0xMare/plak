@@ -1,4 +1,4 @@
-//! Authenticated Codex model catalog shapes, parsing and release enrollment.
+//! Authenticated Codex model catalog shapes, parsing and format admission.
 
 mod drift;
 pub(super) use drift::{contract_drift, raw_contract_drift};
@@ -920,45 +920,4 @@ pub(super) struct ResolvedCatalog {
     pub(super) descriptors: BTreeMap<String, WitnessedDescriptor>,
     pub(super) ambiguous_slugs: BTreeSet<String>,
     pub(super) credential_fence: CredentialFence,
-}
-
-/// Exact Codex 0.177.1 model rows accepted for executable catalog intersection.
-///
-/// This list is bound to the reviewed reference-client/catalog contract.
-/// Authenticated catalog observation remains independently required, including for server-delivered rows that
-/// are not baked into the reference client's fallback catalog.
-///
-/// Each row pairs the literal with its source-backed tool mode. It is the only
-/// place a Codex model is enrolled; presentation, Code Mode eligibility and
-/// catalog admission all read it. Window and effort facts come from the
-/// authenticated catalog, never from here.
-pub const RELEASE_ENROLLED_CODEX_MODELS: &[(&str, CodexCatalogToolMode)] = &[
-    // Server-delivered to client_version 0.177.1, which bakes no row for it.
-    // Tool mode from that authenticated catalog (2026-12-11), matching the
-    // rust-v0.177.3 (58a34cde) models.json row. Its `persistent` effort and
-    // turn budget are not carried.
-    ("gpt-6.3-astra", CodexCatalogToolMode::CodeModeOnly),
-    ("gpt-6.2-sol", CodexCatalogToolMode::CodeModeOnly),
-    ("gpt-6.2-astra", CodexCatalogToolMode::CodeModeOnly),
-    ("gpt-6-astra", CodexCatalogToolMode::CodeModeOnly),
-    ("gpt-6.1-sol", CodexCatalogToolMode::CodeModeOnly),
-    ("gpt-6-sol", CodexCatalogToolMode::CodeModeOnly),
-    ("gpt-6-luna", CodexCatalogToolMode::CodeModeOnly),
-    ("gpt-5.6-sol", CodexCatalogToolMode::CodeModeOnly),
-    ("gpt-5.6-terra", CodexCatalogToolMode::CodeModeOnly),
-    ("gpt-5.6-luna", CodexCatalogToolMode::CodeModeOnly),
-];
-
-/// Returns whether an exact model literal is enrolled by the reviewed release.
-#[must_use]
-pub fn release_enrolled_codex_model(model: &str) -> bool {
-    release_enrolled_codex_tool_mode(model).is_some()
-}
-
-/// Returns the exact source-backed tool mode for an enrolled model literal.
-#[must_use]
-pub fn release_enrolled_codex_tool_mode(model: &str) -> Option<CodexCatalogToolMode> {
-    RELEASE_ENROLLED_CODEX_MODELS
-        .iter()
-        .find_map(|(enrolled, mode)| (*enrolled == model).then_some(*mode))
 }

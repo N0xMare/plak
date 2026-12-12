@@ -1,8 +1,5 @@
-use super::{CompatibilityNotice, NativeProvider, NativeSubscriptionError, NativeToolMode};
+use super::{CompatibilityNotice, NativeProvider, NativeSubscriptionError};
 pub(super) trait NativeVertical {
-    fn enrolled_models(&self) -> Vec<&'static str>;
-    fn enrolled_tool_mode(&self, model: &str) -> Option<NativeToolMode>;
-    fn enrolls(&self, model: &str) -> bool;
     fn route_ids(
         &self,
     ) -> (

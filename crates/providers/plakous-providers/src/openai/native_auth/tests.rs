@@ -1713,8 +1713,7 @@ async fn catalog_tool_mode_defaults_missing_to_direct_and_rejects_unknown() -> T
     code_mode["tool_mode"] = serde_json::json!("code_mode");
     let mut code_mode_only = catalog_model_value("gpt-5.6-sol");
     code_mode_only["tool_mode"] = serde_json::json!("code_mode_only");
-    // An enrolled CodeModeOnly slug with `tool_mode` omitted still lowers to
-    // Direct on the wire and remains executable.
+    // A row with `tool_mode` omitted is Direct, the reference client's default.
     let direct = catalog_model_value("gpt-5.6-luna");
     let mut future = catalog_model_value("gpt-5.6-terra");
     future["tool_mode"] = serde_json::json!("future_code_mode_v2");
@@ -1736,7 +1735,10 @@ async fn catalog_tool_mode_defaults_missing_to_direct_and_rejects_unknown() -> T
         Some(CodexCatalogToolMode::Direct)
     );
     assert!(!entry("gpt-5.6-luna")?.supports_code_mode());
-    assert!(entry("gpt-5.5").is_err());
+    assert_eq!(
+        entry("gpt-5.5")?.tool_mode(),
+        Some(CodexCatalogToolMode::CodeMode)
+    );
     assert_eq!(
         entry("gpt-5.6-sol")?.tool_mode(),
         Some(CodexCatalogToolMode::CodeModeOnly)
@@ -1833,13 +1835,6 @@ async fn codex_56_enrollment_keeps_slug_for_code_mode_only_or_direct_tool_mode()
             })
         );
     }
-    assert!(
-        catalog
-            .entries()
-            .iter()
-            .all(|entry| entry.model_id() != "gpt-5.3-codex-spark"),
-        "retired Spark is not an executable Codex OAuth slug"
-    );
     Ok(())
 }
 
@@ -1885,10 +1880,10 @@ async fn codex_0159_catalog_projection_preserves_visibility_mode_and_oauth_rows(
         .collect();
     let (_directory, resolver, catalog) =
         resolver_for_catalog_values("account-codex-0159", models).await?;
-    let listed = 7;
-    assert_eq!(catalog.entries().len(), listed);
-    for (entry, (slug, visibility, tool_mode, supported_in_api)) in
-        catalog.entries().iter().zip(rows.into_iter().take(listed))
+    // Every row is in a format Plak drives, whatever its name.
+    assert_eq!(catalog.entries().len(), rows.len());
+    for (index, (entry, (slug, visibility, tool_mode, supported_in_api))) in
+        catalog.entries().iter().zip(rows).enumerate()
     {
         assert_eq!(entry.model_id(), slug);
         if slug == "gpt-6-astra" {
@@ -1908,15 +1903,16 @@ async fn codex_0159_catalog_projection_preserves_visibility_mode_and_oauth_rows(
             })
         );
         assert_eq!(entry.supported_in_api(), supported_in_api);
-        assert!(entry.uses_responses_lite());
-        assert!(!entry.supports_parallel_tools());
+        assert_eq!(entry.uses_responses_lite(), index < 7, "{slug}");
+        assert_eq!(entry.supports_parallel_tools(), index >= 7, "{slug}");
         let (_, evidence) = resolver.resolve_with_evidence(slug)?;
-        assert!(
+        assert_eq!(
             evidence
                 .descriptor()
                 .capabilities()
                 .get(Capability::ParallelTools)
-                .is_none(),
+                .is_some(),
+            index >= 7,
             "Responses Lite descriptor must not advertise parallel tools: {slug}"
         );
         assert_eq!(
@@ -2014,19 +2010,26 @@ async fn exact_catalog_resolution_rejects_selected_defects_and_duplicate_slug() 
     let mut known_capability_drift = catalog_model_value("gpt-5.6-luna");
     known_capability_drift["tool_mode"] = serde_json::json!("code_mode_only");
     known_capability_drift["shell_type"] = serde_json::json!("disabled");
-    let rejected = [
-        "gpt-selected-missing-shell",
-        "gpt-selected-missing-reasoning",
+    // A row in a format Plak cannot drive is drift on the field it fails;
+    // a malformed row that names no such field is dropped.
+    let drifted = [
+        ("gpt-selected-missing-shell", "shell_type"),
+        (
+            "gpt-selected-missing-reasoning",
+            "supported_reasoning_levels",
+        ),
+        ("gpt-selected-missing-visibility", "visibility"),
+        ("gpt-selected-unknown-visibility", "visibility"),
+        ("gpt-selected-no-text", "input_modalities"),
+        ("gpt-5.6-luna", "shell_type"),
+    ];
+    let dropped = [
         "gpt-selected-missing-capacity",
-        "gpt-selected-missing-visibility",
-        "gpt-selected-unknown-visibility",
         "gpt-selected-missing-priority",
         "gpt-selected-missing-api-support",
-        "gpt-selected-no-text",
         "gpt-selected-duplicate-modality",
         "gpt-selected-duplicate-reasoning",
         "gpt-selected-duplicate-slug",
-        "gpt-5.6-luna",
     ];
     let models = vec![
         catalog_model_value("gpt-5.6-sol"),
@@ -2047,75 +2050,24 @@ async fn exact_catalog_resolution_rejects_selected_defects_and_duplicate_slug() 
     ];
     let (_directory, resolver, _) =
         resolver_for_catalog_values("account-selected-defects", models).await?;
-    for slug in rejected {
-        if slug == "gpt-5.6-luna" {
-            assert!(matches!(
-                resolver.resolve(slug),
-                Err(NativeCodexAuthError::CompatibilityDrift(
-                    crate::auth::CompatibilityDrift::CatalogField {
-                        field: "shell_type",
-                        ..
-                    }
-                ))
-            ));
-            continue;
+    for (slug, expected) in drifted {
+        match resolver.resolve(slug) {
+            Err(NativeCodexAuthError::CompatibilityDrift(
+                crate::auth::CompatibilityDrift::CatalogField { field, .. },
+            )) => assert_eq!(field, expected, "{slug}"),
+            other => panic!("{slug}: {:?}", other.err()),
         }
-        assert!(matches!(
-            resolver.resolve(slug),
-            Err(NativeCodexAuthError::Catalog)
-        ));
+    }
+    for slug in dropped {
+        assert!(
+            matches!(resolver.resolve(slug), Err(NativeCodexAuthError::Catalog)),
+            "{slug}"
+        );
     }
     resolver.resolve("gpt-5.6-sol")?;
-    assert!(matches!(
-        resolver.resolve("gpt-valid-anchor"),
-        Err(NativeCodexAuthError::Catalog)
-    ));
-    assert!(!release_enrolled_codex_model("gpt-valid-anchor"));
+    // Admission is by format: a well-formed row needs no listed name.
+    resolver.resolve("gpt-valid-anchor")?;
     Ok(())
-}
-
-#[test]
-fn executable_catalog_predicate_matches_exact_source_enrollment() {
-    let expected = [
-        ("gpt-6.3-astra", CodexCatalogToolMode::CodeModeOnly),
-        ("gpt-6.2-sol", CodexCatalogToolMode::CodeModeOnly),
-        ("gpt-6.2-astra", CodexCatalogToolMode::CodeModeOnly),
-        ("gpt-6-astra", CodexCatalogToolMode::CodeModeOnly),
-        ("gpt-6.1-sol", CodexCatalogToolMode::CodeModeOnly),
-        ("gpt-6-sol", CodexCatalogToolMode::CodeModeOnly),
-        ("gpt-6-luna", CodexCatalogToolMode::CodeModeOnly),
-        ("gpt-5.6-sol", CodexCatalogToolMode::CodeModeOnly),
-        ("gpt-5.6-terra", CodexCatalogToolMode::CodeModeOnly),
-        ("gpt-5.6-luna", CodexCatalogToolMode::CodeModeOnly),
-    ];
-    assert_eq!(RELEASE_ENROLLED_CODEX_MODELS.len(), expected.len());
-    for (model, tool_mode) in expected {
-        assert!(release_enrolled_codex_model(model), "{model}");
-        assert_eq!(release_enrolled_codex_tool_mode(model), Some(tool_mode));
-    }
-    for model in [
-        "gpt-6.2-sol-latest",
-        "gpt-6.2-astra-latest",
-        "gpt-6.3-astra-latest",
-        "gpt-6.3",
-        "gpt-6",
-        "gpt-6-astra-latest",
-        "gpt-5.6",
-        "GPT-5.6-SOL",
-        "gpt-5.6-sol-latest",
-        "gpt-5.4-nano",
-        "gpt-5.5",
-        "gpt-5.4",
-        "gpt-5.4-mini",
-        "gpt-5.2",
-        "codex-auto-review",
-        "gpt-5.3-codex-spark",
-        "gpt-valid-anchor",
-        "",
-    ] {
-        assert!(!release_enrolled_codex_model(model), "{model}");
-        assert_eq!(release_enrolled_codex_tool_mode(model), None);
-    }
 }
 
 fn capacity_model_wire(

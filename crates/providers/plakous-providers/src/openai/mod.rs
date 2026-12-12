@@ -112,7 +112,6 @@ pub use native_auth::{
     CodexCatalogToolMode, CodexCatalogVisibility, CodexCompatibilityAcceptance,
     CodexCredentialStatus, CodexModelCatalog, CodexModelResolutionEvidence, CodexModelResolver,
     CodexSubscriptionCredentialManager, CodexSubscriptionIntegrationProfile, NativeCodexAuthError,
-    RELEASE_ENROLLED_CODEX_MODELS, release_enrolled_codex_model, release_enrolled_codex_tool_mode,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_local::OpenAiPlatformLocalModel;

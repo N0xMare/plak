@@ -518,20 +518,6 @@ impl super::login::NativePendingLogin for PendingNativeLoginKind {
     }
 }
 impl NativeVertical for Vertical {
-    fn enrolled_models(&self) -> Vec<&'static str> {
-        plakous_providers::openai::RELEASE_ENROLLED_CODEX_MODELS
-            .iter()
-            .map(|(model, _)| *model)
-            .collect()
-    }
-    fn enrolled_tool_mode(&self, model: &str) -> Option<NativeToolMode> {
-        facade_native_tool_mode(plakous_providers::openai::release_enrolled_codex_tool_mode(
-            model,
-        ))
-    }
-    fn enrolls(&self, model: &str) -> bool {
-        plakous_providers::openai::release_enrolled_codex_model(model)
-    }
     fn route_ids(
         &self,
     ) -> (

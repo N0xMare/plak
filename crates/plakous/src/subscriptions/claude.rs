@@ -338,15 +338,6 @@ impl super::login::NativePendingLogin for PendingLogin {
     }
 }
 impl NativeVertical for Vertical {
-    fn enrolled_models(&self) -> Vec<&'static str> {
-        plakous_providers::anthropic::claude_oauth_enrolled_models().collect()
-    }
-    fn enrolled_tool_mode(&self, _model: &str) -> Option<NativeToolMode> {
-        None
-    }
-    fn enrolls(&self, model: &str) -> bool {
-        plakous_providers::anthropic::claude_oauth_enrolled_model(model)
-    }
     fn route_ids(
         &self,
     ) -> (

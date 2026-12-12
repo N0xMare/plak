@@ -1,9 +1,6 @@
 //! Exact row contract checks, separate from provider-authoritative capacity facts.
 
-use super::{
-    CatalogInputModality, CatalogModelWire, CatalogShellType, CodexCatalogToolMode,
-    release_enrolled_codex_tool_mode,
-};
+use super::{CatalogInputModality, CatalogModelWire, CatalogShellType};
 use crate::auth::CompatibilityDrift;
 
 fn version(value: &str) -> Option<[u64; 3]> {
@@ -53,21 +50,12 @@ pub(in crate::openai::native_auth) fn contract_drift(
             "list, hide or none",
         ));
     }
-    let mode = model.tool_mode.recognized();
-    let expected = release_enrolled_codex_tool_mode(&model.slug)?;
-    let accepted = match expected {
-        CodexCatalogToolMode::CodeModeOnly => matches!(
-            mode,
-            Some(CodexCatalogToolMode::CodeModeOnly | CodexCatalogToolMode::Direct)
-        ),
-        _ => mode == Some(expected),
-    };
-    if !accepted {
+    if model.tool_mode.recognized().is_none() {
         return Some(field(
             model,
             "tool_mode",
             "unsupported",
-            "enrolled tool mode",
+            "direct, code_mode or code_mode_only",
         ));
     }
     if !model.input_modalities.contains(&CatalogInputModality::Text) {

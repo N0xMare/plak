@@ -450,15 +450,6 @@ impl super::login::NativePendingLogin for PendingLogin {
     }
 }
 impl NativeVertical for Vertical {
-    fn enrolled_models(&self) -> Vec<&'static str> {
-        plakous_providers::xai::subscription_coding_model_ids().collect()
-    }
-    fn enrolled_tool_mode(&self, _model: &str) -> Option<NativeToolMode> {
-        None
-    }
-    fn enrolls(&self, model: &str) -> bool {
-        plakous_providers::xai::is_subscription_coding_model_id(model)
-    }
     fn route_ids(
         &self,
     ) -> (

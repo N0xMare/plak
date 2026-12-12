@@ -8,9 +8,6 @@ use super::{
 };
 pub(super) type NativeFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub(super) trait NativeVertical: Sync {
-    fn enrolled_models(&self) -> Vec<&'static str>;
-    fn enrolled_tool_mode(&self, model: &str) -> Option<NativeToolMode>;
-    fn enrolls(&self, model: &str) -> bool;
     fn route_ids(
         &self,
     ) -> (

@@ -1,9 +1,9 @@
 //! The built-in native providers and their pinned route tuples.
 
 use super::{
-    CredentialSelectionId, ModelAdapterProfileId, ModelId, NativeSubscriptionError, NativeToolMode,
-    PRIMARY_SLOT, ProtocolId, ProviderAuthorityClassId, ProviderProfileRevisionId,
-    ProviderRouteSelection, RouteId,
+    CredentialSelectionId, ModelAdapterProfileId, ModelId, NativeSubscriptionError, PRIMARY_SLOT,
+    ProtocolId, ProviderAuthorityClassId, ProviderProfileRevisionId, ProviderRouteSelection,
+    RouteId,
 };
 
 pub use crate::native_provider::NativeProvider;
@@ -25,30 +25,6 @@ impl NativeProvider {
     #[must_use]
     pub fn is_compiled(self) -> bool {
         super::vertical::vertical(self).is_some()
-    }
-
-    /// Every enrolled coding model id for this integration.
-    ///
-    /// The answer is the provider crate's own enrollment table; no other list
-    /// of native model ids exists. Catalog observation is still required
-    /// before a listed model can run.
-    #[must_use]
-    pub fn enrolled_models(self) -> Vec<&'static str> {
-        super::vertical::vertical(self)
-            .map_or_else(Vec::new, super::vertical::NativeVertical::enrolled_models)
-    }
-
-    /// The source-backed native tool mode an enrolled literal is pinned to.
-    /// Only Codex rows carry one.
-    #[must_use]
-    pub fn enrolled_tool_mode(self, model: &str) -> Option<NativeToolMode> {
-        super::vertical::vertical(self).and_then(|vertical| vertical.enrolled_tool_mode(model))
-    }
-
-    /// Whether an exact literal is an enrolled coding model for this integration.
-    #[must_use]
-    pub fn enrolls(self, model: &str) -> bool {
-        super::vertical::vertical(self).is_some_and(|vertical| vertical.enrolls(model))
     }
 }
 
