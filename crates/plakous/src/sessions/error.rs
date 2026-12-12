@@ -6,7 +6,7 @@ use plakous_agent::internal::{
     SessionStoreCapacity, SessionStoreError, StoreAdmission, StoreCapacityBound, StoreInvalidReason,
 };
 use plakous_agent::{AgentError, AgentErrorKind, BindingChange};
-use plakous_model::StableRequestPrefixField;
+use plakous_model::{RuntimeModelAuthorityError, StableRequestPrefixField};
 use std::fmt;
 
 /// Which share of a retention bound a refused write was held to.
@@ -152,6 +152,7 @@ pub struct AgentSessionsError {
     pressure: Option<Box<SessionStorePressure>>,
     binding_change: Option<Box<BindingChange>>,
     account_changed: bool,
+    authority_unavailable: bool,
 }
 
 impl AgentSessionsError {
@@ -170,6 +171,7 @@ impl AgentSessionsError {
             pressure: None,
             binding_change: None,
             account_changed: false,
+            authority_unavailable: false,
         }
     }
 
@@ -194,6 +196,7 @@ impl AgentSessionsError {
             pressure: None,
             binding_change: None,
             account_changed: false,
+            authority_unavailable: false,
         }
     }
 
@@ -241,6 +244,15 @@ impl AgentSessionsError {
         self.account_changed
     }
 
+    /// Whether the refusal is only that the selected credential could not
+    /// produce fresh runtime authority now: it awaits the credential, its
+    /// authority is unreachable or timed out, or its facts went stale. The
+    /// same binding may succeed later.
+    #[must_use]
+    pub const fn authority_unavailable(&self) -> bool {
+        self.authority_unavailable
+    }
+
     /// Returns the aggregate bound and class of a
     /// [`AgentSessionsErrorKind::StoragePressure`] refusal, when the refused
     /// write was held to an admission class.
@@ -261,6 +273,15 @@ impl std::error::Error for AgentSessionsError {}
 pub(super) fn runtime_error(error: &AgentError) -> AgentSessionsError {
     let mut mapped = runtime_error_kind(error);
     mapped.binding_change = error.binding_change().cloned().map(Box::new);
+    mapped.authority_unavailable = matches!(
+        error.runtime_authority_error(),
+        Some(
+            RuntimeModelAuthorityError::AwaitingCredential
+                | RuntimeModelAuthorityError::Unavailable
+                | RuntimeModelAuthorityError::AcquisitionTimedOut
+                | RuntimeModelAuthorityError::Stale
+        )
+    );
     if error.account_changed() {
         // The account switch is the cause; an account-scoped binding input
         // that changed with it stays named in `binding_change` only.

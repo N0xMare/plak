@@ -354,6 +354,85 @@ fn a_session_whose_model_changed_since_it_was_recorded_refuses_its_line() {
     });
 }
 
+#[test]
+fn an_outage_of_credential_authority_defers_the_open_and_never_refuses_the_line() {
+    local(async {
+        let line = SessionLine::new(json!([
+            {"output": {"text": "hello"}},
+            {"output": {"text": "after the outage"}}
+        ]));
+        let script = Rc::clone(&line.script);
+        let first: Build = Box::new(move |_| Ok(script.builder(Vec::new())));
+        let actor = line.activate(first);
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        line.submit(&actor, "cmd-1", "hello");
+        actor.drive().await;
+        assert!(actor.state().unwrap().unwrap().turn.is_none());
+        actor.drop_session().await;
+        drop(actor);
+        // The credential's authority cannot be produced, as while the
+        // gateway that serves its facts is down: they read as stale.
+        let script = Rc::clone(&line.script);
+        let down: Build = Box::new(move |_| {
+            let before = plakous::model::Timestamp::new(5, 0).unwrap();
+            let clock = Arc::new(plakous::model::FixedClock::new(before));
+            Ok(script.builder(Vec::new()).clock(clock))
+        });
+        let actor = line.activate(down);
+        line.submit(&actor, "cmd-2", "again");
+        let attempts = line::MAX_LINE_FAILURES + 2;
+        for _ in 0..attempts {
+            // Each drive runs once the earlier retry is due.
+            actor
+                .host()
+                .now
+                .set(actor.host().now.get() + line::LINE_RETRY_MS.1);
+            actor.drive().await;
+        }
+        let state = actor.state().unwrap().unwrap();
+        assert_eq!(state.phase, line::Phase::Open, "an outage refused the line");
+        assert!(state.turn.is_some_and(|turn| turn.fact.is_none()));
+        let failures = actor
+            .transaction(|protocol| {
+                Ok(protocol
+                    .sql()
+                    .optional("SELECT count FROM line_failure", &[], |row| row.i64(0))?)
+            })
+            .unwrap();
+        assert_eq!(failures, None, "the outage counted toward refusal");
+        let opens = actor
+            .host()
+            .reports
+            .borrow()
+            .iter()
+            .filter(|report| report.contains("fresh runtime authority"))
+            .count();
+        assert_eq!(
+            u32::try_from(opens).unwrap(),
+            attempts,
+            "each due retry opens"
+        );
+        actor.drop_session().await;
+        drop(actor);
+        // The gateway is back: the next due retry opens and runs the turn.
+        let script = Rc::clone(&line.script);
+        let back: Build = Box::new(move |_| Ok(script.builder(Vec::new())));
+        let actor = line.activate(back);
+        let due = line::LINE_RETRY_MS.1 * i64::from(attempts + 2);
+        actor.host().now.set(actor.host().now.get() + due);
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(state.turn.is_none(), "{state:?}");
+        assert_eq!(
+            actor
+                .transaction(|protocol| line::configure_not_before(protocol))
+                .unwrap(),
+            None
+        );
+    });
+}
+
 fn fixture_request() -> plakous::runner::protocol::Request {
     use plakous::runner::protocol::{Operation, Request, RequestClass};
     Request {

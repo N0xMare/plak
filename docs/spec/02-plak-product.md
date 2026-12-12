@@ -716,8 +716,14 @@ when no retry can change it: it names a frozen binding input the current
 configuration reconstructs differently or another provider account, or its
 kind holds until something outside the line changes (invalid input, not
 found, pruned, identity conflict, not the line head, line ended, bootstrap
-required, unsafe store path, integrity, incompatible build, internal). Any
-other open failure backs off and counts toward that bound. A reset after dispatch reopens the session, which
+required, unsafe store path, integrity, incompatible build, internal). An
+open refused only because the selected credential cannot produce fresh
+runtime authority now (awaiting the credential, unavailable, timed out or
+stale), with no changed binding input or account, is an outage of the
+credential's authority: it backs off as a transient configure failure does
+and never counts toward the bound. Any other open failure, including one of
+the line's own session store, backs off and counts toward that bound. A
+reset after dispatch reopens the session, which
 reattaches to the gateway v3 response journal (chapter 01 section 5.5);
 without journal evidence the round settles as an abandoned model request.
 It is never redispatched.

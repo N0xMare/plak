@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use plakous_model::{
     IdentityError, ModelDispatchRejection, ModelError, ModelErrorContext, ModelErrorKind,
-    ModelRetryRisk, ModelRetryability, SafeDiagnostic,
+    ModelRetryRisk, ModelRetryability, RuntimeModelAuthorityError, SafeDiagnostic,
 };
 use plakous_tools::{ToolRuntimeError, ToolRuntimeErrorKind};
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,7 @@ struct AgentErrorInner {
     store_error: Option<SessionStoreError>,
     binding_change: Option<Box<crate::BindingChange>>,
     reresolution_error: Option<Box<crate::runtime::ModelReresolutionError>>,
+    runtime_authority: Option<RuntimeModelAuthorityError>,
 }
 
 impl AgentError {
@@ -118,6 +119,7 @@ impl AgentError {
                 store_error: None,
                 binding_change: None,
                 reresolution_error: None,
+                runtime_authority: None,
             }),
         }
     }
@@ -131,6 +133,21 @@ impl AgentError {
 
     pub(crate) fn with_binding_change(mut self, change: crate::BindingChange) -> Self {
         self.inner.binding_change = Some(Box::new(change));
+        self
+    }
+
+    /// Why the selected model could not produce fresh runtime authority,
+    /// when an admission or reopen refused for that reason.
+    #[must_use]
+    pub fn runtime_authority_error(&self) -> Option<RuntimeModelAuthorityError> {
+        self.inner.runtime_authority
+    }
+
+    pub(crate) fn with_runtime_authority_error(
+        mut self,
+        error: RuntimeModelAuthorityError,
+    ) -> Self {
+        self.inner.runtime_authority = Some(error);
         self
     }
 
@@ -270,6 +287,7 @@ impl AgentError {
                 store_error: None,
                 binding_change: None,
                 reresolution_error: None,
+                runtime_authority: None,
             }),
         }
     }
@@ -292,6 +310,7 @@ impl AgentError {
                 store_error: None,
                 binding_change: None,
                 reresolution_error: None,
+                runtime_authority: None,
             }),
         }
     }
@@ -308,6 +327,7 @@ impl AgentError {
                 store_error: None,
                 binding_change: None,
                 reresolution_error: None,
+                runtime_authority: None,
             }),
         }
     }
@@ -329,6 +349,7 @@ impl AgentError {
                 store_error: None,
                 binding_change: None,
                 reresolution_error: None,
+                runtime_authority: None,
             }),
         }
     }
@@ -349,6 +370,7 @@ impl AgentError {
                 store_error: Some(error),
                 binding_change: None,
                 reresolution_error: None,
+                runtime_authority: None,
             }),
         }
     }
@@ -367,6 +389,7 @@ impl AgentError {
                 store_error: Some(error),
                 binding_change: None,
                 reresolution_error: None,
+                runtime_authority: None,
             }),
         }
     }
@@ -389,6 +412,7 @@ impl AgentError {
                 store_error,
                 binding_change: None,
                 reresolution_error: None,
+                runtime_authority: None,
             }),
         }
     }

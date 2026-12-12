@@ -24,6 +24,7 @@ pub(super) async fn sealed_runtime_admission(
                 AgentErrorKind::InvalidInput,
                 format!("selected model cannot produce fresh runtime authority ({error})"),
             )
+            .with_runtime_authority_error(error)
         })?;
     let configured_authority = validate_configuration_runtime_authority(
         &builder.provider_configuration,

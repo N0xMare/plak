@@ -794,6 +794,9 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| super::record_created(protocol))?;
             session
         };
+        // The configure backoff spans configure and open, so an open that
+        // keeps failing on an outage keeps backing off.
+        self.transaction(|protocol| super::clear_configure_retry(protocol))?;
         let agent = session.agent().clone();
         *self.session.borrow_mut() = Some(session);
         self.publish_feed().await?;
@@ -1180,10 +1183,7 @@ impl<H: LineHost> LineActor<H> {
             )),
         };
         match configured {
-            Ok(builder) => {
-                self.transaction(|protocol| super::clear_configure_retry(protocol))?;
-                Ok(Ok(builder))
-            }
+            Ok(builder) => Ok(Ok(builder)),
             Err(ConfigureFailure::Refused(reason)) => {
                 self.host
                     .report(&format!("line configure refused: {reason}"));
@@ -1212,6 +1212,13 @@ impl<H: LineHost> LineActor<H> {
             None => format!("the session cannot be reopened: {error}"),
         };
         self.host.report(&format!("line open: {reason}"));
+        // An outage of the credential's authority is no fault of the line:
+        // it defers like a configure and never counts toward refusal.
+        if error.authority_unavailable() && !open_is_final(error) {
+            let now = self.host.now_ms();
+            self.transaction(|protocol| super::defer_configure(protocol, now))?;
+            return Ok(Step::Deferred);
+        }
         if !open_is_final(error) {
             return self.back_off(&reason);
         }
