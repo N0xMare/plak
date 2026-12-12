@@ -15,7 +15,7 @@ const model = "vendor/model-v1";
 // A wide-window model for lines whose tool results need room.
 const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
-const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [],
+const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], histories: [], toolResults: [],
     notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
@@ -496,6 +496,10 @@ export default {
             }
             counts.dispatches++;
             counts.prompts.push(text);
+            // Every user message the request carries, earliest first.
+            counts.histories.push((selected.messages ?? selected.input ?? []).filter(item => item.role === "user")
+                .map(item => typeof item.content === "string" ? item.content
+                    : item.content?.map(part => part.text).join("")));
             counts.routes.push(envelope.account);
             counts.models.push(selected.model);
             counts.tools.push({ account: envelope.account, prompt: text, names: toolNames(selected) });

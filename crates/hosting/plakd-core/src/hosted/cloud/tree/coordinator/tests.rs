@@ -2482,6 +2482,11 @@ fn a_root_line_refused_after_accepting_a_turn_settles_it_and_can_be_deleted() {
         })
         .count();
     assert_eq!(posted, 1, "{notices:?}");
+    // The operator can fork the refused session.
+    assert!(
+        tree.fork_source().unwrap().is_some(),
+        "the refused root is forkable"
+    );
     assert!(
         tree.close_for_delete(21).unwrap(),
         "the session is not busy"

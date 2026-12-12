@@ -598,6 +598,37 @@ export const providers = {
         check((await counts()).dispatches === sent, "the rebound line dispatches nothing");
         check((await tree.facts()).filter(body => body.kind === "line_refused" && body.line === codex.slice(5))
             .length === 1, "one refusal");
+        // A fork carries the refused session's history into a new session,
+        // which records the model row as it is now and takes the next turn.
+        const { state: refusedState } = await codexLine().testState();
+        const codexExport = JSON.parse(await codexLine().exportHistory(refusedState.head));
+        check(codexExport.export?.history_digest, "the refused line exports its history", codexExport);
+        const codexSeed = { source_line: codex.slice(5), source_head: refusedState.head,
+            history_digest: codexExport.export.history_digest };
+        const codexForkOperation = "tree:t1:codex-fork:create";
+        const codexForkId = line_for_operation(codexForkOperation);
+        const codexFork = () => env.LINE.getByName("line:" + codexForkId);
+        check(applied(await tree.send("line:" + codexForkId, "create", {},
+            create(codexForkId, codexForkOperation, codexSeed, "codex")))?.seed?.history_digest
+            === codexSeed.history_digest, "codex fork create");
+        await waitFor("codex fork session", async () => {
+            try { return (await codexFork().testState()).state.created; } catch { return false; }
+        }, 30_000);
+        check(applied(await tree.send("line:" + codexForkId, "s", { attempt: ATTEMPT }, submit(codexForkId,
+            "cmd-codex-fork", "after the fork"))) === "accepted", "codex fork submit");
+        const [forkTurn] = await waitFor("codex fork terminal", async () => {
+            const found = terminals(await tree.facts(), "cmd-codex-fork");
+            return found.length > 0 && found;
+        }, 30_000);
+        check(JSON.stringify(forkTurn.outcome).includes("completed"), "the fork's turn completed", forkTurn);
+        const forkSeen = await counts();
+        check(forkSeen.dispatches === sent + 1 && forkSeen.prompts.at(-1) === "after the fork"
+            && forkSeen.routes.at(-1) === "codex", "the fork dispatched once on codex", forkSeen);
+        // The fork carried the source's turns, with the filtered round's
+        // guidance: its request replays them.
+        check(JSON.stringify(forkSeen.histories.at(-1)) === JSON.stringify(["hello codex", "filter: hello codex",
+            "<content_filter_guidance>\nOffer the fixture's permitted alternative.\n</content_filter_guidance>", "after the fork"]),
+        "the fork's request carries the source's history", forkSeen.histories.at(-1));
     },
 };
 
