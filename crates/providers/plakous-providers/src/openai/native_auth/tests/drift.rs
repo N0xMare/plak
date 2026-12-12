@@ -229,6 +229,38 @@ async fn codex_binding_ignores_the_reference_pin_and_binds_behavior() -> TestRes
     Ok(())
 }
 
+/// Semantic provider evidence identity of the fixture row served as
+/// `code_mode_only`, printed by the name-enrolled build at `4d179a7ae`.
+const ENROLLED_CODE_MODE_ONLY_IDENTITY: &str =
+    "437c06d18a22266e3bd9f68e6926be4c312274b76c99bc379cc72eda3a793c0c";
+
+/// Format admission leaves the session binding of every model the
+/// name-enrolled build admitted unchanged, so their sessions still reopen.
+#[tokio::test]
+async fn format_admission_keeps_reviewed_model_bindings() -> TestResult {
+    for slug in [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+    ] {
+        let mut row = catalog_model_value(slug);
+        row["tool_mode"] = serde_json::json!("code_mode_only");
+        assert_eq!(
+            semantic_identity(row).await?,
+            ENROLLED_CODE_MODE_ONLY_IDENTITY,
+            "{slug}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn catalog_drift_refuses_only_the_changed_enrolled_row() -> TestResult {
     for (field, value) in [
