@@ -27,6 +27,7 @@
 mod executor;
 mod javascript;
 pub mod presentation;
+mod ptc;
 mod python;
 mod session;
 mod suspend;
@@ -45,6 +46,7 @@ pub use executor::{
     NestedCallSite, NestedTool, code_mode_registrations,
 };
 pub use javascript::{JavaScriptCell, JavaScriptSetup, JavaScriptTool, JavaScriptToolKind};
+pub use ptc::{Ptc, PtcCells, ptc_custom, ptc_pack, ptc_registrations};
 pub use python::{PythonBinding, PythonBootstrap, PythonInput, PythonSession};
 pub use session::{
     CellSession, CellSessionError, CellSessionOptions, CellState, Observation, is_session_key,

@@ -19,12 +19,13 @@ use plakous_model::{
     ToolOutputContract,
 };
 use plakous_tools::{
-    AlwaysAllowPolicy, RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity,
-    ToolExecutorId, ToolFuture, ToolInvocation, ToolOutcome, ToolPolicy, ToolRegistration,
-    ToolRuntimeError, ToolRuntimeErrorKind,
+    AlwaysAllowPolicy, FrozenToolRegistry, RegisteredToolId, ToolContext, ToolExecutor,
+    ToolExecutorBindingIdentity, ToolExecutorId, ToolFuture, ToolInvocation, ToolOutcome,
+    ToolPolicy, ToolProjectionMap, ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde_json::{Value, json};
 
+use super::presentation::{CatalogInput, CatalogReturns, CatalogTool};
 use super::{
     CellSession, CellSessionOptions, CellState, CellValue, Completion, Language, Limits, OutputItem,
 };
@@ -121,11 +122,14 @@ pub struct NestedTool {
     pub(super) schema: Value,
     pub(super) target: Arc<dyn NestedCall>,
     pub(super) replay_safe: bool,
+    pub(super) returns: CatalogReturns,
 }
 
 impl NestedTool {
     /// A tool presented as `definition` and run by `target`; a free-text
-    /// input is a string. It is not replay-safe.
+    /// input is a string. It is not replay-safe, and its result is
+    /// undeclared: JSON text reaches the cell as a value, other text as a
+    /// string.
     #[must_use]
     pub fn from_definition(definition: &ToolDefinition, target: Arc<dyn NestedCall>) -> Self {
         let schema = match definition.input() {
@@ -137,7 +141,73 @@ impl NestedTool {
             schema,
             target,
             replay_safe: false,
+            returns: CatalogReturns::Unknown,
         }
+    }
+
+    /// The tool a presentation exposes as `exposed` in `projection`, run by
+    /// the canonical tool of `registry` it lowers to, with its result raised
+    /// as a direct call's is. The cell sees the exposed name, description
+    /// and input; the call is admitted with the canonical tool's effect.
+    /// Its result is the raised text, or an object where the projection
+    /// returns one to programmatic callers.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registration error when `exposed` is not in `projection`
+    /// or forms no valid definition.
+    pub fn projected(
+        projection: &ToolProjectionMap,
+        exposed: &ToolName,
+        registry: &FrozenToolRegistry,
+    ) -> Result<Self, ToolRuntimeError> {
+        let entry = projection.by_exposed(exposed).ok_or_else(|| {
+            ToolRuntimeError::new(
+                ToolRuntimeErrorKind::Registration,
+                format!("{exposed} is not presented"),
+            )
+        })?;
+        let mutating = entry.canonical_operations().values().any(|identity| {
+            registry
+                .definition(identity.name())
+                .is_none_or(|definition| definition.effect() != ToolEffect::ReadOnly)
+        });
+        let input = match (entry.input_schema(), entry.presentation().custom_input()) {
+            (Some(schema), _) => ToolInputContract::Structured(schema.clone()),
+            (None, Some(text)) => ToolInputContract::Utf8(text),
+            (None, None) => return Err(invalid("a projection presents no input")),
+        };
+        let definition = ToolDefinition::new(
+            exposed.clone(),
+            "plakous.code-mode.projected.v1",
+            entry.description(),
+            input,
+            ToolOutputContract::portable_model_content(),
+            ToolConcurrency::Serial,
+            if mutating {
+                ToolEffect::Mutating
+            } else {
+                ToolEffect::ReadOnly
+            },
+        )
+        .map_err(invalid)?;
+        let mut tool = Self::from_definition(
+            &definition,
+            Arc::new(ProjectedNested {
+                projection: projection.clone(),
+                registry: registry.clone(),
+                exposed: exposed.clone(),
+                object: entry.local_programmatic_returns_object(),
+                content: entry.raising()
+                    == plakous_tools::ToolProjectionRaisingV2::ModelContentIdentityV1,
+            }),
+        );
+        tool.returns = if entry.local_programmatic_returns_object() {
+            CatalogReturns::Object
+        } else {
+            CatalogReturns::Text
+        };
+        Ok(tool)
     }
 
     /// Marks the tool replay-safe: its target answers a call id it already
@@ -203,11 +273,101 @@ impl NestedTool {
     pub(super) fn member(&self) -> String {
         self.name().replace('-', "_")
     }
+
+    /// The tool as a presentation's catalog names and describes it.
+    #[must_use]
+    pub fn catalog(&self) -> CatalogTool {
+        CatalogTool {
+            name: self.name().to_owned(),
+            description: self.definition.description().to_owned(),
+            input: match self.definition.input() {
+                ToolInputContract::Utf8(_) => CatalogInput::Text,
+                _ => CatalogInput::Structured(self.schema.clone()),
+            },
+            returns: self.returns,
+        }
+    }
+}
+
+/// A presented tool lowered through its projection to the canonical tool
+/// that runs it.
+struct ProjectedNested {
+    projection: ToolProjectionMap,
+    registry: FrozenToolRegistry,
+    exposed: ToolName,
+    object: bool,
+    content: bool,
+}
+
+impl NestedCall for ProjectedNested {
+    fn call<'a>(
+        &'a self,
+        input: Value,
+        _site: NestedCallSite,
+        context: &'a ToolContext,
+    ) -> NestedCallFuture<'a> {
+        Box::pin(async move {
+            let raw = match input {
+                Value::String(text) => text,
+                input => input.to_string(),
+            };
+            let projected = self
+                .projection
+                .prepare_in_environment(
+                    plakous_tools::ToolInvocationRequest::new(
+                        context.run_id(),
+                        context.turn_id(),
+                        context.attempt_id(),
+                        // The nested call's derived id, which its context carries.
+                        context.call_id(),
+                        self.exposed.clone(),
+                        plakous_model::ToolCorrelation::default(),
+                        raw,
+                    ),
+                    context.environment(),
+                )
+                .map_err(|error| error.to_string())?;
+            let (invocation, receipt) = projected.into_parts();
+            let executor = plakous_tools::internal::executor(&self.registry, &invocation)
+                .map_err(|error| error.to_string())?;
+            let outcome = executor
+                .execute(invocation, context.clone())
+                .await
+                .map_err(|error| error.to_string())?;
+            // As v0.0.5's nested lineage raised it: the canonical text, which
+            // a cell need not unwrap from a `{"result": ...}` envelope, and
+            // no images; an object where the projection returns one to
+            // programs, and model content as a direct call raises it.
+            let outcome = match receipt {
+                Some(receipt) if self.object || self.content => self
+                    .projection
+                    .raise(&receipt, outcome)
+                    .map_err(|error| error.to_string())?,
+                _ if outcome
+                    .parts()
+                    .iter()
+                    .any(|part| matches!(part, plakous_model::ToolResultPart::Image(_))) =>
+                {
+                    return Err("this tool returns images, which a cell cannot receive".to_owned());
+                }
+                _ => outcome,
+            };
+            let text = outcome.joined_text();
+            if outcome.kind() != plakous_tools::ToolOutcomeKind::Success {
+                return Err(text);
+            }
+            if self.object {
+                return Ok(serde_json::from_str::<Value>(&text)
+                    .map_or(CellValue::Str(text), CellValue::from));
+            }
+            Ok(CellValue::Str(text))
+        })
+    }
 }
 
 /// A registered tool's executor, over a registry of that one tool.
 struct RegisteredNested {
-    registry: plakous_tools::FrozenToolRegistry,
+    registry: FrozenToolRegistry,
 }
 
 impl NestedCall for RegisteredNested {

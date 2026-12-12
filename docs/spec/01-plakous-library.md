@@ -5546,6 +5546,26 @@ options (`CellSessionOptions`), not constants; a presentation that names a
 bound states the configured value. Both engines restore a cell's PRNG state
 from its snapshot; the clock a restored cell reads is the restoring host's.
 
+`ptc_registrations` packages a session as a harness PTC composition's
+`exec_js`/`wait_js` or `exec_py`/`wait_py`, with `exec_py` taking raw source
+under its grammar on the Codex vocabulary. Their registrations carry short
+descriptions; `ptc_pack` presents them with the full text over the session's
+catalog through a projection, because that text passes a tool definition's
+description bound. A cell calls a nested tool by the name and input its
+catalog shows: `NestedTool::projected` lowers the call through the
+surface's projection to the canonical tool and, as the 0.0.5 nested lineage
+did, returns the canonical result text, not the direct call's result
+envelope. It returns an object only where the projection returns one to
+programs (Codex `exec_command` and `write_stdin`), returns model content for
+`view_image`, and refuses images otherwise. Results follow the 0.0.5 result
+grammars: a JavaScript status (`Script running with cell ID <id>`, `Script
+completed`, `Script failed` or `Script terminated`), the wall time and the
+output cut to the token budget, with a host error appended; a Python status
+line (`Python cell running with cell ID <id>`, `Python cell completed`,
+`Python cell failed`, or `Python interpreter reset` after terminate), then
+the output cut to `max_output_bytes`. A cell lost between observations
+reports failed with that reason. Media a cell emits shows as a placeholder.
+
 `plakous::codemode::presentation` holds the model-visible text of the cell
 presentations as pure text and schema over a catalog: Codex `exec`/`wait`,
 `exec_js`/`wait_js`, `exec_py`/`wait_py` and `run_py`. The Codex `exec`

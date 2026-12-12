@@ -290,7 +290,7 @@ struct Outer {
     context: ToolContext,
     claim: Digest,
     deadline: Timestamp,
-    _workspace: tempfile::TempDir,
+    workspace: tempfile::TempDir,
 }
 
 fn outer_call(ids: Ids) -> TestResult<Outer> {
@@ -362,7 +362,7 @@ fn outer_call_in(
         context: plakous_tools::internal::bind_claim_evidence(context, claim),
         claim,
         deadline,
-        _workspace: workspace,
+        workspace,
     })
 }
 
@@ -1157,5 +1157,353 @@ async fn a_spent_nested_runner_call_tells_the_cell_it_ran_and_was_not_kept() -> 
                 .contains("this call already ran and was not run again; its output was not kept"),
         "{output}"
     );
+    Ok(())
+}
+
+/// A Pi-vocabulary composition's cells over `store`: every coding tool the
+/// Pi menu presents, lowered through the surface's projection to the
+/// canonical tool that runs it, and the `exec`/`wait` registrations of `ptc`
+/// with the catalog the model would see.
+#[cfg(feature = "coding-tools")]
+fn pi_cells(
+    store: &Arc<Rows>,
+    ptc: super::super::Ptc,
+    custom: bool,
+) -> TestResult<(
+    FrozenToolRegistry,
+    Vec<super::super::presentation::CatalogTool>,
+)> {
+    use plakous_model::{EffectiveProviderConfigurationId, IntegrationClass};
+    use plakous_tools::{CodingPresentation, ProviderModelProjectionIdentityV2};
+    let mut nested = ToolRegistryBuilder::default();
+    plakous_tools::register_packs(
+        &crate::coding::standard_coding_packs_in_memory()?,
+        &mut nested,
+    )?;
+    let nested = nested.freeze();
+    let effective: EffectiveProviderConfigurationId =
+        serde_json::from_value(serde_json::to_value(Digest::sha256(
+            DigestDomain::EffectiveProviderConfiguration,
+            5,
+            &[b"ptc-test"],
+        )?)?)?;
+    let target = ProviderModelProjectionIdentityV2::new(
+        IntegrationClass::Standard,
+        "openai.chat",
+        "openrouter",
+        "pi.test",
+        "chat-family",
+        "vendor/model",
+        "vendor/model",
+        effective,
+        plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
+    )?;
+    let surface = plakous_tools::compile_over(
+        &crate::coding::standard_coding_menus(plakous_tools::JobConfig::default()),
+        CodingPresentation::Pi,
+        nested.clone(),
+        target,
+    )?;
+    let tools = surface
+        .exposed_names()
+        .iter()
+        .map(|name| {
+            NestedTool::projected(surface.projection(), name, &nested).map(NestedTool::replay_safe)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let catalog = tools.iter().map(NestedTool::catalog).collect::<Vec<_>>();
+    let mut session = session_with(
+        store,
+        tools,
+        Arc::new(AlwaysAllowPolicy),
+        CellSessionOptions::default(),
+    )?;
+    if let Some(bootstrap) = ptc.bootstrap(&catalog)? {
+        session = session.with_python_bootstrap(bootstrap);
+    }
+    let cells = super::super::PtcCells::default();
+    cells.bind(Arc::new(session))?;
+    let mut outer = ToolRegistryBuilder::default();
+    for registration in super::super::ptc_registrations(ptc, custom, &cells, "test.ptc", b"pi")? {
+        outer.register(registration)?;
+    }
+    Ok((outer.freeze(), catalog))
+}
+
+/// Calls `name` of `registry` with `input` under `outer`, as the agent
+/// dispatches a direct call; returns the outcome's text and kind.
+#[cfg(feature = "coding-tools")]
+async fn call_outer(
+    registry: &FrozenToolRegistry,
+    name: &str,
+    input: Value,
+    outer: &Outer,
+) -> TestResult<(String, plakous_tools::ToolOutcomeKind)> {
+    let invocation = registry.prepare(ToolInvocationRequest::new(
+        outer.context.run_id(),
+        outer.context.turn_id(),
+        outer.context.attempt_id(),
+        outer.context.call_id(),
+        ToolName::new(name)?,
+        ToolCorrelation::default(),
+        Arc::<str>::from(input.to_string()),
+    ))?;
+    let executor = plakous_tools::internal::executor(registry, &invocation)?;
+    let outcome = executor.execute(invocation, outer.context.clone()).await?;
+    Ok((outcome.joined_text(), outcome.kind()))
+}
+
+/// The cell id a running result names, after `prefix`.
+#[cfg(feature = "coding-tools")]
+fn running_cell(text: &str, prefix: &str) -> TestResult<String> {
+    Ok(text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix(prefix))
+        .ok_or_else(|| format!("not running: {text}"))?
+        .to_owned())
+}
+
+/// A Pi line's `exec_js` reads a file and runs a command through the Pi
+/// names the prompt lists, yields, loses its session, and `wait_js` on a
+/// fresh session finishes the cell from the store; the results follow the
+/// product JavaScript grammar.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_js_nests_the_pi_vocabulary_and_wait_js_resumes_after_a_reset() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let (registry, catalog) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let names = catalog
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        names.contains(&"read") && names.contains(&"bash"),
+        "{names:?}"
+    );
+    let outer = outer_call(ORIGIN)?;
+    std::fs::write(outer.workspace.path().join("a.txt"), "hello from a\n")?;
+    let (text, _) = call_outer(
+        &registry,
+        "exec_js",
+        json!({
+            "source": "const page = await tools.read({path: \"a.txt\"}); text(page); \
+                       const ran = await tools.bash({command: \"echo ran\"}); text(ran);",
+            "yield_time_ms": 0
+        }),
+        &outer,
+    )
+    .await?;
+    let cell = running_cell(&text, "Script running with cell ID ")?;
+    assert!(
+        text.contains("\nWall time 0.0 seconds\nOutput:\n"),
+        "{text}"
+    );
+    // The activation ends: a fresh session over the same store resumes it.
+    let (registry, _) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let waiter = outer_call_in(
+        LATER,
+        Arc::clone(outer.context.environment()),
+        tempfile::tempdir()?,
+    )?;
+    let mut seen = String::new();
+    for _ in 0..50 {
+        let (text, kind) = call_outer(
+            &registry,
+            "wait_js",
+            json!({"cell_id": cell, "yield_time_ms": 10_000}),
+            &waiter,
+        )
+        .await?;
+        seen.push_str(&text);
+        if text.starts_with("Script completed") {
+            assert_eq!(kind, plakous_tools::ToolOutcomeKind::Success);
+            break;
+        }
+        assert!(text.starts_with("Script running with cell ID "), "{text}");
+    }
+    assert!(
+        seen.contains("hello from a") && seen.contains("ran"),
+        "{seen}"
+    );
+    let (missing, kind) = call_outer(
+        &registry,
+        "wait_js",
+        json!({"cell_id": cell, "yield_time_ms": 0}),
+        &waiter,
+    )
+    .await?;
+    assert_eq!(kind, plakous_tools::ToolOutcomeKind::Failure, "{missing}");
+    Ok(())
+}
+
+/// A failing script reports `Script failed` with its error after the
+/// output, and the result is a failure.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_js_reports_a_failed_script_with_its_error() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let (registry, _) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let outer = outer_call(ORIGIN)?;
+    let (text, kind) = call_outer(
+        &registry,
+        "exec_js",
+        json!({"source": "text(\"before\"); throw new Error(\"boom\");"}),
+        &outer,
+    )
+    .await?;
+    assert_eq!(kind, plakous_tools::ToolOutcomeKind::Failure, "{text}");
+    assert!(
+        text.starts_with("Script failed\nWall time 0.0 seconds\nOutput:\nbefore")
+            && text.contains("Script error:\n")
+            && text.contains("boom"),
+        "{text}"
+    );
+    Ok(())
+}
+
+/// `exec_py` calls the Pi tools with keywords through the presentation's
+/// bootstrap, yields, and `wait_py` on a fresh session finishes it; a
+/// later cell sees the globals the first one left.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_py_nests_the_pi_vocabulary_and_wait_py_resumes_after_a_reset() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let (registry, _) = pi_cells(&store, super::super::Ptc::Python, false)?;
+    let outer = outer_call(ORIGIN)?;
+    std::fs::write(outer.workspace.path().join("a.txt"), "hello from a\n")?;
+    let (text, _) = call_outer(
+        &registry,
+        "exec_py",
+        json!({
+            "code": "page = await read(path=\"a.txt\")\nprint(page)\n\
+                     ran = await bash({\"command\": \"echo ran\"})\nprint(ran)\nkept = 41",
+            "yield_time_ms": 0
+        }),
+        &outer,
+    )
+    .await?;
+    let cell = running_cell(&text, "Python cell running with cell ID ")?;
+    let (registry, _) = pi_cells(&store, super::super::Ptc::Python, false)?;
+    let waiter = outer_call_in(
+        LATER,
+        Arc::clone(outer.context.environment()),
+        tempfile::tempdir()?,
+    )?;
+    let mut seen = String::new();
+    for _ in 0..50 {
+        let (text, _) = call_outer(
+            &registry,
+            "wait_py",
+            json!({"cell_id": cell, "yield_time_ms": 10_000}),
+            &waiter,
+        )
+        .await?;
+        seen.push_str(&text);
+        if text.starts_with("Python cell completed\n") {
+            break;
+        }
+        assert!(
+            text.starts_with("Python cell running with cell ID "),
+            "{text}"
+        );
+    }
+    assert!(
+        seen.contains("hello from a") && seen.contains("ran"),
+        "{seen}"
+    );
+    let (text, kind) =
+        call_outer(&registry, "exec_py", json!({"code": "kept + 1"}), &waiter).await?;
+    assert_eq!(kind, plakous_tools::ToolOutcomeKind::Success, "{text}");
+    assert_eq!(text, "Python cell completed\n42\n");
+    let (text, kind) = call_outer(
+        &registry,
+        "exec_py",
+        json!({"code": "try:\n    await read(path=\"missing.txt\")\nexcept ToolError as error:\n    print('refused', type(error).__name__)"}),
+        &waiter,
+    )
+    .await?;
+    assert_eq!(kind, plakous_tools::ToolOutcomeKind::Success, "{text}");
+    assert!(text.contains("refused ToolError"), "{text}");
+    Ok(())
+}
+
+/// The pack presents `exec_js` with the full catalog description, past a
+/// tool definition's own bound, and on the Codex vocabulary presents
+/// `exec_py` as raw source under its grammar; a raw-source call runs.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_ptc_pack_presents_the_full_catalog_text() -> TestResult {
+    use super::super::{Ptc, presentation};
+    use plakous_model::{EffectiveProviderConfigurationId, IntegrationClass};
+    use plakous_tools::{CodingPresentation, ProviderModelProjectionIdentityV2};
+    let effective: EffectiveProviderConfigurationId =
+        serde_json::from_value(serde_json::to_value(Digest::sha256(
+            DigestDomain::EffectiveProviderConfiguration,
+            5,
+            &[b"ptc-pack-test"],
+        )?)?)?;
+    let target = ProviderModelProjectionIdentityV2::new(
+        IntegrationClass::Standard,
+        "openai.responses",
+        "codex",
+        "codex.test",
+        "responses-family",
+        "gpt-test",
+        "gpt-test",
+        effective,
+        plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
+    )?;
+    for (ptc, presentation_kind) in [
+        (Ptc::JavaScript, CodingPresentation::Pi),
+        (Ptc::Python, CodingPresentation::Pi),
+        (Ptc::Python, CodingPresentation::Codex),
+    ] {
+        let store = Arc::new(Rows::default());
+        let (_, catalog) = pi_cells(&store, ptc, false)?;
+        let cells = super::super::PtcCells::default();
+        let custom = super::super::ptc_custom(ptc, presentation_kind);
+        let mut builder = ToolRegistryBuilder::default();
+        for registration in super::super::ptc_registrations(ptc, custom, &cells, "test.ptc", b"pi")?
+        {
+            builder.register(registration)?;
+        }
+        let surface = plakous_tools::compile_over(
+            &[super::super::ptc_pack(ptc, custom, catalog.clone())],
+            presentation_kind,
+            builder.freeze(),
+            target.clone(),
+        )?;
+        let view = surface.projection().compile_request_view_v2()?;
+        let exec = view
+            .definitions()
+            .iter()
+            .find(|definition| definition.exposed_name().as_str().starts_with("exec_"))
+            .ok_or("no exec")?;
+        let expected = match (ptc, custom) {
+            (Ptc::JavaScript, _) => presentation::javascript_exec_description(&catalog),
+            (Ptc::Python, false) => presentation::python_exec_description(&catalog),
+            (Ptc::Python, true) => presentation::python_custom_exec_description(&catalog),
+        };
+        assert_eq!(exec.description(), expected);
+        assert!(expected.len() > 4_096, "{}", expected.len());
+        assert_eq!(exec.presentation().custom_format().is_some(), custom);
+    }
+    let store = Arc::new(Rows::default());
+    let (registry, _) = pi_cells(&store, Ptc::Python, true)?;
+    let outer = outer_call(ORIGIN)?;
+    let invocation = registry.prepare(ToolInvocationRequest::new(
+        outer.context.run_id(),
+        outer.context.turn_id(),
+        outer.context.attempt_id(),
+        outer.context.call_id(),
+        ToolName::new("exec_py")?,
+        ToolCorrelation::default(),
+        Arc::<str>::from("print(\"raw\", 6 * 7)"),
+    ))?;
+    let outcome = plakous_tools::internal::executor(&registry, &invocation)?
+        .execute(invocation, outer.context.clone())
+        .await?;
+    assert_eq!(outcome.joined_text(), "Python cell completed\nraw 42\n");
     Ok(())
 }

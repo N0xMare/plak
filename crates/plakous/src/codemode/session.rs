@@ -433,6 +433,9 @@ pub struct CellSession {
     admission: FrozenToolRegistry,
     policy: Arc<dyn ToolPolicy>,
     options: CellSessionOptions,
+    /// The Python a session runs before each cell's source, in place of
+    /// one plain wrapper per nested tool.
+    python_bootstrap: Option<PythonBootstrap>,
     live: Mutex<HashMap<String, Live>>,
     /// Nested calls in flight, by cell.
     flights: Mutex<HashMap<String, Flight>>,
@@ -496,11 +499,21 @@ impl CellSession {
             admission: admission.freeze(),
             policy,
             options,
+            python_bootstrap: None,
             live: Mutex::new(HashMap::new()),
             flights: Mutex::new(HashMap::new()),
             driving: Mutex::new(HashSet::new()),
             index_lock: Mutex::new(()),
         })
+    }
+
+    /// Runs `bootstrap` before each Python cell in place of the plain
+    /// wrappers, such as a presentation's typed wrappers over the same
+    /// nested tools; its bindings name those tools.
+    #[must_use]
+    pub fn with_python_bootstrap(mut self, bootstrap: PythonBootstrap) -> Self {
+        self.python_bootstrap = Some(bootstrap);
+        self
     }
 
     /// The tools its cells may call.
@@ -1265,14 +1278,21 @@ impl CellSession {
         let settings = self.settings(record);
         Ok(match record.language() {
             Language::JavaScript => {
+                let globals = super::presentation::javascript_globals(
+                    self.nested.iter().map(NestedTool::name),
+                );
                 let setup = JavaScriptSetup {
                     tools: self
                         .nested
                         .iter()
-                        .map(|tool| JavaScriptTool {
-                            name: tool.member(),
+                        .zip(globals)
+                        .map(|(tool, name)| JavaScriptTool {
+                            name,
                             tool: tool.name().to_owned(),
-                            kind: JavaScriptToolKind::Function,
+                            kind: match tool.definition.input() {
+                                ToolInputContract::Utf8(_) => JavaScriptToolKind::Freeform,
+                                _ => JavaScriptToolKind::Function,
+                            },
                             description: tool.definition.description().to_owned(),
                             input_schema: tool.schema.clone(),
                         })
@@ -1291,7 +1311,12 @@ impl CellSession {
             Language::Python => {
                 let mut bootstrap = String::new();
                 let mut bindings = Vec::new();
-                for (index, tool) in self.nested.iter().enumerate() {
+                for (index, tool) in self
+                    .nested
+                    .iter()
+                    .enumerate()
+                    .filter(|_| self.python_bootstrap.is_none())
+                {
                     let private = format!("_plakous_host_{index}");
                     let _ = writeln!(
                         bootstrap,
@@ -1305,10 +1330,10 @@ impl CellSession {
                     });
                 }
                 let mut session = PythonSession::new(
-                    Some(PythonBootstrap {
+                    Some(self.python_bootstrap.clone().unwrap_or(PythonBootstrap {
                         source: bootstrap,
                         bindings,
-                    }),
+                    })),
                     settings,
                 )
                 .map_err(failed)?;
