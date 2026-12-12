@@ -281,6 +281,11 @@ const after = cli(["log", first, "--since", since]);
 check(!after.stdout.includes("echo cli-one") && after.stdout.endsWith("echo second prompt\n"),
     "log --since starts after the row", after.stdout);
 
+// The root's line says what it is doing, not its lifecycle `running`.
+const idleAgents = cli(["agents", first]);
+check(/^\S+  idle  /.test(idleAgents.stdout), "agents prints an idle root as idle", idleAgents.stdout);
+check(/^  \S+  idle  /m.test(cli(["show", first]).stdout), "show prints an idle root as idle");
+
 // Waiting on an idle session prints its last answer at once.
 const waited = cli(["wait", first]);
 expectExit(waited, 0, "wait");
@@ -310,6 +315,8 @@ check(refused.stderr.includes("session_lifecycle_refused") && refused.stderr.inc
     && refused.stderr.includes("; try: plak interrupt"), "the refusal names itself and the next step", refused.stderr);
 const waitShort = cli(["wait", stall[0].session, "--timeout", "1s"]);
 expectExit(waitShort, 5, "wait --timeout on a busy session");
+const busyAgents = cli(["agents", stall[0].session]);
+check(/^\S+  busy  /.test(busyAgents.stdout), "agents prints a busy root as busy", busyAgents.stdout);
 const shown = cli(["show", stall[0].session, "--json"]).lines()[0];
 check(shown.busy === true && shown.agents.length === 1 && shown.agents[0].parent === null, "show a busy session", shown);
 

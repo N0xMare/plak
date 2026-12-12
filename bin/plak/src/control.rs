@@ -439,11 +439,17 @@ fn agent_object(node: &plakd_wire_types::views::NodeView) -> Value {
 }
 
 fn agent_line(node: &plakd_wire_types::views::NodeView) -> String {
+    // The root's lifecycle status reads `running` for as long as its tree is
+    // open; what it is doing is whether it holds a turn.
+    let state = match (&node.parent_agent_id, node.active_turn) {
+        (None, true) => "busy".to_owned(),
+        (None, false) => "idle".to_owned(),
+        (Some(_), _) => tag(serde_json::to_value(node.status).unwrap_or_default()),
+    };
     format!(
-        "{}{}  {}  {}",
+        "{}{}  {state}  {}",
         "  ".repeat(usize::from(node.depth)),
         node.agent_id,
-        tag(serde_json::to_value(node.status).unwrap_or_default()),
         one_line(&node.description, 80)
     )
 }

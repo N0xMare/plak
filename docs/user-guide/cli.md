@@ -116,10 +116,15 @@ Row keys come from `--json` output.
 | `plak wire schema` | The protocol 14 JSON Schema of this build |
 | `plak skill` | The agent skill that matches this build |
 
-The hosted host sends a session's queue with its next transcript change, not
-when a client attaches. So `plak queue` on a busy session can wait up to 30
-seconds, until the turn next writes a row. It delivers operator mail only to
-the root, and refuses mail to a subagent.
+The host sends a session's queue, empty or not, when a client attaches, so
+`plak queue` answers at once. It delivers operator mail only to the root, and
+refuses mail to a subagent.
+
+`plak agents` and `plak show` print each subagent's lifecycle status, such
+as `running` or `completed`, and the root's turn activity, `busy` or `idle`:
+the root's lifecycle status stays `running` while its tree is open. With
+`--json`, `state` is the lifecycle status for every agent and `active_turn`
+says whether it holds a turn.
 
 ## Output and exit codes
 
