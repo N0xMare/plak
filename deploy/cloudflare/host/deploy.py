@@ -38,6 +38,8 @@ the optional preview environment uses the same names with `PLAK_PREVIEW_`:
     LINE_TOOLS           optional one-line JSON: MCP servers and Code Mode per
                          settings template (README); its bearer secrets are
                          Worker secrets put by hand
+    CODE_MODE_HEAP_MIB   optional one-line JSON: heap bounds in MiB of Code Mode
+                         cells, such as {"javascript": 16, "python": 32}
     HOME_TEST_HOOKS      preview only: `enabled` allows staged runner pins
     ACCESS_BROWSER_SERVICE_CLIENT_ID  preview only: one scripted wire client
 
@@ -65,6 +67,7 @@ VARS = (
     "HOME_TEST_HOOKS",
     "ACCESS_BROWSER_SERVICE_CLIENT_ID",
     "LINE_TOOLS",
+    "CODE_MODE_HEAP_MIB",
 )
 SECRETS = {
     "GATEWAY_KEY": "GATEWAY_KEY_FILE",

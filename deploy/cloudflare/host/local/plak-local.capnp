@@ -39,6 +39,8 @@ const config :Workerd.Config = (
                 (name = "ACCESS_ADMIN_CLIENT_ID", text = "local-owner"),
                 (name = "LOCAL_ADMIN_TOKEN", fromEnvironment = "PLAK_LOCAL_ADMIN_TOKEN"),
                 (name = "LOCAL_BROWSER_TOKEN", fromEnvironment = "PLAK_LOCAL_BROWSER_TOKEN"),
+                # Optional heap bounds of Code Mode cells, as JSON in MiB.
+                (name = "CODE_MODE_HEAP_MIB", fromEnvironment = "PLAK_LOCAL_CODE_MODE_HEAP_MIB"),
             ],
             modules = [
                 (name = "worker-local.mjs", esModule = embed "worker-local.mjs"),

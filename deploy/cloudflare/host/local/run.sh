@@ -17,6 +17,9 @@ usage: run.sh [--state DIR] [--port PORT] [--bundle DIR | --rebuild] [--web DIR]
   --gateway PORT           plak-gateway's loopback TCP port
   --gateway-key-file FILE  the caller key that gateway issued for this host
   --principal NAME         the browser principal (default local@localhost)
+
+PLAK_LOCAL_CODE_MODE_HEAP_MIB, when set, is the host's CODE_MODE_HEAP_MIB:
+the heap bounds of Code Mode cells, such as {"javascript": 64, "python": 256}.
 EOF
     exit 2
 }

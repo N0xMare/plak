@@ -419,11 +419,14 @@ coding tools under the route's names, are what a cell calls. Such a cell
 outlives the call that started it: `exec` runs it for a yield window and
 `wait` observes it again, in the same turn or a later one, also after the
 line was evicted. `CODE_MODE_HEAP_MIB` (a JSON variable such as
-`{"javascript": 16, "python": 32}`) sets these cells' heap bounds in MiB;
-the defaults fit a Cloudflare isolate, and a self-hosted workerd may raise
-them. Such a template may not also set `code_mode` or select `image_gen`,
-and a root line's template may not set `external_agents` yet: a cell can
-neither receive images nor call the Amp tools.
+`{"javascript": 16, "python": 32}`) sets these cells' heap bounds in MiB,
+1 to 4096; a bound omitted or `null` keeps its default, and any other value
+refuses every line. The defaults fit a Cloudflare isolate, and a
+self-hosted workerd may raise them: `local/run.sh` passes
+`PLAK_LOCAL_CODE_MODE_HEAP_MIB` through as the variable. Such a template
+may not also set `code_mode` or select `image_gen`, and a root line's
+template may not set `external_agents` yet: a cell can neither receive
+images nor call the Amp tools.
 
 With `external_agents`, a root line (never a spawned child) also registers
 `external_agent_spawn`, `_list`, `_status`, `_read` and `_send`, which run

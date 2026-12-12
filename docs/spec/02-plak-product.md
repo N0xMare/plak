@@ -1337,8 +1337,9 @@ actors and is not a second runtime.
   JavaScript cell and each Python session of a `js-ptc` or `py-ptc` line in
   MiB, from 1 to 4096; the defaults, 16 and 32, fit Cloudflare's isolate, and
   a self-hosted workerd may raise them. The bounds and reserved names are
-  owned by `deploy/cloudflare/host/src/tools.rs` and
-  `deploy/cloudflare/host/src/codemode.rs`.
+  owned by `plakd_core::hosted::cloud::line::cell_heap`; a value that is
+  not such an object, or a bound outside that range, refuses every line, and
+  a bound that is omitted or `null` keeps its default.
 - **Not hosted.** Operator terminals, host-local files and VCS, home skills,
   approvals, reload and account management are absent; their requests
   refuse visibly. Workspaces, VCS, processes and project context run on

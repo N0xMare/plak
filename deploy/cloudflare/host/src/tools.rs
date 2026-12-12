@@ -27,7 +27,9 @@ use plakous::model::Clock;
 use plakous::tools::{McpServerName, ToolPack as _, ToolPolicy, ToolRegistryBuilder};
 use wasm_bindgen::prelude::*;
 
-use crate::codemode::{self, CellHeap, CellJournal, NestedTool};
+use plakd_core::hosted::cloud::line::cell_heap::{self, CellHeap};
+
+use crate::codemode::{self, CellJournal, NestedTool};
 use crate::gateway::McpFetchTransport;
 
 /// Bound on connecting to a server and its `initialize`.
@@ -73,6 +75,24 @@ pub struct LineTools {
     heap: CellHeap,
 }
 
+/// The deployment's own `CODE_MODE_HEAP_MIB`, never a settings document's:
+/// unset or `null` (as workerd binds an unset `fromEnvironment` variable) is
+/// the defaults; any other binding that is not text is refused.
+fn deployment_heap(env: &JsValue) -> Result<CellHeap, String> {
+    let value = js_sys::Reflect::get(env, &JsValue::from_str(cell_heap::VARIABLE))
+        .unwrap_or(JsValue::UNDEFINED);
+    if value.is_undefined() || value.is_null() {
+        return Ok(CellHeap::default());
+    }
+    let document = value.as_string().ok_or_else(|| {
+        format!(
+            "{} must be a text variable holding JSON",
+            cell_heap::VARIABLE
+        )
+    })?;
+    CellHeap::parse(&document)
+}
+
 #[wasm_bindgen]
 impl LineTools {
     /// Reads `document`, resolving each server's bearer secret from `env`.
@@ -85,7 +105,8 @@ impl LineTools {
         } else {
             serde_json::from_str(document).map_err(|error| invalid(error.to_string()))?
         };
-        Self::resolve(document, env.clone()).map_err(|reason| invalid(reason.to_string()))
+        let heap = deployment_heap(env).map_err(|reason| JsError::new(&reason))?;
+        Self::resolve(document, env.clone(), heap).map_err(|reason| invalid(reason.to_string()))
     }
 }
 
@@ -102,19 +123,25 @@ impl LineTools {
     ) -> Result<Option<Self>, Unresolved> {
         settings_tools
             .map(|document| {
-                Self::resolve(document.clone(), self.env.clone()).map_err(|reason| match reason {
-                    Unresolved::Invalid(reason) => {
-                        Unresolved::Invalid(format!("settings line_tools: {reason}"))
-                    }
-                    Unresolved::MissingSecret(reason) => {
-                        Unresolved::MissingSecret(format!("settings line_tools: {reason}"))
+                Self::resolve(document.clone(), self.env.clone(), self.heap).map_err(|reason| {
+                    match reason {
+                        Unresolved::Invalid(reason) => {
+                            Unresolved::Invalid(format!("settings line_tools: {reason}"))
+                        }
+                        Unresolved::MissingSecret(reason) => {
+                            Unresolved::MissingSecret(format!("settings line_tools: {reason}"))
+                        }
                     }
                 })
             })
             .transpose()
     }
 
-    fn resolve(document: HostedLineTools, env: JsValue) -> Result<Self, Unresolved> {
+    fn resolve(
+        document: HostedLineTools,
+        env: JsValue,
+        heap: CellHeap,
+    ) -> Result<Self, Unresolved> {
         let invalid = |reason: &dyn std::fmt::Display| Unresolved::Invalid(reason.to_string());
         let mut servers = BTreeMap::new();
         for (name, server) in document.mcp {
@@ -165,15 +192,6 @@ impl LineTools {
             .external_agent_default_mode
             .map(|mode| mode.trim().to_owned())
             .filter(|mode| !mode.is_empty());
-        // The deployment's own variable, never the settings document's.
-        let heap = js_sys::Reflect::get(&env, &JsValue::from_str("CODE_MODE_HEAP_MIB"))
-            .ok()
-            .and_then(|value| value.as_string())
-            .map_or_else(
-                || Ok(CellHeap::default()),
-                |document| CellHeap::parse(&document),
-            )
-            .map_err(|reason| Unresolved::Invalid(format!("CODE_MODE_HEAP_MIB: {reason}")))?;
         Ok(Self {
             env,
             root_external_agents: document.root_external_agents,

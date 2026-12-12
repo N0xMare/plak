@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use js_sys::Function;
 use plakd_core::hosted::binding::CompositionSelection;
+use plakd_core::hosted::cloud::line::cell_heap::CellHeap;
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::sql::{Bind, Database as _, Error, Sql as _};
 pub(crate) use plakous::codemode::NestedTool;
@@ -313,67 +314,5 @@ impl PtcLine {
         }
         self.cells.bind(Arc::new(session))?;
         Ok(ptc_pack(self.ptc, self.custom, catalog))
-    }
-}
-
-/// The deployment's heap bounds of Code Mode cells, in bytes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CellHeap {
-    /// Of each JavaScript cell.
-    pub(crate) javascript: u64,
-    /// Of each Python session.
-    pub(crate) python: u64,
-}
-
-impl Default for CellHeap {
-    /// Cloudflare's bounds in a 128 MiB isolate: 16 MiB per JavaScript
-    /// cell and 32 MiB per Python session.
-    fn default() -> Self {
-        let defaults = CellSessionOptions::default();
-        Self {
-            javascript: defaults.javascript.memory_bytes,
-            python: defaults.python.memory_bytes,
-        }
-    }
-}
-
-impl CellHeap {
-    /// Most MiB a deployment may set either bound to.
-    const MAX_MIB: u64 = 4096;
-
-    /// The bounds `document` sets, such as `{"javascript": 64, "python":
-    /// 128}` in MiB; each omitted bound keeps its default. An empty
-    /// document sets none.
-    ///
-    /// # Errors
-    /// Names a document that is not that object, or a bound outside 1 to
-    /// 4096 MiB.
-    pub(crate) fn parse(document: &str) -> Result<Self, String> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Mib {
-            javascript: Option<u64>,
-            python: Option<u64>,
-        }
-        let mut heap = Self::default();
-        if document.trim().is_empty() {
-            return Ok(heap);
-        }
-        let mib: Mib = serde_json::from_str(document).map_err(|error| error.to_string())?;
-        for (bound, set) in [
-            (&mut heap.javascript, mib.javascript),
-            (&mut heap.python, mib.python),
-        ] {
-            if let Some(set) = set {
-                if !(1..=Self::MAX_MIB).contains(&set) {
-                    return Err(format!(
-                        "a cell heap bound is 1 to {} MiB, not {set}",
-                        Self::MAX_MIB
-                    ));
-                }
-                *bound = set * 1024 * 1024;
-            }
-        }
-        Ok(heap)
     }
 }

@@ -7,6 +7,7 @@
 //! tree contracts in [`super::tree`].
 
 pub mod actor;
+pub mod cell_heap;
 pub mod construct;
 pub mod history;
 pub mod jobs;
