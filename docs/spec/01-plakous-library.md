@@ -1939,7 +1939,7 @@ Bundled provider tables own pricing thresholds and hosted features. Hosted
 effort eligibility uses the selected Ready row, not id substrings.
 
 Inline user image admission requires per-model `ImageInput` evidence. The
-provider catalogs own enrolled rows and modality facts, including Codex
+provider catalogs own admitted rows and modality facts, including Codex
 Standard/Lite and OpenRouter Chat/Messages; OpenRouter Responses refuses user
 images without reviewed evidence. Responses uses data-URL `input_image` for
 admitted user and tool-result images. Messages uses base64 image blocks,
@@ -1966,8 +1966,8 @@ credential or protocol. HTTP is restricted to the numeric loopback origins in
 Section 13.1; LAN requires HTTPS. Opt-in visible reasoning and strict function
 annotations do not imply opaque replay or a provider effort contract.
 
-Codex binds the reviewed reference revision and authenticated enrolled row,
-with bundled and server-delivered rows distinguished. Subscription windows do
+Codex binds the reviewed reference revision and the authenticated row its
+format check admitted, with bundled and server-delivered rows distinguished. Subscription windows do
 not establish API limits; a catalog comparison is not a native capture or
 live qualification. Review dates are advisory (Section 7.2). Hidden test
 support alone exposes the shared consent, catalog, token and side-request
@@ -1992,7 +1992,8 @@ conservative; in-band `response.failed` error headers do not supply retry
 delay. Call and result identities persist. The OpenAI manifest and fixtures
 check API tool-mode enrollment against reviewed reference, authenticated or
 explicit API-only evidence, not OAuth facts alone. A reference pin move
-changes the catalog `client_version` and the reviewed rows, not a frozen
+changes the catalog `client_version` and the minimum client version a row
+may require (Section 7.2), not a frozen
 Codex binding: the binding records fixed reference labels that move only at
 a declared format cut (chapter 00, Persisted versions). Mirrored behavior
 rotates the binding through its own inputs: adapter and profile revisions,
@@ -2395,15 +2396,19 @@ the fence, not the account. The auth source owns the encoding.
 
 ### 7.2 The three OAuth verticals
 
-Codex enrolled catalog contract drift is typed `CompatibilityDrift`, not
-absence or permission to adapt. Compare minimum client version and consumed
-visibility, tool mode and wire fields; losing text, local tools or named
-reasoning refuses the affected Standard/Lite or Direct/CodeModeOnly row.
-If none survives and any drifted, refuse the route and clear its resolver
-snapshot. Picker and exact selection give the safe reason and newer-build
-remedy, never fallback. Ordinary windows, efforts, tiers, extra fields and
-unenrolled row changes are not drift. Refusals remain transient, not stored
-in catalogs, offline status, credentials or exports.
+Codex admits a catalog row by its format, not its name: a row any slug
+carries is admitted when this build drives its minimum client version,
+visibility, tool mode and consumed wire fields. Visibility `list` offers the
+row, `hide` resolves it by exact id without listing it, and `none` refuses
+it outright. The row's own tool mode, with a missing one read as Direct,
+selects Direct, Code Mode or CodeModeOnly. A row that needs a newer client,
+names an unrecognized visibility or tool mode, or loses text, local tools or
+named reasoning is contract drift, typed `CompatibilityDrift`, not absence
+or permission to adapt. If none survives and any drifted, refuse the route
+and clear its resolver snapshot. Picker and exact selection give the safe
+reason and newer-build remedy, never fallback. Ordinary windows, efforts,
+tiers and fields the build does not read are not drift. Refusals remain
+transient, not stored in catalogs, offline status, credentials or exports.
 
 Grok checks pinned OIDC discovery endpoints and issuer exactly; if supported
 scopes are present they must include all pinned requested scopes. Drift

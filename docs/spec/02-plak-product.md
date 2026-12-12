@@ -1690,8 +1690,8 @@ The composition selector is closed: `direct`, `plakous-default`,
 the vertical's own programmatic tool calling, `js-ptc` and `py-ptc` are
 harness PTC on every vertical, and `plakous-default` is the per-model
 recommendation. Direct exposes the pack as functions. Code Mode exposes only
-exec and wait, with no direct call to nested names. A native request on an
-unenrolled row refuses before inference. The selector values stay saved
+exec and wait, with no direct call to nested names. A native request on a
+row without a Code Mode tool mode refuses before inference. The selector values stay saved
 vocabulary in Home settings and templates, but the native agent runs only
 Direct tools (chapter 01 section 9.2); the facade keeps the PTC instruction
 text the hosted prompt assembly reads, not a local PTC driver.
