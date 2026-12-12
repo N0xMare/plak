@@ -48,6 +48,18 @@ fn gpt6_assembly_uses_the_model_family_and_compiled_catalog() {
                 .count(),
             1
         );
+        let gpt63 = render("gpt-6.3-astra");
+        assert!(gpt63.starts_with(bases::codex::GPT63.trim_end()));
+        assert_eq!(
+            gpt63.contains("apply_patch"),
+            surface
+                .exposed_names()
+                .iter()
+                .any(|name| name.as_str() == "apply_patch")
+        );
+        assert!(gpt63.contains(crate::prompt_impl::identity::CODEX_WORKING_AGREEMENTS));
+        assert!(gpt63.contains("do not invent tools that are not presented"));
+        assert_eq!(gpt63.matches("Workspace root:").count(), 1);
     }
 }
 

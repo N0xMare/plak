@@ -19,7 +19,8 @@ prompt module reads the files with `include_str!` and pins their digests.
 | License | Apache-2.0 (`LICENSE`, with upstream `NOTICE`) |
 
 The earlier base and the vendored protocol crate pin the same revision. The
-GPT-6 base and the model-visible Code Mode description are refreshed separately.
+GPT-6 and GPT-6.3 bases and the model-visible Code Mode description are
+refreshed separately.
 
 ## Files copied
 
@@ -137,8 +138,98 @@ assignment and enrolled project instructions remain separately owned.
 
 Re-vendor by decoding that exact JSON member, checking the source digest,
 reviewing the recorded edits, then updating the source/base pins in
-`src/bases/codex.rs` and the rendered prompt pins. GPT-5.6 and other models
-retain the earlier base, and the legacy variant retains its control base.
+`src/bases/codex.rs` and the rendered prompt pins. GPT-5.6 models retain the
+earlier base, and the legacy variant retains its control base.
+
+## GPT-6.3 snapshot
+
+Models in the 6.3 family (version token `6.3` after `gpt-`), and models
+outside every reviewed family, use a base derived from tag
+`rust-v0.177.3` of `openai/codex`; `src/bases/codex.rs`
+`codex_prompt_base` owns that choice and the reviewed model set. Source:
+`codex-rs/models-manager/models.json`, entry `slug == "gpt-6.3-astra"`,
+`model_messages.instructions_template`: 18,141 characters. A signed-in
+0.177.1 client received the same digest on 2026-12-11. Apache-2.0; the
+LICENSE and NOTICE in this directory apply. This does not move the Code Mode
+protocol pin or the GPT-6 snapshot, which other `gpt-6` ids keep.
+
+The decoded UTF-8 source snapshot preserves every byte, including line-end
+spaces and the missing final newline.
+
+| File | Bytes | sha256 |
+| --- | ---: | --- |
+| `gpt6.3/instructions-template.md` | 18161 | `6e6fec53f844610a8e2283eb363f6796ac96ae04a6ac9cdbaab04edc1b968655` |
+| `gpt6.3/instructions.md` | 15026 | `3efe7ee16f5cc2812854380749e9d6f296f151b0a944d21fb71108a1747ad3fc` |
+
+`instructions.md` is the base for both compositions. The source has no
+composition-specific text, so there is no Direct or Code Mode variant: the
+existing Plakous tool paragraph follows it after one blank line, the Direct
+paragraph or the Code Mode paragraph with the compiled nested catalog, each
+without its opening identity sentence, as on the earlier parity base. The
+assembler drops that paragraph's apply_patch sentences when apply_patch is
+absent. The full source snapshot is not sent to the model. Line numbers below
+refer to it.
+
+### Rule, kept ranges and removals
+
+The derivation removes only what is specific to the Codex CLI or app and
+that Plakous does not have by design. Everything else, including the writing
+style rules, line-end spaces and headings, is as OpenAI wrote it, and no
+authored guidance is added. The file adds a final newline, which the base
+trims.
+
+Keep L1–L30, L32–L54, L56–L82, L84–L90, L92–L94, L96–L100, L103–L110,
+L112–L126, L128, L130 and L139–L141 unchanged. Remove L101–L102 and
+L131–L138 and L142–L145. Edit L31, L55, L83, L91, L95, L111, L127 and L129
+as follows:
+
+- L31: remove ", since they are collapsed when the final answer is shown to
+  the user". No Plakous client collapses commentary.
+- L55: remove "In PowerShell, aliases take precedence over functions."
+  Plakous supports Linux and macOS only.
+- L83: remove "memory" and "approval auto-review block" from the examples,
+  joining the two that remain as "a SKILL.md or AGENTS.md", and remove the
+  sentence about auto-review rejections. Plakous has no memory feature and
+  no automatic approval review.
+- L91: replace the paragraph on `send_message_to_user_async` and
+  `request_user_input_async`, including its multiple-choice, waiting and
+  timeout guidance for those tools, with the GPT-6 derivation's sentence:
+  there is no mid-turn question tool, so finish independent work and ask in
+  the final message, stating assumptions. Plakous presents neither tool.
+- L95: change "you will still see all prior user requests" to "you will
+  still see the most recent user requests". A Codex native successor keeps
+  user messages newest-first within a 64,000-token budget, and the semantic
+  fallback keeps the latest request and its steering verbatim and summarizes
+  older ones (spec 01 §§10.1, 10.4).
+- L101: remove the paragraph on using and preferring interactive
+  visualizations. Plakous clients render no visualizations. The heading,
+  L103 (tables and lists) and L105 (code-driven animation) stay.
+- L111: remove "The location may be an absolute filesystem path, a short
+  aliased path, or a non-filesystem reference that must be read using its
+  indicated tool or provider." The Codex listing always gives `rN` aliased
+  paths, never an absolute or non-filesystem location; the aliases sentence
+  stays.
+- L127: remove the environment-owned and orchestrator (`skills.list`,
+  `skills.read`) mechanisms, keeping "filesystem skills should be read from
+  the filesystem". Plakous lists only local filesystem skills.
+- L129: remove the sentence on orchestrator resources and `skill://`
+  identifiers.
+- L131–L138, L143, L145: remove "Plugins and Apps", `ALL_TOOLS`,
+  `list_mcp_resources`, browser and computer-use preference, and plugin and
+  app tags. Plakous has no plugins, apps or connectors.
+
+L141, with its "Decision Boundary" heading, stays where OpenAI put it and is
+now the last section, directly before the tool paragraph. It applies to MCP
+tools. Its heading is a second-level heading after "Using skills", because
+the first-level heading above it was removed.
+
+Plakous's separately owned blocks follow unchanged: the tool paragraph,
+the environment tail, the Codex-family working agreements, identity,
+topology, assignment, enrolled project instructions and the skills listing.
+
+Re-vendor by decoding that exact JSON member, checking the source digest,
+re-running the removals above, then updating the source, base and rendered
+pins in `src/bases/codex/tests.rs`.
 
 ## Skills catalog
 

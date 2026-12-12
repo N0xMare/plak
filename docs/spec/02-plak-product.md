@@ -1540,13 +1540,24 @@ guardrail against inventing tools. Legacy keeps the tool opening.
 JavaScript and Python compositions replace family bases.
 
 Codex parity uses the vendored base; Direct and native Code Mode select the
-GPT-6 base for gpt-6 ids, otherwise the earlier one. That choice does not
-change provider request policy. Source ranges, derivations, license and
-exact digests are in `crates/plakous/vendor/codex-prompt/PROVENANCE.md` and
+base by model family, the version token after `gpt-`. Ten models are
+reviewed: gpt-6.3-astra runs the GPT-6.3 base, the 6, 6.1 and 6.2 models the
+GPT-6 base, and the 5.6 models the earlier one. An unreviewed id in a
+reviewed family gets that family's base; any other id gets the newest
+reviewed family's base, GPT-6.3. The host reports each model's base label
+and whether it is reviewed from that same choice. That choice does not
+change provider request policy. Source
+ranges, derivations, license and exact digests are in
+`crates/plakous/vendor/codex-prompt/PROVENANCE.md` and
 `crates/plakous/src/prompt_impl/bases/codex.rs`. Keep approved vendor ranges
-byte-identical except for the documented GPT-6 derivations. The derived text
-describes actual permission, tool, commentary and terminal behavior; absent
-features are not promised. Name the compiled tools only.
+byte-identical except for the documented GPT-6 and GPT-6.3 derivations. The
+GPT-6 derivation also condenses and authors guidance; the GPT-6.3 derivation
+only removes text specific to the Codex CLI or app that Plak does not have,
+replacing the asynchronous question-tool paragraph with the GPT-6 sentence
+and correcting the compaction clause, and is followed by the family tool
+paragraph. The derived text describes actual permission, tool, commentary
+and terminal behavior; absent features are not promised. Name the compiled
+tools only.
 
 Claude and Grok parity use a product-authored conduct block, not copied or
 reconstructed vendor base prompts. It covers communication, autonomy within

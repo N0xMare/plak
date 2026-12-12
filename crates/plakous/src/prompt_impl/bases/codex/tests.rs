@@ -26,37 +26,134 @@ fn gpt6_source_and_approved_bases_are_pinned() {
 }
 
 #[test]
-fn model_family_selects_only_gpt6_parity_bases() {
+fn gpt63_source_derivation_and_rendered_bases_are_pinned() {
     use crate::prompt_impl::vocabulary::Composition;
+    use plakous_tools::{PromptDigest, PromptPin, drifted_pins};
+    let names = ["exec_command", "write_stdin", "apply_patch", "update_plan"]
+        .map(|name| plakous_model::ToolName::new(name).expect("name"));
+    let direct = model_base(
+        codex_direct_base_instructions_for(PromptVariant::Parity),
+        "gpt-6.3-astra",
+        Composition::Direct,
+        &names,
+    );
+    let native = model_base(
+        codex_code_mode_base_instructions_template_for(PromptVariant::Parity),
+        "gpt-6.3-astra",
+        Composition::NativeCell,
+        &names,
+    );
+    let pins = [
+        PromptPin::new(
+            "codex.gpt63.source",
+            include_str!("../../../../vendor/codex-prompt/gpt6.3/instructions-template.md"),
+            "42a82a7542d1c53dd43cb4abc0ad614c31758adc16f10cca6cd0cd1c548004e4",
+        ),
+        PromptPin::new(
+            "codex.gpt63.base",
+            GPT63,
+            "9b214d44c4e9a1b9eddd38c57e32ca8b7e9c64cd450ad6b5b5c81451c55b794c",
+        ),
+    ];
+    assert_eq!(drifted_pins(&pins), []);
+    assert_eq!(
+        [PromptDigest::of(&direct), PromptDigest::of(&native)],
+        [
+            PromptDigest::from_hex(
+                "f4648ce0c0c87609884955230649d6c875bb29f9d6e08ed52bfb6594d15069d5"
+            ),
+            PromptDigest::from_hex(
+                "ebc2325696941d57ea45ff479b2078ed62bab67deadb1c98b7d724c18cf19dad"
+            ),
+        ]
+    );
+    assert_eq!(
+        direct,
+        format!(
+            "{}\n\n{}",
+            GPT63.trim_end(),
+            legacy::codex_direct_tool_paragraph()
+        )
+    );
+    assert!(native.starts_with(GPT63.trim_end()));
+    assert!(native.ends_with(
+        "Use exec with raw JavaScript to compose the nested tools on its tools object: \
+         exec_command, write_stdin, apply_patch, update_plan. Prefer apply_patch for edits \
+         when the assignment may mutate. Use wait only to resume a yielded exec cell. \
+         Resident store/load state may coordinate sequential exec calls. Direct calls to \
+         nested tool names are unavailable. Never claim a nested effect succeeded unless its \
+         returned result proves success. Use only the tools provided; do not invent tools \
+         that are not presented."
+    ));
+}
+
+#[test]
+fn codex_prompt_base_reports_the_base_model_base_selects() {
+    use crate::prompt_impl::vocabulary::Composition;
+    let cases = [
+        // The ten reviewed models.
+        ("gpt-6.3-astra", "gpt-6.3", true),
+        ("gpt-6.2-sol", "gpt-6", true),
+        ("gpt-6.2-astra", "gpt-6", true),
+        ("gpt-6-astra", "gpt-6", true),
+        ("gpt-6.1-sol", "gpt-6", true),
+        ("gpt-6-sol", "gpt-6", true),
+        ("gpt-6-luna", "gpt-6", true),
+        ("gpt-5.6-sol", "codex", true),
+        ("gpt-5.6-terra", "codex", true),
+        ("gpt-5.6-luna", "codex", true),
+        // Reviewed families, unreviewed models.
+        ("gpt-6.3-sol", "gpt-6.3", false),
+        ("gpt-6.1-terra", "gpt-6", false),
+        ("gpt-6", "gpt-6", false),
+        ("gpt-5.6-nova", "codex", false),
+        // No reviewed family: the newest family's base.
+        ("gpt-7-x", "gpt-6.3", false),
+        ("gpt-6.4-sol", "gpt-6.3", false),
+        ("gpt-60-x", "gpt-6.3", false),
+        ("other", "gpt-6.3", false),
+    ];
     let names = [plakous_model::ToolName::new("exec_command").expect("name")];
     for composition in [Composition::Direct, Composition::NativeCell] {
         let base = match composition {
             Composition::Direct => codex_direct_base_instructions_for(PromptVariant::Parity),
             _ => codex_code_mode_base_instructions_template_for(PromptVariant::Parity),
         };
-        for model in ["gpt-6", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"] {
-            let rendered = model_base(base, model, composition, &names);
-            assert!(rendered.starts_with("You are Codex, an agent based on GPT-6."));
-            assert!(rendered.contains("## Intermediate commentary"));
-            assert!(!rendered.contains("JSON.parse"));
-            assert!(!rendered.contains("{names}"));
+        let expected = |label| match (composition, label) {
+            (Composition::Direct, "gpt-6.3") => format!(
+                "{}\n\n{}",
+                GPT63.trim_end(),
+                legacy::codex_direct_tool_paragraph()
+            ),
+            (_, "gpt-6.3") => format!(
+                "{}\n\n{}",
+                GPT63.trim_end(),
+                legacy::codex_code_mode_tool_paragraph().replace("{names}", "exec_command")
+            ),
+            (Composition::Direct, "gpt-6") => GPT6_DIRECT.trim_end().to_owned(),
+            (_, "gpt-6") => GPT6_NATIVE.trim_end().replace("{names}", "exec_command"),
+            _ => base.to_owned(),
+        };
+        for (model, label, reviewed) in cases {
             assert_eq!(
-                rendered.contains("functions.exec"),
-                composition == Composition::NativeCell
+                codex_prompt_base(model),
+                CodexPromptBase { label, reviewed },
+                "{model}"
+            );
+            assert_eq!(
+                model_base(base, model, composition, &names),
+                expected(label),
+                "{model}"
             );
         }
-        for model in ["gpt-5.6-sol", "gpt-5.6-luna", "gpt-5", "other"] {
-            assert_eq!(model_base(base, model, composition, &names), base);
-        }
-        assert_eq!(
-            model_base("operator base", "gpt-6.1-sol", composition, &names),
-            "operator base"
-        );
         let legacy = codex_direct_base_instructions_for(PromptVariant::Legacy);
-        assert_eq!(
-            model_base(legacy, "gpt-6.1-sol", composition, &names),
-            legacy
-        );
+        for model in ["gpt-6.1-sol", "gpt-6.3-astra", "gpt-7-x"] {
+            assert_eq!(
+                model_base("operator base", model, composition, &names),
+                "operator base"
+            );
+            assert_eq!(model_base(legacy, model, composition, &names), legacy);
+        }
     }
 }
 

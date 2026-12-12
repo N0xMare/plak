@@ -29,7 +29,8 @@ mod variant;
 
 pub use claude::claude_direct_base_instructions_for;
 pub use codex::{
-    codex_code_mode_base_instructions_template_for, codex_direct_base_instructions_for,
+    CodexPromptBase, codex_code_mode_base_instructions_template_for,
+    codex_direct_base_instructions_for, codex_prompt_base,
     render_codex_code_mode_base_instructions_for,
 };
 pub use grok::grok_direct_base_instructions_for;
