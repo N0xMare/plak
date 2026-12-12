@@ -411,6 +411,48 @@ fn each_family_gets_its_native_listing() {
 }
 
 #[test]
+fn the_gpt63_base_takes_the_codex_listing_without_its_usage_block() {
+    use crate::prompt_impl::bases::codex::{GPT6_DIRECT, GPT63};
+    let fixture = Fixture::new();
+    let discovery = two_skills(&fixture);
+    let source = |presentation| discovery.registered_source(presentation).unwrap().unwrap();
+    let codex = source(SkillsPresentation::Codex);
+    let pi = source(SkillsPresentation::Pi);
+    let gpt63 = format!("{}\n\nWorkspace root: /repo.", GPT63.trim_end());
+
+    let shortened = sources_for_instructions(&gpt63, &[pi.clone(), codex.clone()]).unwrap();
+    assert_eq!(shortened[0], pi);
+    assert_eq!(
+        shortened[1].content(),
+        format!(
+            "<skills_instructions>\n## Skills\n### Skill roots\n- `r0` = `{}`\n- `r1` = `{}`\n### Available skills\n- deploy: Ship <it> & check. (file: r0/deploy/SKILL.md)\n- commit: Write commits. (file: r1/commit/SKILL.md)\n</skills_instructions>",
+            fixture.project().display(),
+            fixture.user().display()
+        )
+    );
+    assert_eq!(shortened[1].source_id(), SKILLS_SOURCE_ID);
+    assert_eq!(shortened[1].provenance(), "plak-skills-v1:codex-catalog");
+    assert_ne!(shortened[1].version(), codex.version());
+
+    for instructions in [
+        GPT6_DIRECT,
+        crate::prompt_impl::bases::codex_direct_base_instructions_for(
+            crate::prompt_impl::bases::PromptVariant::Parity,
+        ),
+        crate::prompt_impl::bases::codex_direct_base_instructions_for(
+            crate::prompt_impl::bases::PromptVariant::Legacy,
+        ),
+        "",
+    ] {
+        let unchanged = std::slice::from_ref(&codex);
+        assert_eq!(
+            sources_for_instructions(instructions, unchanged).unwrap(),
+            unchanged
+        );
+    }
+}
+
+#[test]
 fn the_listing_is_byte_bounded_with_an_omission_line() {
     let fixture = Fixture::new();
     let description = "d".repeat(MAX_SKILL_DESCRIPTION_CHARS);

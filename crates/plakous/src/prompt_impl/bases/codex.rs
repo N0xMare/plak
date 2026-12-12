@@ -49,6 +49,13 @@ pub(crate) fn is_codex_parity_base(base: &str) -> bool {
     base.starts_with(CODEX_VENDOR_BASE.trim_end())
 }
 
+/// Whether `instructions` open with the GPT-6.3 base. That base carries
+/// Codex's own skills usage rules and no parallel-call guidance, so the
+/// skills listing and the working agreements that follow it differ.
+pub(crate) fn is_gpt63_base(instructions: &str) -> bool {
+    instructions.starts_with(GPT63.trim_end())
+}
+
 /// The Codex models Plakous has a prompt decision for, each with the label of
 /// the base it runs under. A model's family is its version token, the part
 /// between `gpt-` and the next `-`, so the families are the versions listed

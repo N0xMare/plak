@@ -1449,7 +1449,11 @@ Only the Claude family presents the `Skill` tool (section 6.3); an empty
 Direct listing removes only that presentation. Codex reads listed skills
 through its shell, Claude through `Skill` and `Read`, Grok through
 `read_file`, pi through `read` and the typed SDK through `ctx.read`. The
-listing tells the model how to read the named skills.
+listing tells the model how to read the named skills. Under the GPT-6.3
+Codex base (section 6.2.1), which carries Codex's own skills usage rules,
+the Codex listing keeps its roots and entries and omits its usage block, as
+Codex does for a model whose catalog row sets
+`include_skills_usage_instructions: false`.
 
 The hosted host enables no skills: its lines discover none and present no
 `Skill` tool.
@@ -1512,8 +1516,9 @@ user ask.
 
 On Codex-family packs (including OpenAI API), omit the no-narration sentence
 and the generic independent-tools sentence: the base owns commentary and
-parallelism guidance. All other agreements and the identity tail are
-unchanged.
+parallelism guidance. Under the GPT-6.3 base, which owns commentary but
+carries no parallelism guidance, omit only the no-narration sentence. All
+other agreements and the identity tail are unchanged.
 
 Neither paragraph names Plak, Plakous or any integration. The product's own
 identity is chrome for the operator, not a claim made to the model.

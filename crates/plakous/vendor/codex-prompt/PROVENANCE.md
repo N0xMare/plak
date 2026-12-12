@@ -223,9 +223,25 @@ now the last section, directly before the tool paragraph. It applies to MCP
 tools. Its heading is a second-level heading after "Using skills", because
 the first-level heading above it was removed.
 
-Plakous's separately owned blocks follow unchanged: the tool paragraph,
-the environment tail, the Codex-family working agreements, identity,
-topology, assignment, enrolled project instructions and the skills listing.
+Plakous's separately owned blocks follow: the tool paragraph, the
+environment tail, the working agreements, identity, topology, assignment,
+enrolled project instructions and the skills listing. Two of them differ
+under this base, and only under it:
+
+- The working agreements keep "You may call independent presented tools
+  together." The Codex-family set drops it because the earlier bases carry
+  parallel-call guidance; this one carries none. The no-narration sentence
+  stays omitted, since this base owns commentary.
+- The Codex skills listing omits its "### How to use skills" block and
+  keeps the roots table and the entries. This base carries Codex's own usage
+  rules (L107–L129), which the block contradicted, and Codex renders the
+  catalog the same way for this model: its `models.json` row sets
+  `include_skills_usage_instructions: false`, and
+  `codex-rs/ext/skills/src/render.rs` and `fragments.rs` at `rust-v0.177.3`
+  then leave out the how-to. L109 names the "## Skills" and "### Available
+  skills" headings the listing keeps, and L111 tells the model to expand an
+  `rN` alias through the catalog's mapping, which the roots table still
+  gives.
 
 Re-vendor by decoding that exact JSON member, checking the source digest,
 re-running the removals above, then updating the source, base and rendered
@@ -254,4 +270,5 @@ and `fragments::AvailableSkillsInstructions` at that revision:
 `- <name>: <description> (file: rN/<name>/SKILL.md)` lines, `### How to use
 skills` and the how-to. Plakous always uses the aliased form (one alias per
 skill root) rather than choosing it by cost. These files are reference
-snapshots: fresh sessions use a compact how-to with the same alias format.
+snapshots: fresh sessions use a compact how-to with the same alias format,
+and under the GPT-6.3 base no how-to at all (see "GPT-6.3 snapshot").

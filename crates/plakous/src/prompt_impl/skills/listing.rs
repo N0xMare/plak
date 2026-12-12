@@ -81,10 +81,8 @@ pub(super) fn render_skills_listing(
             }
             text.push_str("### Available skills\n");
             push_lines(&mut text, &entries, omitted_line.as_deref(), "- ");
-            let _ = write!(
-                text,
-                "### How to use skills\n{CODEX_HOW_TO}\n</skills_instructions>"
-            );
+            text.push_str(&codex_usage_block());
+            text.push_str("</skills_instructions>");
             text
         }
         SkillsPresentation::Claude => {
@@ -118,6 +116,12 @@ pub(super) fn render_skills_listing(
             text
         }
     })
+}
+
+/// The Codex listing's usage block, the part a base that carries Codex's
+/// skills usage rules goes without.
+pub(super) fn codex_usage_block() -> String {
+    format!("### How to use skills\n{CODEX_HOW_TO}\n")
 }
 
 /// How many of `skills`, from the first, the listing names within its bound.

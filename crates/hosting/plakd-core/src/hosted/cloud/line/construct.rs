@@ -301,7 +301,11 @@ pub fn harness_plan(
         PromptWorkspace::new(root, cwd, os.unwrap_or("unknown")),
     )?;
     let profile = with_canonical_exposure(&product)?;
-    let (profile, sources) = enroll_sources(&profile, coding.map_or(&[], |coding| coding.sources))?;
+    let sources = plakous::prompts::skills::sources_for_instructions(
+        product.base_instructions(),
+        coding.map_or(&[], |coding| coding.sources),
+    )?;
+    let (profile, sources) = enroll_sources(&profile, &sources)?;
     let plan = plakous::agent::compile_explicit_runtime_profile(
         &profile,
         configured.model().as_ref(),

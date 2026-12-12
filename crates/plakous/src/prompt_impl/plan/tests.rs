@@ -57,10 +57,56 @@ fn gpt6_assembly_uses_the_model_family_and_compiled_catalog() {
                 .iter()
                 .any(|name| name.as_str() == "apply_patch")
         );
-        assert!(gpt63.contains(crate::prompt_impl::identity::CODEX_WORKING_AGREEMENTS));
+        assert!(gpt63.contains(crate::prompt_impl::identity::CODEX_GPT63_WORKING_AGREEMENTS));
+        assert_eq!(
+            gpt63
+                .matches("You may call independent presented tools together.")
+                .count(),
+            1
+        );
+        assert!(!gpt63.contains("Do not narrate tool calls"));
         assert!(gpt63.contains("do not invent tools that are not presented"));
         assert_eq!(gpt63.matches("Workspace root:").count(), 1);
     }
+}
+
+/// The whole first-turn instructions a gpt-6.3 node gets, on a fixed
+/// workspace and OS so the digest is the same on every platform.
+#[test]
+fn gpt63_assembled_instructions_are_pinned() {
+    use crate::prompt_impl::bases::{self, PromptVariant};
+    use plakous_tools::PromptDigest;
+    let surface = surface(CodingPresentation::Codex, &[]);
+    let render = |family_base, composition| {
+        PromptDigest::of(&target_instructions(
+            family_base,
+            composition,
+            &surface,
+            PromptWorkspace::new(Path::new("/repo"), Path::new("/repo"), "linux"),
+            "gpt-6.3-astra",
+            Some("high"),
+        ))
+    };
+    assert_eq!(
+        [
+            render(
+                bases::codex_direct_base_instructions_for(PromptVariant::Parity),
+                Composition::Direct
+            ),
+            render(
+                bases::codex_code_mode_base_instructions_template_for(PromptVariant::Parity),
+                Composition::NativeCell
+            ),
+        ],
+        [
+            PromptDigest::from_hex(
+                "060fda38df620c8974269bf7b5bc94def25da393f6f63c532c26a9ec381161b9"
+            ),
+            PromptDigest::from_hex(
+                "f596b38daba8e3c8663fa2924ad15db3a998db47ce7dbe5f549ee69a1310db0d"
+            ),
+        ]
+    );
 }
 
 #[test]

@@ -387,15 +387,7 @@ impl SkillDiscovery {
         let Some(content) = render_skills_listing(presentation, &self.skills) else {
             return Ok(None);
         };
-        let length = (content.len() as u64).to_be_bytes();
-        let digest = sha256_bytes(&[CONTENT_DIGEST_DOMAIN, &[0], &length, content.as_bytes()]);
-        RegisteredContextSource::new(
-            SKILLS_SOURCE_ID,
-            content,
-            format!("sha256:{}", hex_lower(&digest)),
-            format!("plak-skills-v1:{}", presentation.label()),
-        )
-        .map(Some)
+        listing_source(content, presentation.label()).map(Some)
     }
 
     /// The skills the `presentation` listing actually names: a skill cut by
@@ -415,6 +407,53 @@ impl SkillDiscovery {
                 .any(|listed| listed == line.trim_end())
         });
     }
+}
+
+/// The skills listing as one instruction source under `label`.
+fn listing_source(content: String, label: &str) -> Result<RegisteredContextSource, ProfileError> {
+    let length = (content.len() as u64).to_be_bytes();
+    let digest = sha256_bytes(&[CONTENT_DIGEST_DOMAIN, &[0], &length, content.as_bytes()]);
+    RegisteredContextSource::new(
+        SKILLS_SOURCE_ID,
+        content,
+        format!("sha256:{}", hex_lower(&digest)),
+        format!("plak-skills-v1:{label}"),
+    )
+}
+
+/// The instruction sources to enroll after `instructions`, the node's
+/// assembled first-turn instructions.
+///
+/// Under the GPT-6.3 base, which carries Codex's own skills usage rules, the
+/// Codex listing goes without its usage block and keeps its roots and
+/// entries, as Codex renders the catalog for a model whose row sets
+/// `include_skills_usage_instructions: false`. Every other source, and every
+/// source under any other base, is returned unchanged.
+///
+/// # Errors
+///
+/// Returns a profile error when the shortened listing cannot be registered.
+pub fn sources_for_instructions(
+    instructions: &str,
+    sources: &[RegisteredContextSource],
+) -> Result<Vec<RegisteredContextSource>, ProfileError> {
+    let codex = format!("plak-skills-v1:{}", SkillsPresentation::Codex.label());
+    if !crate::prompt_impl::bases::codex::is_gpt63_base(instructions) {
+        return Ok(sources.to_vec());
+    }
+    sources
+        .iter()
+        .map(|source| {
+            if source.source_id() == SKILLS_SOURCE_ID && source.provenance() == codex {
+                listing_source(
+                    source.content().replace(&listing::codex_usage_block(), ""),
+                    "codex-catalog",
+                )
+            } else {
+                Ok(source.clone())
+            }
+        })
+        .collect()
 }
 
 /// Discovers skills under `roots`, in order, through `reader`. A missing root

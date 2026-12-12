@@ -114,25 +114,29 @@ pub fn target_instructions(
     let (base, codex_agreements) = match composition {
         Composition::JavaScriptCell => (
             PtcHarness::JavaScript.instructions(surface.exposed_names()),
-            false,
+            None,
         ),
         Composition::PythonCell => (
             PtcHarness::Python.instructions(surface.exposed_names()),
-            false,
+            None,
         ),
-        Composition::PythonSdk => (
-            crate::prompt_impl::bases::python_sdk::BASE.to_owned(),
-            false,
-        ),
+        Composition::PythonSdk => (crate::prompt_impl::bases::python_sdk::BASE.to_owned(), None),
         Composition::Direct | Composition::NativeCell => {
-            let codex_parity = crate::prompt_impl::bases::codex::is_codex_parity_base(family_base);
-            let base = crate::prompt_impl::bases::codex::model_base(
+            use crate::prompt_impl::bases::codex;
+            let base = codex::model_base(
                 family_base,
                 selected_model,
                 composition,
                 surface.exposed_names(),
             );
-            (catalog_bound_family_base(&base, surface), codex_parity)
+            let agreements = if codex::is_gpt63_base(&base) {
+                Some(crate::prompt_impl::identity::CODEX_GPT63_WORKING_AGREEMENTS)
+            } else if codex::is_codex_parity_base(family_base) {
+                Some(crate::prompt_impl::identity::CODEX_WORKING_AGREEMENTS)
+            } else {
+                None
+            };
+            (catalog_bound_family_base(&base, surface), agreements)
         }
     };
     let mut plan = PromptPlan::new(
@@ -142,8 +146,8 @@ pub fn target_instructions(
         selected_effort,
         surface.contributions().to_vec(),
     );
-    if codex_agreements {
-        plan.agreements = crate::prompt_impl::identity::CODEX_WORKING_AGREEMENTS;
+    if let Some(agreements) = codex_agreements {
+        plan.agreements = agreements;
     }
     plan.assemble()
 }

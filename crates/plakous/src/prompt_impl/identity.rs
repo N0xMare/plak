@@ -54,6 +54,11 @@ pub const PLAK_PRODUCT_WORKING_AGREEMENTS: &str = "Work from tool results: do no
 /// Codex-family agreements; the base owns commentary and parallel-call guidance.
 pub(crate) const CODEX_WORKING_AGREEMENTS: &str = "Work from tool results: do not claim an effect finished unless the returned result shows it. Stay inside the asked scope; do not add drive-by features or comments. Follow enrolled project instruction files and in-repo conventions when they exist. Do not retry a deterministic invalid call with the same arguments; bounded retries of transient failures and supported polling are different (polling is not a repeated invalid call); after an ambiguous mutating failure, inspect the affected state before retrying. Local reversible work may proceed; hard-to-reverse or shared effects (force-push, history rewrite, broad deletes, dropping data) need an explicit user ask.";
 
+/// Agreements under the GPT-6.3 base, which owns commentary but carries no
+/// parallel-call guidance: the Codex-family set plus the independent-tools
+/// sentence, in the product paragraph's order.
+pub(crate) const CODEX_GPT63_WORKING_AGREEMENTS: &str = "Work from tool results: do not claim an effect finished unless the returned result shows it. Stay inside the asked scope; do not add drive-by features or comments. Follow enrolled project instruction files and in-repo conventions when they exist. You may call independent presented tools together. Do not retry a deterministic invalid call with the same arguments; bounded retries of transient failures and supported polling are different (polling is not a repeated invalid call); after an ambiguous mutating failure, inspect the affected state before retrying. Local reversible work may proceed; hard-to-reverse or shared effects (force-push, history rewrite, broad deletes, dropping data) need an explicit user ask.";
+
 /// Spawner-only paragraph, appended when `spawn_agent` is compiled for the
 /// node (leaves get no topology paragraph at all).
 pub const PLAK_PRODUCT_TOPOLOGY_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. A plan or todo only records intentions; it does not control children. See wait_agent for outcomes.";
@@ -611,6 +616,11 @@ pub static IDENTITY_PROMPT_PINS: &[PromptPin] = &[
         "identity.codex_working_agreements",
         CODEX_WORKING_AGREEMENTS,
         "1f45e05ce98c7a4cc9cb042f7e2c011ec3cebae17b0b5d50e4b790b91577ed75",
+    ),
+    PromptPin::new(
+        "identity.codex_gpt63_working_agreements",
+        CODEX_GPT63_WORKING_AGREEMENTS,
+        "692235a5b9cb944eaa06587f64e98b0875c3bf240e5df20cbed3c3added4ea45",
     ),
     PromptPin::new(
         "identity.product_working_agreements",
