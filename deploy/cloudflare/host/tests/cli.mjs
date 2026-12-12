@@ -1,11 +1,13 @@
 // The `plak` command line against a running CLI-stage host (tests/cli.sh):
 // pushes settings, pairs the fake runner, then runs the built binary through
-// create, prompt, tool call, wait, log, queue, controls, catalog and delete,
-// and checks its stdout,
-// stderr and exit codes, including a refusal, a timeout and a failed connect.
+// create, prompt, tool call, wait, log, queue, steer, controls, catalog and
+// delete, and checks its stdout, stderr and exit codes: every documented
+// exit, a dropped connection mid-turn, and an answer longer than a page row.
 // Usage: node cli.mjs <plak> <origin> <control origin> <work dir> <keys JSON>
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
+import { connect } from "node:net";
 
 const [plak, origin, control, work, keysText] = process.argv.slice(2);
 const keys = JSON.parse(keysText);
@@ -25,6 +27,79 @@ function cli(args, { timeout = 90_000, input } = {}) {
     const run = { args, code: result.status, stdout: result.stdout, stderr: result.stderr, ms: Date.now() - started };
     run.lines = () => run.stdout.split("\n").filter(Boolean).map(line => JSON.parse(line));
     return run;
+}
+
+/** Starts plak without blocking; `done` settles like `cli` once it exits. */
+function start(args) {
+    const child = spawn(plak, args, { env: { ...process.env, NO_COLOR: "1" } });
+    const run = { args, stdout: "", stderr: "" };
+    child.stdout.on("data", data => { run.stdout += data; });
+    child.stderr.on("data", data => { run.stderr += data; });
+    run.lines = () => run.stdout.split("\n").filter(Boolean).map(line => JSON.parse(line));
+    run.done = new Promise(resolve => child.on("close", code => { run.code = code; resolve(run); }));
+    run.child = child;
+    return run;
+}
+
+/** Waits until `ready()` holds, polling. */
+async function until(what, ready, ms = 60_000) {
+    const deadline = Date.now() + ms;
+    for (;;) {
+        const value = await ready();
+        if (value) return value;
+        check(Date.now() < deadline, what);
+        await sleep(200);
+    }
+}
+
+/**
+ * A proxy in front of the host that the test can cut: it rewrites `Host`
+ * and `Origin` to the host's own, so the host sees its web origin. `sever()`
+ * drops every open connection; with `deny` set, upgrades answer HTTP 401.
+ */
+async function proxy() {
+    const target = new URL(origin);
+    const open = new Set();
+    const state = { deny: false };
+    const headers = raw => {
+        const out = { ...raw, host: target.host };
+        if (out.origin !== undefined) out.origin = origin;
+        return out;
+    };
+    const server = createServer((req, res) => {
+        const upstream = httpRequest({ host: target.hostname, port: target.port, path: req.url, method: req.method,
+            headers: headers(req.headers) }, reply => {
+            res.writeHead(reply.statusCode, reply.headers);
+            reply.pipe(res);
+        });
+        req.pipe(upstream);
+    });
+    server.on("upgrade", (req, socket, head) => {
+        if (state.deny) {
+            socket.end("HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n");
+            return;
+        }
+        const upstream = connect(Number(target.port), target.hostname, () => {
+            const lines = [`${req.method} ${req.url} HTTP/1.1`];
+            for (const [name, value] of Object.entries(headers(req.headers))) lines.push(`${name}: ${value}`);
+            upstream.write(lines.join("\r\n") + "\r\n\r\n");
+            upstream.write(head);
+            upstream.pipe(socket);
+            socket.pipe(upstream);
+        });
+        for (const end of [socket, upstream]) {
+            open.add(end);
+            end.on("close", () => open.delete(end));
+            end.on("error", () => {});
+        }
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    return {
+        origin: `http://127.0.0.1:${server.address().port}`,
+        state,
+        sever: () => { for (const end of open) end.destroy(); },
+        close: () => new Promise(resolve => server.close(resolve)),
+    };
 }
 
 function expectExit(run, code, what) {
@@ -80,6 +155,9 @@ async function logShows(session, text, ms = 60_000) {
 }
 
 const report = async () => (await fetch(control + "/report")).json();
+/** Waits until the fake runner has started `command`. */
+const ran = command => until("the runner started " + command,
+    async () => (await report()).executions.includes(command));
 const bash = command => "call:bash " + JSON.stringify({ command });
 
 await setUp();
@@ -204,6 +282,107 @@ await sleep(2000);
 expectExit(cli(["stop", runningId]), 0, "stop");
 const stopped = cli(["wait", runningId, "--timeout", "30s"]);
 check(stopped.code === 0 || stopped.code === 4, "a stopped turn ends interrupted or idle", stopped);
+
+// A plain prompt to a busy session is refused before anything is sent;
+// a steer joins the running turn, a non-detached follow-up waits for its own.
+const steered = cli(["run", "--detach", bash("sleep 6")]).stdout.trim();
+const busySend = cli(["send", steered, "not now"]);
+expectExit(busySend, 3, "send to a busy session");
+oneLine(busySend, "the busy refusal");
+check(busySend.stderr.includes("is busy; nothing was sent") && busySend.stderr.includes("--queue"),
+    "the busy refusal names --queue and --steer", busySend.stderr);
+const queuedRun = start(["send", steered, "--queue", "--json", "after the steer"]);
+await sleep(500);
+const steer = cli(["send", steered, "--steer", "--json", "steer now"]);
+expectExit(steer, 0, "send --steer");
+const steerLines = steer.lines();
+check(steerLines[0].row.kind === "steer" && steerLines.at(-1).text === "echo steer now",
+    "a steer reports the turn it steered", steerLines);
+const queuedDone = await queuedRun.done;
+expectExit(queuedDone, 0, "send --queue without --detach");
+const queuedLines = queuedDone.lines();
+check(queuedLines[0].row.text === "after the steer" && queuedLines.at(-1).text === "echo after the steer",
+    "a follow-up answers from its own turn", queuedLines);
+check(!cli(["log", steered, "--full"]).stdout.includes("not now"), "the refused prompt was never sent");
+
+// A turn the gateway breaks mid-turn fails: exit 1, and --rm still deletes.
+const broken = start(["run", "--json", "--rm", bash("sleep 4; echo broken")]);
+await ran("sleep 4; echo broken");
+await fetch(control + "/gateway/fixture-outage?after=0", { method: "POST" });
+const brokenDone = await broken.done;
+await fetch(control + "/gateway/fixture-outage", { method: "POST" });
+expectExit(brokenDone, 1, "a failed turn");
+const brokenLines = brokenDone.lines();
+check(brokenLines.some(line => line.type === "row" && line.row.kind === "notice" && line.row.tone === "error")
+    && brokenLines.at(-2).outcome === "failed" && brokenLines.at(-1).exit === 1, "the failed turn's JSON", brokenLines);
+check(!cli(["ls", "--all", "--json"]).lines().some(row => row.session === brokenLines[0].session),
+    "--rm deleted the failed turn's session");
+
+// An interrupted run exits 4.
+const cut = start(["run", "--json", bash("sleep 30; echo cut")]);
+await ran("sleep 30; echo cut");
+expectExit(cli(["interrupt", cut.lines()[0].session]), 0, "interrupt a waiting run");
+const cutDone = await cut.done;
+expectExit(cutDone, 4, "an interrupted run");
+check(cutDone.lines().at(-2).outcome === "cancelled", "the interrupted run's result", cutDone.stdout);
+
+// A prompt the session refuses before its turn starts exits 3 with the
+// host's notice: the fixture's model accepts no image input.
+writeFileSync(`${work}/dot.png`, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+const pictured = cli(["run", "--json", "--image", `${work}/dot.png`, "look at this"]);
+expectExit(pictured, 3, "a refused image prompt");
+oneLine(pictured, "the prompt refusal");
+const picturedLines = pictured.lines();
+check(picturedLines.at(-2).outcome === "rejected" && picturedLines.at(-1).refusal === "prompt_not_admitted"
+    && pictured.stderr.includes("prompt was not admitted"), "the refusal carries the host's notice", picturedLines);
+
+// An answer longer than a page row arrives whole.
+const long = "x".repeat(30_000) + " END";
+const big = cli(["run", "--json", "-"], { input: long });
+expectExit(big, 0, "a long answer");
+const bigResult = big.lines().at(-1);
+check(bigResult.text === "echo " + long, "the long answer is whole", bigResult.text?.length);
+const bigPlain = cli(["log", bigResult.session]);
+check(bigPlain.stdout.endsWith(`echo ${long}\n`), "log prints the long answer whole", bigPlain.stdout.length);
+
+// A connection dropped mid-turn is replaced: the command ran once and the
+// answer still arrives. Lost for good, the outcome is unknown: exit 7.
+const cutter = await proxy();
+expectExit(cli(["host", "add", "proxied", cutter.origin, "--bearer-file", `${work}/browser-token`,
+    "--machine", "fake", "--workspace", "/work", "--profile", "main"]), 0, "host add proxied");
+const dropped = start(["--host", "proxied", "run", "--json", bash("sleep 3; echo dropped")]);
+await ran("sleep 3; echo dropped");
+cutter.sever();
+const droppedDone = await dropped.done;
+expectExit(droppedDone, 0, "a run whose connection dropped");
+check(droppedDone.lines().at(-1).text === "tool done", "the answer arrived after the drop", droppedDone.stdout);
+check((await report()).executions.filter(command => command === "sleep 3; echo dropped").length === 1,
+    "the dropped run's command ran once on the runner");
+const lost = start(["--host", "proxied", "run", "--json", bash("sleep 3; echo lost")]);
+await ran("sleep 3; echo lost");
+cutter.state.deny = true;
+cutter.sever();
+const lostDone = await lost.done;
+expectExit(lostDone, 7, "a run whose connection is lost");
+oneLine(lostDone, "the unknown outcome");
+check(lostDone.stderr.includes("do not resend") && lostDone.stderr.includes("; try: plak log "),
+    "the unknown outcome says not to resend", lostDone.stderr);
+await cutter.close();
+expectExit(cli(["host", "rm", "proxied"]), 0, "host rm proxied");
+
+// log -f prints new turns as they end; ls --watch prints directory changes.
+const followed = start(["log", first, "-f"]);
+const watched = start(["ls", "--watch", "--json"]);
+await sleep(1500);
+expectExit(cli(["send", first, "followed"]), 0, "send while following");
+await until("log -f shows the new turn", () => followed.stdout.includes("> followed\necho followed\n"));
+const appeared = cli(["new"]).stdout.trim();
+await until("ls --watch shows the new session", () => watched.stdout.includes(appeared));
+followed.child.kill();
+watched.child.kill();
+await Promise.all([followed.done, watched.done]);
+check(watched.lines().every(row => typeof row.session === "string"), "ls --watch prints JSON rows", watched.stdout);
+expectExit(cli(["rm", appeared]), 0, "rm the watched session");
 
 // Queued follow-ups: listed, then edited behind two long ones, so each
 // edit lands while its item still waits. A fresh attach receives the queue

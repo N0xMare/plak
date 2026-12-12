@@ -84,11 +84,15 @@ const config :Workerd.Config = (
             bindings = [(name = "WEB", service = "web")],
             modules = [(name = "assets.mjs", esModule = embed "assets.mjs")],
         )),
-        # Test control on its own loopback socket: starts the fake runner and
-        # reports what it ran. Never reachable through the host's ingress.
+        # Test control on its own loopback socket: starts the fake runner,
+        # reports what it ran and sets the fixture gateway's switches. Never
+        # reachable through the host's ingress.
         (name = "control", worker = (
             compatibilityDate = "2026-11-29",
-            bindings = [(name = "FAKE_RUNNER", durableObjectNamespace = (className = "FakeRunner", serviceName = "host"))],
+            bindings = [
+                (name = "FAKE_RUNNER", durableObjectNamespace = (className = "FakeRunner", serviceName = "host")),
+                (name = "GATEWAY", service = "gateway"),
+            ],
             modules = [(name = "cli-control.mjs", esModule = embed "cli-control.mjs")],
         )),
     ],
