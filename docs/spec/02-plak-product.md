@@ -1574,9 +1574,12 @@ GPT-6 derivation also condenses and authors guidance; the GPT-6.3 derivation
 only removes text specific to the Codex CLI or app that Plak does not have,
 replacing the asynchronous question-tool paragraph with the GPT-6 sentence
 and correcting the compaction clause, and is followed by the family tool
-paragraph. The derived text describes actual permission, tool, commentary
-and terminal behavior; absent features are not promised. Name the compiled
-tools only.
+paragraph. It also drops the sentence that lets the model sleep between
+checks for as long as a wait needs: Plak wakes the agent when its
+background commands finish and tells every model never to sleep-poll, so
+that way of waiting is replaced by design. The derived text describes
+actual permission, tool, commentary and terminal behavior; absent features
+are not promised. Name the compiled tools only.
 
 Claude and Grok parity use a product-authored conduct block, not copied or
 reconstructed vendor base prompts. It covers communication, autonomy within

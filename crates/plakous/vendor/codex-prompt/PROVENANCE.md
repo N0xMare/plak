@@ -159,7 +159,7 @@ spaces and the missing final newline.
 | File | Bytes | sha256 |
 | --- | ---: | --- |
 | `gpt6.3/instructions-template.md` | 18161 | `6e6fec53f844610a8e2283eb363f6796ac96ae04a6ac9cdbaab04edc1b968655` |
-| `gpt6.3/instructions.md` | 15026 | `3efe7ee16f5cc2812854380749e9d6f296f151b0a944d21fb71108a1747ad3fc` |
+| `gpt6.3/instructions.md` | 14837 | `be4dbbea68e4cabf224eddfa77e1bef4706859e0f3bea83211e170d1aef89f12` |
 
 `instructions.md` is the base for both compositions. The source has no
 composition-specific text, so there is no Direct or Code Mode variant: the
@@ -178,11 +178,18 @@ style rules, line-end spaces and headings, is as OpenAI wrote it, and no
 authored guidance is added. The file adds a final newline, which the base
 trims.
 
-Keep L1–L30, L32–L54, L56–L82, L84–L90, L92–L94, L96–L100, L103–L110,
-L112–L126, L128, L130 and L139–L141 unchanged. Remove L101–L102 and
-L131–L138 and L142–L145. Edit L31, L55, L83, L91, L95, L111, L127 and L129
-as follows:
+Keep L1–L22, L24–L30, L32–L54, L56–L82, L84–L90, L92–L94, L96–L100,
+L103–L110, L112–L126, L128, L130 and L139–L141 unchanged. Remove L101–L102
+and L131–L138 and L142–L145. Edit L23, L31, L55, L83, L91, L95, L111, L127
+and L129 as follows:
 
+- L23: remove "When the user asks you to wait or monitor through completion
+  or if it's needed for a longer horizon task, you can sleep for as long as
+  is required (even if longer than 60s) between checks." The sentences
+  before it and "You don’t need to send updates while nothing has changed."
+  stay. Plakous wakes the agent when its background commands finish and
+  tells every model "Never sleep-poll", so the sentence describes a way of
+  waiting Plakous replaces by design.
 - L31: remove ", since they are collapsed when the final answer is shown to
   the user". No Plakous client collapses commentary.
 - L55: remove "In PowerShell, aliases take precedence over functions."

@@ -100,10 +100,10 @@ fn gpt63_assembled_instructions_are_pinned() {
         ],
         [
             PromptDigest::from_hex(
-                "060fda38df620c8974269bf7b5bc94def25da393f6f63c532c26a9ec381161b9"
+                "5790c4b50375aae9fae832704e52c03013084569da141b846594de96f37d96fa"
             ),
             PromptDigest::from_hex(
-                "f596b38daba8e3c8663fa2924ad15db3a998db47ce7dbe5f549ee69a1310db0d"
+                "6d7c048838c3c15b34baca9d2bf4be9fafd819caab5bc5c6089985437053abae"
             ),
         ]
     );

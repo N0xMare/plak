@@ -52,7 +52,7 @@ fn gpt63_source_derivation_and_rendered_bases_are_pinned() {
         PromptPin::new(
             "codex.gpt63.base",
             GPT63,
-            "9b214d44c4e9a1b9eddd38c57e32ca8b7e9c64cd450ad6b5b5c81451c55b794c",
+            "b6b59f435eb3398adda073fdc667535bf623dd9bc2eeb443abd2a2b5eb149484",
         ),
     ];
     assert_eq!(drifted_pins(&pins), []);
@@ -60,10 +60,10 @@ fn gpt63_source_derivation_and_rendered_bases_are_pinned() {
         [PromptDigest::of(&direct), PromptDigest::of(&native)],
         [
             PromptDigest::from_hex(
-                "f4648ce0c0c87609884955230649d6c875bb29f9d6e08ed52bfb6594d15069d5"
+                "262e218f4ffef93ae4060fc7b7183a578c1c9170ecf980d54ff0b21c0a539e83"
             ),
             PromptDigest::from_hex(
-                "ebc2325696941d57ea45ff479b2078ed62bab67deadb1c98b7d724c18cf19dad"
+                "2142d6e1ee4fa50ba1f0dafedf4bbf7c07d72f1c776172f30c47dbda9852212b"
             ),
         ]
     );
