@@ -356,7 +356,10 @@ sessions unless the request includes them.
 
 Delete refuses `busy_session` while Home still has undelivered requests for
 the tree, or while the tree does not agree to close for deletion. A root
-prompt its line has not started is withdrawn first (section 4.1). Once
+prompt its line has not started is withdrawn first (section 4.1), and a
+turn the root line already ended has its unacknowledged facts delivered
+to the tree at once rather than after the line's redelivery backoff; Home
+waits up to five seconds for either to close the tree. Once
 both pass, Home commits the deletion, removing the session's directory row,
 history and lifecycle state. Only after that commit does Home
 ask the tree to forget itself, which erases the tree and its lines. If that

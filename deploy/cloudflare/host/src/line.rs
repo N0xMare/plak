@@ -2017,6 +2017,17 @@ impl LineObject {
         Ok(jobs::stopped_reply(stopped).to_string())
     }
 
+    /// Delivers committed facts to the tree now and answers whether the
+    /// line runs no turn.
+    pub async fn deliver_now(&self) -> Result<bool, JsError> {
+        let actor = self.actor.clone();
+        plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
+            actor.deliver_now().await
+        })
+        .await
+        .map_err(js_error)
+    }
+
     /// The queued follow-ups behind the active turn, as JSON.
     pub fn queue(&self) -> Result<String, JsError> {
         serde_json::to_string(&self.actor.queue().map_err(js_error)?).map_err(js_error)

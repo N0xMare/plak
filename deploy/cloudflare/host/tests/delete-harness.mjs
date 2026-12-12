@@ -1,0 +1,130 @@
+// Deleting a session right after its turn ended, through the real Home,
+// Tree and Line, whose shell calls reach `FakeRunner` through the real
+// runner-link relay. The turn's terminal fails to reach the Tree for a
+// while, as canceled Tree calls do; the delete still succeeds. A connection that
+// moves from one session to another attaches the second without the first
+// being reported as gone from the host.
+import { Home, Tree as E2eTree, Line, wireClient } from "./e2e.mjs";
+
+export { Home, Line };
+export { FakeRunner } from "./runner-harness.mjs";
+
+// Fails deliveries of a turn's terminal for `FAIL_MS` from the first, as
+// canceled Tree calls do; the Line then waits out its redelivery backoff.
+const FAIL_MS = 3_000;
+let failTerminal = false;
+let failUntil = 0;
+export class Tree extends E2eTree {
+    async deliverFacts(stream, batch, ack) {
+        if ((failTerminal || Date.now() < failUntil) && batch.includes("\"turn_terminal\"")) {
+            if (failTerminal) failUntil = Date.now() + FAIL_MS;
+            failTerminal = false;
+            throw new Error("injected tree delivery failure");
+        }
+        return super.deliverFacts(stream, batch, ack);
+    }
+}
+
+const MACHINE = "fixture-machine";
+const WORK = "/work";
+
+function check(condition, message, detail) {
+    if (!condition) throw new Error(message + (detail === undefined ? "" : ": " + JSON.stringify(detail)));
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export const deletion = {
+    async test(_ctrl, env) {
+        const home = env.HOME.getByName("home");
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const exp = Math.floor(Date.now() / 1000) + 600;
+        const owner = { principal: "pair-owner", exp };
+        const member = { principal: "member@example.invalid", exp };
+        const template = { account: "openrouter", model: "vendor/model-wide", composition: "direct",
+            protocol: "auto", description: "Root coder", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
+            delegation: "explicit", requires_native_mint: false, show_model: false };
+        const settings = { revision: 1, default_profile: { root: "coder", working_set: [] }, profiles: {},
+            templates: { coder: template }, prompts: { variant: "parity" }, principals: [member.principal],
+            subagents: true, max_model_rounds: 16, compaction_enabled: false,
+            tools: { web_search_max_uses: 1, web_search_allowed_domains: [], web_search_blocked_domains: [],
+                x_search_allowed_handles: [] } };
+        const body = value => new Response(JSON.stringify(value)).body;
+        check((await home.admin(owner, { kind: "putSettings", expectedRevision: "0" }, body(settings))).status === 204,
+            "settings pushed");
+        await fake.start();
+        check((await home.admin(owner, { kind: "pair", runner: "fake" },
+            body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }))).status === 200, "paired");
+
+        const connect = async () => {
+            const { kind, ticket } = await home.openWire(member);
+            check(kind === "upgrade", "Home issued a wire ticket", kind);
+            const upgrade = await home.fetch("https://home.invalid/wire/" + ticket, { headers: { upgrade: "websocket" } });
+            check(upgrade.status === 101, "Home upgraded the socket", upgrade.status);
+            upgrade.webSocket.accept();
+            const client = wireClient(upgrade.webSocket);
+            client.hello();
+            await client.read(frame => frame.frame === "welcome", "welcome");
+            return client;
+        };
+        let id = 0;
+        const ask = async (client, op, what, timeout) => {
+            const at = ++id;
+            client.req(at, op);
+            return (await client.read(frame => frame.id === at, what, timeout)).outcome;
+        };
+        const start = async client => {
+            const created = (await ask(client, { op: "new_session", request_id: crypto.randomUUID(),
+                runner: { name: "fake", runner_id: MACHINE }, workspace: WORK }, "created")).ok;
+            check(created?.answer === "created", "session created", created);
+            const attached = await ask(client, { op: "attach", node: created.node }, "attach", 15_000);
+            check(attached.ok?.answer === "attached", "the session attached", attached);
+            return { ...created, attachment: attached.ok.attachment };
+        };
+        const shell = async (client, session, command) => {
+            const prompt = await ask(client, { op: "intent", attachment: session.attachment,
+                client_id: crypto.randomUUID(), blobs: [],
+                intent: { kind: "prompt", body: { text: "call:bash " + JSON.stringify({ command }), images: [] } } },
+            "prompt receipt");
+            check(prompt.ok?.answer === "accepted", "prompt accepted", prompt);
+        };
+
+        // The Line ends a shell turn; its terminal's deliveries fail for a
+        // while. The delete is sent at once, before the Line's redelivery.
+        let client = await connect();
+        const first = await start(client);
+        failTerminal = true;
+        await shell(client, first, "echo first");
+        for (const end = Date.now() + 60_000; !failUntil; await sleep(10)) {
+            check(Date.now() < end, "the terminal's delivery failed");
+        }
+        const deleted = await ask(client, { op: "delete_session", session: first.session }, "delete", 30_000);
+        check(deleted.ok?.answer === "deleted", "a session whose turn ended deletes", deleted);
+        check((await home.directory(member)).rows.every(row => row.body?.session !== first.session),
+            "the deleted session left the directory");
+        client.socket.close(1000);
+        console.log("deletion: a turn whose terminal had not reached the tree deleted");
+
+        // A second shell turn, delivered normally, deletes as soon as it ends.
+        client = await connect();
+        const second = await start(client);
+        await shell(client, second, "echo second");
+        await client.read(frame => frame.observation?.body?.phase === "completed", "terminal", 60_000);
+        const again = await ask(client, { op: "delete_session", session: second.session }, "delete", 30_000);
+        check(again.ok?.answer === "deleted", "a settled session deletes", again);
+        client.socket.close(1000);
+
+        // A page that reopened one session creates and attaches another on
+        // the same connection: the first attachment is replaced, and the
+        // host never says that session left it.
+        client = await connect();
+        const kept = await start(client);
+        const next = await start(client);
+        check(next.attachment !== kept.attachment, "the second session has its own attachment");
+        check(!client.all.some(frame => frame.frame === "detached"),
+            "attaching another session never reports the first as gone",
+            client.all.filter(frame => frame.frame === "detached"));
+        client.socket.close(1000);
+        console.log("deletion passed: sessions with runner work delete, and the next session attaches");
+    },
+};

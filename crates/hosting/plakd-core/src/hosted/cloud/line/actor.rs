@@ -1535,6 +1535,17 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
+    /// Delivers committed facts to the tree now, ahead of any redelivery
+    /// backoff, and answers whether the line runs no turn. A turn can end
+    /// here while its terminal still waits out a failed delivery's backoff.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub async fn deliver_now(&self) -> Result<bool> {
+        self.flush().await;
+        Ok(self.state()?.is_none_or(|state| state.turn.is_none()))
+    }
+
     /// Moves the head's redelivery back by the consecutive failures.
     fn retry(&self, tree: &str, seq: i64) -> Result<()> {
         let failures = self.host.delivery_failed();

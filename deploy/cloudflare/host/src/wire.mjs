@@ -732,17 +732,21 @@ export class WireSockets {
                     : (await tree.rootTurn()) === null;
                 // A root prompt its line has not started, say while a
                 // gateway outage holds it, is withdrawn so the session closes.
+                // A turn the line already ended may not have reached the
+                // tree yet: its terminal waits out a failed delivery's
+                // backoff. Either way the line delivers now, briefly.
                 if (!closed && typeof tree.rootLine === "function") {
                     const line = await tree.rootLine();
+                    const stub = line ? objectStub(this.env.LINE, line) : null;
                     // A line that cannot answer leaves the session busy.
-                    const withdrawn = line
-                        ? await objectStub(this.env.LINE, line).editQueue({ op: "withdraw" }).catch(() => null)
-                        : null;
-                    if (withdrawn?.kind === "edited" && withdrawn.applied) {
-                        for (const end = Date.now() + 5_000; !closed && Date.now() < end;) {
-                            await new Promise(resolve => setTimeout(resolve, 100));
-                            closed = await tree.closeForDelete();
-                        }
+                    const withdrawn = stub ? await stub.editQueue({ op: "withdraw" }).catch(() => null) : null;
+                    const applied = withdrawn?.kind === "edited" && withdrawn.applied;
+                    for (const end = Date.now() + 5_000; stub && !closed && Date.now() < end;) {
+                        const idle = (await stub.deliverNow().catch(() => null))?.idle === true;
+                        // A turn still running keeps the session busy.
+                        if (!applied && !idle) break;
+                        closed = await tree.closeForDelete();
+                        if (!closed) await new Promise(resolve => setTimeout(resolve, 100));
                     }
                 }
                 if (!closed) {
@@ -789,8 +793,9 @@ export class WireSockets {
                 try { view = await this.#read(state, node, { id: op.id, retained: op.retained }); }
                 catch { reply("refused"); return; }
                 if (!view) { reply("unknown_node"); return; }
-                if (attached) this.#detach(socket, state);
-                if (this.#applyView(socket, state, node, view)) state.node = node;
+                // The new attachment replaces the old without a `detached`
+                // frame: that frame tells the client its session left the host.
+                state.node = this.#applyView(socket, state, node, view) ? node : null;
                 return;
             }
             case "create": {

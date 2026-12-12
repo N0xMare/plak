@@ -602,6 +602,12 @@ export class Line extends DurableObject {
         return this.#call(async ({ object }) => object ? JSON.parse(await object.call_detail(callId)) : null);
     }
 
+    /** Delivers this line's committed facts to its tree now; `idle` when no turn runs. */
+    deliverNow() {
+        return this.#call(async ({ object, admission }) =>
+            object ? { kind: "delivered", idle: await object.deliver_now() } : admission);
+    }
+
     /** The queued follow-ups behind the active turn, in delivery order. */
     queue() {
         return this.#call(({ object, admission }) => object ? JSON.parse(object.queue()) : admission);
