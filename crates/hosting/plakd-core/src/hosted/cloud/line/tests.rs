@@ -36,7 +36,7 @@ struct Line {
 
 impl Line {
     fn new() -> Self {
-        let db = NativeDatabase::new(Connection::open_in_memory().unwrap());
+        let db = NativeDatabase::hosted(Connection::open_in_memory().unwrap());
         let object = db
             .transaction(|tx| admit(tx, line_object(&line_id()), 0))
             .unwrap();
@@ -1170,10 +1170,15 @@ fn runner_calls_over_one_sql_value_are_journaled_whole_across_restarts() {
     }
     assert_eq!(line.tx(|p| runner::call(p, key)), None);
     let parts = line.tx(|p| {
-        Ok(p.sql()
-            .optional("SELECT count(*) FROM line_runner_part", &[], |row| {
-                row.i64(0)
-            })?)
+        Ok(p.sql().optional(
+            concat!(
+                "SELECT ",
+                crate::sql_i64!("count(*)"),
+                " FROM line_runner_part"
+            ),
+            &[],
+            |row| row.i64(0),
+        )?)
     });
     assert_eq!(parts, Some(0));
 }
@@ -1225,13 +1230,20 @@ fn settled_runner_calls_drop_their_large_payloads_and_recovery_reads_only_untake
     // A settled call keeps no part and no column over one inline value.
     let (stray, largest) = line.tx(|p| {
         let stray = p.sql().optional(
-            "SELECT count(*) FROM line_runner_part WHERE attempt<>'image-15'",
+            concat!(
+                "SELECT ",
+                crate::sql_i64!("count(*)"),
+                " FROM line_runner_part WHERE attempt<>'image-15'"
+            ),
             &[],
             |row| row.i64(0),
         )?;
         let largest = p.sql().optional(
-            "SELECT max(length(request)+length(answer)) FROM line_runner_effect
-             WHERE consumed=1 AND acked=1",
+            concat!(
+                "SELECT ",
+                crate::sql_i64!("max(length(request)+length(answer))"),
+                " FROM line_runner_effect WHERE consumed=1 AND acked=1"
+            ),
             &[],
             |row| row.i64(0),
         )?;

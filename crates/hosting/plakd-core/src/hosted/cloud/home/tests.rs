@@ -19,7 +19,7 @@ const STOP: &str = "00000000-0000-4000-8000-000000000004";
 const SESSION: &str = "00000000-0000-4000-8000-000000000005";
 
 fn database() -> NativeDatabase {
-    NativeDatabase::new(Connection::open_in_memory().unwrap())
+    NativeDatabase::hosted(Connection::open_in_memory().unwrap())
 }
 
 fn operation<T>(
@@ -612,6 +612,43 @@ fn root_stop_retains_exact_turn_and_typed_receipt_across_reset() {
             tx.stop_session(&browser, &request, 10)?,
             SessionStop::Conflict
         );
+        // A request id is one control: a stop cannot reuse a creation's id,
+        // and a creation cannot reuse a stop's.
+        let reused = StopSession {
+            request_id: REQUEST.into(),
+            tree_id: TREE.into(),
+            turn: "turn-1".into(),
+        };
+        assert_eq!(
+            tx.stop_session(&browser, &reused, 10)?,
+            SessionStop::Conflict
+        );
+        let creation = NewSession {
+            request_id: STOP.into(),
+            runner: RunnerLabel {
+                name: "remote".into(),
+                runner_id: pin().machine,
+            },
+            workspace: "/work".into(),
+            profile: None,
+            template: None,
+            model: None,
+            accounts: Vec::new(),
+        };
+        assert_eq!(
+            tx.new_session(
+                &browser,
+                &creation,
+                &WorkspaceVerdict::Unchecked,
+                OTHER_TREE,
+                SESSION,
+                10
+            )?,
+            SessionCreation::Refused {
+                code: None,
+                message: None,
+            }
+        );
         assert_eq!(tx.protocol().pending(&dst, 1)?, Vec::<Envelope>::new());
         Ok(())
     });
@@ -925,12 +962,15 @@ fn settled_control_fences_age_out_instead_of_filling_the_registry() {
             tx.stop_session(&browser, &stop(STOP), window + 1)?,
             SessionStop::Pending
         );
-        let rows =
-            tx.protocol()
-                .sql()
-                .optional("SELECT count(*) FROM home_stop_session", &[], |row| {
-                    row.i64(0)
-                })?;
+        let rows = tx.protocol().sql().optional(
+            concat!(
+                "SELECT ",
+                crate::sql_i64!("count(*)"),
+                " FROM home_stop_session"
+            ),
+            &[],
+            |row| row.i64(0),
+        )?;
         assert_eq!(rows, Some(1));
         Ok(())
     });
@@ -1104,7 +1144,7 @@ fn revision_three_home_migrates_to_aged_fences_and_purges_deleted_sessions() {
         tx.sweep(now + lifecycle::CONTROL_REPLAY_MS)?;
         let kept = |id: &str| {
             sql.optional(
-                "SELECT 1 FROM home_stop_session WHERE request_id=?1",
+                "SELECT request_id FROM home_stop_session WHERE request_id=?1",
                 &[Text(id)],
                 |_| Ok(()),
             )

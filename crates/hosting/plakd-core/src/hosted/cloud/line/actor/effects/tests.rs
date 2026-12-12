@@ -434,7 +434,9 @@ impl Fixture {
     fn unplaced(id: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
-        let database = Rc::new(NativeDatabase::new(Connection::open_in_memory().unwrap()));
+        let database = Rc::new(NativeDatabase::hosted(
+            Connection::open_in_memory().unwrap(),
+        ));
         database
             .transaction(|tx| line::admit(tx, id.to_owned(), 0).map(drop))
             .unwrap();
@@ -1124,7 +1126,11 @@ fn a_reset_mid_call_delivers_the_retained_answer_to_the_model() {
             .transaction(|protocol| {
                 protocol
                     .sql()
-                    .optional("SELECT count(*) FROM line_turn", &[], |row| row.i64(0))
+                    .optional(
+                        concat!("SELECT ", crate::sql_i64!("count(*)"), " FROM line_turn"),
+                        &[],
+                        |row| row.i64(0),
+                    )
                     .map_err(Into::into)
             })
             .unwrap();

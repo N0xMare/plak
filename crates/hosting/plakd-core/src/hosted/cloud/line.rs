@@ -564,7 +564,7 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
             // A store that came up from revision 5 still holds the shell
             // tool's journal, whose claims recovery needs for its calls.
             let shell = tx.optional(
-                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='line_runner_call'",
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name='line_runner_call'",
                 &[],
                 |_| Ok(()),
             )?;
@@ -1189,7 +1189,7 @@ fn control_line<S: Sql>(
                 return reply(EffectOutcome::Accepted);
             }
             let settled = tx.optional(
-                "SELECT 1 FROM line_turn WHERE turn=?1 AND settled=1",
+                "SELECT turn FROM line_turn WHERE turn=?1 AND settled=1",
                 &[Text(&turn)],
                 |_| Ok(()),
             )?;
@@ -2186,7 +2186,7 @@ pub fn admit_host_wake<S: Sql>(
 ) -> Result<bool> {
     let tx = protocol.sql();
     let known = tx.optional(
-        "SELECT 1 FROM line_command WHERE command=?1",
+        "SELECT command FROM line_command WHERE command=?1",
         &[Text(command)],
         |_| Ok(()),
     )?;
@@ -2378,7 +2378,7 @@ fn recover_line<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result
     let tx = protocol.sql();
     let backing_off = tx
         .optional(
-            "SELECT 1 FROM line_failure UNION ALL SELECT 1 FROM line_configure_retry",
+            "SELECT 'failure' FROM line_failure UNION ALL SELECT 'configure' FROM line_configure_retry LIMIT 1",
             &[],
             |_| Ok(()),
         )?
@@ -2530,7 +2530,7 @@ pub fn request_compaction<S: Sql>(
     let tx = protocol.sql();
     if tx
         .optional(
-            "SELECT 1 FROM line_compact WHERE operation=?1",
+            "SELECT operation FROM line_compact WHERE operation=?1",
             &[Text(operation)],
             |_| Ok(()),
         )?

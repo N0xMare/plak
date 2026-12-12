@@ -735,7 +735,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         )?;
         if tx
             .optional(
-                "SELECT 1 FROM home_blob WHERE command_id=?1 LIMIT 1",
+                "SELECT command_id FROM home_blob WHERE command_id=?1 LIMIT 1",
                 &[Text(command_id)],
                 |_| Ok(()),
             )?

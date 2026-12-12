@@ -10,7 +10,7 @@ use super::super::{DirectoryProjection, Home, HomeTransaction, UsageEvent};
 use super::*;
 
 fn database() -> NativeDatabase {
-    NativeDatabase::new(Connection::open_in_memory().unwrap())
+    NativeDatabase::hosted(Connection::open_in_memory().unwrap())
 }
 
 fn write<T>(

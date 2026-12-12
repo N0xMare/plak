@@ -147,7 +147,7 @@ fn actor_with(
     sessions: AgentSessions,
     builder: Option<Box<dyn Fn() -> AgentBuilder>>,
 ) -> LineActor<FakeHost> {
-    let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+    let db = NativeDatabase::hosted(rusqlite::Connection::open_in_memory().unwrap());
     let object = db
         .transaction(|tx| super::super::admit(tx, line_object(&line_id()), 0))
         .unwrap();
@@ -202,7 +202,11 @@ fn redelivery_delay(actor: &LineActor<FakeHost>) -> i64 {
     let deadline = actor
         .transaction(|protocol| {
             Ok(protocol.sql().optional(
-                "SELECT deadline FROM object_protocol_timer WHERE kind='redelivery'",
+                concat!(
+                    "SELECT ",
+                    crate::sql_i64!("deadline"),
+                    " FROM object_protocol_timer WHERE kind='redelivery'"
+                ),
                 &[],
                 |row| row.i64(0),
             )?)

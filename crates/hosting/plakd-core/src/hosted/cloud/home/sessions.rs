@@ -440,7 +440,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             }));
         }
         let control = tx.optional(
-            "SELECT 1 FROM home_stop_session WHERE request_id=?1",
+            "SELECT request_id FROM home_stop_session WHERE request_id=?1",
             &[Text(request_id)],
             |_| Ok(()),
         )?;
@@ -697,7 +697,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         }
         if tx
             .optional(
-                "SELECT 1 FROM home_new_session WHERE request_id=?1",
+                "SELECT request_id FROM home_new_session WHERE request_id=?1",
                 &[Text(msg_id)],
                 |_| Ok(()),
             )?
@@ -711,7 +711,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         super::lifecycle::prune_controls(tx, now)?;
         if tx
             .optional(
-                "SELECT 1 FROM home_stop_session LIMIT 1 OFFSET ?1",
+                "SELECT request_id FROM home_stop_session LIMIT 1 OFFSET ?1",
                 &[I64(
                     i64::try_from(CONTROL_LIMIT - 1).map_err(|_| Error::CounterExhausted)?
                 )],
@@ -835,7 +835,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         }
         Ok(tx
             .optional(
-                "SELECT 1 FROM home_directory WHERE tree=?1 AND row IS NOT NULL",
+                "SELECT tree FROM home_directory WHERE tree=?1 AND row IS NOT NULL",
                 &[Text(&format!("tree:{tree_id}"))],
                 |_| Ok(()),
             )?
