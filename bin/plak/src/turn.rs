@@ -149,7 +149,7 @@ fn prompt_text(prompt: Option<&str>) -> Result<String, Failure> {
     Ok(text)
 }
 
-fn images(paths: &[PathBuf]) -> Result<Vec<DraftImage>, Failure> {
+pub fn images(paths: &[PathBuf]) -> Result<Vec<DraftImage>, Failure> {
     paths
         .iter()
         .map(|path| {
@@ -246,10 +246,13 @@ pub async fn create(connection: &mut Connection, args: &NewArgs) -> Result<Creat
     } else {
         args.profile.clone().or(defaults.profile)
     };
-    let runner = connection
-        .runner(&machine)
-        .await
-        .map_err(|error| Failure::from_error("find the machine", &error))?;
+    let runner = connection.runner(&machine).await.map_err(|error| {
+        let failure = Failure::from_error("find the machine", &error);
+        match error {
+            Error::Config(_) => failure.hint("plak machines"),
+            _ => failure,
+        }
+    })?;
     let (session, node) = connection
         .create(NewSession {
             request_id,
@@ -379,20 +382,7 @@ pub async fn send(out: &Out, host: Option<&str>, mut args: SendArgs) -> Result<E
         (_, true) => Mode::Steer,
         _ => Mode::Prompt,
     };
-    // A plain prompt starts a turn; the session refuses it while one runs.
-    if mode == Mode::Prompt && view.busy != Some(false) {
-        return Err(Failure {
-            refusal: Some("busy".to_owned()),
-            ..Failure::new(
-                Exit::Refused,
-                format!("session {} is busy; nothing was sent", row.session),
-            )
-            .hint(format!(
-                "plak send {0} --queue PROMPT, or plak send {0} --steer PROMPT",
-                row.session
-            ))
-        });
-    }
+    refuse_busy(&view, mode, &row.session)?;
     let sent = submit(&mut connection, &view, &row.session, mode, text, images).await?;
     if args.detach {
         return detach(
@@ -427,18 +417,7 @@ pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit,
         .await
         .map_err(|error| Failure::from_error("attach the session", &error))?;
     if view.busy == Some(false) {
-        // An attach never replays the last terminal: the rows tell how the
-        // last turn ended, where they show it.
-        let start = view.last_prompt();
-        let finished = Finished {
-            outcome: Outcome::Ended {
-                phase: session::read_phase(&view.turn(start)),
-                model_error_kind: None,
-                seen: false,
-            },
-            start,
-            reconnected: false,
-        };
+        let finished = last_turn(&view);
         return conclude(
             out,
             &mut connection,
@@ -462,8 +441,41 @@ pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit,
     .await
 }
 
+/// A plain prompt starts a turn; the session refuses it while one runs, so
+/// it is refused here before anything is sent.
+pub fn refuse_busy(view: &View, mode: Mode, session: &str) -> Result<(), Failure> {
+    if mode != Mode::Prompt || view.busy == Some(false) {
+        return Ok(());
+    }
+    Err(Failure {
+        refusal: Some("busy".to_owned()),
+        ..Failure::new(
+            Exit::Refused,
+            format!("session {session} is busy; nothing was sent"),
+        )
+        .hint(format!(
+            "plak send {session} --queue PROMPT, or plak send {session} --steer PROMPT"
+        ))
+    })
+}
+
+/// How an idle session's last turn ended. An attach never replays the last
+/// terminal: the rows tell how the last turn ended, where they show it.
+pub fn last_turn(view: &View) -> Finished {
+    let start = view.last_prompt();
+    Finished {
+        outcome: Outcome::Ended {
+            phase: session::read_phase(&view.turn(start)),
+            model_error_kind: None,
+            seen: false,
+        },
+        start,
+        reconnected: false,
+    }
+}
+
 /// Sends the draft once. A connection lost once it may have left exits 7.
-async fn submit(
+pub async fn submit(
     connection: &mut Connection,
     view: &View,
     session: &str,
@@ -513,10 +525,15 @@ async fn detach(
     out: &Out,
 ) -> Result<Exit, Failure> {
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
-    let finished = connection
-        .wait_sent(view, sent, Until::Admitted, deadline, &mut |_| {})
-        .await
-        .map_err(|error| lost(&error, session, true))?;
+    let finished = await_turn(
+        connection,
+        view,
+        session,
+        Some((sent, Until::Admitted)),
+        deadline,
+        &mut |_| {},
+    )
+    .await?;
     let (name, exit) = verdict(&finished.outcome);
     // A turn that already ended was admitted.
     if exit == Exit::Completed || matches!(finished.outcome, Outcome::Ended { .. }) {
@@ -538,14 +555,19 @@ pub async fn resolve(
     connection: &mut Connection,
     target: &Target,
 ) -> Result<plakd_wire_types::v14::SessionRow, Failure> {
-    connection
-        .resolve(target.name()?)
-        .await
-        .map_err(|error| Failure::from_error("find the session", &error))
+    let name = target.name()?;
+    connection.resolve(name).await.map_err(|error| {
+        let failure = Failure::from_error("find the session", &error);
+        match (error, name) {
+            (Error::Config(_), "@last") => failure.hint("plak run PROMPT"),
+            (Error::Config(_), _) => failure.hint("plak ls --all"),
+            _ => failure,
+        }
+    })
 }
 
 /// An outcome's name and exit code.
-fn verdict(outcome: &Outcome) -> (&'static str, Exit) {
+pub fn verdict(outcome: &Outcome) -> (&'static str, Exit) {
     match outcome {
         Outcome::Admitted => ("admitted", Exit::Completed),
         Outcome::Ended { phase, .. } => match phase {
@@ -563,7 +585,7 @@ fn verdict(outcome: &Outcome) -> (&'static str, Exit) {
 }
 
 /// The failure line for an outcome that did not complete.
-fn failure(outcome: &Outcome, session: &str, timeout: Option<Duration>) -> Failure {
+pub fn failure(outcome: &Outcome, session: &str, timeout: Option<Duration>) -> Failure {
     let (name, exit) = verdict(outcome);
     let message = match outcome {
         Outcome::Deadline => {
@@ -623,7 +645,6 @@ async fn finish(
     started: Instant,
 ) -> Result<Exit, Failure> {
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
-    let delivered = sent.is_some();
     // Progress shows only what appears after the wait begins: the rows
     // already held fill `shown` as printing them would.
     let mut shown = HashSet::new();
@@ -639,16 +660,70 @@ async fn finish(
             }
         }
     };
-    let finished = match sent {
-        Some(sent) => {
+    let sent = sent.map(|sent| (sent, Until::Ended));
+    let finished = await_turn(connection, view, session, sent, deadline, &mut progress).await?;
+    conclude(out, connection, view, session, finished, timeout, started).await
+}
+
+/// Waits until `sent` is admitted or its turn ends, as `until` says, or
+/// for the session to go idle when no prompt was sent. A connection lost
+/// for good after a prompt was delivered leaves its outcome unknown.
+pub async fn await_turn(
+    connection: &mut Connection,
+    view: &mut View,
+    session: &str,
+    sent: Option<(Sent, Until)>,
+    deadline: Option<Instant>,
+    progress: &mut dyn FnMut(&View),
+) -> Result<Finished, Failure> {
+    let delivered = sent.is_some();
+    match sent {
+        Some((sent, until)) => {
             connection
-                .wait_sent(view, sent, Until::Ended, deadline, &mut progress)
+                .wait_sent(view, sent, until, deadline, progress)
                 .await
         }
-        None => connection.wait_idle(view, deadline, &mut progress).await,
+        None => connection.wait_idle(view, deadline, progress).await,
     }
-    .map_err(|error| lost(&error, session, delivered))?;
-    conclude(out, connection, view, session, finished, timeout, started).await
+    .map_err(|error| lost(&error, session, delivered))
+}
+
+/// What an ended turn left: its rows, its answer read whole, and usage.
+pub struct Settled {
+    pub rows: Vec<Row>,
+    pub text: Option<String>,
+    pub usage: Option<session::Usage>,
+    /// Why the answer could not be read, when it could not.
+    pub unread: Option<String>,
+}
+
+/// Reads the ended turn `finished` names. A row the page cut is read whole.
+/// The turn has ended, so a failure here leaves its outcome known, only its
+/// answer unread.
+pub async fn settle(connection: &mut Connection, view: &mut View, finished: &Finished) -> Settled {
+    let rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
+    let usage = view.usage;
+    let mut unread = None;
+    let answer = match session::answer_row(&rows.iter().collect::<Vec<_>>()) {
+        Some(row) => match connection.whole(view, row).await {
+            Ok(row) => Some(row),
+            Err(error) => {
+                unread = Some(format!("its answer could not be read: {error}"));
+                None
+            }
+        },
+        None => None,
+    };
+    let text = answer.and_then(|row| match row.row {
+        TranscriptRow::Assistant { text } => Some(text),
+        _ => None,
+    });
+    Settled {
+        rows,
+        text,
+        usage,
+        unread,
+    }
 }
 
 /// Prints the turn's answer, and in JSON mode its rows and result, then
@@ -672,26 +747,12 @@ async fn conclude(
         }
         return Err(failure(&finished.outcome, session, timeout));
     }
-    let rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
-    let usage = view.usage;
-    // A row the page cut is read whole before it is printed. The turn has
-    // ended, so a failure here leaves its outcome known, only its answer
-    // unread.
-    let mut unread = None;
-    let answer = match session::answer_row(&rows.iter().collect::<Vec<_>>()) {
-        Some(row) => match connection.whole(view, row).await {
-            Ok(row) => Some(row),
-            Err(error) => {
-                unread = Some(format!("its answer could not be read: {error}"));
-                None
-            }
-        },
-        None => None,
-    };
-    let text = answer.and_then(|row| match row.row {
-        TranscriptRow::Assistant { text } => Some(text),
-        _ => None,
-    });
+    let Settled {
+        rows,
+        text,
+        usage,
+        unread,
+    } = settle(connection, view, &finished).await;
     if out.json {
         for row in &rows {
             out.object(&row_object(row));
@@ -749,7 +810,7 @@ pub fn key_text(key: RowKey) -> String {
     format!("{}:{lane}:{}", key.anchor, key.ordinal)
 }
 
-fn parse_key(text: &str) -> Result<RowKey, Failure> {
+pub fn parse_key(text: &str) -> Result<RowKey, Failure> {
     let bad = || Failure::usage(format!("{text} is not a row key such as 12:runtime:0"));
     let mut parts = text.split(':');
     let (Some(anchor), Some(lane), Some(ordinal), None) =
@@ -829,7 +890,7 @@ pub fn one_line(text: &str, max: usize) -> String {
 }
 
 /// One row as log text; `None` hides it.
-fn row_text(row: &TranscriptRow, full: bool) -> Option<String> {
+pub fn row_text(row: &TranscriptRow, full: bool) -> Option<String> {
     Some(match row {
         TranscriptRow::User { text, .. } => format!("> {}", text.trim_end()),
         TranscriptRow::Steer { text, .. } => format!(">> {}", text.trim_end()),
@@ -873,36 +934,66 @@ fn row_text(row: &TranscriptRow, full: bool) -> Option<String> {
     })
 }
 
-pub async fn log(out: &Out, host: Option<&str>, args: LogArgs) -> Result<Exit, Failure> {
-    let host = crate::host(host)?;
-    let since = args.since.as_deref().map(parse_key).transpose()?;
-    let mut connection = crate::connect(&host).await?;
-    let row = resolve(&mut connection, &args.target).await?;
-    let node = match &args.agent {
+/// Which rows a transcript read takes.
+#[derive(Clone, Copy)]
+pub enum Range {
+    /// The last turn.
+    Last,
+    /// Every row.
+    All,
+    /// The rows after a key.
+    Since(RowKey),
+}
+
+/// Attaches the session's root, or its agent `agent`, and takes the rows
+/// `range` names, older pages included. Rows the page cut stay cut; read
+/// them with [`Connection::whole`].
+pub async fn read(
+    connection: &mut Connection,
+    session: &plakd_wire_types::v14::SessionRow,
+    agent: Option<&str>,
+    range: Range,
+) -> Result<(View, Vec<Row>), Failure> {
+    let node = match agent {
         Some(agent) => wire::NodeAddress {
-            tree_id: row.node.tree_id.clone(),
-            agent_id: agent.clone(),
+            tree_id: session.node.tree_id.clone(),
+            agent_id: agent.to_owned(),
         },
-        None => row.node.clone(),
+        None => session.node.clone(),
     };
     let mut view = connection
         .attach(&node)
         .await
         .map_err(|error| Failure::from_error("attach the session", &error))?;
-    if args.full || since.is_some() {
-        let reached = |view: &View| {
-            since.is_some_and(|since| view.rows().next().is_some_and(|row| row.key <= since))
+    if !matches!(range, Range::Last) {
+        let reached = |view: &View| match range {
+            Range::Since(since) => view.rows().next().is_some_and(|row| row.key <= since),
+            _ => false,
         };
         connection
             .older(&mut view, &reached)
             .await
             .map_err(|error| Failure::from_error("read older history", &error))?;
     }
-    let rows: Vec<Row> = match since {
-        Some(since) => view.rows().filter(|row| row.key > since).cloned().collect(),
-        None if args.full => view.rows().cloned().collect(),
-        None => view.turn(view.last_prompt()).into_iter().cloned().collect(),
+    let rows: Vec<Row> = match range {
+        Range::Since(since) => view.rows().filter(|row| row.key > since).cloned().collect(),
+        Range::All => view.rows().cloned().collect(),
+        Range::Last => view.turn(view.last_prompt()).into_iter().cloned().collect(),
     };
+    Ok((view, rows))
+}
+
+pub async fn log(out: &Out, host: Option<&str>, args: LogArgs) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    let since = args.since.as_deref().map(parse_key).transpose()?;
+    let mut connection = crate::connect(&host).await?;
+    let row = resolve(&mut connection, &args.target).await?;
+    let range = match since {
+        Some(since) => Range::Since(since),
+        None if args.full => Range::All,
+        None => Range::Last,
+    };
+    let (mut view, rows) = read(&mut connection, &row, args.agent.as_deref(), range).await?;
     let mut lines = Vec::new();
     let mut printed = HashSet::new();
     for row in rows {

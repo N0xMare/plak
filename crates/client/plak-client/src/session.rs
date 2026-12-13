@@ -669,7 +669,7 @@ impl Connection {
                 .await?
                 .into_iter()
                 .max_by_key(|row| (row.updated_at, row.created_at))
-                .ok_or_else(|| Error::Config("there is no session; try: plak run PROMPT".into()));
+                .ok_or_else(|| Error::Config("there is no session".into()));
         }
         let mut matches: Vec<SessionRow> = self
             .sessions(true)
@@ -683,7 +683,7 @@ impl Connection {
         match matches.len() {
             1 => Ok(matches.remove(0)),
             0 => Err(Error::Config(format!(
-                "no session matches {arg}; try: plak ls --all"
+                "no session matches {arg}"
             ))),
             n => Err(Error::Config(format!(
                 "{n} sessions match {arg}; give more of the ID"
@@ -715,9 +715,7 @@ impl Connection {
             })
             .map(|row| row.runner)
             .ok_or_else(|| {
-                Error::Config(format!(
-                    "no paired machine named {name}; try: plak machines"
-                ))
+                Error::Config(format!("no paired machine named {name}"))
             })
     }
 

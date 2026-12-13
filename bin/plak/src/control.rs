@@ -226,27 +226,38 @@ pub async fn interrupt(out: &Out, host: Option<&str>, target: Target) -> Result<
         .control(&view, SessionIntent::Interrupt)
         .await
         .map_err(|error| Failure::from_error("interrupt the turn", &error))?;
-    // The host answers once the tree queued the interrupt, before the line
-    // has stopped the turn's runner work: wait until the root reads idle.
-    if view.busy == Some(true) {
-        let deadline = Instant::now() + INTERRUPT_WAIT;
-        let finished = connection
-            .wait_idle(&mut view, Some(deadline), &mut |_| {})
-            .await
-            .map_err(|error| Failure::from_error("wait for the interrupted turn", &error))?;
-        if finished.outcome == Outcome::Deadline {
-            return Err(Failure::new(
-                Exit::Timeout,
-                format!(
-                    "interrupt sent; session {} is still busy after {}s",
-                    row.session,
-                    INTERRUPT_WAIT.as_secs()
-                ),
-            )
-            .hint(format!("plak wait {}", row.session)));
-        }
-    }
+    until_idle(&mut connection, &mut view, &row.session, "interrupt").await?;
     Ok(done(out, "interrupted", "interrupted", &row.session))
+}
+
+/// Waits up to [`INTERRUPT_WAIT`] for a root sent an interrupt or a stop to
+/// read idle. The host answers once the tree queued the control, before
+/// the line has stopped the turn's runner work.
+pub async fn until_idle(
+    connection: &mut Connection,
+    view: &mut View,
+    session: &str,
+    control: &str,
+) -> Result<(), Failure> {
+    if view.busy != Some(true) {
+        return Ok(());
+    }
+    let deadline = Instant::now() + INTERRUPT_WAIT;
+    let finished = connection
+        .wait_idle(view, Some(deadline), &mut |_| {})
+        .await
+        .map_err(|error| Failure::from_error("wait for the turn to end", &error))?;
+    if finished.outcome == Outcome::Deadline {
+        return Err(Failure::new(
+            Exit::Timeout,
+            format!(
+                "{control} sent; session {session} is still busy after {}s",
+                INTERRUPT_WAIT.as_secs()
+            ),
+        )
+        .hint(format!("plak wait {session}")));
+    }
+    Ok(())
 }
 
 pub async fn stop(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
