@@ -630,12 +630,6 @@ async fn configure(
         CompositionSelection::NativePtc => Some(Ptc::Codex),
         _ => None,
     };
-    if ptc.is_some() && line.optional_tools.contains(&OptionalTool::ImageGen) {
-        return Err(refused(format!(
-            "a {} template cannot select image_gen: a cell cannot receive images yet",
-            line.composition.as_str()
-        )));
-    }
     if ptc.is_some() && line_tools.code_mode(template) {
         return Err(refused(format!(
             "a {} template cannot also enable code_mode",

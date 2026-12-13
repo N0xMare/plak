@@ -1330,9 +1330,8 @@ actors and is not a second runtime.
   kept, because reads are never journaled and every other keyed answer is
   small. A template whose composition is `js-ptc` or `py-ptc` may not also
   enable `code_mode`. External agent tools are offered only on a root line
-  and relay through the gateway (section 4.7); a `js-ptc` or `py-ptc`
-  template that enables them, or that selects `image_gen`, refuses the line,
-  because a cell cannot call the former or receive images yet. The deployment variable `CODE_MODE_HEAP_MIB`, a JSON object such
+  and relay through the gateway (section 4.7); a PTC line's cells call them
+  and `image_gen` as section 6.5 says. The deployment variable `CODE_MODE_HEAP_MIB`, a JSON object such
   as `{"javascript": 16, "python": 32}`, sets the heap bound of each
   JavaScript cell and each Python session of a `js-ptc` or `py-ptc` line in
   MiB, from 1 to 4096; the defaults, 16 and 32, fit Cloudflare's isolate, and
@@ -1752,8 +1751,8 @@ tool mode is its account's live catalog row; an `openai` row is
 `crates/hosting/plakd-core/src/hosted/line_settings.rs`), and every other
 row is Direct. `native-ptc` named on any other row refuses line settings.
 `plakous-default` binds `native-ptc` on a `CodeModeOnly` row unless the line
-also has a tool a cell cannot call (`code_mode` or `image_gen`), and Direct
-otherwise; on `openai-compat` it binds Direct.
+also enables `code_mode`, which a cell cannot call, and Direct otherwise; on
+`openai-compat` it binds Direct.
 A line records the composition it first resolves and binds that record for
 its life, so a catalog, settings or build change never changes a live
 line's tools; a line whose session predates the record keeps Direct. A line
@@ -1773,7 +1772,8 @@ A cell calls the topology and MCP tools as a `code_js` cell does and gets
 their results as values, calls a root line's six external agent tools by
 their own names and gets their JSON results as values, and calls every other
 tool through the route's projection and gets its canonical result text
-(chapter 01 section 9.1). The cells' session and nested calls behave as
+(chapter 01 section 9.1); `image_gen` gives the cell its text, and is
+never sent again after a reset, since its effect is not replay-safe. The cells' session and nested calls behave as
 `code_js` and `code_py` cells do (section 4.8), except that a cell outlives
 the call that started it: the model observes it with `wait` in a later call
 or turn. Amp's Threads API takes no idempotency key, so the line's record

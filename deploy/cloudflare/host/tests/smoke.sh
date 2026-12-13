@@ -47,7 +47,7 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:c
 # `js-ptc` and `py-ptc` cells across a line reset and a released activation.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_cells"
-# A PTC template that names external agents, `image_gen` or `code_mode` refuses its line.
+# A PTC template that also enables `code_mode` refuses its line.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_refused"
 # Each route's optional tools, `fetch_url` over Fetch, and refused tools.
@@ -144,6 +144,11 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # command, resets while the command is out, and finishes through `wait`.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_codex"
+# A `js-ptc` cell's `image_gen` gives the cell its text and writes once,
+# also across a reset while the write is out; the cell's own image is
+# omitted as any tool-result image here.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_images"
 # The Tree's VCS stages: two forked children seal, one lands, the other
 # conflicts and is discarded, across a Tree reset mid-mint.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

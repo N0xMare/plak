@@ -823,12 +823,12 @@ fn plakous_default_follows_a_code_mode_only_row_and_a_pinned_line_keeps_its_comp
         )
         .is_err()
     );
-    // `image_gen` and `code_mode`, which a cell cannot call, keep
-    // `plakous-default` Direct; naming `native-ptc` with them is the line's
-    // own refusal.
+    // A cell calls `image_gen`; `code_mode`, which it cannot call, keeps
+    // `plakous-default` Direct, and naming `native-ptc` with it is the
+    // line's own refusal.
     assert_eq!(
         bind(default, &["image_gen"], false, code_mode),
-        Ok(CompositionSelection::Direct)
+        Ok(CompositionSelection::NativePtc)
     );
     assert_eq!(
         bind(

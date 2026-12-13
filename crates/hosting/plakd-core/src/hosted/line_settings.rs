@@ -586,8 +586,9 @@ pub struct CatalogFollow {
 /// follows; the route's qualification decides the optional tools.
 ///
 /// `plakous-default` binds Codex Code Mode (`native-ptc`) on a
-/// `CodeModeOnly` row unless the line enables `code_mode` or selects
-/// `image_gen`, which a cell cannot call, and Direct otherwise. `native-ptc` named explicitly needs that row.
+/// `CodeModeOnly` row unless the line enables `code_mode`, which a cell
+/// cannot call, and Direct otherwise. `native-ptc` named explicitly needs
+/// that row.
 ///
 /// # Errors
 /// Refuses a wrong route, unsupported composition or tool, missing runner,
@@ -660,14 +661,13 @@ pub fn resolve_line<'a>(
         .map_err(|tool| Unsupported {
             feature: tool.to_string(),
         })?;
-    let cells_serve = !follow.code_mode && !optional_tools.contains(&OptionalTool::ImageGen);
     let composition = match (configured, follow.followed) {
         (CompositionSelection::FollowCatalog, _) if openai_compat.is_some() => {
             CompositionSelection::Direct
         }
         (CompositionSelection::FollowCatalog, Followed::Pinned(pinned)) => pinned,
         (CompositionSelection::FollowCatalog, Followed::Row(NativeToolMode::CodeModeOnly))
-            if cells_serve =>
+            if !follow.code_mode =>
         {
             CompositionSelection::NativePtc
         }

@@ -1780,6 +1780,59 @@ export const codemode_runner_codex = {
     },
 };
 
+// A `js-ptc` line's cell calls `image_gen` and gets its text, and the image
+// is written once; the cell's own `image(...)` output is a tool-result
+// image, which this host omits as it omits any. A reset while a second
+// cell's write is out sends nothing again: the restored cell learns the
+// call's outcome is unknown, and that image too is requested and written
+// once.
+export const codemode_runner_images = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const name = "images";
+        const line = await runnerLine(env, name, "cells_image", "gpt-5.6-luna",
+            { account: "openai", effort: "low" });
+        const { stub, turn, fake, counts } = line;
+        const images = async () => (await counts()).images ?? 0;
+        const dot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        const draw = path => "call:exec_js " + JSON.stringify({ yield_time_ms: 10_000, source: [
+            `const drawn = await tools.image_gen({ prompt: "a red fox", path: "${path}" });`,
+            "text(`drawn ${typeof drawn}: ${drawn}`);",
+            `image("${dot}");`,
+        ].join("\n") });
+
+        const result = await turn(draw("cell-fox-1.png"));
+        check(result.startsWith("Script completed") && result.includes("drawn string: image_gen wrote cell-fox-1.png")
+            && result.includes("bytes=3000000"), name + ": the cell got image_gen's text", result);
+        check(result.includes("[1 image(s) omitted: this tool's result carries text only here]")
+            && !result.includes("input_image"), name + ": the host omitted the cell's image", result);
+        const first = await fake.file("cell-fox-1.png");
+        check(first.size === 3_000_000 && first.writes === 1 && await images() === 1,
+            name + ": one image, written once", { first, images: await images() });
+
+        await turn(draw("cell-fox-2.png"), "runner_sent");
+        const cells = (await stub().testCells()).map(row => row.call);
+        const cell = cells.find(call => call.startsWith("cell:"))?.slice(5);
+        check(cell !== undefined && cells.includes(`sent:${cell}:1`), name + ": the cell was kept with its call sent",
+            cells);
+        await turn("after the reset");
+        let waited = "";
+        for (let waits = 0; waits < 5 && !waited.startsWith("Script failed"); waits++) {
+            waited = await turn("call:wait_js " + JSON.stringify({ cell_id: cell, yield_time_ms: 20_000 }));
+            check(waited.startsWith("Script running") || waited.startsWith("Script failed"), name + ": wait", waited);
+        }
+        check(waited.includes("image_gen call is unknown") && !waited.includes("drawn "),
+            name + ": the restored cell learned the call's outcome is unknown", waited);
+        const second = await waitFor(name + ": second write", async () => {
+            const file = await fake.file("cell-fox-2.png");
+            return file.writes > 0 && file;
+        });
+        check(second.size === 3_000_000 && second.writes === 1 && await images() === 2,
+            name + ": the reset sent nothing again", { second, images: await images() });
+        console.log(`code mode runner ${name} passed: ` + JSON.stringify({ cell, result, waited }));
+    },
+};
+
 export const codemode_runner = cellsOnRunner("js");
 export const codemode_runner_py = cellsOnRunner("py");
 export const codemode_runner_forgotten = cellsOnRunner("js", { forgotten: true });

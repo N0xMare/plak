@@ -104,7 +104,8 @@ cell that calls the line's other tools, the runner's coding tools under the
 route's names among them. A cell that is still running when its yield window
 ends keeps running; the model observes it with `wait_js` or `wait_py`, in the
 same turn or a later one. A `js-ptc`, `py-ptc` or `native-ptc` template may
-not enable `code_mode` or select `image_gen`. On a root line with
+not enable `code_mode`. A cell may call `image_gen`; it gets the tool's text,
+and the image is written to the workspace once. On a root line with
 `external_agents`, its cells call the six external agent tools; a cell
 restored after the line restarted never sends a spawn or a message twice,
 and is told when a spawn's outcome is unknown.

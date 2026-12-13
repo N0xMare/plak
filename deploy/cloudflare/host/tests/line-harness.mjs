@@ -162,9 +162,9 @@ const SETTINGS = {
         // agent tools, which their cells call.
         cells_amp: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
         codex_amp: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
-        // PTC templates a line refuses: `LINE_TOOLS` gives the first
-        // `code_mode`; the second selects `image_gen`.
+        // A PTC template a line refuses: `LINE_TOOLS` gives it `code_mode`.
         cells_code: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
+        // A `js-ptc` line whose cells call `image_gen`.
         cells_image: { ...template("openai", "gpt-5.6-luna", "low", ["image_gen"]), composition: "js-ptc" },
         // `plakous-default` on the fixture's `code_mode_only` Codex row.
         codex_cells: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
@@ -1087,7 +1087,7 @@ export const codemode_cells = {
     },
 };
 
-// A PTC template that also names a tool a cell cannot serve refuses its
+// A PTC template that also enables a tool a cell cannot call refuses its
 // line at configure, with the reason, and dispatches nothing.
 export const codemode_refused = {
     async test(_ctrl, env) {
@@ -1097,7 +1097,6 @@ export const codemode_refused = {
             headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
         const reasons = {};
         for (const [name, reason] of [
-            ["cells_image", "a js-ptc template cannot select image_gen: a cell cannot receive images yet"],
             ["cells_code", "a js-ptc template cannot also enable code_mode"],
         ]) {
             const operation = `tree:t1:${name}:create`;
