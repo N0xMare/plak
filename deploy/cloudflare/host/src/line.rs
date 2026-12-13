@@ -31,7 +31,7 @@ use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
 use plakd_core::hosted::line_settings::{Followed, OpenAiCompatRoute, api_row_mode};
 use plakd_core::hosted::tool_plan::OptionalTool;
 use plakd_wire_types::HostedSettings;
-use plakous::agent::{AgentBuilder, AgentRequestPolicy};
+use plakous::agent::{AgentBuilder, AgentRequestPolicy, ModelReresolver};
 use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
 use plakous::api_key::CredentialProviderTag;
 use plakous::codemode::Ptc;
@@ -46,7 +46,7 @@ use plakous::model::{
     ProviderProfileRevisionId, ProviderStorageDisposition, ReasoningEffort,
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
     ReasoningSummaryDisposition, RetentionDisposition, SelectedProviderConfiguration,
-    SessionLineage, ToolCallerDisposition, ToolExecutionDisposition,
+    SessionLineage, Timestamp, ToolCallerDisposition, ToolExecutionDisposition,
 };
 use plakous::openai::{
     CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_ORIGIN,
@@ -811,7 +811,7 @@ async fn configure(
     };
     // Each route refuses what the settings fix and defers what the gateway,
     // its custody or discovery may recover.
-    let (configured, route_ports) = match account.vertical() {
+    let (configured, mut route_ports) = match account.vertical() {
         Vertical::OpenAi => openai(route).await,
         Vertical::Anthropic => anthropic(route).await,
         Vertical::XaiApi => xai(route).await,
@@ -823,6 +823,7 @@ async fn configure(
             .await
             .map(|model| (model, RoutePorts::default())),
     }?;
+    let reresolution = route_ports.reresolution.take();
     ports.connect(route_ports)?;
     let (workspace, backend) = match &runner.runner {
         Some(runner) => (
@@ -909,6 +910,11 @@ async fn configure(
         )));
     if !legacy {
         builder = builder.job_config(job_config);
+    }
+    // Past its catalog window a Codex or Grok line resolves its model again
+    // through the gateway, on this construction's subscription gate.
+    if let Some((reresolver, admitted_until)) = reresolution {
+        builder = builder.model_reresolver(reresolver, admitted_until);
     }
     if let Some(projection) = line_plan.projection {
         builder = builder
@@ -1121,6 +1127,9 @@ impl ImageGenPort for DeferredImage {
 struct RoutePorts {
     retrieval: Option<Arc<dyn RetrievalPort>>,
     image_gen: Option<Arc<dyn ImageGenPort>>,
+    /// A Codex or Grok route's hook past its catalog window, with the
+    /// window's end; routes without a window have none.
+    reresolution: Option<(Arc<dyn ModelReresolver>, Timestamp)>,
 }
 
 /// A configured route and the ports the line asked it for.
@@ -1260,6 +1269,7 @@ async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         RoutePorts {
             retrieval: Some(Arc::new(retrieval)),
             image_gen: Some(Arc::new(images)),
+            reresolution: None,
         },
     ))
 }
@@ -1376,6 +1386,7 @@ async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         RoutePorts {
             retrieval: Some(Arc::new(port)),
             image_gen: None,
+            reresolution: None,
         },
     ))
 }
@@ -1468,6 +1479,7 @@ async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         RoutePorts {
             retrieval: Some(Arc::new(retrieval)),
             image_gen: Some(Arc::new(images)),
+            reresolution: None,
         },
     ))
 }
@@ -1550,6 +1562,7 @@ fn subscription_ports(route: GatewaySubscriptionRoute) -> Configured {
         RoutePorts {
             retrieval: Some(route.retrieval),
             image_gen: route.image_gen,
+            reresolution: route.reresolution,
         },
     )
 }
@@ -1860,6 +1873,7 @@ async fn openrouter(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         RoutePorts {
             retrieval: port,
             image_gen: None,
+            reresolution: None,
         },
     ))
 }

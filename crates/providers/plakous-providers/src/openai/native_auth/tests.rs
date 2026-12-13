@@ -8191,6 +8191,7 @@ async fn a_dispatch_dropped_during_its_401_refresh_lets_the_refresh_complete() -
     Ok(())
 }
 
+mod reresolve;
 mod retrieval;
 
 #[tokio::test]

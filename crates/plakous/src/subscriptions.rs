@@ -24,6 +24,10 @@ mod credential;
 #[doc(hidden)]
 pub mod custody;
 mod error;
+// The hosted routes' re-resolver compiles for wasm32 in the gateway routes
+// module; natively only its tests run it.
+#[cfg(all(test, any(feature = "codex", feature = "grok")))]
+mod gateway_reresolve;
 #[cfg(feature = "grok")]
 mod grok;
 #[cfg(feature = "codex")]

@@ -9,7 +9,9 @@
 //! against the resolved model's live authority. Each also returns the route's
 //! hosted-retrieval port and, where the route has one, its image generation
 //! port, on the same model, login and gateway client: their side requests
-//! relay through the gateway as the model's rounds do.
+//! relay through the gateway as the model's rounds do. A Codex or SuperGrok
+//! route also returns the hook that resolves it again past its catalog
+//! window.
 
 use std::sync::Arc;
 
@@ -90,6 +92,56 @@ fn responses_configuration(
 
 type Result<T> = std::result::Result<T, GatewaySubscriptionError>;
 
+/// Why a fresh resolution of a windowed route failed, as its remedy needs.
+#[cfg(any(feature = "codex", feature = "grok"))]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "it maps a resolution's error in `map_err`"
+)]
+fn route_failure(error: GatewaySubscriptionError) -> super::gateway_reresolve::RouteFailure {
+    use super::gateway_reresolve::RouteFailure;
+    use GatewaySubscriptionError as Error;
+    let login = match &error {
+        Error::Custody(CustodyError::AccountChanged) | Error::ParallelTools { .. } => {
+            return RouteFailure::Changed;
+        }
+        Error::Custody(CustodyError::NotReady { .. } | CustodyError::UnknownAccount)
+        | Error::AcceptanceRequired => true,
+        #[cfg(feature = "codex")]
+        Error::Codex(error) => {
+            use plakous_providers::openai::NativeCodexAuthError as Codex;
+            match error {
+                Codex::AccountChanged | Codex::SelectionChanged => return RouteFailure::Changed,
+                Codex::Unavailable
+                | Codex::LoginRequired
+                | Codex::ProfileChanged
+                | Codex::WrittenByNewerBuild => true,
+                _ => false,
+            }
+        }
+        #[cfg(feature = "grok")]
+        Error::Grok(error) => {
+            use plakous_providers::xai::XaiNativeAuthError as Grok;
+            match error {
+                Grok::AccountChanged | Grok::SelectionChanged => return RouteFailure::Changed,
+                Grok::NotLoggedIn
+                | Grok::NotReady
+                | Grok::RefreshQuarantined
+                | Grok::InvalidStoredCredential
+                | Grok::StoredCredentialFormatRetired
+                | Grok::StoredCredentialWrittenByNewerBuild => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    if login {
+        RouteFailure::Login(error.to_string())
+    } else {
+        RouteFailure::Resolution(error.to_string())
+    }
+}
+
 /// A configured gateway-custodied subscription route and the side-request
 /// ports bound to its model, login and gateway client.
 pub struct GatewaySubscriptionRoute {
@@ -99,6 +151,26 @@ pub struct GatewaySubscriptionRoute {
     pub retrieval: Arc<dyn plakous_tools::RetrievalPort>,
     /// The route's image generation port, when the route has one.
     pub image_gen: Option<Arc<dyn crate::packs::web::ImageGenPort>>,
+    /// For a route admitted on a catalog window (Codex, SuperGrok), the hook
+    /// and the window's end to install with
+    /// [`AgentBuilder::model_reresolver`](crate::agent::AgentBuilder::model_reresolver):
+    /// past the window it reads the catalog again through the gateway and
+    /// configures the same selection on the same request gate. Once the
+    /// runtime accepts the fresh model, `retrieval` and `image_gen` serve
+    /// from the fresh resolution too.
+    pub reresolution: Option<(Arc<dyn plakous_agent::ModelReresolver>, Timestamp)>,
+}
+
+#[cfg(any(feature = "codex", feature = "grok"))]
+impl From<super::gateway_reresolve::Reresolving> for GatewaySubscriptionRoute {
+    fn from(route: super::gateway_reresolve::Reresolving) -> Self {
+        Self {
+            configured: route.configured,
+            retrieval: route.retrieval,
+            image_gen: route.image_gen,
+            reresolution: Some(route.hook),
+        }
+    }
 }
 
 /// The pinned route of `provider` with `model` requested: the route, its
@@ -294,6 +366,7 @@ pub async fn claude_with_gateway(
             retrieval,
         )),
         image_gen: None,
+        reresolution: None,
     })
 }
 
@@ -303,6 +376,8 @@ pub async fn claude_with_gateway(
 #[cfg(feature = "codex")]
 pub struct GatewayCodexCatalog {
     resolver: plakous_providers::openai::CodexModelResolver,
+    gateway: GatewayCustody,
+    account: String,
     clock: Arc<dyn Clock>,
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
 }
@@ -358,6 +433,8 @@ impl GatewayCodexCatalog {
         resolver.refresh_catalog().await?;
         Ok(Self {
             resolver,
+            gateway: gateway.clone(),
+            account: account.to_owned(),
             clock,
             request_gate,
         })
@@ -370,20 +447,16 @@ impl GatewayCodexCatalog {
     /// Refuses a model the catalog does not admit, as [`Self::configure`]
     /// does.
     pub fn tool_mode(&self, model: &str) -> Result<Option<super::NativeToolMode>> {
-        use plakous_providers::openai::CodexCatalogToolMode;
         let (_, evidence, _, _) = self.resolver.resolve_with_retrieval(model)?;
-        Ok(evidence.tool_mode().map(|mode| match mode {
-            CodexCatalogToolMode::Direct => super::NativeToolMode::Direct,
-            CodexCatalogToolMode::CodeMode => super::NativeToolMode::CodeMode,
-            CodexCatalogToolMode::CodeModeOnly => super::NativeToolMode::CodeModeOnly,
-        }))
+        Ok(codex_tool_mode(&evidence))
     }
 
     /// Configures `selected`, the catalog-admitted Codex subscription route
     /// of [`gateway_route_selection`], from this read: Responses dispatch
     /// over the gateway, and each turn's inference permits from its own
     /// scope of the read's request gate. It reads nothing again, so a
-    /// caller may configure once more with another behavior.
+    /// caller may configure once more with another behavior. Its
+    /// re-resolution reads the catalog again and configures `selected`.
     ///
     /// # Errors
     /// Refuses a model the catalog does not admit, a behavior the route does
@@ -392,6 +465,44 @@ impl GatewayCodexCatalog {
         &self,
         selected: &SelectedProviderConfiguration,
     ) -> Result<GatewaySubscriptionRoute> {
+        let route = self.windowed(selected).await?;
+        let (gateway, clock, account, gate, selected) = (
+            self.gateway.clone(),
+            self.clock.clone(),
+            self.account.clone(),
+            self.request_gate.clone(),
+            selected.clone(),
+        );
+        let resolve: super::gateway_reresolve::Resolve = Box::new(move || {
+            let (gateway, clock, account, gate, selected) = (
+                gateway.clone(),
+                clock.clone(),
+                account.clone(),
+                gate.clone(),
+                selected.clone(),
+            );
+            Box::pin(async move {
+                let catalog = Self::read(&gateway, clock, &account, gate)
+                    .await
+                    .map_err(route_failure)?;
+                catalog.windowed(&selected).await.map_err(route_failure)
+            })
+        });
+        Ok(super::gateway_reresolve::reresolution(
+            NativeProvider::Codex,
+            &self.account,
+            route,
+            resolve,
+        )
+        .into())
+    }
+
+    /// `selected` configured from this read, with its catalog window, the
+    /// binding a fresh resolution must keep, and its side-request ports.
+    async fn windowed(
+        &self,
+        selected: &SelectedProviderConfiguration,
+    ) -> Result<super::gateway_reresolve::WindowedRoute> {
         use plakous_providers::openai::compile_codex_subscription_configuration;
         let (model, evidence, retrieval, images) = self
             .resolver
@@ -406,22 +517,47 @@ impl GatewayCodexCatalog {
         let configuration =
             compile_codex_subscription_configuration(selected, &authority, &evidence)
                 .map_err(responses_configuration)?;
-        Ok(GatewaySubscriptionRoute {
+        let route = super::gateway_reresolve::WindowedRoute {
             configured: configured(model, configuration, authority, self.request_gate.clone())?,
-            retrieval: Arc::new(crate::responses_retrieval::CodexRetrievalPort::new(
-                retrieval,
-            )),
-            image_gen: Some(Arc::new(crate::responses_images::CodexImagePort::new(
-                images,
-            ))),
-        })
+            admitted_until: evidence.catalog_expires_at(),
+            binding: super::gateway_reresolve::RouteBinding {
+                selection: evidence.credential_selection_epoch().to_string(),
+                route: evidence.route_fingerprint().to_string(),
+                tool_mode: codex_tool_mode(&evidence),
+                guidance: evidence.content_filter_guidance().map(ToOwned::to_owned),
+            },
+            ports: super::gateway_reresolve::RoutePorts {
+                retrieval: Arc::new(crate::responses_retrieval::CodexRetrievalPort::new(
+                    retrieval,
+                )),
+                image_gen: Some(Arc::new(crate::responses_images::CodexImagePort::new(
+                    images,
+                ))),
+            },
+        };
+        Ok(route)
     }
+}
+
+/// The tool mode a Codex catalog row names; `None` when it names none this
+/// build recognizes.
+#[cfg(feature = "codex")]
+fn codex_tool_mode(
+    evidence: &plakous_providers::openai::CodexModelResolutionEvidence,
+) -> Option<super::NativeToolMode> {
+    use plakous_providers::openai::CodexCatalogToolMode;
+    evidence.tool_mode().map(|mode| match mode {
+        CodexCatalogToolMode::Direct => super::NativeToolMode::Direct,
+        CodexCatalogToolMode::CodeMode => super::NativeToolMode::CodeMode,
+        CodexCatalogToolMode::CodeModeOnly => super::NativeToolMode::CodeModeOnly,
+    })
 }
 
 /// Configures `selected`, the catalog-admitted SuperGrok subscription route
 /// of [`gateway_route_selection`], for the gateway-held `account`: Responses
 /// dispatch over the gateway, every catalog permit from `request_gate` and
-/// each turn's inference permits from its own scope of it.
+/// each turn's inference permits from its own scope of it. Its
+/// re-resolution reads the catalog again and configures `selected`.
 ///
 /// # Errors
 /// Refuses a login whose gateway consent is not current, a login the
@@ -435,6 +571,44 @@ pub async fn grok_with_gateway(
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
 ) -> Result<GatewaySubscriptionRoute> {
+    let route = grok_windowed(
+        gateway,
+        clock.clone(),
+        account,
+        request_gate.clone(),
+        selected,
+    )
+    .await?;
+    let (gateway, owned_account, selected) =
+        (gateway.clone(), account.to_owned(), selected.clone());
+    let resolve: super::gateway_reresolve::Resolve = Box::new(move || {
+        let (gateway, clock, account, gate, selected) = (
+            gateway.clone(),
+            clock.clone(),
+            owned_account.clone(),
+            request_gate.clone(),
+            selected.clone(),
+        );
+        Box::pin(async move {
+            grok_windowed(&gateway, clock, &account, gate, &selected)
+                .await
+                .map_err(route_failure)
+        })
+    });
+    Ok(super::gateway_reresolve::reresolution(NativeProvider::Xai, account, route, resolve).into())
+}
+
+/// One gateway resolution of the SuperGrok route `selected`, with its
+/// catalog window, the binding a fresh resolution must keep, and its
+/// side-request ports.
+#[cfg(feature = "grok")]
+async fn grok_windowed(
+    gateway: &GatewayCustody,
+    clock: Arc<dyn Clock>,
+    account: &str,
+    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
+    selected: &SelectedProviderConfiguration,
+) -> Result<super::gateway_reresolve::WindowedRoute> {
     use plakous_providers::xai::{
         StandardXaiHttpConfig, XaiCompatibilityAcceptance, XaiNativeAuthManager,
         XaiSubscriptionIntegrationProfile, compile_supergrok_subscription_configuration,
@@ -476,9 +650,19 @@ pub async fn grok_with_gateway(
     let configuration =
         compile_supergrok_subscription_configuration(selected, &authority, &evidence)
             .map_err(responses_configuration)?;
-    Ok(GatewaySubscriptionRoute {
+    let route = super::gateway_reresolve::WindowedRoute {
         configured: configured(model, configuration, authority, request_gate)?,
-        retrieval: Arc::new(crate::responses_retrieval::XaiRetrievalPort::new(retrieval)),
-        image_gen: Some(Arc::new(crate::responses_images::XaiImagePort::new(images))),
-    })
+        admitted_until: evidence.catalog_expires_at(),
+        binding: super::gateway_reresolve::RouteBinding {
+            selection: evidence.credential_selection_epoch().to_owned(),
+            route: evidence.route_fingerprint().to_owned(),
+            tool_mode: None,
+            guidance: None,
+        },
+        ports: super::gateway_reresolve::RoutePorts {
+            retrieval: Arc::new(crate::responses_retrieval::XaiRetrievalPort::new(retrieval)),
+            image_gen: Some(Arc::new(crate::responses_images::XaiImagePort::new(images))),
+        },
+    };
+    Ok(route)
 }
