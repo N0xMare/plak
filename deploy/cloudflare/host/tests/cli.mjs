@@ -331,6 +331,20 @@ check(settled.busy === false, "interrupt returns once the session is idle", sett
 const removedLater = cli(["rm", stall[0].session, "--wait", "--timeout", "30s"]);
 expectExit(removedLater, 0, "rm --wait");
 
+// A root interrupt holds the queue for the operator, so with a follow-up
+// queued the session goes idle and interrupt returns when its turn ends.
+const behind = cli(["run", "--detach", bash("sleep 30")]).stdout.trim();
+expectExit(cli(["send", behind, "--queue", "--detach", bash("sleep 30")]), 0, "queue behind a running turn");
+await fetch(control + "/arm?mode=slow_stop", { method: "POST" });
+const cutAhead = cli(["interrupt", behind]);
+expectExit(cutAhead, 0, "interrupt with a follow-up queued");
+check(cutAhead.ms < 20_000, "interrupt with a follow-up queued returns when its turn ends", cutAhead);
+await sleep(1000);
+const held = cli(["show", behind, "--json"]).lines()[0];
+check(held.busy === false && held.queue?.length === 1, "the interrupt holds the queued follow-up", held);
+expectExit(cli(["queue", behind, "rm", held.queue[0].id]), 0, "queue rm of the held follow-up");
+expectExit(cli(["rm", behind, "--wait", "--timeout", "30s"]), 0, "rm once the held queue is empty");
+
 // Stop a running turn.
 const running = cli(["run", "--detach", bash("sleep 30")]);
 expectExit(running, 0, "run --detach");
