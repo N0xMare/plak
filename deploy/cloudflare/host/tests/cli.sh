@@ -2,7 +2,8 @@
 # The `plak` command line end to end: serves the self-hosted host's entry over
 # a runner-fixture bundle under workerd, with the real Home, Tree, Line and
 # relay objects, a paired fake runner and the scripted fixture gateway, then
-# drives the built `plak` binary through tests/cli.mjs.
+# drives the built `plak` binary through tests/cli.mjs, then `plak mcp`
+# through tests/mcp.mjs.
 #
 # usage: cli.sh FIXTURE_BUNDLE   (a bundle built with PLAK_CLOUDFLARE_FEATURES=runner-fixture)
 # PLAK_TEST_PLAK, when set, is the plak binary to use instead of building one.
@@ -68,4 +69,7 @@ host_pid=$!
 PLAK_CONFIG=$work/config.toml "$node" "$tests/cli.mjs" "$plak" "$PLAK_LOCAL_ORIGIN" \
     "http://127.0.0.1:$control" "$work" "$keys" \
     || { tail -n 60 "$work/host.log" >&2; exit 1; }
-echo "PASS cloudflare-host plak command line"
+# `plak mcp` over stdio against the same host, set up by cli.mjs.
+PLAK_CONFIG=$work/config.toml "$node" "$tests/mcp.mjs" "$plak" "http://127.0.0.1:$control" "$work/dot.png" \
+    || { tail -n 60 "$work/host.log" >&2; exit 1; }
+echo "PASS cloudflare-host plak command line and MCP server"

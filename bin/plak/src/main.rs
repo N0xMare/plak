@@ -13,6 +13,7 @@ use plak_client::{Config, Connection, Error, Host};
 mod catalog;
 mod control;
 mod directory;
+mod mcp;
 mod turn;
 
 /// The build ID sent in Hello.
@@ -131,6 +132,10 @@ enum Command {
     Wire(catalog::WireCommand),
     /// Print the agent skill for this build.
     Skill,
+    /// Serve run, send, wait, read, list, stop and catalog as MCP tools on
+    /// stdio.
+    #[command(after_help = "Example: claude mcp add plak -- plak mcp")]
+    Mcp,
 }
 
 /// A session named by ID, unique ID prefix, or `--last`.
@@ -413,6 +418,7 @@ fn main() -> ExitCode {
             Command::Host(command) => directory::host_command(&out, command),
             Command::Wire(catalog::WireCommand::Schema) => Ok(catalog::schema(&out)),
             Command::Skill => Ok(catalog::skill(&out)),
+            Command::Mcp => mcp::serve(host.map(str::to_owned)).await,
         }
     });
     match result {
