@@ -2145,7 +2145,20 @@ async fn a_cell_gets_the_text_of_a_tool_that_also_returns_an_image() -> TestResu
         "{text}"
     );
     assert!(store.ever_held(b"drew out.png"), "the answer was stored");
-    assert!(!store.ever_held(DRAWN), "no image bytes were stored");
+    // A row would hold the image as its data URL, so look for that payload
+    // too.
+    let drawn = plakous_model::ImageBlock::new(
+        "image/png",
+        plakous_model::MediaSource::bytes(png(DRAWN))?,
+    )?;
+    let url = plakous_tools::internal::inline_image_data_url(&drawn)
+        .ok_or("the drawn image has no data URL")?;
+    let payload = url.rsplit(',').next().unwrap_or_default();
+    assert!(!payload.is_empty(), "{url}");
+    assert!(
+        !store.ever_held(DRAWN) && !store.ever_held(payload.as_bytes()),
+        "no image bytes were stored"
+    );
     assert_eq!(drawing.calls.load(Ordering::Acquire), 1);
     Ok(())
 }
