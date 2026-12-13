@@ -608,7 +608,7 @@ async fn configure(
     };
     let follow = CatalogFollow {
         followed,
-        cells_cannot_serve: external_agents || line_tools.code_mode(template),
+        code_mode: line_tools.code_mode(template),
     };
     let line = construct::resolve(settings, binding, account.clone(), follow).map_err(refused)?;
     if let Followed::Row(_) = follow.followed {
@@ -630,12 +630,6 @@ async fn configure(
         CompositionSelection::NativePtc => Some(Ptc::Codex),
         _ => None,
     };
-    if ptc.is_some() && external_agents {
-        return Err(refused(format!(
-            "a {} template cannot enable the external agent tools: a cell cannot call them yet",
-            line.composition.as_str()
-        )));
-    }
     if ptc.is_some() && line.optional_tools.contains(&OptionalTool::ImageGen) {
         return Err(refused(format!(
             "a {} template cannot select image_gen: a cell cannot receive images yet",
@@ -651,6 +645,8 @@ async fn configure(
     let mut tools = ToolRegistryBuilder::default();
     let mut cell_tools = ToolRegistryBuilder::default();
     let mut nested = Vec::new();
+    // The external agent tools a PTC line's cells call by their own names.
+    let mut agents = Vec::new();
     // The names a cell's call of which the line answers again from its
     // record after a reset: the topology and runner coding tools.
     let mut replay_safe = std::collections::BTreeSet::new();
@@ -688,11 +684,14 @@ async fn configure(
             pack = pack.with_default_agent_mode(mode);
         }
         for registration in pack.registrations().map_err(refused)? {
-            // The line's menu presents nested-eligible tools; cells reach only
-            // the `nested` list, which holds no Amp tool.
-            line_registry
-                .register(registration.nested_eligible())
-                .map_err(refused)?;
+            // The line's menu presents nested-eligible tools. A PTC line's
+            // cells call all six, `spawn` and `send` included; `code_js`
+            // nests none of them.
+            let registration = registration.nested_eligible();
+            if ptc.is_some() {
+                agents.push(crate::codemode::external_agent_tool(&registration).map_err(refused)?);
+            }
+            line_registry.register(registration).map_err(refused)?;
         }
     }
     // A line created before its runner facts were frozen keeps the shell
@@ -754,11 +753,13 @@ async fn configure(
         })?;
     // The cells bind once their tools' surface compiles with the route.
     let cells = if let Some(ptc) = ptc {
-        // A cell calls the topology and MCP tools as `code_js` does; it
-        // calls the coding tools under the route's names.
+        // A cell calls the topology, MCP and external agent tools by their
+        // own names and gets their results as values; it calls the coding
+        // tools under the route's names.
         let direct = nested
             .into_iter()
             .filter(|tool| !coding.contains(tool.name()))
+            .chain(agents)
             .collect();
         let cells = crate::codemode::PtcLine::new(
             ptc,

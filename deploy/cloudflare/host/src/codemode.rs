@@ -3,7 +3,8 @@
 //! a cell session that outlives each call, whose cells call the line's
 //! other tools under its prompt's names, and the durable `code_js` and
 //! `code_py` of a template that enables `code_mode`, which nest the line's
-//! MCP, topology and runner coding tools. A nested runner call carries the
+//! MCP, topology and runner coding tools. A PTC line's cells also call the
+//! external agent tools. A nested runner call carries the
 //! claim of the call driving the cell, under its own derived call id.
 
 use std::collections::BTreeSet;
@@ -166,6 +167,28 @@ pub(crate) fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) ->
 /// again under them with the recorded answer; reads have no effect.
 pub(crate) fn runner_tool(registration: &ToolRegistration) -> Result<NestedTool, ToolRuntimeError> {
     Ok(NestedTool::from_registration(registration)?.replay_safe())
+}
+
+/// The external agent tool `registration`, run by its own executor, its
+/// JSON result reaching the cell as a value. Amp's Threads API takes no
+/// idempotency key, so the line's record alone keeps an effect single: the
+/// cell session marks each nested call sent before it goes out and stores
+/// its answer as it arrives, and a cell restored after a reset gets the
+/// stored answer, or, for a call sent and never answered, that its outcome
+/// is unknown. `external_agent_spawn` and `external_agent_send` are
+/// therefore never sent twice. The read-only four are replay-safe: sent
+/// again after a reset, they read again and change nothing.
+pub(crate) fn external_agent_tool(
+    registration: &ToolRegistration,
+) -> Result<NestedTool, ToolRuntimeError> {
+    let tool = NestedTool::from_registration(registration)?;
+    Ok(
+        if registration.definition().effect() == plakous::model::ToolEffect::ReadOnly {
+            tool.replay_safe()
+        } else {
+            tool
+        },
+    )
 }
 
 /// The `code_js` and `code_py` registrations over `nested`, under the

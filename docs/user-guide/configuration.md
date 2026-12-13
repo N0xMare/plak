@@ -103,9 +103,11 @@ line only `exec_py` and `wait_py`: the model writes a JavaScript or Python
 cell that calls the line's other tools, the runner's coding tools under the
 route's names among them. A cell that is still running when its yield window
 ends keeps running; the model observes it with `wait_js` or `wait_py`, in the
-same turn or a later one. A `js-ptc` or `py-ptc` template may not enable
-`code_mode` or select `image_gen`, and on a root line it may not enable
-`external_agents` yet.
+same turn or a later one. A `js-ptc`, `py-ptc` or `native-ptc` template may
+not enable `code_mode` or select `image_gen`. On a root line with
+`external_agents`, its cells call the six external agent tools; a cell
+restored after the line restarted never sends a spawn or a message twice,
+and is told when a spawn's outcome is unknown.
 
 ### Human metadata
 
@@ -204,9 +206,9 @@ server the document lacks, or that sets an `Authorization` header instead of
   (Python), which run inside the line's Wasm and call the line's MCP,
   topology and runner coding tools. A cell runs at most 30 s and prints at
   most 256 KiB.
-- `external_agents` gives a root line `external_agent_spawn`, `_list`,
-  `_status`, `_read` and `_send`, which run Amp threads with the gateway's
-  `amp` key and spend that account's credits.
+- `external_agents` gives a root line `external_agent_spawn`, `_wait`,
+  `_list`, `_status`, `_read` and `_send`, which run Amp threads with the
+  gateway's `amp` key and spend that account's credits.
 
 ## `gateway.toml`
 

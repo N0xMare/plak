@@ -9,7 +9,7 @@ const DIRECT_ROW: CatalogFollow = row(NativeToolMode::Direct);
 const fn row(mode: NativeToolMode) -> CatalogFollow {
     CatalogFollow {
         followed: Followed::Row(mode),
-        cells_cannot_serve: false,
+        code_mode: false,
     }
 }
 use plakd_wire_types::hosted_settings::{
@@ -823,8 +823,9 @@ fn plakous_default_follows_a_code_mode_only_row_and_a_pinned_line_keeps_its_comp
         )
         .is_err()
     );
-    // A template whose tools a cell cannot serve keeps `plakous-default`
-    // Direct; naming `native-ptc` on it is the line's own refusal.
+    // `image_gen` and `code_mode`, which a cell cannot call, keep
+    // `plakous-default` Direct; naming `native-ptc` with them is the line's
+    // own refusal.
     assert_eq!(
         bind(default, &["image_gen"], false, code_mode),
         Ok(CompositionSelection::Direct)
@@ -835,7 +836,7 @@ fn plakous_default_follows_a_code_mode_only_row_and_a_pinned_line_keeps_its_comp
             &[],
             false,
             CatalogFollow {
-                cells_cannot_serve: true,
+                code_mode: true,
                 ..code_mode
             }
         ),
@@ -854,12 +855,47 @@ fn plakous_default_follows_a_code_mode_only_row_and_a_pinned_line_keeps_its_comp
                 false,
                 CatalogFollow {
                     followed: Followed::Pinned(pinned),
-                    cells_cannot_serve: false,
+                    code_mode: false,
                 }
             ),
             Ok(pinned)
         );
     }
+}
+
+/// A Codex `plakous-default` root whose settings give every root line the
+/// external agent tools binds Codex Code Mode on a `CodeModeOnly` row: its
+/// cells call those tools. Only `code_mode` keeps it Direct.
+#[test]
+fn a_codex_root_with_the_external_agent_tools_follows_a_code_mode_only_row() {
+    let mut settings = settings();
+    settings.line_tools = Some(HostedLineTools {
+        root_external_agents: true,
+        ..Default::default()
+    });
+    let lead = settings.templates.get_mut("lead").unwrap();
+    lead.account = "codex".to_owned();
+    lead.model = "gpt-6.2-sol".to_owned();
+    lead.effort = Some("low".to_owned());
+    lead.tools = Vec::new();
+    let template = settings.templates["lead"].clone();
+    let bind = |code_mode: bool| {
+        resolve_line(
+            &settings,
+            &template,
+            "codex".parse().expect("account"),
+            "build",
+            None,
+            false,
+            CatalogFollow {
+                code_mode,
+                ..row(NativeToolMode::CodeModeOnly)
+            },
+        )
+        .map(|line| line.composition)
+    };
+    assert_eq!(bind(false), Ok(CompositionSelection::NativePtc));
+    assert_eq!(bind(true), Ok(CompositionSelection::Direct));
 }
 
 /// The OpenAI API table names only reviewed API models.

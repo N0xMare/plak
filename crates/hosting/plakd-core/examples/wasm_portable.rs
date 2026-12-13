@@ -37,7 +37,7 @@ fn check_line(
                 false,
                 CatalogFollow {
                     followed: Followed::Row(NativeToolMode::Direct),
-                    cells_cannot_serve: false,
+                    code_mode: false,
                 },
             )?
             .prompt_profile(settings.subagents, surface, workspace)

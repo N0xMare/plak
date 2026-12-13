@@ -157,10 +157,13 @@ const SETTINGS = {
         // cells' results; `LINE_TOOLS` gives them the lebop MCP server.
         cells: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
         cells_py: { ...template("openrouter", "vendor/model-wide"), composition: "py-ptc" },
-        // PTC templates a line refuses: `LINE_TOOLS` gives the first the
-        // external agent tools and the second `code_mode`; the third
-        // selects `image_gen`.
+        // `LINE_TOOLS` gives this `js-ptc` root and the `plakous-default`
+        // Codex root on the fixture's `code_mode_only` row the external
+        // agent tools, which their cells call.
         cells_amp: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
+        codex_amp: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
+        // PTC templates a line refuses: `LINE_TOOLS` gives the first
+        // `code_mode`; the second selects `image_gen`.
         cells_code: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
         cells_image: { ...template("openai", "gpt-5.6-luna", "low", ["image_gen"]), composition: "js-ptc" },
         // `plakous-default` on the fixture's `code_mode_only` Codex row.
@@ -1094,7 +1097,6 @@ export const codemode_refused = {
             headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
         const reasons = {};
         for (const [name, reason] of [
-            ["cells_amp", "a js-ptc template cannot enable the external agent tools: a cell cannot call them yet"],
             ["cells_image", "a js-ptc template cannot select image_gen: a cell cannot receive images yet"],
             ["cells_code", "a js-ptc template cannot also enable code_mode"],
         ]) {
@@ -1249,6 +1251,105 @@ export const external_agents = {
         check(root.dispatches === 2 * turns, "two model rounds per root turn", root);
         await listing("amp-settings", "root", false, 2, true);
         console.log("line external agents passed: " + JSON.stringify({ turns, relayed }));
+    },
+};
+
+// A PTC root line's cells call the external agent tools. Each variant's cell
+// spawns an Amp thread and waits on it; the line resets while the spawn is
+// out. The restored cell learns the spawn's outcome is unknown and is not
+// sent again, finds the thread with `external_agent_list` and waits on it:
+// Amp sees exactly one spawn per cell. `codex_amp` is a `plakous-default`
+// Codex root on the fixture's `code_mode_only` row, which binds Codex Code
+// Mode with the external agent tools; `cells_amp` is a `js-ptc` root.
+const AMP_CELLS = {
+    codex: { template: "codex_amp", wait: "wait",
+        exec: source => "custom:exec // @exec: {\"yield_time_ms\": 1000}\n" + source },
+    js: { template: "cells_amp", wait: "wait_js",
+        exec: source => "call:exec_js " + JSON.stringify({ yield_time_ms: 1000, source }) },
+};
+const AMP_TOOLS = ["external_agent_spawn", "external_agent_wait", "external_agent_list", "external_agent_status",
+    "external_agent_read", "external_agent_send"];
+const AMP_CELL = [
+    "let thread;",
+    "try {",
+    "  const spawned = await tools.external_agent_spawn({ message: 'Fix the flaky test', title: 'Flaky test' });",
+    "  thread = spawned.thread.id; text('spawned ' + thread);",
+    "} catch (error) {",
+    "  text('spawn ' + String(error?.message ?? error));",
+    "  const listed = await tools.external_agent_list({});",
+    "  thread = listed.threads[0].id; text('listed ' + thread);",
+    "}",
+    "const waited = await tools.external_agent_wait({ thread_ids: [thread], timeout_seconds: 5 });",
+    "text('waited ' + waited.settled[0].thread.id + ' ' + waited.settled[0].thread.state);",
+].join("\n");
+
+export const codemode_amp = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const tree = env.TREE.getByName(TREE);
+        const gateway = (path, init = {}) => env.GATEWAY.fetch("http://gateway.invalid" + path,
+            { ...init, headers: { "plak-gateway-key": "offline-line-gateway" } });
+        const counts = async () => (await gateway("/fixture-counts")).json();
+        const spawns = async () => (await counts()).amp
+            .filter(entry => entry.method === "POST" && entry.url.endsWith("/api/v2/threads")).length;
+        await gateway("/fixture-amp", { method: "POST" });
+        const passed = {};
+        for (const [label, { template, wait, exec }] of Object.entries(AMP_CELLS)) {
+            const operation = `tree:t1:amp-cells-${label}:create`;
+            const id = line_for_operation(operation);
+            const key = "line:" + id;
+            const stub = () => env.LINE.getByName(key);
+            const probe = async () => {
+                try { return await stub().testState(); } catch { return { state: {} }; }
+            };
+            let n = 0;
+            const turn = async text => {
+                const command = `amp-cells-${label}-` + (++n);
+                check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, text)))
+                    === "accepted", "accepted " + command);
+                await waitFor(command + " terminal", async () => {
+                    await probe();
+                    return terminals(await tree.facts(), command).length > 0;
+                }, 60_000);
+                await waitFor(command + " settled", async () => (await probe()).state.turn === null);
+                return (await counts()).toolResults.at(-1) ?? "";
+            };
+            check(applied(await tree.send(key, "create", {}, create(id, operation, null, template)))?.line === id,
+                label + " create");
+            await waitFor(label + " created", async () => (await probe()).state.created);
+            await turn("hello");
+            const named = (await counts()).tools.at(-1).names;
+            if (label === "codex") {
+                const { tools, instructions } = (await counts()).codexTools.at(-1);
+                check(tools.map(tool => tool.name).join() === "exec,wait", label + ": only exec and wait", named);
+                check(AMP_TOOLS.every(name => tools[0].description.includes("### `" + name + "`")
+                    && instructions.includes(name)), label + ": exec and the prompt list the six tools",
+                    tools[0].description);
+            } else {
+                check(named.join() === "exec_js,wait_js", label + ": only exec_js and wait_js", named);
+            }
+            const before = await spawns();
+            await gateway("/fixture-amp-hold?ms=20000", { method: "POST" });
+            const running = await turn(exec(AMP_CELL));
+            check(running.includes("running"), label + ": the cell yielded while the spawn is out", running);
+            check(await spawns() === before + 1, label + ": the spawn reached Amp");
+            const rows = (await stub().testCells()).map(row => row.call);
+            const cell = rows.find(call => call.startsWith("cell:"))?.slice(5);
+            check(cell !== undefined && rows.includes(`sent:${cell}:1`) && !rows.includes(`answer:${cell}:1`),
+                label + ": the cell was kept with its spawn sent and unanswered", rows);
+            try { await stub().testEvict(); } catch { /* The eviction ends this call. */ }
+            let result = "";
+            for (let waits = 0; waits < 5 && !result.includes("waited "); waits++) {
+                result = await turn(`call:${wait} ` + JSON.stringify({ cell_id: cell, yield_time_ms: 20_000 }));
+            }
+            const thread = "T-fixture-" + (before + 1);
+            check(result.includes("outcome of this external_agent_spawn call is unknown")
+                && result.includes("listed " + thread) && result.includes(`waited ${thread} awaiting_approval`),
+                label + ": the restored cell learned the spawn's outcome, listed and waited", result);
+            check(await spawns() === before + 1, label + ": Amp saw exactly one spawn", (await counts()).amp);
+            passed[label] = { cell, result };
+        }
+        console.log("code mode amp passed: " + JSON.stringify(passed));
     },
 };
 

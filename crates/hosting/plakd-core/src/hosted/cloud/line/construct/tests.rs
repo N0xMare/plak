@@ -25,7 +25,7 @@ use plakous::subscriptions::NativeToolMode;
 
 const DIRECT_ROW: CatalogFollow = CatalogFollow {
     followed: Followed::Row(NativeToolMode::Direct),
-    cells_cannot_serve: false,
+    code_mode: false,
 };
 use crate::orchestration::tree::tool_surface::ToolContract;
 
@@ -573,7 +573,7 @@ fn a_line_prompt_follows_its_composition() -> TestResult {
                 false,
                 CatalogFollow {
                     followed,
-                    cells_cannot_serve: false,
+                    code_mode: false,
                 },
             )?;
             assert_eq!(line.composition, expected, "{account} {model}");

@@ -1752,8 +1752,8 @@ tool mode is its account's live catalog row; an `openai` row is
 `crates/hosting/plakd-core/src/hosted/line_settings.rs`), and every other
 row is Direct. `native-ptc` named on any other row refuses line settings.
 `plakous-default` binds `native-ptc` on a `CodeModeOnly` row unless the line
-also has a tool a cell cannot call (the external agent tools, `code_mode`
-or `image_gen`), and Direct otherwise; on `openai-compat` it binds Direct.
+also has a tool a cell cannot call (`code_mode` or `image_gen`), and Direct
+otherwise; on `openai-compat` it binds Direct.
 A line records the composition it first resolves and binds that record for
 its life, so a catalog, settings or build change never changes a live
 line's tools; a line whose session predates the record keeps Direct. A line
@@ -1770,11 +1770,17 @@ catalog row admits that Direct presentation when the route configures:
 `direct` and `code_mode_only` rows admit it, a `code_mode` row refuses it,
 and only a `code_mode_only` row admits exactly `exec` and `wait`.
 A cell calls the topology and MCP tools as a `code_js` cell does and gets
-their results as values, and calls every other tool through the route's
-projection and gets its canonical result text (chapter 01 section 9.1). The
-cells' session and nested calls behave as `code_js` and `code_py` cells do
-(section 4.8), except that a cell outlives the call that started it: the
-model observes it with `wait` in a later call or turn.
+their results as values, calls a root line's six external agent tools by
+their own names and gets their JSON results as values, and calls every other
+tool through the route's projection and gets its canonical result text
+(chapter 01 section 9.1). The cells' session and nested calls behave as
+`code_js` and `code_py` cells do (section 4.8), except that a cell outlives
+the call that started it: the model observes it with `wait` in a later call
+or turn. Amp's Threads API takes no idempotency key, so the line's record
+alone keeps `external_agent_spawn` and `external_agent_send` single: a cell
+restored after a reset gets a call's recorded answer, and for one sent and
+never answered it gets that the outcome is unknown, and nothing is sent
+again. The four reading tools are sent again.
 
 ### 6.6 The template card
 

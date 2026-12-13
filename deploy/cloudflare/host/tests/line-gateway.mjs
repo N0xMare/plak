@@ -24,6 +24,9 @@ let outageAfter = null;
 // The `amp` token is unset until a test sets it, as on a fresh gateway.
 let ampReady = false;
 const ampThreads = new Map();
+// The next `POST /threads` creates its thread at once and answers only
+// after `ampHoldMs`, so a test can reset the line while the spawn is out.
+let ampHoldMs = 0;
 // Each account's exact inference endpoint.
 const inference = new Map([
     ["openrouter", origin + "/chat/completions"],
@@ -384,6 +387,12 @@ function amp(envelope, body, transmission) {
         ] });
         return answer(201, { thread: { id, url: threadUrl(id), agentMode: request.agentMode ?? "smart" } });
     }
+    if (envelope.method === "GET" && path === "/user/threads") {
+        const threads = [...ampThreads].reverse().map(([id, thread]) => ({ id, title: thread.request.title ?? null,
+            archived: false, agentState: { state: "awaiting_approval", updatedAt: "2026-12-08T00:00:00Z" },
+            labels: thread.request.labels ?? [], stats: { messageCount: thread.messages.length }, subThreads: [] }));
+        return answer(200, { threads, nextCursor: null });
+    }
     const [, id, leaf] = /^\/threads\/([^/]+)\/(metadata|messages)$/u.exec(path) ?? [];
     const thread = ampThreads.get(id);
     if (!thread) return answer(404, { error: "thread not found" });
@@ -437,6 +446,10 @@ export default {
             ampReady = true;
             return Response.json({ ready: ampReady });
         }
+        if (request.method === "POST" && url.pathname === "/fixture-amp-hold") {
+            ampHoldMs = Number(url.searchParams.get("ms"));
+            return Response.json({ hold: ampHoldMs });
+        }
         if (request.method === "POST" && url.pathname === "/fixture-outage") {
             // The gateway goes down after `after` more calls, or comes back.
             const after = url.searchParams.get("after");
@@ -489,7 +502,13 @@ export default {
         const body = decoder.decode(bytes.slice(4 + size));
         if (envelope.account === "amp") {
             if (!ampReady || envelope.expected.account_binding !== binding) return invalid("amp custody envelope");
-            return amp(envelope, body, request.headers.get("plak-gateway-transmission"));
+            const answered = amp(envelope, body, request.headers.get("plak-gateway-transmission"));
+            if (ampHoldMs > 0 && envelope.method === "POST" && envelope.url.endsWith("/api/v2/threads")) {
+                const hold = ampHoldMs;
+                ampHoldMs = 0;
+                await new Promise(resolve => setTimeout(resolve, hold));
+            }
+            return answered;
         }
         const expected = subscriptions[envelope.account]?.identity.account_binding ?? binding;
         if (!inference.has(envelope.account) || envelope.expected.account_binding !== expected) {

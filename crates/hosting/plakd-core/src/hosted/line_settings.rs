@@ -569,15 +569,16 @@ pub enum Followed {
     Pinned(CompositionSelection),
 }
 
-/// What `plakous-default` follows, and whether the line enables tools a
-/// cell cannot call, which keep it Direct.
+/// What `plakous-default` follows, and whether the line enables
+/// `code_mode`, which keeps it Direct.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CatalogFollow {
     /// The row or the recorded composition.
     pub followed: Followed,
-    /// The line also enables tools a cell cannot call: the external agent
-    /// tools or `code_mode`.
-    pub cells_cannot_serve: bool,
+    /// The line also enables `code_mode`, whose `code_js` and `code_py` a
+    /// cell does not nest. Every other line tool, the external agent tools
+    /// among them, a cell calls.
+    pub code_mode: bool,
 }
 
 /// Bind one template to the selected gateway account and runner reference.
@@ -585,8 +586,8 @@ pub struct CatalogFollow {
 /// follows; the route's qualification decides the optional tools.
 ///
 /// `plakous-default` binds Codex Code Mode (`native-ptc`) on a
-/// `CodeModeOnly` row unless the line enables a tool a cell cannot call,
-/// and Direct otherwise. `native-ptc` named explicitly needs that row.
+/// `CodeModeOnly` row unless the line enables `code_mode` or selects
+/// `image_gen`, which a cell cannot call, and Direct otherwise. `native-ptc` named explicitly needs that row.
 ///
 /// # Errors
 /// Refuses a wrong route, unsupported composition or tool, missing runner,
@@ -659,8 +660,7 @@ pub fn resolve_line<'a>(
         .map_err(|tool| Unsupported {
             feature: tool.to_string(),
         })?;
-    let cells_serve =
-        !follow.cells_cannot_serve && !optional_tools.contains(&OptionalTool::ImageGen);
+    let cells_serve = !follow.code_mode && !optional_tools.contains(&OptionalTool::ImageGen);
     let composition = match (configured, follow.followed) {
         (CompositionSelection::FollowCatalog, _) if openai_compat.is_some() => {
             CompositionSelection::Direct

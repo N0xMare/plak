@@ -56,6 +56,10 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:o
 # A root line's Amp tools through the gateway's custodied `amp` token.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:external_agents"
+# A `native-ptc` Codex root's and a `js-ptc` root's cells spawn an Amp thread
+# and wait on it; a reset while the spawn is out sends it no second time.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_amp"
 # A gateway outage at configure, open and mid-turn on root and Codex lines.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:outage"
