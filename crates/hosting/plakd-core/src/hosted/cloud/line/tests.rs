@@ -1845,6 +1845,42 @@ fn queued_followups_change_only_at_the_revision_the_operator_saw() {
 }
 
 #[test]
+fn a_delete_drops_only_the_followups_a_paused_drain_holds() {
+    let mut line = Line::new();
+    line.create();
+    for (n, (id, text)) in [("cmd-1", "one"), ("cmd-2", "two"), ("cmd-3", "three")]
+        .into_iter()
+        .enumerate()
+    {
+        let target = (n > 0).then_some("turn-1");
+        line.send(
+            &format!("m{n}"),
+            Expectations::default(),
+            root_effect(id, text, target),
+        );
+    }
+    line.tx(|p| record_turn(p, "cmd-1", "turn-1"));
+    // Behind a running turn the follow-ups drain on their own: kept.
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::DiscardHeld, 10)));
+    assert_eq!(queued(&line).len(), 2);
+    // A failed turn pauses the drain; the held follow-ups are dropped, and
+    // the tree withdraws each.
+    publish(&line, 2, terminal_fact("cmd-1"));
+    assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
+    assert!(line.state().paused);
+    assert!(line.tx(|p| edit_queue(p, &QueueEdit::DiscardHeld, 11)));
+    assert_eq!(queued(&line), Vec::<(String, u64, String)>::new());
+    assert!(line.state().turn.is_none());
+    let withdrawn: Vec<Value> = line
+        .tx(|p| p.pending(TREE, 32))
+        .into_iter()
+        .filter(|frame| frame.body["kind"] == "queue_withdrawn")
+        .map(|frame| frame.body["command"].clone())
+        .collect();
+    assert_eq!(withdrawn, ["cmd-2", "cmd-3"]);
+}
+
+#[test]
 fn a_manual_compaction_is_recorded_once_and_holds_turns_until_it_settles() {
     let mut line = Line::new();
     line.create();

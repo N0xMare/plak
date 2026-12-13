@@ -2373,6 +2373,9 @@ pub enum QueueEdit {
     /// The operator's interrupt of a prompt the line has not started:
     /// withdraw it instead of starting it.
     Withdraw,
+    /// The session is being deleted: drop every follow-up the paused drain
+    /// holds, as a delete of each.
+    DiscardHeld,
 }
 
 impl QueueEdit {
@@ -2384,7 +2387,7 @@ impl QueueEdit {
             | Self::Delete { id, .. }
             | Self::SendNow { id, .. }
             | Self::Move { id, .. } => id,
-            Self::Resume | Self::Recover | Self::Withdraw => "",
+            Self::Resume | Self::Recover | Self::Withdraw | Self::DiscardHeld => "",
         }
     }
 
@@ -2394,7 +2397,7 @@ impl QueueEdit {
             | Self::Delete { revision, .. }
             | Self::SendNow { revision, .. }
             | Self::Move { revision, .. } => *revision,
-            Self::Resume | Self::Recover | Self::Withdraw => 0,
+            Self::Resume | Self::Recover | Self::Withdraw | Self::DiscardHeld => 0,
         }
     }
 }
@@ -2459,6 +2462,54 @@ fn recover_line<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result
     Ok(true)
 }
 
+/// Drops queued follow-up `id` and withdraws its command from the tree.
+fn withdraw_queued<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    state: &LineState,
+    id: &str,
+    now: i64,
+) -> Result<()> {
+    let tx = protocol.sql();
+    tx.run("DELETE FROM line_turn WHERE command=?1", &[Text(id)])?;
+    tx.run("DELETE FROM line_queue WHERE command=?1", &[Text(id)])?;
+    let request = TreeRequest::QueueWithdrawn {
+        line: state.line.clone(),
+        command: id.to_owned(),
+    };
+    protocol.enqueue(
+        &state.tree,
+        &format!("queue-withdrawn:{id}"),
+        Expectations::default(),
+        now + FIRST_RETRY_MS,
+        |_| Ok(serde_json::to_value(&request)?),
+    )?;
+    Ok(())
+}
+
+/// Drops every follow-up a paused drain holds, each withdrawn from the
+/// tree as a delete is: nothing starts them until the operator resumes, so
+/// they must not keep a session being deleted busy. Returns whether any
+/// was dropped.
+fn discard_held<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
+    let Some(state) = state(protocol)? else {
+        return Ok(false);
+    };
+    let Some(pause) = drain_pause(protocol.sql())? else {
+        return Ok(false);
+    };
+    if state.phase != Phase::Open {
+        return Ok(false);
+    }
+    let held: Vec<_> = queue(protocol)?
+        .into_iter()
+        .filter(|item| pause.admit.as_deref() != Some(item.id.as_str()))
+        .collect();
+    for item in &held {
+        withdraw_queued(protocol, &state, &item.id, now)?;
+    }
+    Ok(!held.is_empty())
+}
+
 /// Applies one queue change only when the item is still queued at the
 /// revision the operator saw. Returns whether it applied. A deleted item's
 /// command is withdrawn from the tree through the outbox.
@@ -2474,6 +2525,7 @@ pub fn edit_queue<S: Sql>(
         QueueEdit::Resume => return resume_drain(protocol, now),
         QueueEdit::Recover => return recover_line(protocol, now),
         QueueEdit::Withdraw => return request_withdrawal(protocol, now),
+        QueueEdit::DiscardHeld => return discard_held(protocol, now),
         _ => {}
     }
     let Some(state) = state(protocol)? else {
@@ -2506,24 +2558,14 @@ pub fn edit_queue<S: Sql>(
             None
         }
         QueueEdit::Delete { .. } => {
-            tx.run("DELETE FROM line_turn WHERE command=?1", &[Text(id)])?;
-            tx.run("DELETE FROM line_queue WHERE command=?1", &[Text(id)])?;
-            let request = TreeRequest::QueueWithdrawn {
-                line: state.line.clone(),
-                command: id.to_owned(),
-            };
-            protocol.enqueue(
-                &state.tree,
-                &format!("queue-withdrawn:{id}"),
-                Expectations::default(),
-                now + FIRST_RETRY_MS,
-                |_| Ok(serde_json::to_value(&request)?),
-            )?;
+            withdraw_queued(protocol, &state, id, now)?;
             return Ok(true);
         }
         QueueEdit::SendNow { .. } => Some(0),
         QueueEdit::Move { new_index, .. } => Some((*new_index).min(queued.len() - 1)),
-        QueueEdit::Resume | QueueEdit::Recover | QueueEdit::Withdraw => return Ok(false),
+        QueueEdit::Resume | QueueEdit::Recover | QueueEdit::Withdraw | QueueEdit::DiscardHeld => {
+            return Ok(false);
+        }
     };
     if let Some(position) = order {
         let item = queued.remove(index);

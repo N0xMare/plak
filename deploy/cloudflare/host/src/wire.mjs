@@ -810,7 +810,10 @@ export class WireSockets {
                     const stub = line ? objectStub(this.env.LINE, line) : null;
                     // A line that cannot answer leaves the session busy.
                     const withdrawn = stub ? await stub.editQueue({ op: "withdraw" }).catch(() => null) : null;
-                    const applied = withdrawn?.kind === "edited" && withdrawn.applied;
+                    // Follow-ups a paused drain holds start only if the
+                    // operator resumes it; deleting the session drops them.
+                    const discarded = stub ? await stub.editQueue({ op: "discard_held" }).catch(() => null) : null;
+                    const applied = [withdrawn, discarded].some(edit => edit?.kind === "edited" && edit.applied);
                     for (const end = Date.now() + 5_000; stub && !closed && Date.now() < end;) {
                         const idle = (await stub.deliverNow().catch(() => null))?.idle === true;
                         // A turn still running keeps the session busy.
