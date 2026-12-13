@@ -1,6 +1,6 @@
 [package]
 name = "plakous-image"
-description = "Pure image sniffing for png, jpeg, gif and webp headers"
+description = "Image sniffing, and normalization of png, jpeg, gif and webp into tool-result bounds"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,18 @@ exclude.workspace = true
 layer = "common"
 class = "published-internal"
 neutral = true
+
+[features]
+default = []
+# Decoding, downscaling and re-encoding a tool-result image (png, jpeg, gif
+# first frame, webp). Without it only the header sniffer remains.
+normalize = ["dep:image"]
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
+
+[dev-dependencies]
+sha2.workspace = true
 
 [lints]
 workspace = true

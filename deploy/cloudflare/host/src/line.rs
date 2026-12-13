@@ -162,6 +162,12 @@ struct Host {
 const DELIVERY_RETRY: &str = "CREATE TABLE IF NOT EXISTS line_delivery_retry(\
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL) STRICT";
 
+/// What decoding one tool-result image may cost in the isolate: 64 MiB of
+/// decoded pixels (a 16-megapixel RGBA image) and the library's edge bound.
+/// The isolate's 128 MiB also holds the source and the downscaled copy.
+const TOOL_IMAGE_DECODE: plakous::tools::DecodeLimits =
+    plakous::tools::DecodeLimits::new(64 * 1024 * 1024, 16_384);
+
 /// A configuration no retry can change.
 fn refused(reason: impl std::fmt::Display) -> ConfigureFailure {
     ConfigureFailure::Refused(reason.to_string())
@@ -909,7 +915,10 @@ async fn configure(
         .compaction_trigger_percent(Some(Arc::new(move || trigger)))
         .request_policy(policy)
         .runtime(runtime)
-        .clock(utc);
+        .clock(utc)
+        .image_normalizer(Arc::new(plakous::tools::ToolImageDecoder::new(
+            TOOL_IMAGE_DECODE,
+        )));
     if !legacy {
         builder = builder.job_config(job_config);
     }

@@ -927,20 +927,25 @@ pub fn visual_read(environment: &ExecutionEnvironment) -> Option<&VisualReadSess
     environment.visual_read()
 }
 
-/// Refuses blocking tool work on a host without tool authority.
+/// Runs `work` inline: a wasm32 host has one thread and no blocking pool.
+/// Cancellation is checked before the work starts; once started it runs to
+/// completion.
 #[cfg(target_arch = "wasm32")]
 #[expect(
     clippy::unused_async,
     reason = "keeps the native async signature callers await"
 )]
 pub async fn join_blocking<T: Send + 'static>(
-    _: &CancellationToken,
-    _: impl FnOnce() -> T + Send + 'static,
+    cancellation: &CancellationToken,
+    work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ToolRuntimeError> {
-    Err(ToolRuntimeError::new(
-        ToolRuntimeErrorKind::Execution,
-        "host has no blocking tool authority",
-    ))
+    if cancellation.is_cancelled() {
+        return Err(ToolRuntimeError::new(
+            ToolRuntimeErrorKind::Cancelled,
+            "tool execution was cancelled",
+        ));
+    }
+    Ok(work())
 }
 
 /// Runs `work` on the blocking pool and waits for it without occupying an

@@ -79,6 +79,11 @@ export class FakeRunner extends DurableObject {
         this.#state.files.set(path, encoder.encode(head + "x".repeat(size - head.length)));
     }
 
+    /** Stores a workspace file of exactly these bytes, given in base64. */
+    seedBytes(path, base64) {
+        this.#state.files.set(path, Uint8Array.from(atob(base64), char => char.charCodeAt(0)));
+    }
+
     /** A workspace file's size, its first bytes and how many mutations wrote it. */
     file(path) {
         const bytes = this.#state.files.get(path);
@@ -1787,8 +1792,8 @@ export const codemode_runner_codex = {
 };
 
 // A `js-ptc` line's cell calls `image_gen` and gets its text, and the image
-// is written once; the cell's own `image(...)` output is a tool-result
-// image, which this host omits as it omits any. A reset while a second
+// is written once; the cell's own `image(...)` output reaches the model, as
+// the route's model takes image input. A reset while a second
 // cell's write is out sends nothing again: the restored cell learns the
 // call's outcome is unknown, and that image too is requested and written
 // once.
@@ -1808,10 +1813,10 @@ export const codemode_runner_images = {
         ].join("\n") });
 
         const result = await turn(draw("cell-fox-1.png"));
-        check(result.startsWith("Script completed") && result.includes("drawn string: image_gen wrote cell-fox-1.png")
+        check(result.includes("Script completed") && result.includes("drawn string: image_gen wrote cell-fox-1.png")
             && result.includes("bytes=3000000"), name + ": the cell got image_gen's text", result);
-        check(result.includes("[1 image(s) omitted: this tool's result carries text only here]")
-            && !result.includes("input_image"), name + ": the host omitted the cell's image", result);
+        check(result.includes("input_image") && result.includes(dot) && !result.includes("omitted"),
+            name + ": the cell's image reached the model", result);
         const first = await fake.file("cell-fox-1.png");
         check(first.size === 3_000_000 && first.writes === 1 && await images() === 1,
             name + ": one image, written once", { first, images: await images() });
@@ -1836,6 +1841,79 @@ export const codemode_runner_images = {
         check(second.size === 3_000_000 && second.writes === 1 && await images() === 2,
             name + ": the reset sent nothing again", { second, images: await images() });
         console.log(`code mode runner ${name} passed: ` + JSON.stringify({ cell, result, waited }));
+    },
+};
+
+// Workspace images on the runner, read in the isolate. The 64 x 64 PNG
+// passes through unchanged, the 3000-pixel-wide one is downscaled to the
+// 2048-pixel edge, and both reach the model, from a direct `view_image`
+// and from a `js-ptc` cell's `image(await tools.view_image(...))`. The
+// 9000 x 9000 header is refused by its size before any decode, and bytes
+// that only start like a PNG are refused as unsupported. A route whose
+// model lacks image input refuses `view_image` and omits a cell's image.
+const IMAGES = {
+    "small.png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PMQ0AAAwDoEqv9ErYvQQckD4XAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYHLAB8+AWnmfUycAAAAAElFTkSuQmCC",
+    "wide.png": "iVBORw0KGgoAAAANSUhEUgAAC7gAAAAoCAIAAADhFiCXAAABvElEQVR42u3aQQ0AAAjEsJOCNKQhFRuENKmCvZfqAQAAAAAAAACA9yIBAAAAAAAAAABGGQAAAAAAAAAAMMoAAAAAAAAAAIBRBgAAAAAAAAAAjDIAAAAAAAAAAGCUAQAAAAAAAAAAowwAAAAAAAAAABhlAAAAAAAAAADAKAMAAAAAAAAAgFEGAAAAAAAAAACMMgAAAAAAAAAAYJQBAAAAAAAAAACjDAAAAAAAAAAAGGUAAAAAAAAAAMAoAwAAAAAAAAAARhkAAAAAAAAAADDKAAAAAAAAAACAUQYAAAAAAAAAAKMMAAAAAAAAAAAYZQAAAAAAAAAAwCgDAAAAAAAAAABGGQAAAAAAAAAAMMoAAAAAAAAAAIBRBgAAAAAAAAAAjDIAAAAAAAAAAGCUAQAAAAAAAAAAowwAAAAAAAAAAEYZAAAAAAAAAAAwygAAAAAAAAAAgFEGAAAAAAAAAACMMgAAAAAAAAAAYJQBAAAAAAAAAACjDAAAAAAAAAAAGGUAAAAAAAAAAMAoAwAAAAAAAAAARhkAAAAAAAAAAIwyAAAAAAAAAABglAEAAAAAAAAAAKMMAAAAAAAAAADctjkCduLZx0OmAAAAAElFTkSuQmCC",
+    "huge.png": "iVBORw0KGgoAAAANSUhEUgAAIygAACMoCAYAAABt1XK6AAAAC0lEQVR42mNggAAAAAgAAST8BHIAAAAASUVORK5CYII=",
+    "bad.png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH",
+};
+export const runner_view_image = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const name = "view-image";
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        await fake.start();
+        for (const [path, base64] of Object.entries(IMAGES)) await fake.seedBytes(path, base64);
+        const view = path => "call:view_image " + JSON.stringify({ path });
+        // The image part a Responses tool result carries, as a data URL.
+        const imageOf = result => {
+            try { return JSON.parse(result).find(part => part.type === "input_image")?.image_url ?? null; } catch {
+                return null;
+            }
+        };
+        const pixels = async url => {
+            const bytes = Uint8Array.from(atob(url.split(",")[1]), char => char.charCodeAt(0));
+            const view = new DataView(bytes.buffer);
+            return [view.getUint32(16), view.getUint32(20)];
+        };
+
+        const direct = await runnerLine(env, name, "tools_openai", "gpt-5.6-luna",
+            { account: "openai", effort: "low" });
+        const small = await direct.turn(view("small.png"));
+        check(imageOf(small) === "data:image/png;base64," + IMAGES["small.png"],
+            name + ": a fitting PNG reaches the model unchanged", small);
+        const wide = await direct.turn(view("wide.png"));
+        const downscaled = imageOf(wide);
+        check(downscaled?.startsWith("data:image/png;base64,") && downscaled !== "data:image/png;base64,"
+            + IMAGES["wide.png"] && JSON.stringify(await pixels(downscaled)) === "[2048,27]",
+            name + ": a wide PNG is downscaled to the edge", { wide: wide.slice(0, 200) });
+        const huge = await direct.turn(view("huge.png"));
+        check(huge === "image is 9000x9000 pixels and needs 309 MiB to decode, over the 64 MiB limit",
+            name + ": an oversize image is refused by its size", huge);
+        const bad = await direct.turn(view("bad.png"));
+        check(bad === "unable to process image: invalid or unsupported image data",
+            name + ": undecodable bytes are refused", bad);
+
+        const cells = await runnerLine(env, name + "-cells", "cells_image", "gpt-5.6-luna",
+            { account: "openai", effort: "low" });
+        const cell = await cells.turn("call:exec_js " + JSON.stringify({ yield_time_ms: 10_000,
+            source: 'image(await tools.view_image({ path: "small.png" })); text("viewed");' }));
+        check(cell.includes("viewed") && cell.includes("data:image/png;base64," + IMAGES["small.png"])
+            && !cell.includes("omitted"), name + ": a cell's image reaches the model", cell);
+
+        // The fixture's Codex rows take text only.
+        const text = await runnerLine(env, name + "-codex", "codex_cells", "gpt-6.2-sol",
+            { account: "codex", effort: "low" });
+        const omitted = await text.turn("custom:exec " + [
+            'const viewed = await tools.view_image({ path: "small.png" }).catch(error => String(error));',
+            'text("viewed " + (typeof viewed === "string" ? viewed : JSON.stringify(viewed)));',
+            'image("data:image/png;base64,' + IMAGES["small.png"] + '");',
+        ].join("\n"));
+        check(omitted.includes("[1 image(s) omitted: this tool's result carries text only here]")
+            && omitted.includes("do not support image inputs") && !omitted.includes("input_image"),
+            name + ": a text-only model omits the cell's image and refuses view_image", omitted);
+        console.log(`runner ${name} passed: ` + JSON.stringify({ small, huge, bad, cell: cell.slice(0, 160),
+            omitted: omitted.slice(0, 300) }));
     },
 };
 

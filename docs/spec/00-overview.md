@@ -46,8 +46,8 @@ credential gateway service; `plakd-accounts` owns account identity and the
 home's secret files, shared by all of them. The repository-only
 `plak-client` owns the client side of the wire for the `plak` command line
 and depends on `plakd-wire-types` alone among workspace crates. The core consumes the facade and
-`plakd-wire-types` (the host wire and the hosted settings document), selects image normalization
-directly (chapter 06 §3), and never depends on the binary package. Neither
+`plakd-wire-types` (the host wire and the hosted settings document) and never depends on
+the binary package. Neither
 product library supplies a supported Rust API.
 
 The repository-only `plakd-cloudflare` package under
@@ -124,7 +124,7 @@ classes and directory policy.
 | `plakous-model` | `crates/core/model` | `core` | Provider-neutral model contracts: the object-safe `LanguageModel` boundary, validated descriptors and capabilities, canonical tool definitions and schemas, deterministic response assembly |
 | `plakous-tools` | `crates/core/tools` | `core` | Portable tool contracts, registries, exposure maps, execution environments and policy, the `ToolPack` seam and its compiler, durable composition markers and the standard identity vocabulary |
 | `plakous-agent` | `crates/core/agent` | `core` | The single-agent runtime: private single-owner driver, canonical history, checkpoints, tool/effect scheduling, compaction, telemetry sink. Implementation lives in the unsupported `internal` tier of the same package |
-| `plakous-image` | `crates/common/image` | `common` | The one image sniffer (re-exported by `plakous-tools`), the attachment count and per-message byte budget, and, under `normalize`, the one attachment and tool-result normalizer and image-file reader: decode, bound, downscale and re-encode, clipboard RGBA, the 64 MiB unread refusal; no runtime, and it reads only a caller-named file |
+| `plakous-image` | `crates/common/image` | `common` | The one image sniffer (re-exported by `plakous-tools`) and, under `normalize`, the one tool-result image normalizer: decode within caller-given limits, downscale by area averaging and re-encode; no runtime, and it reads no files |
 | `plakous-runner` | `crates/runtimes/runner` | `engine` | Portable `protocol` framing and wire types (chapter 01 §8.4); with `native`, the host link, runner service and retention endpoint, joined in process as a loopback for conformance. Product use is through the facade's hidden `plakous::runner` |
 | `plakous-providers` | `crates/providers/plakous-providers` | `provider` | Provider dialects, three wire families, shared exchange, bounded HTTP and SSE framing, exact-route auth and portable credential gateway framing |
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, the MCP client, file, process, and web packs, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |

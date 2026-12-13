@@ -45,6 +45,10 @@ web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-
 # The pinned Codex Code Mode text (`exec`/`wait` descriptions, Lark grammar
 # and pragma parser) comes from the vendored protocol snapshot.
 codemode = ["dep:djs-core", "dep:djs-prelude", "dep:getrandom", "dep:micro-monty", "dep:plakous-codex-code-mode-protocol", "dep:thiserror"]
+# The decoding tool-result image normalizer (`plakous::tools::ToolImageDecoder`):
+# png, jpeg, gif and webp within host-given decode limits, area-averaged
+# downscaling and re-encoding. Pure Rust, `wasm32-unknown-unknown` compatible.
+image-decode = ["dep:plakous-image", "plakous-image/normalize"]
 # The native coding tools: the files, search, plan and process packs and the
 # standard coding menus (`plakous::tools`). Off for hosts that present no local workspace tools.
 coding-tools = ["dep:diffy", "dep:tokio", "tokio/macros", "tokio/sync"]
@@ -65,6 +69,7 @@ full = [
     "coding-tools",
     "external-agents",
     "gateway",
+    "image-decode",
     "mcp",
     "codex",
     "grok",
@@ -124,6 +129,7 @@ djs-core = { workspace = true, optional = true }
 djs-prelude = { workspace = true, optional = true }
 micro-monty = { workspace = true, optional = true }
 plakous-codex-code-mode-protocol = { workspace = true, optional = true }
+plakous-image = { workspace = true, optional = true }
 plakous-model.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

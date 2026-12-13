@@ -82,8 +82,9 @@ edge without defaults or features; the normal dependency still points from the
 facade to the agent.
 
 The image leaf owns inspection and limits; only normalization links a
-decoder. `plakd-core` selects normalization directly; L0's edge remains
-featureless. Hosted bounds match L0. Provider
+decoder. The facade's `image-decode` feature links it and a host selects
+that feature; the core's edge to the leaf remains featureless. Hosted
+bounds match L0 except the decode limits a host passes. Provider
 catalogs, protocols, shared exchange, transport and auth stay below the facade
 in `plakous-providers`, which depends only on the model among workspace
 libraries. Network packs share transport and auth; transport and gateway

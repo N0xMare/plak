@@ -154,10 +154,15 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_codex"
 # A `js-ptc` cell's `image_gen` gives the cell its text and writes once,
-# also across a reset while the write is out; the cell's own image is
-# omitted as any tool-result image here.
+# also across a reset while the write is out; the cell's own image reaches
+# the model.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_images"
+# Runner workspace images decode in the isolate: a direct `view_image` and a
+# cell's `image(...)` reach the model, an oversize image is refused by its
+# size, undecodable bytes are refused, and a text-only model omits them.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:runner_view_image"
 # The Tree's VCS stages: two forked children seal, one lands, the other
 # conflicts and is discarded, across a Tree reset mid-mint.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

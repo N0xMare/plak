@@ -264,11 +264,10 @@ follows refusal. The message identifies the relevant bound or route/model.
 `crates/core/agent/src/input.rs` owns the numerical limits.
 An admitted input lowers to one ordered item with inline media bytes; pending
 measurement counts the same parts as admission. Tool-result images follow
-Section 8.2, not these rules. The host normalizer decodes workspace images;
-valid in-budget PNG, JPEG and WebP keep their bytes, and GIF uses its first
-frame as PNG. Decode failure is a tool failure. Normalization limits live in
-`crates/hosting/plakd-core/src/hosted/visual_read.rs` and
-`crates/common/image/src/lib.rs:24`.
+Section 8.2, not these rules. The normalizer a host installs decodes
+workspace images; valid in-budget PNG, JPEG and WebP keep their bytes, and
+GIF uses its first frame as PNG. Decode failure is a tool failure.
+Normalization limits live in `crates/common/image/src/normalize.rs`.
 
 The receipt digest binds verb and target plus ordered part tags, text, or
 media type and image digest, without retaining image bytes in the receipt.
@@ -3130,8 +3129,17 @@ All producers pass one tool-result image boundary. It checks descriptor
 `ImageInput`, bound policy and the visual session and normalizer. If any is
 missing, remove images and their marker lines, and append the omission count
 inside `result` for a wrapped page. Accepted inline and MCP data-URL images
-normalize before history, on a blocking worker under a process-wide semaphore
-of two decodes; the worker retains the permit on cancellation. A prepared mark
+normalize before history under a process-wide semaphore of two decodes:
+natively on a blocking worker, which retains the permit on cancellation; on
+wasm32 inline in the isolate's one thread, after a cancellation check. The
+facade's `image-decode` normalizer (`ToolImageDecoder`) always decodes,
+within decode limits its host chooses (by default 256 MiB of decoded pixels
+and a 16,384-pixel edge), and refuses a larger source before decoding with a
+message naming its size and the limit. A fitting PNG, JPEG or WebP keeps its
+bytes; any other image is downscaled by area averaging to a 2048-pixel long
+edge and re-encoded, PNG for a lossless source when it fits, otherwise JPEG,
+shrinking by quarters to a 64-pixel edge until it fits 786,048 bytes, whose
+base64 fits one 1 MiB tool-result part. A prepared mark
 prevents repeat decoding of workspace images, survives raising and is never
 persisted or trusted after import or reopen. Fetch checks visual admission
 early but delegates decoding. `ImageNormalizationError` retains a secret-free

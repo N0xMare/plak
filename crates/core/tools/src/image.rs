@@ -76,7 +76,8 @@ impl PreparedImage {
 
 /// Decodes and downscales a workspace image for a tool result.
 ///
-/// The hosted build installs the shared Lanczos normalizer. A build without
+/// The facade's `image-decode` feature supplies the decoding normalizer a
+/// host installs, such as the hosted line. A build without
 /// image decoding leaves the hook unset, and the tool refuses instead of
 /// returning the raw file.
 pub trait ImageNormalizer: Send + Sync {

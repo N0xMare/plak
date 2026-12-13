@@ -57,6 +57,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "full",
         "gateway",
         "gateway-client",
+        "image-decode",
         "mcp",
         "codex",
         "grok",

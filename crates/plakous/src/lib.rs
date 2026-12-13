@@ -65,6 +65,8 @@ pub mod exchange_observation {
 pub mod codemode;
 #[cfg(feature = "coding-tools")]
 mod coding;
+#[cfg(feature = "image-decode")]
+mod image_decode;
 mod prompt_impl;
 
 /// The Plakous library version.
@@ -1639,6 +1641,8 @@ pub mod tools {
         standard_coding_packs, standard_coding_packs_in_memory, standard_coding_packs_with_files,
         validate_process_presentation_candidate_v2,
     };
+    #[cfg(feature = "image-decode")]
+    pub use crate::image_decode::ToolImageDecoder;
     #[cfg(feature = "coding-tools")]
     pub use crate::packs::files::{
         FilesToolPack, InMemoryPlanState, PlanItem, PlanItemStatus, PlanReplacement, PlanSnapshot,
@@ -1649,6 +1653,9 @@ pub mod tools {
         PROCESS_PROJECTION_FAMILY, ProcessPackConfig, ProcessSessionTools, ProcessToolPack,
         ProcessToolProjectionKind,
     };
+    /// What decoding one tool-result image may cost (`image-decode`).
+    #[cfg(feature = "image-decode")]
+    pub use plakous_image::{DecodeLimits, MAX_TOOL_IMAGE_BYTES, MAX_TOOL_IMAGE_EDGE};
     #[cfg(unix)]
     pub use plakous_tools::HostExecutionBackend;
 
