@@ -489,9 +489,55 @@ fn javascript_result(
         });
     }
     let seconds = (wall.as_secs_f64() * 10.0).round() / 10.0;
-    let mut text = format!("{status}\nWall time {seconds:.1} seconds\nOutput:\n");
-    // A text holds the items up to the next image, each starting on its
-    // own line; an image is its own part, in order.
+    let head = format!("{status}\nWall time {seconds:.1} seconds\nOutput:\n");
+    // Images are kept whole. When they and the text would pass the agent
+    // runtime's bound on one tool result, the text gets fewer tokens,
+    // first as much as the images leave room for, then half as many, until
+    // the result fits.
+    let mut budget = max_tokens;
+    loop {
+        let (mut parts, text) = result_parts(head.clone(), items.clone(), budget)?;
+        if parts.is_empty() {
+            return cell_result(text, failed);
+        }
+        if !text.is_empty() {
+            parts.push(text_part(text)?);
+        }
+        let outcome = if failed {
+            ToolOutcome::failure(parts)
+        } else {
+            ToolOutcome::success(parts)
+        };
+        match outcome {
+            Err(error) if error.kind() == ToolRuntimeErrorKind::ResourceLimit && budget > 0 => {
+                let images = items
+                    .iter()
+                    .map(|item| match item {
+                        ContentItem::InputImage { image_url, .. } => {
+                            image_url.len() as u64 + super::IMAGE_PART_ENVELOPE
+                        }
+                        _ => 0,
+                    })
+                    .sum::<u64>();
+                let room = super::MAX_CELL_IMAGE_BYTES.saturating_sub(images);
+                // Four bytes a token, and room for JSON escapes.
+                let fits = usize::try_from(room / 8).unwrap_or(usize::MAX);
+                budget = (budget / 2).min(fits);
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+/// The result parts of `items` after `max_tokens`, after `head`: a text
+/// holds the items up to the next image, each starting on its own line, and
+/// an image is its own part, in order. The text after the last image is
+/// returned apart; with no image, it is the whole result.
+fn result_parts(
+    mut text: String,
+    items: Vec<ContentItem>,
+    max_tokens: usize,
+) -> Result<(Vec<ToolResultPart>, String), ToolRuntimeError> {
     let mut parts = Vec::new();
     let mut fresh = true;
     for item in presentation::truncate_content_items(items, max_tokens) {
@@ -516,17 +562,7 @@ fn javascript_result(
         text.push_str(&part);
         fresh = false;
     }
-    if parts.is_empty() {
-        return cell_result(text, failed);
-    }
-    if !text.is_empty() {
-        parts.push(text_part(text)?);
-    }
-    if failed {
-        ToolOutcome::failure(parts)
-    } else {
-        ToolOutcome::success(parts)
-    }
+    Ok((parts, text))
 }
 
 /// A cell's `image(...)` output as a result image, or `None` for a URL no

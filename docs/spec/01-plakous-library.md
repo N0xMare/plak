@@ -5593,7 +5593,14 @@ the output cut to `max_output_bytes`. A cell lost between observations
 reports failed with that reason. In a JavaScript result an image a cell
 emits with `image(...)` is an image part of the result, in output order,
 which the host then admits or omits as any tool-result image (section
-8.2); other media shows as a placeholder.
+8.2); other media shows as a placeholder. `image(...)` output has its own
+bound, apart from the text output bound: at most 20 images a cell, the most
+one request keeps resident, whose data URLs and part envelopes fit the
+agent runtime's 1 MiB bound on one tool result with room for the status
+line, so one largest normalized image fits and a second does not. Past it
+the cell fails with a message naming the bound. When a result's text and
+images would pass the 1 MiB bound, the text gets fewer tokens until the
+result fits; images are kept whole.
 
 `plakous::codemode::presentation` holds the model-visible text of the cell
 presentations as pure text and schema over a catalog: Codex `exec`/`wait`,

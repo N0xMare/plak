@@ -98,9 +98,10 @@ pub struct Limits {
     /// Python frame depth (`RecursionError` beyond). JavaScript bounds its
     /// value stack instead and raises `RangeError`.
     pub recursion_depth: u32,
-    /// Output bytes per cell, across every [`Cell::take_output`] and
+    /// Text output bytes per cell, across every [`Cell::take_output`] and
     /// suspension. Output past it stops the cell with a resource-limit
     /// error at once, so a printing loop cannot buffer or spin past it.
+    /// `image(...)` output has its own bound, the tool result's.
     pub output_bytes: u64,
 }
 
@@ -125,6 +126,24 @@ impl Limits {
         output_bytes: 1024 * 1024,
     };
 }
+
+/// Most images one cell shows the model with `image(...)`: the most one
+/// request keeps resident (`plakous_model::ResidentImageBudget`).
+const MAX_CELL_IMAGES: u64 = 20;
+
+/// What one image costs in a tool result beyond its data URL: the part's
+/// JSON envelope, which is at most 90 bytes for a png, jpeg, gif or webp.
+const IMAGE_PART_ENVELOPE: u64 = 96;
+
+/// Room a cell's result keeps beside its images for its status line and an
+/// omission note.
+const RESULT_HEAD_ROOM: u64 = 256;
+
+/// Most bytes a cell's `image(...)` output takes, each image's data URL and
+/// [`IMAGE_PART_ENVELOPE`], counted apart from [`Limits::output_bytes`]: the
+/// agent runtime's bound on one tool result, less [`RESULT_HEAD_ROOM`]. One
+/// largest normalized tool-result image fits; a second does not.
+const MAX_CELL_IMAGE_BYTES: u64 = plakous_tools::MAX_TOOL_OUTCOME_BYTES as u64 - RESULT_HEAD_ROOM;
 
 /// `bytes` as people read a bound: whole MiB or KiB where exact.
 fn byte_size(bytes: u64) -> String {
@@ -297,6 +316,18 @@ impl Completion {
             "resource limit: cell output exceeds {}",
             byte_size(limits.output_bytes)
         ))
+    }
+
+    /// The cell's `image(...)` output passed its own bound.
+    fn image_limit(images: u64) -> Self {
+        Self::failed(if images > MAX_CELL_IMAGES {
+            format!("resource limit: cell shows more than {MAX_CELL_IMAGES} images")
+        } else {
+            format!(
+                "resource limit: cell images exceed the {} tool result",
+                byte_size(plakous_tools::MAX_TOOL_OUTCOME_BYTES as u64)
+            )
+        })
     }
 
     fn stopped(reason: StopReason) -> Self {

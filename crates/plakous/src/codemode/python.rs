@@ -749,6 +749,8 @@ impl PythonSession {
                 next_call: self.ordinal,
                 fuel_used: self.fuel_used,
                 output_bytes,
+                images: 0,
+                image_bytes: 0,
                 bindings,
                 prepared: self.bindings.is_some(),
             },

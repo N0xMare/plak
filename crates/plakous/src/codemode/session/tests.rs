@@ -1638,6 +1638,98 @@ async fn exec_js_reports_a_failed_script_with_its_error() -> TestResult {
     Ok(())
 }
 
+/// The largest image the tool-result normalizer emits, its 786,048 bytes
+/// (`plakous_image::MAX_TOOL_IMAGE_BYTES`) in base64: the data URL, and a
+/// cell expression that builds it.
+#[cfg(feature = "coding-tools")]
+fn largest_image() -> (String, String) {
+    let chars = 786_048 / 3 * 4;
+    (
+        format!("data:image/jpeg;base64,{}", "A".repeat(chars)),
+        format!("'data:image/jpeg;base64,' + 'A'.repeat({chars})"),
+    )
+}
+
+/// A cell can show the model the largest normalized image beside more text
+/// than the result has room for: the image is kept whole, the text is cut,
+/// and the agent runtime accepts the result.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_js_shows_the_largest_normalized_image_beside_long_text() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let (registry, _) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let outer = outer_call(ORIGIN)?;
+    let (url, expression) = largest_image();
+    let source = format!("text('x'.repeat(100000)); image({expression}); text('after');");
+    let outcome = call_raw(
+        &registry,
+        "exec_js",
+        &json!({"source": source}).to_string(),
+        &outer,
+    )
+    .await?;
+    let text = outcome.joined_text();
+    assert_eq!(
+        outcome.kind(),
+        plakous_tools::ToolOutcomeKind::Success,
+        "{}",
+        &text[..text.len().min(300)]
+    );
+    assert!(
+        text.starts_with("Script completed\n"),
+        "{}",
+        &text[..text.len().min(300)]
+    );
+    let images = outcome
+        .parts()
+        .iter()
+        .filter_map(|part| match part {
+            plakous_model::ToolResultPart::Image(image) => image.source().as_data_url(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(images, [url.as_str()]);
+    plakous_tools::internal::enforce_outcome_limits(
+        outcome,
+        plakous_tools::ToolOutcomeLimits::default(),
+    )?;
+    Ok(())
+}
+
+/// Images past the cell's image bound fail the cell with a message naming
+/// it; the text bound is not what refuses them.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_js_refuses_images_past_the_image_bound() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let (registry, _) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let outer = outer_call(ORIGIN)?;
+    let (_, expression) = largest_image();
+    let source = format!("const url = {expression}; image(url); image(url);");
+    let outcome = call_raw(
+        &registry,
+        "exec_js",
+        &json!({"source": source}).to_string(),
+        &outer,
+    )
+    .await?;
+    let text = outcome.joined_text();
+    assert_eq!(
+        outcome.kind(),
+        plakous_tools::ToolOutcomeKind::Failure,
+        "{text}"
+    );
+    assert!(
+        text.contains("Script error:\nresource limit: cell images exceed the 1 MiB tool result"),
+        "{text}"
+    );
+    plakous_tools::internal::enforce_outcome_limits(
+        outcome,
+        plakous_tools::ToolOutcomeLimits::default(),
+    )?;
+    Ok(())
+}
+
 /// `exec_py` calls the Pi tools with keywords through the presentation's
 /// bootstrap, yields, and `wait_py` on a fresh session finishes it; a
 /// later cell sees the globals the first one left.

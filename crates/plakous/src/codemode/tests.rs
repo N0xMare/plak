@@ -515,6 +515,25 @@ fn javascript_output_bound_survives_suspension() {
         completion.error.as_deref(),
         Some("resource limit: cell output exceeds 64 KiB")
     );
+
+    // The images a cell showed before it suspended count after it resumes.
+    let mut cell = js_with(
+        "const dot = 'data:image/png;base64,AAAA';\n\
+         for (let i = 0; i < 11; i++) image(dot);\n\
+         await tools.add({ a: 1, b: 2 });\n\
+         for (let i = 0; i < 10; i++) image(dot);",
+        limits,
+    );
+    let requests = run_until_waiting(&mut cell);
+    assert_eq!(cell.take_output().len(), 11);
+    let (mut cell, _) = round_trip(cell, limits);
+    cell.resolve(requests[0].call(), Ok(CellValue::Int(3)))
+        .expect("answer");
+    let (completion, _) = run(&mut cell);
+    assert_eq!(
+        completion.error.as_deref(),
+        Some("resource limit: cell shows more than 20 images")
+    );
 }
 
 #[test]

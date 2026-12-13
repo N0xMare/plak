@@ -94,8 +94,11 @@ pub struct JavaScriptCell {
     open: BTreeMap<u64, Open>,
     requests: Vec<Request>,
     output: Vec<OutputItem>,
-    /// Every output byte the cell produced, taken or not.
+    /// Every text output byte the cell produced, taken or not.
     output_bytes: u64,
+    /// The images the cell showed, taken or not, and what they cost.
+    images: u64,
+    image_bytes: u64,
     next_call: u64,
     fuel_used: u64,
     yielded: Option<u32>,
@@ -238,6 +241,8 @@ impl JavaScriptCell {
             requests: Vec::new(),
             output: Vec::new(),
             output_bytes: 0,
+            images: 0,
+            image_bytes: 0,
             next_call: 1,
             fuel_used: 0,
             yielded: None,
@@ -381,11 +386,26 @@ impl JavaScriptCell {
     }
 
     /// Buffers `item`, or refuses it once the cell's output, taken or not,
-    /// would pass [`super::Limits::output_bytes`].
+    /// would pass [`super::Limits::output_bytes`], or its images their own
+    /// bound.
     fn push_output(&mut self, item: OutputItem) -> Result<(), Completion> {
         let bytes = match &item {
             OutputItem::Text { text } | OutputItem::Notify { text } => text.len(),
-            OutputItem::Image { url, .. } | OutputItem::Audio { url } => url.len(),
+            OutputItem::Audio { url } => url.len(),
+            OutputItem::Image { url, .. } => {
+                self.images += 1;
+                self.image_bytes = self
+                    .image_bytes
+                    .saturating_add(u64::try_from(url.len()).unwrap_or(u64::MAX))
+                    .saturating_add(super::IMAGE_PART_ENVELOPE);
+                if self.images > super::MAX_CELL_IMAGES
+                    || self.image_bytes > super::MAX_CELL_IMAGE_BYTES
+                {
+                    return Err(Completion::image_limit(self.images));
+                }
+                self.output.push(item);
+                return Ok(());
+            }
         };
         self.output_bytes = self
             .output_bytes
@@ -635,6 +655,8 @@ impl JavaScriptCell {
                 next_call: self.next_call,
                 fuel_used: self.fuel_used,
                 output_bytes: self.output_bytes,
+                images: self.images,
+                image_bytes: self.image_bytes,
                 bindings: Vec::new(),
                 prepared: true,
             },
@@ -707,6 +729,8 @@ impl JavaScriptCell {
             requests: Vec::new(),
             output: suspended.header.output.clone(),
             output_bytes: suspended.header.output_bytes,
+            images: suspended.header.images,
+            image_bytes: suspended.header.image_bytes,
             next_call: suspended.header.next_call,
             fuel_used: suspended.header.fuel_used,
             yielded: None,
