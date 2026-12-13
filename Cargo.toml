@@ -256,8 +256,9 @@ lto = "thin"
 strip = "symbols"
 
 # The hosted Worker's wasm32 module (`deploy/cloudflare/host/build.sh`):
-# Cloudflare bounds the compressed upload, so it optimizes for size with one
-# fat-LTO codegen unit. Native release binaries keep `release`.
+# Cloudflare bounds the uncompressed Worker at 64 MiB, sets no compressed
+# limit, and starts a larger bundle more slowly, so it optimizes for size with
+# one fat-LTO codegen unit. Native release binaries keep `release`.
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
