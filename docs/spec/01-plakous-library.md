@@ -5519,7 +5519,10 @@ A `CellSession` keeps cells by cell id in its embedder's `CellStore`, so a
 cell outlives the tool call that started it: `exec` starts a cell and runs it
 for a yield window, and `wait` runs it for another or terminates it, each
 returning only output not delivered before. `code_js` and `code_py` drive
-their own session with no window. A cell that waits on nested calls MUST be
+their own session with no window. An embedder's `NestedCallObserver` is told
+each nested call's send, answer or drop as it happens, under the call that
+started the cell; a report may repeat, and one made just before the process
+stops may be lost. A cell that waits on nested calls MUST be
 stored before any of those calls is sent; each call MUST be marked sent
 before it is sent, and its answer is stored as it arrives. Once an answer
 it waited for is stored, the session tells the call's target

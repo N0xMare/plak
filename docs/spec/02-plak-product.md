@@ -1302,8 +1302,7 @@ actors and is not a second runtime.
   operator grants consent first with `plak-runner allow <home id>
   --edge-key <host public key>`.
 - **Line tools.** The settings document's `line_tools` table gives settings
-  templates Streamable HTTP MCP servers, in-process Code Mode and external
-  agent tools; a home whose settings carry none uses the deployment's
+  templates Streamable HTTP MCP servers and external agent tools; a home whose settings carry none uses the deployment's
   `LINE_TOOLS` document of the same shape. A template neither names gets none
   of them. The document names bearer secrets, never their values, which stay
   in the deployment; Home refuses a table that names an unknown template or
@@ -1311,11 +1310,14 @@ actors and is not a second runtime.
   reached over its named service binding, else over Fetch to its `https://`
   URL, with an optional named bearer secret and tool allowlist; its tools
   register as `mcp__<server>__<tool>`. A server that does not answer defers
-  the turn; a missing server or secret refuses the activation. Code Mode
-  registers `code_js` (djs) and `code_py` (micro-monty) cells that run inside
-  the object's Wasm under heap, fuel, output and running-time bounds, yield
-  between fuel slices so a stop reaches them, and call the line's MCP,
-  topology and runner coding tools. A cell waiting on nested calls exists
+  the turn; a missing server or secret refuses the activation. A template's
+  composition (section 6.5) gives a line in-process Code Mode cells that run
+  inside the object's Wasm under heap, fuel, output and running-time bounds,
+  yield between fuel slices so a stop reaches them, and call every other tool
+  the line has. The retired `code_mode` switch still decodes and is ignored;
+  no new line gets its `code_js` and `code_py` cells, and a line whose session
+  froze them keeps them, nesting the line's MCP, topology and runner coding
+  tools, until it closes. A cell waiting on nested calls exists
   only as suspended bytes in the line's storage and is restored when the
   calls answer. The cell session's rows outlive an activation: a later call
   forgets a cell an evicted activation left, and the next admission removes
@@ -1332,8 +1334,7 @@ actors and is not a second runtime.
   command never runs twice. After a restart,
   only the answer of an edit across very many files can be reported as not
   kept, because reads are never journaled and every other keyed answer is
-  small. A template whose composition is `js-ptc` or `py-ptc` may not also
-  enable `code_mode`. External agent tools are offered only on a root line
+  small. External agent tools are offered only on a root line
   and relay through the gateway (section 4.7); a PTC line's cells call them
   and `image_gen` as section 6.5 says. The deployment variable `CODE_MODE_HEAP_MIB`, a JSON object such
   as `{"javascript": 16, "python": 32}`, sets the heap bound of each
@@ -1342,11 +1343,28 @@ actors and is not a second runtime.
   a self-hosted workerd may raise them. The bounds and reserved names are
   owned by `plakd_core::hosted::cloud::line::cell_heap`; a value that is
   not such an object, or a bound outside that range, refuses every line, and
-  a bound that is omitted or `null` keeps its default. The runner coding
-  tools a `code_js` or `code_py` cell nests are part of those tools' binding
-  identity, so a `code_mode` line on a runner whose session was recorded
-  without them refuses to reopen (reconstruction: harness plan), and its work
-  continues on a new line.
+  a bound that is omitted or `null` keeps its default. A line reads whether
+  its session froze `code_js` from the session's head before it reopens it;
+  the frozen registry must match on reopen, so a line whose cells' nested
+  tools changed refuses to reopen (reconstruction: harness plan), and its
+  work continues on a new line.
+- **Cell rows.** Each nested call a line's cell makes is its own tool row in
+  the line's transcript, with `cell_id` naming the cell and `parent_call_id`
+  the call that started it, also when a later `wait` continues the cell. No
+  feed record carries these calls: the line reports each call's send,
+  answer or drop to the tree in its `TreeRequest::Facts` as the cell makes
+  it, after the records that hold the cell's call, and the tree keeps the
+  rows in the views, at the starting call's anchor and after its row, so an
+  attach, a patch and an older-history page read them as any other row. A
+  report may repeat or, when an activation ends first, be lost; the root
+  turn's terminal ends a row still running as interrupted, and an answer
+  reported later settles it. A settled row keeps its answer and times when
+  the report repeats. A row's text names an image by media type and length
+  and never carries its bytes. Once the
+  starting call settles, its row counts the rows under it. Each facts
+  message also names the composition the line resolved, and an attach's
+  baseline is followed by a `binding` observation whose
+  `effective_presentation` names it once the line has reported it.
 - **Not hosted.** Operator terminals, host-local files and VCS, home skills,
   approvals, reload and account management are absent; their requests
   refuse visibly. Workspaces, VCS, processes and project context run on
@@ -1761,9 +1779,8 @@ line's configure also configures its route from; an `openai` row is
 (`OPENAI_API_CODE_MODE_ONLY` in
 `crates/hosting/plakd-core/src/hosted/line_settings.rs`), and every other
 row is Direct. `native-ptc` named on any other row refuses line settings.
-`plakous-default` binds `native-ptc` on a `CodeModeOnly` row unless the line
-also enables `code_mode`, which a cell cannot call, and Direct otherwise; on
-`openai-compat` it binds Direct.
+`plakous-default` binds `native-ptc` on a `CodeModeOnly` row and Direct
+otherwise; on `openai-compat` it binds Direct.
 A line records the composition it first resolves and binds that record for
 its life, so a catalog, settings or build change never changes a live
 line's tools; a line whose session predates the record keeps Direct. A line
@@ -1779,15 +1796,15 @@ identifier refuse the line with both names. A Codex model's
 catalog row admits that Direct presentation when the route configures:
 `direct` and `code_mode_only` rows admit it, a `code_mode` row refuses it,
 and only a `code_mode_only` row admits exactly `exec` and `wait`.
-A cell calls the topology and MCP tools as a `code_js` cell does and gets
-their results as values, calls a root line's six external agent tools by
+A cell calls the topology and MCP tools by their own names and gets their
+results as values, calls a root line's six external agent tools by
 their own names and gets their JSON results as values, and calls every other
 tool through the route's projection and gets its canonical result text
 (chapter 01 section 9.1); `image_gen` gives the cell its text, and is
-never sent again after a reset, since its effect is not replay-safe. The cells' session and nested calls behave as
-`code_js` and `code_py` cells do (section 4.8), except that a cell outlives
-the call that started it: the model observes it with `wait` in a later call
-or turn. Amp's Threads API takes no idempotency key, so the line's record
+never sent again after a reset, since its effect is not replay-safe. The
+cells' session and nested calls behave as section 4.8 says, and a cell
+outlives the call that started it: the model observes it with `wait` in a
+later call or turn. Amp's Threads API takes no idempotency key, so the line's record
 alone keeps `external_agent_spawn` and `external_agent_send` single: a cell
 restored after a reset gets a call's recorded answer, and for one sent and
 never answered it gets that the outcome is unknown, and nothing is sent
@@ -1958,7 +1975,7 @@ product does not keep. The agent tree's own limits are chapter 03 section
 17, and distribution and platform limits are chapter 06.
 
 **The hosted host is a preview.** Local mode offers no runner pairing, so a
-local host's sessions cannot reach a runner. Lines bind only Direct; skills,
+local host's sessions cannot reach a runner. Lines do not bind `py-sdk`; skills,
 approvals, reload, account choice and operator terminals are not served.
 Sessions do not move between hosted homes.
 

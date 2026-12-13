@@ -103,8 +103,8 @@ line only `exec_py` and `wait_py`: the model writes a JavaScript or Python
 cell that calls the line's other tools, the runner's coding tools under the
 route's names among them. A cell that is still running when its yield window
 ends keeps running; the model observes it with `wait_js` or `wait_py`, in the
-same turn or a later one. A `js-ptc`, `py-ptc` or `native-ptc` template may
-not enable `code_mode`. A cell may call `image_gen`; it gets the tool's text,
+same turn or a later one. Each tool a cell calls shows in the session as its
+own row under the cell. A cell may call `image_gen`; it gets the tool's text,
 and the image is written to the workspace once. On a root line with
 `external_agents`, its cells call the six external agent tools; a cell
 restored after the line restarted never sends a spawn or a message twice,
@@ -183,7 +183,7 @@ instead; see [Getting started](getting-started.md#run-the-local-host).
 ### `LINE_TOOLS`
 
 `LINE_TOOLS` gives named settings templates Streamable HTTP MCP servers and
-in-process Code Mode. A template it does not name gets neither. A settings
+external agent tools. A template it does not name gets neither. A settings
 document with a `line_tools` key of the same shape replaces it for that home,
 so you can edit the tools with the settings; the secrets it names still come
 from the Worker. Home refuses a `line_tools` table that names a template or
@@ -191,7 +191,7 @@ server the document lacks, or that sets an `Authorization` header instead of
 `bearer_secret`.
 
 ```json
-{ "templates": { "root": { "code_mode": true, "mcp": ["lebop"], "external_agents": true } },
+{ "templates": { "root": { "mcp": ["lebop"], "external_agents": true } },
   "mcp": { "lebop": { "url": "https://lebop.example/mcp", "binding": "LEBOP",
     "bearer_secret": "LEBOP_TOKEN", "headers": { "X-Lebop-Workspace": "ws-1" },
     "tools": ["search"] } } }
@@ -203,10 +203,9 @@ server the document lacks, or that sets an `Authorization` header instead of
   optional allowlist. Tools register as `mcp__<server>__<tool>`.
 - `binding` and `bearer_secret` may not name the Worker's own bindings,
   secrets or variables.
-- `code_mode` registers `code_js` (JavaScript or TypeScript) and `code_py`
-  (Python), which run inside the line's Wasm and call the line's MCP,
-  topology and runner coding tools. A cell runs at most 30 s and prints at
-  most 256 KiB.
+- `code_mode` is retired: it still parses and does nothing. Choose Code Mode
+  with the template's `composition`. A session that already had `code_js`
+  and `code_py` keeps them.
 - `external_agents` gives a root line `external_agent_spawn`, `_wait`,
   `_list`, `_status`, `_read` and `_send`, which run Amp threads with the
   gateway's `amp` key and spend that account's credits.

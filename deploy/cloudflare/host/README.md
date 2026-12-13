@@ -373,10 +373,10 @@ the relay window.
 ## MCP servers and Code Mode
 
 `LINE_TOOLS` (a JSON variable) gives settings templates Streamable HTTP MCP
-servers and in-process Code Mode; a template it does not name gets neither:
+servers; a template it does not name gets none:
 
 ```json
-{ "templates": { "root": { "code_mode": true, "mcp": ["lebop"] } },
+{ "templates": { "root": { "mcp": ["lebop"] } },
   "mcp": { "lebop": { "url": "https://lebop.example/mcp", "binding": "LEBOP",
     "bearer_secret": "LEBOP_TOKEN", "headers": { "X-Lebop-Workspace": "ws-1" },
     "tools": ["search"] } } }
@@ -389,28 +389,9 @@ configure lists the server and registers its tools as
 `mcp__<server>__<tool>`; a server that does not answer defers the turn. A
 missing server or secret refuses the activation.
 
-With `code_mode`, the line also registers `code_js` (JavaScript or
-TypeScript on djs) and `code_py` (Python on micro-monty). Cells run inside
-the object's Wasm with a 16 MiB heap, a bounded fuel budget, 256 KiB of
-output across the whole cell, the line's UTC clock and a `WebCrypto` seed,
-and call the line's MCP, topology and runner coding tools. Output past the
-bound stops the cell at once. Between fuel slices a cell yields to the
-object's event loop and checks for a stop, and it is stopped after 30 s of
-running time. A nested MCP call makes the line's own MCP tool checks: the
-tool's definition is still current, a stop reaches the call, and its result
-is at most 1 MiB. While a cell waits on its nested calls it exists only as
-suspended bytes in the object's `line_code_cells` table; it is restored from
-them once the calls answer, and its rows are removed when the call ends or
-is dropped. Nested calls run under call ids derived from the cell, so two
-calls of one tool in a cell are distinct, and run under the line's tool
-policy; a fenced child's tier admits `code_js` and `code_py` by their
-registered ids and fences each nested call by its own name and effect. A
-nested runner call carries the calling call's claim and the runner journal
-keys it by its derived id, so a cell restored after a reset gets the
-recorded answer and a nested command never runs twice. The cell session's
-rows outlive an activation; a cell an evicted activation left is forgotten by
-the next `code_js` or `code_py` call, and any other row in the table is
-removed at the next admission.
+The retired `code_mode` key still parses and does nothing: Code Mode comes
+from a template's `composition`. A line whose session froze the old
+`code_js` and `code_py` keeps them until it closes; no new line gets them.
 
 A settings template whose `composition` is `js-ptc` or `py-ptc` presents the
 model only `exec_js` and `wait_js`, or `exec_py` and `wait_py`, over the same
@@ -423,10 +404,17 @@ line was evicted. `CODE_MODE_HEAP_MIB` (a JSON variable such as
 1 to 4096; a bound omitted or `null` keeps its default, and any other value
 refuses every line. The defaults fit a Cloudflare isolate, and a
 self-hosted workerd may raise them: `local/run.sh` passes
-`PLAK_LOCAL_CODE_MODE_HEAP_MIB` through as the variable. Such a template
-may not also set `code_mode` or select `image_gen`, and a root line's
-template may not set `external_agents` yet: a cell can neither receive
-images nor call the Amp tools.
+`PLAK_LOCAL_CODE_MODE_HEAP_MIB` through as the variable.
+
+Cells run inside the object's Wasm under heap, fuel, output and running-time
+bounds; between fuel slices a cell yields to the object's event loop and
+checks for a stop. While a cell waits on its nested calls it exists only as
+suspended bytes in the object's `line_code_cells` table. Nested calls run
+under call ids derived from the cell, under the line's tool policy, and a
+nested runner call is keyed in the runner journal by its derived id, so a
+nested command never runs twice. Each nested call shows in the transcript
+as its own tool row, with `cell_id` and the starting call as
+`parent_call_id`, while the cell runs and on any later attach.
 
 With `external_agents`, a root line (never a spawned child) also registers
 `external_agent_spawn`, `_list`, `_status`, `_read` and `_send`, which run
