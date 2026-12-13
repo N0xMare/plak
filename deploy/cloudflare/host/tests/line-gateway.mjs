@@ -16,7 +16,7 @@ const model = "vendor/model-v1";
 const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], histories: [], toolResults: [],
-    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [],
+    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [], messagesToolResults: [],
     searches: [], catalogReads: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
@@ -636,6 +636,10 @@ export default {
             const messages = ["anthropic", "claude"].includes(envelope.account);
             const last = messages ? selected.messages?.at(-1)?.content : null;
             if (Array.isArray(last) && last.some(part => part.type === "tool_result")) {
+                // Each Messages tool result's content as the request carried it.
+                for (const part of last.filter(part => part.type === "tool_result")) {
+                    counts.messagesToolResults.push(JSON.stringify(part.content));
+                }
                 return response(200, "text/event-stream", messagesEvents(selected.model, "tool done"), false);
             }
             if (messages && text.startsWith("call:")) {

@@ -1851,6 +1851,8 @@ export const codemode_runner_images = {
 // 9000 x 9000 header is refused by its size before any decode, and bytes
 // that only start like a PNG are refused as unsupported. A route whose
 // model lacks image input refuses `view_image` and omits a cell's image.
+// Claude's `Read` of the PNG on an Anthropic line is an image block in the
+// Messages request.
 const IMAGES = {
     "small.png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PMQ0AAAwDoEqv9ErYvQQckD4XAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYHLAB8+AWnmfUycAAAAAElFTkSuQmCC",
     "wide.png": "iVBORw0KGgoAAAANSUhEUgAAC7gAAAAoCAIAAADhFiCXAAABvElEQVR42u3aQQ0AAAjEsJOCNKQhFRuENKmCvZfqAQAAAAAAAACA9yIBAAAAAAAAAABGGQAAAAAAAAAAMMoAAAAAAAAAAIBRBgAAAAAAAAAAjDIAAAAAAAAAAGCUAQAAAAAAAAAAowwAAAAAAAAAABhlAAAAAAAAAADAKAMAAAAAAAAAgFEGAAAAAAAAAACMMgAAAAAAAAAAYJQBAAAAAAAAAACjDAAAAAAAAAAAGGUAAAAAAAAAAMAoAwAAAAAAAAAARhkAAAAAAAAAADDKAAAAAAAAAACAUQYAAAAAAAAAAKMMAAAAAAAAAAAYZQAAAAAAAAAAwCgDAAAAAAAAAABGGQAAAAAAAAAAMMoAAAAAAAAAAIBRBgAAAAAAAAAAjDIAAAAAAAAAAGCUAQAAAAAAAAAAowwAAAAAAAAAAEYZAAAAAAAAAAAwygAAAAAAAAAAgFEGAAAAAAAAAACMMgAAAAAAAAAAYJQBAAAAAAAAAACjDAAAAAAAAAAAGGUAAAAAAAAAAMAoAwAAAAAAAAAARhkAAAAAAAAAAIwyAAAAAAAAAABglAEAAAAAAAAAAKMMAAAAAAAAAADctjkCduLZx0OmAAAAAElFTkSuQmCC",
@@ -1912,8 +1914,19 @@ export const runner_view_image = {
         check(omitted.includes("[1 image(s) omitted: this tool's result carries text only here]")
             && omitted.includes("do not support image inputs") && !omitted.includes("input_image"),
             name + ": a text-only model omits the cell's image and refuses view_image", omitted);
+        // Claude's `Read` of an image on an Anthropic line puts an image
+        // block in the Messages request.
+        const claude = await runnerLine(env, name + "-claude", "anthropic", "claude-sonnet-5",
+            { account: "anthropic", effort: "low" });
+        await claude.turn("call:Read " + JSON.stringify({ file_path: "/work/small.png" }));
+        const read = (await claude.counts()).messagesToolResults.at(-1) ?? "";
+        const block = (() => {
+            try { return JSON.parse(read).find(part => part.type === "image") ?? null; } catch { return null; }
+        })();
+        check(block?.source?.type === "base64" && block.source.media_type === "image/png"
+            && block.source.data === IMAGES["small.png"], name + ": Claude Read puts the image in the request", read);
         console.log(`runner ${name} passed: ` + JSON.stringify({ small, huge, bad, cell: cell.slice(0, 160),
-            omitted: omitted.slice(0, 300) }));
+            omitted: omitted.slice(0, 300), read: read.slice(0, 160) }));
     },
 };
 

@@ -159,8 +159,9 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_images"
 # Runner workspace images decode in the isolate: a direct `view_image` and a
-# cell's `image(...)` reach the model, an oversize image is refused by its
-# size, undecodable bytes are refused, and a text-only model omits them.
+# cell's `image(...)` and Claude's `Read` reach the model, an oversize image
+# is refused by its size, undecodable bytes are refused, and a text-only
+# model omits them.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:runner_view_image"
 # The Tree's VCS stages: two forked children seal, one lands, the other
