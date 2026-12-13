@@ -162,11 +162,14 @@ struct Host {
 const DELIVERY_RETRY: &str = "CREATE TABLE IF NOT EXISTS line_delivery_retry(\
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL) STRICT";
 
-/// What decoding one tool-result image may cost in the isolate: 64 MiB of
-/// decoded pixels (a 16-megapixel RGBA image) and the library's edge bound.
-/// The isolate's 128 MiB also holds the source and the downscaled copy.
+/// What decoding one tool-result image may cost in the isolate: 60 MiB of
+/// decoded pixels, which takes a 5120 x 2880 RGBA screenshot, and the
+/// library's edge bound. A decode holds the source (at most the 16 MiB
+/// workspace file bound), the pixels and a 2048-pixel downscale at once:
+/// measured in workerd, a 16 MiB source at the cap peaks at 94 MiB of wasm
+/// memory, which leaves the 128 MiB isolate room for the JavaScript heap.
 const TOOL_IMAGE_DECODE: plakous::tools::DecodeLimits =
-    plakous::tools::DecodeLimits::new(64 * 1024 * 1024, 16_384);
+    plakous::tools::DecodeLimits::new(60 * 1024 * 1024, 16_384);
 
 /// A configuration no retry can change.
 fn refused(reason: impl std::fmt::Display) -> ConfigureFailure {

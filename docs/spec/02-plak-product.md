@@ -1679,7 +1679,7 @@ sniffing. Keep fitting valid image bytes, convert the first GIF frame and
 downscale oversized images; reject malformed input. A hosted line reads an
 image from its runner in `workspace.read` slices under the 16 MiB workspace
 file bound and decodes it in the isolate (chapter 01 section 8.2) within
-64 MiB of decoded pixels and a 16,384-pixel edge, fixed in
+60 MiB of decoded pixels and a 16,384-pixel edge, fixed in
 `deploy/cloudflare/host/src/line.rs`; a larger image is refused with its
 size and the limit. Its images reach the model only on a route whose model
 takes image input; elsewhere they are omitted with a count.

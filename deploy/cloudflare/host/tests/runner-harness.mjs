@@ -1888,7 +1888,7 @@ export const runner_view_image = {
             + IMAGES["wide.png"] && JSON.stringify(await pixels(downscaled)) === "[2048,27]",
             name + ": a wide PNG is downscaled to the edge", { wide: wide.slice(0, 200) });
         const huge = await direct.turn(view("huge.png"));
-        check(huge === "image is 9000x9000 pixels and needs 309 MiB to decode, over the 64 MiB limit",
+        check(huge === "image is 9000x9000 pixels and needs 309 MiB to decode, over the 60 MiB limit",
             name + ": an oversize image is refused by its size", huge);
         const bad = await direct.turn(view("bad.png"));
         check(bad === "unable to process image: invalid or unsupported image data",

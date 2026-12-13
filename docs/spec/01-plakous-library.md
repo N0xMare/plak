@@ -3139,7 +3139,9 @@ message naming its size and the limit. A fitting PNG, JPEG or WebP keeps its
 bytes; any other image is downscaled by area averaging to a 2048-pixel long
 edge and re-encoded, PNG for a lossless source when it fits, otherwise JPEG,
 shrinking by quarters to a 64-pixel edge until it fits 786,048 bytes, whose
-base64 fits one 1 MiB tool-result part. A prepared mark
+base64 fits one 1 MiB tool-result part. It holds at most the source, its
+pixels and one downscale at once: the decode is dropped once the first
+downscale exists, and each further shrink downscales the last. A prepared mark
 prevents repeat decoding of workspace images, survives raising and is never
 persisted or trusted after import or reopen. Fetch checks visual admission
 early but delegates decoding. `ImageNormalizationError` retains a secret-free

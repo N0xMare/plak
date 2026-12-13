@@ -177,7 +177,7 @@ pub fn normalize_tool(
         });
     }
     fit(
-        &image,
+        image,
         matches!(media_type, "image/png" | "image/gif" | "image/webp"),
     )
 }
@@ -220,19 +220,22 @@ fn decode(
 }
 
 /// Encodes `image` at the largest long edge, at most [`MAX_TOOL_IMAGE_EDGE`],
-/// whose encoding fits the byte bound.
-fn fit(image: &DynamicImage, lossless: bool) -> Result<NormalizedImage, NormalizeError> {
-    let source = (image.width(), image.height());
-    let mut edge = source.0.max(source.1).min(MAX_TOOL_IMAGE_EDGE);
+/// whose encoding fits the byte bound. The decoded source is dropped once
+/// its first downscale exists, and each further shrink downscales the last,
+/// so at most two images are held at once.
+fn fit(image: DynamicImage, lossless: bool) -> Result<NormalizedImage, NormalizeError> {
+    let mut edge = image.width().max(image.height()).min(MAX_TOOL_IMAGE_EDGE);
+    // Area averaging: one pass over the source, no filter kernel.
+    let mut image = if image.width().max(image.height()) > edge {
+        let scaled = image.thumbnail(edge, edge);
+        drop(image);
+        scaled
+    } else {
+        image
+    };
     loop {
-        // Area averaging: one pass over the source, no filter kernel.
-        let scaled = if source.0.max(source.1) > edge {
-            Cow::Owned(image.thumbnail(edge, edge))
-        } else {
-            Cow::Borrowed(image)
-        };
         if lossless {
-            let png = encode_png(&scaled)?;
+            let png = encode_png(&image)?;
             if png.len() <= MAX_TOOL_IMAGE_BYTES {
                 return Ok(NormalizedImage {
                     media_type: "image/png",
@@ -240,7 +243,7 @@ fn fit(image: &DynamicImage, lossless: bool) -> Result<NormalizedImage, Normaliz
                 });
             }
         }
-        let jpeg = encode_jpeg(&opaque(&scaled))?;
+        let jpeg = encode_jpeg(&opaque(&image))?;
         if jpeg.len() <= MAX_TOOL_IMAGE_BYTES {
             return Ok(NormalizedImage {
                 media_type: "image/jpeg",
@@ -251,6 +254,7 @@ fn fit(image: &DynamicImage, lossless: bool) -> Result<NormalizedImage, Normaliz
             return Err(NormalizeError::Unfit);
         }
         edge = (edge * 3 / 4).max(MIN_EDGE);
+        image = image.thumbnail(edge, edge);
     }
 }
 
@@ -274,13 +278,23 @@ fn encode_jpeg(image: &RgbImage) -> Result<Vec<u8>, NormalizeError> {
     Ok(bytes)
 }
 
-/// JPEG has no alpha: transparent pixels are composed over white.
-fn opaque(image: &DynamicImage) -> RgbImage {
-    if !image.color().has_alpha() {
-        return image.to_rgb8();
+/// JPEG has no alpha: transparent pixels are composed over white. An RGB
+/// image is borrowed, not copied.
+fn opaque(image: &DynamicImage) -> Cow<'_, RgbImage> {
+    if let DynamicImage::ImageRgb8(rgb) = image {
+        return Cow::Borrowed(rgb);
     }
-    let rgba = image.to_rgba8();
-    RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+    if !image.color().has_alpha() {
+        return Cow::Owned(image.to_rgb8());
+    }
+    let converted;
+    let rgba = if let Some(rgba) = image.as_rgba8() {
+        rgba
+    } else {
+        converted = image.to_rgba8();
+        &converted
+    };
+    Cow::Owned(RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
         let [red, green, blue, alpha] = rgba.get_pixel(x, y).0;
         let over_white = |channel: u8| {
             let alpha = u16::from(alpha);
@@ -288,7 +302,7 @@ fn opaque(image: &DynamicImage) -> RgbImage {
             u8::try_from(mixed).unwrap_or(u8::MAX)
         };
         image::Rgb([over_white(red), over_white(green), over_white(blue)])
-    })
+    }))
 }
 
 #[cfg(test)]
