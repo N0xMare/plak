@@ -3421,3 +3421,170 @@ fn a_stored_process_row_redacts_a_heredoc_secret() {
         ["gh auth login --with-token <<EOF\\n[redacted]\\nEOF"]
     );
 }
+
+/// A cell's nested calls become rows under the row of the `exec` call that
+/// started it, in the order the cell made them, without moving the cursor;
+/// the parent counts them once settled, and a root turn's terminal ends a
+/// nested call its cell left running.
+#[test]
+fn a_cells_nested_calls_are_rows_under_their_exec_call() {
+    use plakd_wire_types::views::presentation::ActivityKind;
+
+    use crate::hosted::cloud::tree::{NestedCallFact, NestedCallStep};
+
+    let (feed, mut views) = single_turn(End::Completed, true, false);
+    let (parent_key, parent) = views
+        .rows
+        .iter()
+        .find_map(|(key, row)| row.as_tool().map(|tool| (*key, tool.call_id.clone())))
+        .unwrap();
+    if let Some(TranscriptRow::Tool(tool)) = views.rows.get_mut(&parent_key) {
+        "exec".clone_into(&mut tool.name);
+        tool.kind = ActivityKind::Compose;
+    }
+    let cursor = views.cursor;
+    let step = |call: &str, tool: &str, at_ms: u64, step: NestedCallStep| NestedCallFact {
+        parent: parent.clone(),
+        cell: "cell-1".to_owned(),
+        call: call.to_owned(),
+        tool: tool.to_owned(),
+        canonical: tool.to_owned(),
+        at_ms,
+        step,
+    };
+    let sent = |input: &str| NestedCallStep::Sent {
+        input: input.to_owned(),
+    };
+    let first = uuid(901);
+    let second = uuid(902);
+    let touched = apply_nested(
+        &mut views,
+        &feed.intents,
+        &[
+            step(&first, "exec_command", 10, sent(r#"{"cmd":"ls"}"#)),
+            step(&second, "view_image", 11, sent(r#"{"path":"a.png"}"#)),
+            step(
+                &first,
+                "exec_command",
+                12,
+                NestedCallStep::Answered {
+                    succeeded: true,
+                    text: "a.png".to_owned(),
+                },
+            ),
+        ],
+        Some("native-ptc"),
+        false,
+    );
+    assert_eq!(views.cursor, cursor);
+    assert_eq!(
+        views.state.effective_presentation.as_deref(),
+        Some("native-ptc")
+    );
+    assert_eq!(views.state.nested_revision, 1);
+    let children: Vec<_> = views
+        .rows
+        .iter()
+        .filter_map(|(key, row)| {
+            row.as_tool()
+                .filter(|tool| tool.parent_call_id.as_deref() == Some(parent.as_str()))
+                .map(|tool| (*key, tool.clone()))
+        })
+        .collect();
+    assert_eq!(
+        children
+            .iter()
+            .map(|(_, tool)| (
+                tool.call_id.as_str(),
+                tool.cell_id.as_deref(),
+                tool.state.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (first.as_str(), Some("cell-1"), "succeeded"),
+            (second.as_str(), Some("cell-1"), "running"),
+        ]
+    );
+    // Both sit at the parent's anchor, after it and before the round's prose.
+    for (key, _) in &children {
+        assert_eq!(key.anchor, parent_key.anchor);
+        assert!(*key > parent_key);
+        assert!(key.ordinal < 1 << 31);
+        assert!(touched.contains_key(key));
+    }
+    assert_eq!(
+        children[0]
+            .1
+            .started_at_ms
+            .zip(children[0].1.finished_at_ms),
+        Some((10, 12))
+    );
+    let counted = |views: &SessionViews| {
+        views.rows[&parent_key]
+            .as_tool()
+            .and_then(|tool| tool.subject.clone())
+    };
+    assert_eq!(
+        counted(&views),
+        Some(crate::hosted::projection_text::compose_counts_subject(
+            2, 0, false
+        ))
+    );
+
+    // A restored cell reports the stored answer again, later: nothing moves.
+    let again = step(
+        &first,
+        "exec_command",
+        99,
+        NestedCallStep::Answered {
+            succeeded: true,
+            text: "a.png".to_owned(),
+        },
+    );
+    assert!(apply_nested(&mut views, &feed.intents, &[again], None, false).is_empty());
+    assert_eq!(views.state.nested_revision, 1);
+    assert_eq!(
+        views.rows[&children[0].0].as_tool().unwrap().finished_at_ms,
+        Some(12)
+    );
+
+    // The turn's terminal ends the call the cell left running.
+    let ended = apply_nested(&mut views, &feed.intents, &[], None, true);
+    assert_eq!(ended.keys().collect::<Vec<_>>(), [&children[1].0]);
+    let second_row = views.rows[&children[1].0].as_tool().unwrap();
+    assert_eq!(second_row.state, "interrupted");
+    assert_eq!(views.state.nested_revision, 2);
+
+    // The call's answer arrives after all, from a cell that outlived the turn.
+    let late = step(
+        &second,
+        "view_image",
+        20,
+        NestedCallStep::Answered {
+            succeeded: true,
+            text: NestedCallStep::text(serde_json::json!({
+                "image_url": format!("data:image/png;base64,{}", "A".repeat(20_000)),
+                "detail": null,
+            })),
+        },
+    );
+    assert_eq!(
+        apply_nested(&mut views, &feed.intents, &[late], None, false).len(),
+        1
+    );
+    let second_row = views.rows[&children[1].0].as_tool().unwrap();
+    assert_eq!(second_row.state, "succeeded");
+    assert_eq!(views.state.nested_revision, 3);
+    let detail = second_row.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("[image/png data URL, 20022 bytes]"),
+        "{detail}"
+    );
+    assert!(!detail.contains("AAAA"));
+
+    // A step whose parent the views do not hold changes nothing.
+    let mut orphan = step(&uuid(903), "exec_command", 13, sent("{}"));
+    orphan.parent = uuid(904);
+    assert!(apply_nested(&mut views, &feed.intents, &[orphan], None, false).is_empty());
+    assert_eq!(views.state.nested_revision, 3);
+}

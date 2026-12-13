@@ -137,23 +137,24 @@ function script(input) {
         return { text: "child answered: " + (outputOf("wait_agent") ?? "").slice(0, 200) };
     }
     if (users.at(-1)?.startsWith("cellwait")) {
-        // Spawn, then wait for the child from inside a Code Mode cell.
-        if (last?.type !== "function_call_output") {
-            return { call: { name: "spawn_agent", args: { template: "helper", description: "pong", prompt: "answer pong",
-                output_schema_json: "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"]}",
-                tier: "read_only" } } };
+        // One `js-ptc` cell spawns a child, lists the tree and waits for
+        // the child; it yields before the child answers and `wait_js`
+        // continues it.
+        if (!calls.length) {
+            const schema = JSON.stringify({ type: "object", properties: { answer: { type: "string" } },
+                required: ["answer"] });
+            return { call: { name: "exec_js", args: { yield_time_ms: 500, source: [
+                "const spawned = await tools.spawn_agent({ template: \"helper\", description: \"pong\",",
+                "    prompt: \"answer pong\", output_schema_json: " + JSON.stringify(schema) + ", tier: \"read_only\" });",
+                "const agents = await tools.list_agents({});",
+                "text(`listed ${agents.agents.length}`);",
+                "const r = await tools.wait_agent({ agent_ids: [spawned.agent_id], timeout_ms: 30000 });",
+                "text(JSON.stringify(r).slice(0, 300));",
+            ].join("\n") } } };
         }
-        if (lastCall.name === "spawn_agent") {
-            let child = "c1";
-            try {
-                child = JSON.parse(outputOf("spawn_agent") ?? "{}").agent_id ?? child;
-            } catch {
-                return { text: "spawn failed: " + outputOf("spawn_agent") };
-            }
-            return { call: { name: "code_js", args: { code: "const r = await tools.wait_agent({ agent_ids: ["
-                + JSON.stringify(child) + "], timeout_ms: 30000 }); text(JSON.stringify(r).slice(0, 300));" } } };
-        }
-        return { text: "cell waited: " + (outputOf("code_js") ?? "").slice(0, 200) };
+        const cell = /cell ID (\S+)/u.exec(outputOf(lastCall.name) ?? "")?.[1];
+        if (cell) return { call: { name: "wait_js", args: { cell_id: cell, yield_time_ms: 30000 } } };
+        return { text: "cell waited: " + (outputOf(lastCall.name) ?? "").slice(0, 200) };
     }
     if (users.at(-1)?.startsWith("recall")) {
         // Session history: search past turns, then report what came back.

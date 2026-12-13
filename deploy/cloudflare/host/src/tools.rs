@@ -1,11 +1,11 @@
-//! Line tools: Streamable HTTP MCP servers called over Fetch, in-process
-//! Code Mode cells over them, and the external agent tools, each enabled per
-//! settings template. The settings document's `line_tools` table configures
+//! Line tools: Streamable HTTP MCP servers called over Fetch and the
+//! external agent tools, each enabled per settings template, and the retired
+//! `code_js` and `code_py` cells of a line whose session froze them. The settings document's `line_tools` table configures
 //! them; a home whose settings have none falls back to the deployment's
 //! `LINE_TOOLS` document of the same shape:
 //!
 //! ```json
-//! { "templates": { "root": { "code_mode": true, "external_agents": true, "mcp": ["lebop"] } },
+//! { "templates": { "root": { "external_agents": true, "mcp": ["lebop"] } },
 //!   "mcp": { "lebop": { "url": "https://lebop.example/mcp", "binding": "LEBOP",
 //!     "bearer_secret": "LEBOP_TOKEN", "headers": { "X-Lebop-Workspace": "ws-1" },
 //!     "tools": ["search"] } } }
@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use plakd_core::hosted::line_settings::DEPLOYMENT_NAMES;
 use plakd_wire_types::hosted_settings::{HostedLineTools, HostedTemplateTools};
+use plakous::codemode::NestedCallObserver;
 use plakous::mcp::{McpClient, McpHttpEndpoint, McpToolPack, McpToolSelection};
 use plakous::model::Clock;
 use plakous::tools::{McpServerName, ToolPack as _, ToolPolicy, ToolRegistryBuilder};
@@ -207,13 +208,6 @@ impl LineTools {
         self.heap
     }
 
-    /// Whether `template` enables `code_js` and `code_py`.
-    pub(crate) fn code_mode(&self, template: Option<&str>) -> bool {
-        template
-            .and_then(|template| self.templates.get(template))
-            .is_some_and(|tools| tools.code_mode)
-    }
-
     /// Whether `template` offers the external agent tools, which spend the
     /// gateway's Amp account; off unless `root_external_agents` or the
     /// template opts in.
@@ -230,25 +224,33 @@ impl LineTools {
     }
 
     /// Connects to the MCP servers `template` enables and registers their
-    /// frozen tools, then the Code Mode cells when it enables them, whose
+    /// frozen tools, then, for a line whose session froze them
+    /// (`code_cells`), the retired `code_js` and `code_py` cells, whose
     /// nested calls reach those tools. A server that does not answer fails
     /// the configuration; a retry may succeed.
     /// `nested` holds the line's other tools a cell may call, each call
-    /// admitted under `policy` as the line's direct call of it is. Returns
+    /// admitted under `policy` as the line's direct call of it is and told to
+    /// `observer`. Returns
     /// `nested` with the MCP tools added, unless the cells took them.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each input is one distinct fact of the line's tools"
+    )]
     pub(crate) async fn register(
         &self,
         template: Option<&str>,
+        code_cells: bool,
         mut nested: Vec<NestedTool>,
         journal: impl FnOnce() -> Result<CellJournal, Box<dyn std::error::Error>>,
         clock: &Arc<dyn Clock>,
         policy: &Arc<dyn ToolPolicy>,
+        observer: &Arc<dyn NestedCallObserver>,
         tools: &mut ToolRegistryBuilder,
     ) -> Result<Vec<NestedTool>, Box<dyn std::error::Error>> {
-        let Some(enabled) = template.and_then(|template| self.templates.get(template)) else {
-            return Ok(nested);
-        };
-        for name in &enabled.mcp {
+        let servers = template
+            .and_then(|template| self.templates.get(template))
+            .map_or(&[][..], |enabled| enabled.mcp.as_slice());
+        for name in servers {
             let server = self
                 .servers
                 .get(name)
@@ -277,8 +279,10 @@ impl LineTools {
                 tools.register(registration.nested_eligible())?;
             }
         }
-        if enabled.code_mode {
-            for registration in codemode::registrations(&journal()?, clock, nested, policy)? {
+        if code_cells {
+            for registration in
+                codemode::registrations(&journal()?, clock, nested, policy, observer)?
+            {
                 tools.register(registration)?;
             }
             return Ok(Vec::new());

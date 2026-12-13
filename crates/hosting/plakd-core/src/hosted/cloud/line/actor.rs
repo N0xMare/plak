@@ -42,6 +42,7 @@ use super::{
 use crate::hosted::binding::CompositionSelection;
 use crate::hosted::cloud::runner::{Link, RunnerHost, RunnerRoute};
 use crate::hosted::cloud::sql::Database;
+use crate::hosted::cloud::tree::NestedCallFact;
 use crate::hosted::cloud::tree::{HistorySeed, LineDeltas, TreeProjection};
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, Envelope, Error, Object, ObjectTransaction, Result, Stream,
@@ -286,6 +287,13 @@ pub struct LineActor<H: LineHost> {
     /// published to the tree. Lost with the activation, which costs at most
     /// one extra root wake.
     cell_answers: RefCell<Vec<String>>,
+    /// Nested call steps of the line's cells, not yet published to the
+    /// tree. Lost with the activation: a restored cell reports its stored
+    /// answers again, and the tree ends a step left running at the turn's
+    /// terminal.
+    nested_calls: RefCell<Vec<NestedCallFact>>,
+    /// Records-free facts messages this activation queued, for their ids.
+    cells_sent: Cell<u64>,
     /// The runner queue every link of this actor sends to: one channel for
     /// the actor's life, so a call in flight is never stranded.
     jobs: RefCell<UnboundedReceiver<LinkJob>>,
@@ -293,6 +301,9 @@ pub struct LineActor<H: LineHost> {
     /// One task at a time serves the runner queue; a task waiting here
     /// takes over when the one serving stops.
     serve_gate: futures_util::lock::Mutex<()>,
+    /// Held by one publication at a time: the turn's feed and its cells'
+    /// nested calls both publish, and each drains what it sent.
+    publish_gate: futures_util::lock::Mutex<()>,
     /// A tool call's keyed runner calls run one at a time; reads run beside
     /// them.
     keyed_gate: futures_util::lock::Mutex<()>,
@@ -374,9 +385,12 @@ impl<H: LineHost> LineActor<H> {
             topology: RefCell::new(Vec::new()),
             requests: RefCell::new(None),
             cell_answers: RefCell::new(Vec::new()),
+            nested_calls: RefCell::new(Vec::new()),
+            cells_sent: Cell::new(0),
             jobs: RefCell::new(jobs),
             jobs_sender,
             serve_gate: futures_util::lock::Mutex::new(()),
+            publish_gate: futures_util::lock::Mutex::new(()),
             keyed_gate: futures_util::lock::Mutex::new(()),
             control_gate: futures_util::lock::Mutex::new(()),
             reopen: Cell::new(false),
@@ -509,8 +523,10 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Serves topology tool calls for the running turn: records each for the
-    /// tree, delivers it, and answers it from the committed reply. Never
-    /// completes; the turn's end drops it.
+    /// tree, delivers it, and answers it from the committed reply. A nested
+    /// call step of a cell is published to the tree at once, so the call's
+    /// row moves while the cell runs. Never completes; the turn's end drops
+    /// it.
     async fn serve_topology(&self) {
         loop {
             let next = std::future::poll_fn(|context| {
@@ -525,7 +541,16 @@ impl<H: LineHost> LineActor<H> {
             let Some(message) = next else {
                 return std::future::pending().await;
             };
+            let nested = matches!(message, TopologyMessage::Nested(_));
             self.take_topology(vec![message]);
+            if nested {
+                if let Err(error) = self.publish_feed().await {
+                    self.host.report(&format!("line nested calls: {error}"));
+                }
+                // This future is dropped when the turn ends; delivery must
+                // not run inside it.
+                self.host.wake_flush();
+            }
         }
     }
 
@@ -541,6 +566,7 @@ impl<H: LineHost> LineActor<H> {
                     called = true;
                 }
                 TopologyMessage::Stored(call) => self.cell_answers.borrow_mut().push(call),
+                TopologyMessage::Nested(step) => self.nested_calls.borrow_mut().push(step),
             }
         }
         if called {
@@ -945,12 +971,15 @@ impl<H: LineHost> LineActor<H> {
     }
 
     async fn publish_feed(&self) -> Result<()> {
+        let _gate = self.publish_gate.lock().await;
         let Some(state) = self.state()? else {
             return Ok(());
         };
         // A cell stores its answer before the call driving it returns, so
         // before any record that call's turn commits later.
         self.take_sent_topology();
+        let presentation =
+            super::composition::pinned(self.host.database())?.map(CompositionSelection::as_str);
         let mut seq = state.feed_seq;
         let page_size = NonZeroUsize::new(FEED_PAGE).ok_or(Error::Protocol("zero feed page"))?;
         loop {
@@ -965,7 +994,7 @@ impl<H: LineHost> LineActor<H> {
                 return Err(Error::Protocol("line feed fell behind retention"));
             };
             let Some(last) = records.last() else {
-                return Ok(());
+                break;
             };
             seq = last.header().seq.get();
             let mut reads = ReadCache::default();
@@ -980,7 +1009,7 @@ impl<H: LineHost> LineActor<H> {
             let now = self.host.now_ms();
             let answers = self.cell_answers.borrow().clone();
             let (_, published) = self.transaction(|protocol| {
-                super::publish_feed(protocol, &records, &reads, &answers, now)
+                super::publish_feed(protocol, &records, &reads, &answers, presentation, now)
             })?;
             self.cell_answers.borrow_mut().drain(..published);
             // A root's prose is the session's history; a child's is its
@@ -1013,6 +1042,28 @@ impl<H: LineHost> LineActor<H> {
                     }
                 }
             }
+        }
+        // Every committed record is queued, so each step's cell already has
+        // its row; a page without records carries the steps.
+        loop {
+            let nested = self.nested_calls.borrow().clone();
+            if nested.is_empty() {
+                return Ok(());
+            }
+            let answers = self.cell_answers.borrow().clone();
+            let sent = self.cells_sent.get() + 1;
+            let msg_id = format!(
+                "cells:{}:{}:{sent}",
+                state.genesis.session_id(),
+                self.object.generation()
+            );
+            let now = self.host.now_ms();
+            let (steps, published) = self.transaction(|protocol| {
+                super::publish_cells(protocol, &nested, &answers, presentation, &msg_id, now)
+            })?;
+            self.cells_sent.set(sent);
+            self.nested_calls.borrow_mut().drain(..steps);
+            self.cell_answers.borrow_mut().drain(..published);
         }
     }
 
@@ -1080,7 +1131,7 @@ impl<H: LineHost> LineActor<H> {
                             self.host.delete_command_images(&steer.command);
                         }
                         // The steer's commit reaches the tree through
-                        // `serve_feed`, the turn's only publisher.
+                        // `serve_feed`, the turn's record publisher.
                     }
                     Err(error) => {
                         // Leave applied=0 so a subsequent wake or settle_turn promotes it
@@ -1251,7 +1302,12 @@ impl<H: LineHost> LineActor<H> {
             super::composition::pin(self.host.database(), CompositionSelection::Direct)?;
         }
         let configured = match Box::pin(self.tools(state)).await {
-            Ok(tools) => self.host.configure(binding, tools).await,
+            Ok(mut tools) => {
+                // The retired `code_js` cell, and with it `code_py`, stays
+                // on a line whose session froze it; no new line gets it.
+                tools.code_cells = self.froze_tool(state, "code_js").await;
+                self.host.configure(binding, tools).await
+            }
             Err(error) => Err(ConfigureFailure::Transient(
                 format!("runner tools: {error}").into(),
             )),
@@ -1273,6 +1329,35 @@ impl<H: LineHost> LineActor<H> {
                 Ok(Err(Step::Deferred))
             }
         }
+    }
+
+    /// Whether the line's session froze the tool `name`, read from its
+    /// exact head, which may be ahead of the head the line published. A
+    /// line not yet created froze nothing, and one whose head cannot be
+    /// read is opened without it: the open reports why the session does
+    /// not reopen.
+    async fn froze_tool(&self, state: &LineState, name: &str) -> bool {
+        if !state.created {
+            return false;
+        }
+        let Ok(name) = plakous::model::ToolName::new(name) else {
+            return false;
+        };
+        let sessions = self.sessions();
+        let mut head = state.head;
+        for _ in 0..2 {
+            match sessions
+                .created_tool_registration_and_sources(head, &name)
+                .await
+            {
+                Ok((frozen, _)) => return frozen,
+                Err(error) => match error.current_locator() {
+                    Some(current) if current != head => head = current,
+                    _ => return false,
+                },
+            }
+        }
+        false
     }
 
     /// Retries with exponential backoff, or at the bound records a typed
@@ -1406,8 +1491,9 @@ impl<H: LineHost> LineActor<H> {
     /// Publishes the turn's commits as they land: each change the store
     /// reports is published and its delivery woken, so the tree projects
     /// tool calls, results and prose before the turn ends. Changes that land
-    /// during a publication coalesce into the next one. This is the turn's
-    /// only publisher; never completes, and the turn's end drops it.
+    /// during a publication coalesce into the next one. Only it and
+    /// `serve_topology`, for its cells' nested calls, publish during a turn,
+    /// one at a time; never completes, and the turn's end drops it.
     async fn serve_feed(&self, feed: Option<FeedSubscription>) {
         let Some(mut feed) = feed else {
             return std::future::pending().await;

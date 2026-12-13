@@ -36,6 +36,7 @@ use crate::hosted::sessions::{
 
 mod commands;
 mod effects;
+mod nested;
 mod tools;
 mod turns;
 mod workflows;
@@ -43,6 +44,7 @@ mod writes;
 
 use super::view_writes::changed_entries;
 use super::{Successor, ViewWrites};
+pub use nested::apply_nested;
 use writes::{bound_transcript, counted_notices, put_row};
 
 /// The first ordinal of a model round's prose, keyed at the record of the

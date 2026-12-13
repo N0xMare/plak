@@ -566,6 +566,12 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         "the turn settled"
     );
 
+    // The next configure reads which tools the session froze from its
+    // head: the retired `code_js` comes back only to a session that has it.
+    let state = actor.state().unwrap().unwrap();
+    assert!(actor.froze_tool(&state, "loopback_effect").await);
+    assert!(!actor.froze_tool(&state, "code_js").await);
+
     // Live text, by segment: each round's text once, each settled.
     let live = actor.host().live.borrow();
     let mut segments: Vec<(u64, String, bool)> = Vec::new();

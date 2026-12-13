@@ -39,6 +39,8 @@ pub enum TopologyMessage {
     Call(TopologyRequest),
     /// A Code Mode cell stored the answer of the call with this identity.
     Stored(String),
+    /// A Code Mode cell's nested call took a step.
+    Nested(crate::hosted::cloud::tree::NestedCallFact),
 }
 
 /// The sending half the line's tool executors share. It is `Send`; the
@@ -61,6 +63,13 @@ impl TopologyPort {
     /// the actor is gone.
     pub fn stored(&self, call: String) {
         let _ = self.0.unbounded_send(TopologyMessage::Stored(call));
+    }
+
+    /// Tells the actor of one nested call step of a cell, which the line
+    /// reports to the tree so the call shows as its own row. Dropped when
+    /// the actor is gone.
+    pub fn nested(&self, step: crate::hosted::cloud::tree::NestedCallFact) {
+        let _ = self.0.unbounded_send(TopologyMessage::Nested(step));
     }
 }
 

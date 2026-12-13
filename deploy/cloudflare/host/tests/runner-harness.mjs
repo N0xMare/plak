@@ -1933,38 +1933,3 @@ export const runner_view_image = {
 export const codemode_runner = cellsOnRunner("js");
 export const codemode_runner_py = cellsOnRunner("py");
 export const codemode_runner_forgotten = cellsOnRunner("js", { forgotten: true });
-
-// A `code_mode` line's `code_js` nests the runner coding tools under their
-// canonical names. The line resets after the cell's first start is sent:
-// neither command runs again. A later cell's two starts run once each,
-// journaled under two derived call ids.
-export const codemode_runner_code_js = {
-    async test(_ctrl, env) {
-        initSync({ module: wasm });
-        const line = await runnerLine(env, "code-js", "codemode", "vendor/model-v1");
-        const { turn, fake, executions } = line;
-        const start = command => `await tools.process_session_start({ command: "${command}", workdir: ".",
-            login: false, tty: false, keep_stdin_open: false, yield_time_ms: 2000, max_output_bytes: 4000 })`;
-        const cell = (one, two) => "call:code_js " + JSON.stringify({ code: [
-            `const one = ${start(one)};`, `const two = ${start(two)};`,
-            "text(one.output ?? JSON.stringify(one)); text(two.output ?? JSON.stringify(two));",
-        ].join("\n") });
-        const cut = ["echo code_js one", "echo code_js two"];
-        await turn(cell(...cut), "runner_sent");
-        check(await executions(cut[0]) === 1 && await executions(cut[1]) === 0,
-            "code_js: only the first command ran before the reset", (await fake.report()).executions);
-        await turn("after the reset");
-        const before = (await starts(line)).map(call => call.call);
-        const fresh = ["echo code_js three", "echo code_js four"];
-        const result = await turn(cell(...fresh));
-        check(result.includes(`out:${fresh[0]}`) && result.includes(`out:${fresh[1]}`),
-            "code_js: the cell got both answers", result);
-        check(await executions(cut[0]) === 1 && await executions(cut[1]) === 0
-            && await executions(fresh[0]) === 1 && await executions(fresh[1]) === 1,
-            "code_js: each command ran once", (await fake.report()).executions);
-        const added = (await starts(line)).filter(call => !before.includes(call.call));
-        check(added.length === 2 && new Set(added.map(call => call.call)).size === 2
-            && added.every(call => call.answered), "code_js: two journal rows under two derived call ids", added);
-        console.log("code mode runner code_js passed: " + JSON.stringify({ added, result }));
-    },
-};

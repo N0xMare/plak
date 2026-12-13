@@ -7,7 +7,10 @@ use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, Sessio
 use crate::orchestration::tree::CommandFact;
 use crate::orchestration::tree::hosted::line_create_id;
 
-use super::super::{LineFacts, MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS};
+use super::super::{
+    LineFacts, MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED, MAX_LINE_FACT_READS,
+    MAX_LINE_FACT_RECORDS,
+};
 use super::genesis::seeded_root;
 use super::waits::ReceiptEnd;
 use super::{
@@ -65,6 +68,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if facts.records.len() > MAX_LINE_FACT_RECORDS
             || facts.reads.len() > MAX_LINE_FACT_READS
             || facts.cell_answers.len() > MAX_LINE_FACT_ANSWERS
+            || facts.nested_calls.len() > MAX_LINE_FACT_NESTED
         {
             return fact_fault(
                 tree,
@@ -106,6 +110,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         // so ahead of the terminal of the turn that drove them.
         self.retire_cell_answers(tx, tree, &node, &facts.cell_answers)?;
         if records.is_empty() {
+            let mut views = views;
+            let before = views.state.clone();
+            let touched = projector::apply_nested(
+                &mut views,
+                &intents,
+                &facts.nested_calls,
+                facts.presentation.as_deref(),
+                false,
+            );
+            if !touched.is_empty() || views.state != before {
+                ProductTransaction::new(tx, tree).save_line_nested(
+                    &id,
+                    &node,
+                    &nested_writes(&views, &touched),
+                    &views.state,
+                )?;
+                tree.hosted_transcript_changed();
+            }
             return encode(cursor);
         }
         let mut nudges = Vec::new();
@@ -113,7 +135,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         for (request, answer) in &facts.reads {
             reads.insert(*request, answer.clone());
         }
-        let projection = match projector::project(views, &intents, records, &reads) {
+        let mut projection = match projector::project(views, &intents, records, &reads) {
             Ok(projection) => projection,
             Err(error) => {
                 return fact_fault(
@@ -124,6 +146,36 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 );
             }
         };
+        // The steps follow the page's records; a root turn's terminal ends
+        // every nested call its cells left running.
+        let terminal = records.iter().any(|record| {
+            record
+                .facts()
+                .iter()
+                .any(|fact| matches!(fact, FeedFact::TurnTerminal { .. }))
+        });
+        let touched = projector::apply_nested(
+            &mut projection.views,
+            &intents,
+            &facts.nested_calls,
+            facts.presentation.as_deref(),
+            terminal,
+        );
+        if !touched.is_empty() {
+            tree.hosted_transcript_changed();
+        }
+        for (key, existed) in &touched {
+            projection
+                .writes
+                .upserts
+                .retain(|(upsert, _)| upsert != key);
+            projection.writes.deletes.retain(|delete| delete != key);
+            match projection.views.rows.get(key) {
+                Some(row) => projection.writes.upserts.push((*key, row.clone())),
+                None if *existed => projection.writes.deletes.push(*key),
+                None => {}
+            }
+        }
         for record in records {
             let header = record.header();
             for fact in record.facts() {
@@ -247,6 +299,31 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         self.settle_waits(tx, tree, now)?;
         tree.hosted_prune_commands();
         encode(cursor)
+    }
+}
+
+/// The writes of rows the line's cells changed outside any record.
+fn nested_writes(
+    views: &SessionViews,
+    touched: &std::collections::BTreeMap<projector::RowKey, bool>,
+) -> projector::ViewWrites {
+    projector::ViewWrites {
+        expected_cursor: views.cursor,
+        cursor: views.cursor,
+        upserts: touched
+            .keys()
+            .filter_map(|key| views.rows.get(key).map(|row| (*key, row.clone())))
+            .collect(),
+        deletes: touched
+            .iter()
+            .filter_map(|(key, existed)| {
+                (*existed && !views.rows.contains_key(key)).then_some(*key)
+            })
+            .collect(),
+        calls: Vec::new(),
+        open_turns: Vec::new(),
+        processes: Vec::new(),
+        successors: Vec::new(),
     }
 }
 

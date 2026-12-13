@@ -96,6 +96,9 @@ pub struct RunnerTools {
     /// The shell tool a line created before its runner facts were frozen
     /// keeps, in place of the coding tools.
     pub legacy: Option<super::shell::LegacyShell>,
+    /// The line's session froze the retired `code_js` and `code_py` cells,
+    /// which it keeps until it closes. No other line is offered them.
+    pub code_cells: bool,
 }
 
 impl RunnerTools {

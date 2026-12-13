@@ -219,17 +219,38 @@ pub struct HostedLineTools {
 
 /// The line tools one template enables.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "TemplateToolsDocument")]
 pub struct HostedTemplateTools {
-    /// Code Mode cells over the template's other tools.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub code_mode: bool,
     /// Overrides `root_external_agents` for this template's root lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agents: Option<bool>,
     /// MCP server ids, each one configured under `mcp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<String>,
+}
+
+/// [`HostedTemplateTools`] as a document spells it. The retired `code_mode`
+/// switch still decodes, so stored settings revisions and deployment
+/// documents that carry it stay readable; it enables nothing and is never
+/// written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateToolsDocument {
+    #[serde(default, rename = "code_mode")]
+    _code_mode: bool,
+    #[serde(default)]
+    external_agents: Option<bool>,
+    #[serde(default)]
+    mcp: Vec<String>,
+}
+
+impl From<TemplateToolsDocument> for HostedTemplateTools {
+    fn from(document: TemplateToolsDocument) -> Self {
+        Self {
+            external_agents: document.external_agents,
+            mcp: document.mcp,
+        }
+    }
 }
 
 /// One Streamable HTTP MCP server.

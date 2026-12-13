@@ -1,9 +1,9 @@
 //! In-process Code Mode on a line (`plakous::codemode`), with cells in the
 //! object's SQLite: a `js-ptc` or `py-ptc` line's `exec`/`wait` tools over
 //! a cell session that outlives each call, whose cells call the line's
-//! other tools under its prompt's names, and the durable `code_js` and
-//! `code_py` of a template that enables `code_mode`, which nest the line's
-//! MCP, topology and runner coding tools. A PTC line's cells also call the
+//! other tools under its prompt's names, and the retired durable `code_js`
+//! and `code_py` a line keeps when its session froze them, which nest the
+//! line's MCP, topology and runner coding tools. A PTC line's cells also call the
 //! external agent tools. A nested runner call carries the
 //! claim of the call driving the cell, under its own derived call id.
 
@@ -15,11 +15,12 @@ use plakd_core::hosted::cloud::line::cell_heap::CellHeap;
 use plakd_core::hosted::cloud::line::policy::CELL_TOOL_ID_PREFIX;
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::sql::{Bind, Database as _, Error, Sql as _};
+use plakd_core::hosted::cloud::tree::{NestedCallFact, NestedCallStep};
 pub(crate) use plakous::codemode::NestedTool;
 use plakous::codemode::{
-    CellSession, CellSessionOptions, CellStore, CellStoreError, NestedCall, NestedCallFuture,
-    NestedCallSite, Ptc, PtcCells, cell_value, is_session_key, presentation, ptc_custom, ptc_pack,
-    ptc_registrations,
+    CellSession, CellSessionOptions, CellStore, CellStoreError, CellValue, NestedCall,
+    NestedCallEvent, NestedCallFuture, NestedCallObserver, NestedCallPhase, NestedCallSite, Ptc,
+    PtcCells, cell_value, is_session_key, presentation, ptc_custom, ptc_pack, ptc_registrations,
 };
 use plakous::model::{Clock, ToolDefinition};
 use plakous::tools::{
@@ -124,6 +125,65 @@ pub(crate) fn sweep(database: &DoDatabase) -> Result<(), Error> {
     })
 }
 
+/// Reports each nested call of the line's cells to its actor through the
+/// topology port, which publishes it to the tree as the call's own row.
+struct CellRows {
+    port: TopologyPort,
+    clock: Arc<dyn Clock>,
+}
+
+impl NestedCallObserver for CellRows {
+    fn observe(&self, event: NestedCallEvent) {
+        let step = match event.phase {
+            NestedCallPhase::Sent(input) => NestedCallStep::Sent {
+                input: NestedCallStep::text(input),
+            },
+            NestedCallPhase::Answered(Ok(value)) => NestedCallStep::Answered {
+                succeeded: true,
+                text: NestedCallStep::text(answer_json(value)),
+            },
+            NestedCallPhase::Answered(Err(error)) => NestedCallStep::Answered {
+                succeeded: false,
+                text: NestedCallStep::text(Value::String(error)),
+            },
+            NestedCallPhase::Dropped => NestedCallStep::Dropped,
+        };
+        let now = self.clock.now();
+        self.port.nested(NestedCallFact {
+            parent: event.origin,
+            cell: event.cell,
+            call: event.call,
+            tool: event.tool,
+            canonical: event.canonical,
+            at_ms: now
+                .seconds()
+                .saturating_mul(1000)
+                .saturating_add(u64::from(now.nanoseconds() / 1_000_000)),
+            step,
+        });
+    }
+}
+
+/// The observer that shows the line's cells' nested calls as rows.
+pub(crate) fn cell_rows(
+    port: &TopologyPort,
+    clock: &Arc<dyn Clock>,
+) -> Arc<dyn NestedCallObserver> {
+    Arc::new(CellRows {
+        port: port.clone(),
+        clock: Arc::clone(clock),
+    })
+}
+
+/// A nested answer as JSON; one JSON cannot hold, as its own text.
+fn answer_json(value: CellValue) -> Value {
+    match value {
+        CellValue::Str(text) => Value::String(text),
+        value => Value::try_from(value.clone())
+            .unwrap_or_else(|_| Value::String(serde_json::to_string(&value).unwrap_or_default())),
+    }
+}
+
 /// A topology tool the tree granted, called by name through its port.
 struct TopologyNested {
     port: TopologyPort,
@@ -199,17 +259,19 @@ pub(crate) fn external_agent_tool(
 
 /// The `code_js` and `code_py` registrations over `nested`, under the
 /// hosted registry identity sessions already recorded, with each nested
-/// call admitted under the line's `policy`.
+/// call admitted under the line's `policy` and told to `observer`.
 pub(crate) fn registrations(
     journal: &CellJournal,
     clock: &Arc<dyn Clock>,
     nested: Vec<NestedTool>,
     policy: &Arc<dyn ToolPolicy>,
+    observer: &Arc<dyn NestedCallObserver>,
 ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
     use plakous::codemode::{CodeModeToolOptions, code_mode_registrations};
     let options = CodeModeToolOptions {
         id_prefix: CELL_TOOL_ID_PREFIX.trim_end_matches('.').to_owned(),
         policy: Arc::clone(policy),
+        observer: Some(Arc::clone(observer)),
         ..CodeModeToolOptions::default()
     };
     code_mode_registrations(
@@ -230,6 +292,7 @@ pub(crate) struct PtcLine {
     journal: CellJournal,
     clock: Arc<dyn Clock>,
     policy: Arc<dyn ToolPolicy>,
+    observer: Arc<dyn NestedCallObserver>,
     options: CellSessionOptions,
     /// The registered names whose calls the line answers again from its
     /// record: the topology tools and the runner coding tools.
@@ -243,7 +306,8 @@ impl PtcLine {
     /// The cells of a line of composition `ptc`. `presentation` is the
     /// route's coding vocabulary;
     /// `heap` the deployment's heap bounds, in bytes, of a JavaScript cell
-    /// and a Python session. Each nested call is admitted under `policy`.
+    /// and a Python session. Each nested call is admitted under `policy`
+    /// and told to `observer`.
     /// A cell calls `direct` by their own names; it calls every other tool
     /// through the surface's projection.
     #[allow(
@@ -256,6 +320,7 @@ impl PtcLine {
         journal: CellJournal,
         clock: &Arc<dyn Clock>,
         policy: &Arc<dyn ToolPolicy>,
+        observer: &Arc<dyn NestedCallObserver>,
         heap: CellHeap,
         replay_safe: BTreeSet<String>,
         direct: Vec<NestedTool>,
@@ -271,6 +336,7 @@ impl PtcLine {
             journal,
             clock: Arc::clone(clock),
             policy: Arc::clone(policy),
+            observer: Arc::clone(observer),
             options,
             replay_safe,
             direct: Mutex::new(direct),
@@ -326,7 +392,8 @@ impl PtcLine {
             tools,
             Arc::clone(&self.policy),
             self.options.clone(),
-        )?;
+        )?
+        .with_observer(Arc::clone(&self.observer));
         if let Some(bootstrap) = self.ptc.bootstrap(&catalog).map_err(|error| {
             ToolRuntimeError::new(ToolRuntimeErrorKind::InvalidDefinition, error)
         })? {

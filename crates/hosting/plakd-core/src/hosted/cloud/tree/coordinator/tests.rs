@@ -312,6 +312,8 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             records: vec![admission],
             reads: vec![],
             cell_answers: Vec::new(),
+            nested_calls: Vec::new(),
+            presentation: None,
         }),
         130,
     );
@@ -425,6 +427,8 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             ReadValue::Terminal(TerminalRead::Other),
         )],
         cell_answers: Vec::new(),
+        nested_calls: Vec::new(),
+        presentation: None,
     });
     let tree = reopen(dir, 150);
     send(&tree, &line_object(&line), 4, terminal.clone(), 150);
@@ -589,6 +593,8 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
                 records,
                 reads,
                 cell_answers: Vec::new(),
+                nested_calls: Vec::new(),
+                presentation: None,
             }),
             100 + seq,
         )
@@ -882,6 +888,8 @@ fn a_seeded_root_stages_commands_only_once_its_genesis_is_committed() {
         records: vec![created],
         reads: vec![],
         cell_answers: Vec::new(),
+        nested_calls: Vec::new(),
+        presentation: None,
     });
     assert_eq!(
         send(&tree, &src, 1, fact.clone(), 21).settlement,
@@ -982,6 +990,8 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
                 records,
                 reads: vec![],
                 cell_answers: Vec::new(),
+                nested_calls: Vec::new(),
+                presentation: None,
             }),
             20 + seq,
         )
@@ -1305,6 +1315,8 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
         ],
         reads: vec![],
         cell_answers: Vec::new(),
+        nested_calls: Vec::new(),
+        presentation: None,
     });
     assert_eq!(
         send(&tree, &root, 3, accepted, 60).settlement,
@@ -1644,6 +1656,8 @@ fn facts(node: &str, seq: u64, facts: Vec<FeedFact>) -> TreeRequest {
         records: vec![feed(node, seq, facts)],
         reads,
         cell_answers: Vec::new(),
+        nested_calls: Vec::new(),
+        presentation: None,
     })
 }
 
@@ -2828,6 +2842,8 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
                 ),
             ],
             cell_answers: Vec::new(),
+            nested_calls: Vec::new(),
+            presentation: None,
         })
     };
     // The text-only last record of a turn closes no tool exchange.
@@ -3197,4 +3213,159 @@ fn a_child_result_delivered_to_a_parked_cell_wakes_the_root() {
         "{}",
         wakes[0]
     );
+}
+
+/// A cell's nested calls reach the tree in a message without records, as
+/// the cell makes them: the root's transcript shows each as its own row
+/// under the `exec` call, and an attach also gets the line's presentation.
+#[test]
+fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
+    use plakous::model::{CallId, ToolName};
+    use plakous::sessions::feed::{FeedCallerLineage, FeedOperationKind, FeedOperationState};
+
+    use crate::hosted::cloud::home::wire::AttachmentRead;
+    use crate::hosted::cloud::tree::{NestedCallFact, NestedCallStep};
+    use crate::hosted::sessions::projector::{CallRead, CallTarget};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    let exec: CallId = "00000000-0000-4000-8000-0000000003e0".parse().unwrap();
+    let started = FeedFact::OperationAdvanced {
+        operation_id: 7,
+        turn_id: Some(turn(1)),
+        kind: FeedOperationKind::Effect {
+            call_id: exec,
+            exposed_name: ToolName::new("exec").unwrap(),
+            lineage: FeedCallerLineage::Direct,
+            subject: None,
+        },
+        state: FeedOperationState::Dispatched,
+    };
+    let mut first = facts(ID, 1, vec![accepted("first", turn(1)), started]);
+    if let TreeRequest::Facts(facts) = &mut first {
+        let locator = head(&line_create_id(ID, ID));
+        facts.reads.push((
+            ReadRequest::Call {
+                branch: locator.branch_id(),
+                checkpoint: locator.checkpoint_id(),
+                target: CallTarget::Operation(7),
+            },
+            ReadValue::Call(CallRead::Tool {
+                canonical: "exec".to_owned(),
+                exposed: "exec".to_owned(),
+                arguments: None,
+                result: None,
+            }),
+        ));
+    }
+    let receipt = send(&tree, &root, 1, first, 100);
+    assert_eq!(receipt.settlement, Settlement::Applied(json!(1)));
+    let step = |n: u8, tool: &str, step: NestedCallStep| NestedCallFact {
+        parent: exec.to_string(),
+        cell: "cell-1".to_owned(),
+        call: format!("00000000-0000-4000-8000-0000000003f{n}"),
+        tool: tool.to_owned(),
+        canonical: tool.to_owned(),
+        at_ms: 200 + u64::from(n),
+        step,
+    };
+    let cells = TreeRequest::Facts(LineFacts {
+        records: Vec::new(),
+        reads: Vec::new(),
+        cell_answers: Vec::new(),
+        nested_calls: vec![
+            step(
+                1,
+                "exec_command",
+                NestedCallStep::Sent {
+                    input: r#"{"cmd":"ls"}"#.to_owned(),
+                },
+            ),
+            step(
+                1,
+                "exec_command",
+                NestedCallStep::Answered {
+                    succeeded: true,
+                    text: "a.png".to_owned(),
+                },
+            ),
+            step(
+                2,
+                "view_image",
+                NestedCallStep::Sent {
+                    input: r#"{"path":"a.png"}"#.to_owned(),
+                },
+            ),
+        ],
+        presentation: Some("native-ptc".to_owned()),
+    });
+    let receipt = send(&tree, &root, 2, cells, 101);
+    assert_eq!(receipt.settlement, Settlement::Applied(json!(1)));
+
+    let read: AttachmentRead = serde_json::from_value(json!({
+        "attachment": 1, "generation": "2", "seq": 1, "id": "1",
+    }))
+    .unwrap();
+    let view = serde_json::to_value(tree.wire_attach(ID, &read).unwrap().unwrap()).unwrap();
+    let frames: Vec<Value> = view["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| serde_json::from_str(frame.as_str().unwrap()).unwrap())
+        .collect();
+    let snapshot = frames
+        .iter()
+        .find(|frame| frame["frame"] == "snapshot")
+        .unwrap();
+    let rows: Vec<&Value> = snapshot["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["row"])
+        .filter(|row| row.get("call_id").is_some())
+        .collect();
+    let summary: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["call_id"].as_str().unwrap(),
+                row["parent_call_id"].as_str(),
+                row["cell_id"].as_str(),
+                row["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let exec = exec.to_string();
+    assert_eq!(
+        summary,
+        [
+            (exec.as_str(), None, None, "running"),
+            (
+                "00000000-0000-4000-8000-0000000003f1",
+                Some(exec.as_str()),
+                Some("cell-1"),
+                "succeeded"
+            ),
+            (
+                "00000000-0000-4000-8000-0000000003f2",
+                Some(exec.as_str()),
+                Some("cell-1"),
+                "running"
+            ),
+        ],
+        "{rows:#?}"
+    );
+    let binding = frames
+        .iter()
+        .find(|frame| frame["observation"]["kind"] == "binding")
+        .unwrap_or_else(|| panic!("no binding in {frames:#?}"));
+    assert_eq!(
+        binding["observation"]["body"]["effective_presentation"],
+        "native-ptc"
+    );
+    assert_eq!(binding["observation"]["body"]["composition"], "native-ptc");
 }

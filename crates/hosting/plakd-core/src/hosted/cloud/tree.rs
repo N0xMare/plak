@@ -24,6 +24,10 @@ pub const MAX_LINE_FACT_RECORDS: usize = 32;
 pub const MAX_LINE_FACT_READS: usize = 512;
 /// Maximum cell answers reported by one line facts message.
 pub const MAX_LINE_FACT_ANSWERS: usize = 64;
+/// Most nested call reports one line facts message carries.
+pub const MAX_LINE_FACT_NESTED: usize = 64;
+/// Most bytes of a nested call's input or answer text a report carries.
+pub const MAX_NESTED_TEXT_BYTES: usize = 8 * 1024;
 /// Serialized output budget for a wait result.
 pub const WAIT_OUTPUT_BYTES: usize = 256 * 1024;
 
@@ -285,6 +289,103 @@ pub struct LineFacts {
     /// later than the terminal of the turn that drove the cell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cell_answers: Vec<String>,
+    /// What the line's Code Mode cells' nested calls did since the previous
+    /// page, in order. A page carries them after its records, so the call
+    /// that started each cell already has its row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_calls: Vec<NestedCallFact>,
+    /// The composition the line resolved and presents, once it has one:
+    /// `plakous-default` already resolved to what it follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
+}
+
+/// One step of a nested call a line's Code Mode cell made. A step may be
+/// reported more than once; the latest of a call wins.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NestedCallFact {
+    /// The call that started the cell, which the nested call belongs under.
+    pub parent: String,
+    /// The cell.
+    pub cell: String,
+    /// The nested call's derived id.
+    pub call: String,
+    /// The tool, by the name the cell called it.
+    pub tool: String,
+    /// The registered tool it runs as.
+    pub canonical: String,
+    /// When the line saw this step, Unix milliseconds.
+    pub at_ms: u64,
+    /// The step.
+    pub step: NestedCallStep,
+}
+
+/// What a nested call did.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NestedCallStep {
+    /// The cell made it, with this input, bounded.
+    Sent {
+        /// The input as JSON text, bounded.
+        input: String,
+    },
+    /// The cell got its answer.
+    Answered {
+        /// The call succeeded.
+        succeeded: bool,
+        /// The answer or error text, bounded.
+        text: String,
+    },
+    /// It was dropped unanswered.
+    Dropped,
+}
+
+impl NestedCallStep {
+    /// A nested call's input or answer as row text: a string as itself and
+    /// other JSON as JSON, with each `data:` URL replaced by its media type
+    /// and length, cut to [`MAX_NESTED_TEXT_BYTES`]. A row says what a call
+    /// carried; an image's bytes stay out of it.
+    #[must_use]
+    pub fn text(value: Value) -> String {
+        let mut text = match without_data(value) {
+            Value::String(text) => text,
+            value => value.to_string(),
+        };
+        if text.len() > MAX_NESTED_TEXT_BYTES {
+            let mut end = MAX_NESTED_TEXT_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
+        text
+    }
+}
+
+fn without_data(mut value: Value) -> Value {
+    match &mut value {
+        Value::String(text) => {
+            let named = text.strip_prefix("data:").map(|rest| {
+                let media = rest.split([';', ',']).next().unwrap_or_default();
+                format!("[{media} data URL, {} bytes]", text.len())
+            });
+            if let Some(named) = named {
+                *text = named;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                *item = without_data(item.take());
+            }
+        }
+        Value::Object(fields) => {
+            for item in fields.values_mut() {
+                *item = without_data(item.take());
+            }
+        }
+        _ => {}
+    }
+    value
 }
 
 /// The tree's accepted cross-object messages. The stream source is checked

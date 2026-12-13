@@ -605,6 +605,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .as_ref()
                     .and_then(|view| view.state.last_root_turn.as_ref()),
                 rows,
+                binding: views
+                    .as_ref()
+                    .and_then(|view| view.state.effective_presentation.as_deref())
+                    .and_then(|presentation| binding(record, presentation)),
             }
             .render(read)
             .map(Some)
@@ -686,14 +690,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             };
             let session = Self::conversation(tx, tree, agent)?;
             let product = ProductTransaction::new(tx, tree);
-            let cursor = session
+            let position = session
                 .as_deref()
-                .map(|id| product.view_cursor(id))
+                .map(|id| product.view_position(id))
                 .transpose()?
                 .flatten();
             let at = AgentCursor {
                 session: session.as_deref().unwrap_or_default(),
-                cursor: cursor.unwrap_or(0),
+                cursor: position.map_or(0, |(cursor, _)| cursor),
+                nested: position.map_or(0, |(_, nested)| nested),
             };
             // An agent that did not move is answered from its cursor alone.
             if let Some(unmoved) = read.unmoved(at) {
@@ -714,6 +719,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 active: None,
                 latest: None,
                 rows,
+                binding: None,
             }
             .render_agent(read, at)
             .map(Some)
@@ -844,6 +850,26 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .map_err(product::protocol_error)?;
         Ok(())
     }
+}
+
+/// The chrome binding of `node`, whose line presents the composition
+/// `presentation`. A hosted session is addressed by its tree, so the
+/// binding names no session.
+fn binding(
+    node: &crate::orchestration::tree::NodeRecord,
+    presentation: &str,
+) -> Option<plakd_wire_types::SessionObservation> {
+    let composition = plakd_wire_types::CompositionSelection::parse(presentation)?;
+    Some(plakd_wire_types::SessionObservation::Binding {
+        session_id: None,
+        account: Some(node.account.clone()),
+        model: Some(node.tuple_id.clone()),
+        effort: node.effort.clone(),
+        extra: None,
+        composition,
+        protocol: plakd_wire_types::ProtocolSelection::Auto,
+        effective_presentation: presentation.to_owned(),
+    })
 }
 
 fn encode(value: impl Serialize) -> Result<Value> {

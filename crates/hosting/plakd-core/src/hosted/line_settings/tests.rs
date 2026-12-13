@@ -4,13 +4,10 @@ use super::*;
 use plakous::subscriptions::NativeToolMode;
 
 /// What every line before the catalog follow resolved against: a Direct row.
-const DIRECT_ROW: CatalogFollow = row(NativeToolMode::Direct);
+const DIRECT_ROW: Followed = row(NativeToolMode::Direct);
 
-const fn row(mode: NativeToolMode) -> CatalogFollow {
-    CatalogFollow {
-        followed: Followed::Row(mode),
-        code_mode: false,
-    }
+const fn row(mode: NativeToolMode) -> Followed {
+    Followed::Row(mode)
 }
 use plakd_wire_types::hosted_settings::{
     HostedApiSettings, HostedOrchestrationSettings, HostedProfile, HostedPrompts,
@@ -126,7 +123,6 @@ fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() 
             templates: [(
                 template.to_owned(),
                 HostedTemplateTools {
-                    code_mode: true,
                     external_agents: None,
                     mcp: vec![server.to_owned()],
                 },
@@ -754,7 +750,7 @@ fn a_line_binds_the_harness_ptc_compositions_and_refuses_the_others() {
 #[test]
 fn plakous_default_follows_a_code_mode_only_row_and_a_pinned_line_keeps_its_composition() {
     let bind =
-        |composition: CompositionSelection, tools: &[&str], child: bool, follow: CatalogFollow| {
+        |composition: CompositionSelection, tools: &[&str], child: bool, follow: Followed| {
             let mut settings = settings();
             let lead = settings.templates.get_mut("lead").unwrap();
             lead.composition = composition.into();
@@ -823,24 +819,10 @@ fn plakous_default_follows_a_code_mode_only_row_and_a_pinned_line_keeps_its_comp
         )
         .is_err()
     );
-    // A cell calls `image_gen`; `code_mode`, which it cannot call, keeps
-    // `plakous-default` Direct, and naming `native-ptc` with it is the
-    // line's own refusal.
+    // A cell calls `image_gen`.
     assert_eq!(
         bind(default, &["image_gen"], false, code_mode),
         Ok(CompositionSelection::NativePtc)
-    );
-    assert_eq!(
-        bind(
-            default,
-            &[],
-            false,
-            CatalogFollow {
-                code_mode: true,
-                ..code_mode
-            }
-        ),
-        Ok(CompositionSelection::Direct)
     );
     // The composition a line recorded replaces the row: a line pinned
     // Direct stays Direct, one pinned to Code Mode keeps it.
@@ -849,15 +831,7 @@ fn plakous_default_follows_a_code_mode_only_row_and_a_pinned_line_keeps_its_comp
         CompositionSelection::NativePtc,
     ] {
         assert_eq!(
-            bind(
-                default,
-                &[],
-                false,
-                CatalogFollow {
-                    followed: Followed::Pinned(pinned),
-                    code_mode: false,
-                }
-            ),
+            bind(default, &[], false, Followed::Pinned(pinned)),
             Ok(pinned)
         );
     }
@@ -865,7 +839,7 @@ fn plakous_default_follows_a_code_mode_only_row_and_a_pinned_line_keeps_its_comp
 
 /// A Codex `plakous-default` root whose settings give every root line the
 /// external agent tools binds Codex Code Mode on a `CodeModeOnly` row: its
-/// cells call those tools. Only `code_mode` keeps it Direct.
+/// cells call those tools.
 #[test]
 fn a_codex_root_with_the_external_agent_tools_follows_a_code_mode_only_row() {
     let mut settings = settings();
@@ -879,23 +853,17 @@ fn a_codex_root_with_the_external_agent_tools_follows_a_code_mode_only_row() {
     lead.effort = Some("low".to_owned());
     lead.tools = Vec::new();
     let template = settings.templates["lead"].clone();
-    let bind = |code_mode: bool| {
-        resolve_line(
-            &settings,
-            &template,
-            "codex".parse().expect("account"),
-            "build",
-            None,
-            false,
-            CatalogFollow {
-                code_mode,
-                ..row(NativeToolMode::CodeModeOnly)
-            },
-        )
-        .map(|line| line.composition)
-    };
-    assert_eq!(bind(false), Ok(CompositionSelection::NativePtc));
-    assert_eq!(bind(true), Ok(CompositionSelection::Direct));
+    let bound = resolve_line(
+        &settings,
+        &template,
+        "codex".parse().expect("account"),
+        "build",
+        None,
+        false,
+        row(NativeToolMode::CodeModeOnly),
+    )
+    .map(|line| line.composition);
+    assert_eq!(bound, Ok(CompositionSelection::NativePtc));
 }
 
 /// The OpenAI API table names only reviewed API models.

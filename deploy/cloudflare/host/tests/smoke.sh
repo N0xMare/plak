@@ -41,15 +41,13 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:p
 # Settled and parked lines release their activation and survive eviction.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:hibernation"
-# MCP over a service binding and Code Mode cells suspended to SQLite.
+# MCP over a service binding and Code Mode cells suspended to SQLite; the
+# retired `code_mode` switch offers a new line nothing.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_mcp"
 # `js-ptc` and `py-ptc` cells across a line reset and a released activation.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_cells"
-# A PTC template that also enables `code_mode` refuses its line.
-rm -rf "$line/durable" && mkdir "$line/durable"
-workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_refused"
 # Each route's optional tools, `fetch_url` over Fetch, and refused tools.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:optional_tools"
@@ -77,7 +75,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:re
 # A gateway outage longer than the refusal bound holds root prompts visibly.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:outage"
-# A root's Code Mode cell takes its child's result without a second root turn.
+# A `js-ptc` root's cell spawns a child, lists the tree and waits for it: its
+# nested calls show as rows under the cell live and on a fresh attach, and the
+# cell takes the child's result without a second root turn.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:cellwait"
 
@@ -144,10 +144,6 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # forgot its key, a cell's resend is only looked up: nothing runs again.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_forgotten"
-# A `code_mode` line's `code_js` cell nests runner starts under their own
-# derived call ids, and a reset after the first is sent runs neither again.
-rm -rf "$runner/durable" && mkdir "$runner/durable"
-workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_code_js"
 # A Codex-route `plakous-default` line on a `code_mode_only` row presents
 # Codex Code Mode's `exec` and `wait`; its cell reads a file and runs a
 # command, resets while the command is out, and finishes through `wait`.

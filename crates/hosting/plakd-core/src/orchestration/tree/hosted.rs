@@ -312,6 +312,13 @@ impl ProductAgentTree {
         self.bump();
     }
 
+    /// A line's Code Mode cells changed transcript rows outside any record:
+    /// the revision attachments read at moves, so they re-read the
+    /// transcript.
+    pub(crate) fn hosted_transcript_changed(&mut self) {
+        self.bump();
+    }
+
     /// A refused root line the operator reopened can take commands again.
     /// Returns whether the root was held for recovery.
     pub(crate) fn hosted_line_recovered(&mut self, node: &str) -> bool {

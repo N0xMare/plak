@@ -23,10 +23,7 @@ use crate::hosted::line_settings::Followed;
 use crate::hosted::tool_plan::OptionalTool;
 use plakous::subscriptions::NativeToolMode;
 
-const DIRECT_ROW: CatalogFollow = CatalogFollow {
-    followed: Followed::Row(NativeToolMode::Direct),
-    code_mode: false,
-};
+const DIRECT_ROW: Followed = Followed::Row(NativeToolMode::Direct);
 use crate::orchestration::tree::tool_surface::ToolContract;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -571,10 +568,7 @@ fn a_line_prompt_follows_its_composition() -> TestResult {
                 "build",
                 None,
                 false,
-                CatalogFollow {
-                    followed,
-                    code_mode: false,
-                },
+                followed,
             )?;
             assert_eq!(line.composition, expected, "{account} {model}");
             let instructions = line

@@ -36,8 +36,8 @@ use super::sql::{
 };
 use super::tree::{
     ControlReply, CreatedLine, HistorySeed, LineControl, LineFacts, MAX_LINE_FACT_ANSWERS,
-    MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS, TopologyCall, TopologyReply, TopologyTool,
-    TreeRequest,
+    MAX_LINE_FACT_NESTED, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS, NestedCallFact, TopologyCall,
+    TopologyReply, TopologyTool, TreeRequest,
 };
 use super::{
     Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Receipt,
@@ -1895,6 +1895,7 @@ pub fn reads_for(record: &FeedRecord) -> Vec<ReadRequest> {
 /// needs, and moves the published head with each record of the line's
 /// branch. The call identities whose answers the line's cells stored ride
 /// ahead of the records, at most [`MAX_LINE_FACT_ANSWERS`] per message.
+/// Each message names the line's `presentation` once it has one.
 /// Returns how many records and how many of `cell_answers` were queued.
 ///
 /// # Errors
@@ -1904,6 +1905,7 @@ pub fn publish_feed<S: Sql>(
     records: &[FeedRecord],
     reads: &ReadCache,
     cell_answers: &[String],
+    presentation: Option<&str>,
     now: i64,
 ) -> Result<(usize, usize)> {
     let state = require_state(protocol)?;
@@ -1918,6 +1920,8 @@ pub fn publish_feed<S: Sql>(
         records: Vec::new(),
         reads: Vec::new(),
         cell_answers: Vec::new(),
+        nested_calls: Vec::new(),
+        presentation: presentation.map(str::to_owned),
     };
     let mut bytes = 0;
     let mut queued = 0;
@@ -1995,6 +1999,8 @@ pub fn publish_feed<S: Sql>(
                         records: Vec::new(),
                         reads: Vec::new(),
                         cell_answers: Vec::new(),
+                        nested_calls: Vec::new(),
+                        presentation: presentation.map(str::to_owned),
                     },
                 ),
                 now,
@@ -2036,6 +2042,45 @@ pub fn publish_feed<S: Sql>(
         )?;
     }
     Ok((queued, answered))
+}
+
+/// Queues one facts message without records under `msg_id`: at most
+/// [`MAX_LINE_FACT_NESTED`] of `nested`, the line's cells' nested call steps,
+/// and at most [`MAX_LINE_FACT_ANSWERS`] of `cell_answers`. The caller
+/// queues every committed record first, so each step follows the record
+/// that gave its cell's call a row. Returns how many of each were queued.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn publish_cells<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    nested: &[NestedCallFact],
+    cell_answers: &[String],
+    presentation: Option<&str>,
+    msg_id: &str,
+    now: i64,
+) -> Result<(usize, usize)> {
+    let state = require_state(protocol)?;
+    let nested = &nested[..nested.len().min(MAX_LINE_FACT_NESTED)];
+    let cell_answers = &cell_answers[..cell_answers.len().min(MAX_LINE_FACT_ANSWERS)];
+    if nested.is_empty() && cell_answers.is_empty() {
+        return Ok((0, 0));
+    }
+    let request = TreeRequest::Facts(LineFacts {
+        records: Vec::new(),
+        reads: Vec::new(),
+        cell_answers: cell_answers.to_vec(),
+        nested_calls: nested.to_vec(),
+        presentation: presentation.map(str::to_owned),
+    });
+    protocol.enqueue(
+        &state.tree,
+        msg_id,
+        Expectations::default(),
+        now + FIRST_RETRY_MS,
+        |_| Ok(serde_json::to_value(&request)?),
+    )?;
+    Ok((nested.len(), cell_answers.len()))
 }
 
 fn queue_facts<S: Sql>(

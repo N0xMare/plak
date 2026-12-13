@@ -454,7 +454,7 @@ fn record(line: &Line, seq: u64, facts: Value) -> FeedRecord {
 
 fn publish(line: &Line, seq: u64, facts: Value) {
     let record = record(line, seq, facts);
-    line.tx(|p| publish_feed(p, &[record], &ReadCache::default(), &[], 10));
+    line.tx(|p| publish_feed(p, &[record], &ReadCache::default(), &[], None, 10));
 }
 
 fn terminal_fact(command: &str) -> Value {
@@ -937,12 +937,12 @@ fn stored_cell_answers_ride_ahead_of_the_next_published_records() {
     publish(&line, 2, serde_json::json!([]));
     let stale = record(&line, 2, serde_json::json!([]));
     assert_eq!(
-        line.tx(|p| publish_feed(p, &[stale], &ReadCache::default(), &answers, 10)),
+        line.tx(|p| publish_feed(p, &[stale], &ReadCache::default(), &answers, None, 10)),
         (0, 0)
     );
     let fresh = record(&line, 3, terminal_fact("cmd-1"));
     assert_eq!(
-        line.tx(|p| publish_feed(p, &[fresh], &ReadCache::default(), &answers, 11)),
+        line.tx(|p| publish_feed(p, &[fresh], &ReadCache::default(), &answers, None, 11)),
         (1, 2)
     );
     let page = line.tx(|p| p.pending(TREE, 32)).pop().unwrap();

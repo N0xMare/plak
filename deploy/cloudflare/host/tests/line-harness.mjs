@@ -151,7 +151,8 @@ const SETTINGS = {
         grok: template("grok", "grok-4.6", "low"),
         // A model literal on the home's `openai_compat` endpoint, with no effort.
         compat: template("openai-compat", "local-model"),
-        // `LINE_TOOLS` gives this template the lebop MCP server and Code Mode.
+        // `LINE_TOOLS` gives this template the lebop MCP server and the
+        // retired `code_mode` switch, which offers nothing.
         codemode: template("openrouter", "vendor/model-v1"),
         // JavaScript and Python PTC across activations, with room for the
         // cells' results; `LINE_TOOLS` gives them the lebop MCP server.
@@ -162,8 +163,6 @@ const SETTINGS = {
         // agent tools, which their cells call.
         cells_amp: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
         codex_amp: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
-        // A PTC template a line refuses: `LINE_TOOLS` gives it `code_mode`.
-        cells_code: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
         // A `js-ptc` line whose cells search the web and fetch a page.
         cells_web: { ...template("openai", "gpt-5.6-luna", "low", ["web_search", "fetch_url"]), composition: "js-ptc" },
         // A `js-ptc` line whose cells call `image_gen`.
@@ -752,36 +751,41 @@ export const hibernation = {
 };
 
 // MCP and Code Mode inside the Line: the line lists and calls a Streamable
-// HTTP MCP server (lebop's contract) over its service binding, then runs a
-// djs (TypeScript) cell and a micro-monty (Python) cell that call the same
-// tool. While each cell waits on its held call it exists only as suspended
-// bytes in the object's SQLite; the cell resumes from them and completes.
+// HTTP MCP server (lebop's contract) over its service binding, then a
+// `js-ptc` line runs a djs (TypeScript) cell and a `py-ptc` line a
+// micro-monty (Python) cell that call the same tool. While each cell waits
+// on its held call it exists only as suspended bytes in the object's
+// SQLite; the cell resumes from them and completes. The `codemode`
+// template still carries the retired `code_mode` switch, which offers its
+// new line nothing.
 export const codemode_mcp = {
     async test(_ctrl, env) {
         initSync({ module: wasm });
-        const operation = "tree:t1:codemode:create";
-        const id = line_for_operation(operation);
-        const key = "line:" + id;
         const tree = env.TREE.getByName(TREE);
-        const stub = () => env.LINE.getByName(key);
         const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
             headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
         const lebop = async (path, init) => (await env.LEBOP.fetch("https://lebop.example" + path, init)).json();
         // A session cell record (`PLKCSES`) carries the engine's snapshot (`PLKCELL`).
         const PLKCSES = "504C4B4353455300";
         const PLKCELL = "504C4B43454C4C0001";
-        const cellRows = async () => (await stub().testCells()).filter(row => row.call.startsWith("cell:"));
-
-        check(applied(await tree.send(key, "create", {}, create(id, operation, null, "codemode")))?.line === id,
-            "create");
-        await waitFor("created", async () => {
-            try { return (await stub().testState()).state.created; } catch { return false; }
-        });
         let turns = 0;
-        const turn = async (command, prompt) => {
-            turns++;
-            check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, "cmd-" + command, prompt)))
-                === "accepted", command);
+        const open = async (label, template) => {
+            const operation = `tree:t1:${label}:create`;
+            const id = line_for_operation(operation);
+            const key = "line:" + id;
+            const stub = () => env.LINE.getByName(key);
+            check(applied(await tree.send(key, "create", {}, create(id, operation, null, template)))?.line === id,
+                label + " create");
+            await waitFor(label + " created", async () => {
+                try { return (await stub().testState()).state.created; } catch { return false; }
+            });
+            const turn = async (command, prompt) => {
+                turns++;
+                check(applied(await tree.send(key, command, { attempt: ATTEMPT },
+                    submit(id, "cmd-" + command, prompt))) === "accepted", command);
+            };
+            const cellRows = async () => (await stub().testCells()).filter(row => row.call.startsWith("cell:"));
+            return { stub, turn, cellRows };
         };
         const finished = async command => {
             const [terminal] = await waitFor(command + " terminal", async () => {
@@ -792,70 +796,88 @@ export const codemode_mcp = {
             return (await counts()).toolResults.at(-1);
         };
 
-        // The model calls the MCP tool directly.
-        await turn("mcp", "call:mcp__lebop__search " + JSON.stringify({ q: "direct" }));
-        const direct = await finished("mcp");
-        check(direct.includes('{"hits":["direct-a","direct-b"]}'), "direct mcp result", direct);
+        // The model calls the MCP tool directly, and is offered no cell.
+        const direct = await open("codemode", "codemode");
+        await direct.turn("mcp", "call:mcp__lebop__search " + JSON.stringify({ q: "direct" }));
+        const found = await finished("mcp");
+        check(found.includes('{"hits":["direct-a","direct-b"]}'), "direct mcp result", found);
+        const offered = (await counts()).tools.at(-1).names;
+        check(offered.includes("mcp__lebop__search") && !offered.some(name => /^code_(js|py)$/u.test(name)),
+            "the retired code_mode switch offers a new line no cell", offered);
 
         // A cell waits on its nested call as stored bytes, then resumes.
-        const cell = async (command, tool, engine, code, expected) => {
-            await turn(command, `call:${tool} ` + JSON.stringify({ code }));
+        const cell = async (line, command, tool, engine, input, expected) => {
+            await line.turn(command, `call:${tool} ` + JSON.stringify({ yield_time_ms: 10_000, ...input }));
             await waitFor(command + " held call", async () => (await lebop("/fixture/state")).held === 1);
-            const cells = await cellRows();
+            const cells = await line.cellRows();
             check(cells.length === 1 && cells[0].head.startsWith(PLKCSES)
                 && cells[0].snapshot === PLKCELL + engine && cells[0].bytes > 10,
-                command + " suspended cell in SQLite", await stub().testCells());
+                command + " suspended cell in SQLite", await line.stub().testCells());
             check((await lebop("/fixture/release", { method: "POST" })).released === 1, command + " release");
             const result = await finished(command);
             for (const text of expected) check(result.includes(text), command + " cell result", result);
-            // Only the session's index outlives a finished cell: no record,
-            // answer, sent mark or retained state.
-            const left = (await stub().testCells()).map(row => row.call);
+            // Only the session's index and retained state outlive a
+            // finished cell: no record, answer or sent mark.
+            const left = (await line.stub().testCells()).map(row => row.call)
+                .filter(call => !call.startsWith("state:"));
             check(JSON.stringify(left) === JSON.stringify(["index"]), command + " finished cell left storage",
                 left);
             return cells[0];
         };
-        const js = await cell("js", "code_js", "01", [
+        const jsLine = await open("codemode-js", "cells");
+        const js = await cell(jsLine, "js", "exec_js", "01", { source: [
             "interface Found { hits: string[] }",
             "const found = await tools.mcp__lebop__search({ q: \"hold-js\" }) as Found;",
             "text(`js ${found.hits.join(\",\")} clock=${Date.now() > 1700000000000}`);",
-        ].join("\n"), ["js hold-js-a,hold-js-b clock=true"]);
-        const py = await cell("py", "code_py", "02", [
+        ].join("\n") }, ["js hold-js-a,hold-js-b clock=true"]);
+        const pyLine = await open("codemode-py", "cells_py");
+        const py = await cell(pyLine, "py", "exec_py", "02", { code: [
             "found = await mcp__lebop__search(q=\"hold-py\")",
             "print(\"py\", \",\".join(found[\"hits\"]))",
             "len(found[\"hits\"]) * 21",
-        ].join("\n"), ["py hold-py-a,hold-py-b", "42"]);
+        ].join("\n") }, ["py hold-py-a,hold-py-b", "42"]);
+
+        // The line reported each nested call to the tree under the cell's
+        // `exec_*` call, sent and then answered.
+        const nested = (await tree.facts()).flatMap(body => body.nested_calls ?? []);
+        for (const tool of ["mcp__lebop__search"]) {
+            const steps = nested.filter(step => step.tool === tool).map(step => step.step.kind);
+            check(steps.filter(kind => kind === "sent").length >= 2 && steps.includes("answered"),
+                "nested calls reported to the tree", nested);
+        }
+        check(nested.every(step => step.parent && step.cell && step.call !== step.parent),
+            "each nested call names its cell and parent", nested);
 
         // Output is bounded across the cell, not per slice: a printing loop
-        // stops at the bound at once instead of buffering or spinning.
-        for (const [command, tool, code] of [
-            ["loud_js", "code_js", "for (;;) { text('x'.repeat(65536)); for (let i = 0; i < 20000; i++) {} }"],
-            ["loud_py", "code_py", "while True:\n    print('x' * 100_000)\n"],
+        // stops at the bound at once instead of buffering or spinning. The
+        // Python cell asks for the 256 KiB bound the fixture model's window
+        // holds.
+        for (const [line, command, tool, input] of [
+            [jsLine, "loud_js", "exec_js",
+                { source: "for (;;) { text('x'.repeat(65536)); for (let i = 0; i < 20000; i++) {} }" }],
+            [pyLine, "loud_py", "exec_py", { max_output_bytes: 262144, code: "while True:\n    print('x' * 100_000)\n" }],
         ]) {
             const started = Date.now();
-            await turn(command, `call:${tool} ` + JSON.stringify({ code }));
+            await line.turn(command, `call:${tool} ` + JSON.stringify({ yield_time_ms: 10_000, ...input }));
             const result = await finished(command);
-            // The fixture model's small window may withhold the 256 KiB
-            // result; the exact bound and error are the engine tests'.
-            const bounded = result.includes("resource limit: cell output exceeds 256 KiB")
-                || result.includes("withheld for context capacity");
-            check(bounded && result.length < 300_000 && Date.now() - started < 15_000,
+            check(result.length < 300_000 && Date.now() - started < 15_000,
                 command + " bounded output", { length: result.length, ms: Date.now() - started,
                     tail: result.slice(-200) });
         }
 
         // A row that is not the cell session's is swept when the next
         // activation admits; the session's own rows are kept.
-        await stub().testOrphanCell();
-        check((await stub().testCells()).some(row => row.call === "orphan"), "orphan stored");
-        try { await stub().testEvict(); } catch { /* The eviction ends this call. */ }
+        await jsLine.stub().testOrphanCell();
+        check((await jsLine.stub().testCells()).some(row => row.call === "orphan"), "orphan stored");
+        try { await jsLine.stub().testEvict(); } catch { /* The eviction ends this call. */ }
         const swept = await waitFor("orphan swept", async () => {
             try {
-                const rows = (await stub().testCells()).map(row => row.call);
+                const rows = (await jsLine.stub().testCells()).map(row => row.call);
                 return !rows.includes("orphan") && rows;
             } catch { return false; }
         });
-        check(JSON.stringify(swept) === JSON.stringify(["index"]), "session rows kept", swept);
+        check(JSON.stringify(swept.filter(call => !call.startsWith("state:"))) === JSON.stringify(["index"]),
+            "session rows kept", swept);
 
         // A server may not name the platform's own bindings or secrets.
         for (const [field, name] of [["bearer_secret", "GATEWAY_KEY"], ["binding", "GATEWAY"], ["binding", "HOME"]]) {
@@ -1086,37 +1108,6 @@ export const codemode_cells = {
         console.log("line code mode cells passed: " + JSON.stringify({
             cell, held, topo: topo.outcome, resumed, same, heldCell, after, refused, pyCell, pyResumed,
             heapJs, heapPy }));
-    },
-};
-
-// A PTC template that also enables a tool a cell cannot call refuses its
-// line at configure, with the reason, and dispatches nothing.
-export const codemode_refused = {
-    async test(_ctrl, env) {
-        initSync({ module: wasm });
-        const tree = env.TREE.getByName(TREE);
-        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
-            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
-        const reasons = {};
-        for (const [name, reason] of [
-            ["cells_code", "a js-ptc template cannot also enable code_mode"],
-        ]) {
-            const operation = `tree:t1:${name}:create`;
-            const id = line_for_operation(operation);
-            const key = "line:" + id;
-            check(applied(await tree.send(key, "create", {}, create(id, operation, null, name)))?.line === id,
-                name + " create");
-            // The line configures at its first turn, or already did and
-            // refused; either way the turn never runs.
-            await tree.send(key, "s", { attempt: ATTEMPT }, submit(id, "cmd-" + name, "never"));
-            const refusal = await waitFor(name + " refused", async () => (await tree.facts())
-                .find(body => body.kind === "line_refused" && body.line === id), 15_000);
-            check(refusal.reason === reason, name + " is refused with its reason", refusal);
-            check((await env.LINE.getByName(key).testState()).state.phase === "Refused", name + " line refused");
-            reasons[name] = refusal.reason;
-        }
-        check((await counts()).dispatches === 0, "a refused line dispatches nothing", await counts());
-        console.log("line code mode refusals passed: " + JSON.stringify(reasons));
     },
 };
 

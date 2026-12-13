@@ -17,7 +17,7 @@ fn check_line(
     surface: &CompiledSurface,
     workspace: PromptWorkspace<'_>,
 ) -> Result<Option<HarnessProfileSpec>, HostedSettingsError> {
-    use plakd_core::hosted::line_settings::{CatalogFollow, Followed};
+    use plakd_core::hosted::line_settings::Followed;
     use plakous::subscriptions::NativeToolMode;
     admit_hosted_settings(settings)?;
     let profile = resolve_profile(settings, None)?;
@@ -35,10 +35,7 @@ fn check_line(
                 "paired",
                 profile.root_composition,
                 false,
-                CatalogFollow {
-                    followed: Followed::Row(NativeToolMode::Direct),
-                    code_mode: false,
-                },
+                Followed::Row(NativeToolMode::Direct),
             )?
             .prompt_profile(settings.subagents, surface, workspace)
         })

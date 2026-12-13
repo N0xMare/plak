@@ -28,7 +28,7 @@ use plakd_core::hosted::cloud::runner::RunnerRoute;
 use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError, Sql as _};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
-use plakd_core::hosted::line_settings::{CatalogFollow, Followed, OpenAiCompatRoute, api_row_mode};
+use plakd_core::hosted::line_settings::{Followed, OpenAiCompatRoute, api_row_mode};
 use plakd_core::hosted::tool_plan::OptionalTool;
 use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentRequestPolicy};
@@ -622,12 +622,8 @@ async fn configure(
         }
         None => Followed::Row(api_row_mode(account.vertical(), &binding.model)),
     };
-    let follow = CatalogFollow {
-        followed,
-        code_mode: line_tools.code_mode(template),
-    };
-    let line = construct::resolve(settings, binding, account.clone(), follow).map_err(refused)?;
-    if let Followed::Row(_) = follow.followed {
+    let line = construct::resolve(settings, binding, account.clone(), followed).map_err(refused)?;
+    if let Followed::Row(_) = followed {
         composition::pin(database, line.composition).map_err(transient)?;
     }
     if let Some(efforts) = efforts
@@ -646,12 +642,6 @@ async fn configure(
         CompositionSelection::NativePtc => Some(Ptc::Codex),
         _ => None,
     };
-    if ptc.is_some() && line_tools.code_mode(template) {
-        return Err(refused(format!(
-            "a {} template cannot also enable code_mode",
-            line.composition.as_str()
-        )));
-    }
     let mut tools = ToolRegistryBuilder::default();
     let mut cell_tools = ToolRegistryBuilder::default();
     let mut nested = Vec::new();
@@ -695,8 +685,8 @@ async fn configure(
         }
         for registration in pack.registrations().map_err(refused)? {
             // The line's menu presents nested-eligible tools. A PTC line's
-            // cells call all six, `spawn` and `send` included; `code_js`
-            // nests none of them.
+            // cells call all six, `spawn` and `send` included; a frozen
+            // `code_js` nests none of them.
             let registration = registration.nested_eligible();
             if ptc.is_some() {
                 agents.push(crate::codemode::external_agent_tool(&registration).map_err(refused)?);
@@ -745,15 +735,19 @@ async fn configure(
     } else {
         Arc::new(plakous::tools::AlwaysAllowPolicy)
     };
+    // Each nested call a cell makes shows as its own row in the tree.
+    let cell_rows = crate::codemode::cell_rows(topology, &utc);
     // MCP servers answer over the network, so their listing may recover; a
     // server definition no request can fix refuses the line.
     let nested = line_tools
         .register(
             template,
+            runner.code_cells,
             nested,
             || CellJournal::new(sql.clone()),
             &utc,
             &tool_policy,
+            &cell_rows,
             line_registry,
         )
         .await
@@ -777,6 +771,7 @@ async fn configure(
             CellJournal::new(sql.clone()).map_err(transient)?,
             &utc,
             &tool_policy,
+            &cell_rows,
             line_tools.cell_heap(),
             replay_safe,
             direct,

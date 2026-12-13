@@ -24,7 +24,7 @@ use super::runner::Placement;
 use crate::hosted::account::AccountRef;
 use crate::hosted::binding::ResolvedProtocol;
 use crate::hosted::line_settings::{
-    CatalogFollow, HostedSettingsError, LineSettings, MAX_MODEL_ROUNDS_CEILING, resolve_line,
+    Followed, HostedSettingsError, LineSettings, MAX_MODEL_ROUNDS_CEILING, resolve_line,
 };
 
 /// A construction failure.
@@ -190,7 +190,7 @@ pub fn openrouter_effort(
 }
 
 /// Resolves the line's template from the exact settings revision its tree
-/// was created under, with `plakous-default` following `follow`. The node's
+/// was created under, with `plakous-default` following `followed`. The node's
 /// bound model must be the template's.
 ///
 /// # Errors
@@ -200,7 +200,7 @@ pub fn resolve<'a>(
     settings: &'a HostedSettings,
     binding: &LineBinding,
     account: AccountRef,
-    follow: CatalogFollow,
+    followed: Followed,
 ) -> Result<LineSettings<'a>, HostedSettingsError> {
     let name = binding.template.as_deref().ok_or_else(|| {
         HostedSettingsError::InvalidInput("a hosted line requires a settings template".into())
@@ -221,7 +221,7 @@ pub fn resolve<'a>(
         binding.runner.as_deref().unwrap_or_default(),
         None,
         binding.spawned_child,
-        follow,
+        followed,
     )
 }
 

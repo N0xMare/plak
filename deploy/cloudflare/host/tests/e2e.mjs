@@ -614,7 +614,7 @@ async function browserSettings(home) {
     // to, so only the owner sets it; the browser must echo it unchanged.
     const adminPut = (revision, document) => home.admin(owner(), { kind: "putSettings", expectedRevision: revision },
         new Response(JSON.stringify(document)).body);
-    const lineTools = { templates: { coder: { code_mode: true, mcp: ["docs"] } },
+    const lineTools = { templates: { coder: { mcp: ["docs"] } },
         mcp: { docs: { url: "https://docs.example/mcp", headers: { "X-Workspace": "ws-1" } } } };
     const server = fields => ({ ...lineTools, mcp: { docs: { ...lineTools.mcp.docs, ...fields } } });
     for (const [label, tools] of [
@@ -1216,15 +1216,20 @@ export const e2e = {
     },
 };
 
-// A root whose Code Mode cell waits for its child: the cell takes the
-// child's result, the turn ends on text, and no second root turn follows.
+// A `js-ptc` root whose Code Mode cell spawns a child, lists the tree and
+// waits for the child: each nested call shows as its own row under the
+// `exec_js` call while the cell runs and again on a fresh attach, the
+// `wait_js` that continues the yielded cell adds its rows to the same cell,
+// the attach names the line's presentation, the turn ends on text, and no
+// second root turn follows.
 export const cellwait = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
-        const settings = { ...SETTINGS, line_tools: { templates: { coder: { code_mode: true } } } };
+        const settings = { ...SETTINGS, templates: { ...SETTINGS.templates,
+            coder: { ...SETTINGS.templates.coder, composition: "js-ptc" } } };
         const put = await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
             new Response(JSON.stringify(settings)).body);
-        check(put.status === 204, "settings with a code_mode root pushed", put.status);
+        check(put.status === 204, "settings with a js-ptc root pushed", put.status);
         const staged = await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
             new Response(JSON.stringify(pin)).body);
         check(staged.status === 204, "preview runner pin staged", staged.status);
@@ -1237,10 +1242,40 @@ export const cellwait = {
         check(created?.answer === "created", "session created", created);
         client.req(2, { op: "attach", node: created.node });
         const attachment = (await client.read(frame => frame.id === 2, "attach")).outcome.ok.attachment;
-        client.req(3, { op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
-            intent: { kind: "prompt", body: { text: "cellwait for a helper", images: [] } } });
-        check((await client.read(frame => frame.id === 3, "prompt receipt")).outcome.ok?.answer === "accepted",
-            "prompt accepted");
+        // The child's rounds wait, so the cell is observably mid-call.
+        await holdChildren(env, "all");
+        const from = client.all.length;
+        let live;
+        try {
+            client.req(3, { op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
+                intent: { kind: "prompt", body: { text: "cellwait for a helper", images: [] } } });
+            check((await client.read(frame => frame.id === 3, "prompt receipt")).outcome.ok?.answer === "accepted",
+                "prompt accepted");
+            // While the cell waits on its child, the root's rows show the
+            // exec_js call and, under it, the settled spawn and list and
+            // the wait still running.
+            for (const end = Date.now() + 30_000; ; await sleep(50)) {
+                const rows = client.all.slice(from).filter(frame => scopeOf(frame) === "root")
+                    .flatMap(rowsOf).map(item => item.row).filter(row => row?.kind === "tool");
+                const latest = new Map(rows.map(row => [row.call_id, row]));
+                const exec = [...latest.values()].find(row => row.name === "exec_js");
+                const children = exec ? [...latest.values()].filter(row => row.parent_call_id === exec.call_id) : [];
+                const state = name => children.find(row => row.name === name)?.state;
+                if (state("spawn_agent") === "succeeded" && state("list_agents") === "succeeded"
+                    && state("wait_agent") === "running") {
+                    live = { exec, children };
+                    break;
+                }
+                check(client.socket.readyState === WebSocket.OPEN && Date.now() < end,
+                    "the cell's nested rows while it runs", rows.slice(-8));
+            }
+            check(live.children.every(row => row.cell_id && row.cell_id === live.children[0].cell_id
+                && !row.cell_id.includes(" ")), "one cell owns the nested rows", live.children);
+            check(!client.all.slice(from).some(frame => frame.observation?.kind === "set_busy"
+                && frame.observation.body === false), "the root turn is still running");
+        } finally {
+            await holdChildren(env, null);
+        }
         await client.read(hasText("cell waited"), "the cell's answer", 60_000);
         await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
             "the root turn idle");
@@ -1248,11 +1283,38 @@ export const cellwait = {
         await sleep(3000);
         const { rounds } = await counts(env);
         const waited = rounds.find(round => round.call === null && round.output?.includes("pong"));
-        check(rounds.some(round => round.call === "code_js") && waited, "the cell took the child's result", rounds);
+        check(rounds.some(round => round.call === "exec_js") && rounds.some(round => round.call === "wait_js")
+            && waited, "the yielded cell took the child's result through wait_js", rounds);
         const woken = rounds.filter(round => round.prompt.includes("sub-agent results arrived"));
         check(woken.length === 0, "no second root turn after the cell took the result", woken);
-        console.log("cellwait: the root's cell took its child's result and no host wake followed");
         client.socket.close(1000);
+
+        // A fresh attach reads the same rows, settled, and the binding.
+        const fresh = wireClient(await openSocket(home));
+        fresh.hello();
+        await fresh.read(frame => frame.frame === "welcome", "fresh welcome");
+        fresh.req(1, { op: "attach", node: created.node });
+        await fresh.read(frame => frame.id === 1, "fresh attach");
+        const snapshot = await fresh.read(frame => frame.frame === "snapshot" && frame.scope === "root",
+            "fresh snapshot");
+        const tools = rowsOf(snapshot).map(item => item.row).filter(row => row?.kind === "tool");
+        const execs = tools.filter(row => row.name === "exec_js");
+        check(execs.length === 1 && execs[0].call_id === live.exec.call_id, "one exec_js row", tools);
+        const children = tools.filter(row => row.parent_call_id === live.exec.call_id);
+        check(JSON.stringify(children.map(row => [row.name, row.state, row.cell_id]))
+            === JSON.stringify(["spawn_agent", "list_agents", "wait_agent"]
+                .map(name => [name, "succeeded", live.children[0].cell_id])),
+            "the nested rows after a fresh attach, in call order under the cell", children);
+        check(JSON.stringify(children.map(row => row.call_id))
+            === JSON.stringify(live.children.map(row => row.call_id)), "the same nested calls", children);
+        check(execs[0].subject === "3 tools", "the exec_js row counts its nested calls", execs[0]);
+        const binding = await fresh.read(frame => frame.observation?.kind === "binding", "fresh binding");
+        check(binding.observation.body.effective_presentation === "js-ptc"
+            && binding.observation.body.composition === "js-ptc", "the attach names the line's presentation",
+            binding.observation.body);
+        console.log("cellwait: nested rows live and on attach: " + JSON.stringify({ exec: execs[0], children,
+            binding: binding.observation.body }));
+        fresh.socket.close(1000);
     },
 };
 

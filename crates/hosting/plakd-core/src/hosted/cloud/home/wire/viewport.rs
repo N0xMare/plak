@@ -81,6 +81,9 @@ pub(in crate::hosted::cloud) struct Viewport<'a> {
     pub active: Option<&'a str>,
     pub latest: Option<&'a LastRootTurn>,
     pub rows: BTreeMap<RowKey, TranscriptRow>,
+    /// The node's binding, once its line reported the composition it
+    /// presents; sent with each baseline.
+    pub binding: Option<SessionObservation>,
 }
 
 impl Viewport<'_> {
@@ -166,6 +169,10 @@ impl Viewport<'_> {
                     older_cursor: page.cursor,
                     live_rows,
                 }))?);
+                if let Some(binding) = self.binding {
+                    seq += 1;
+                    frames.push(event(read.attachment, seq, binding)?);
+                }
             }
             // Initial attach seeds the terminal watermark from the baseline.
             // A repair reports a new terminal once, even if admission and
@@ -317,6 +324,9 @@ pub(in crate::hosted::cloud) struct AgentCursor<'a> {
     pub session: &'a str,
     /// Its projector cursor; zero before anything was applied.
     pub cursor: u64,
+    /// Its views' nested revision, which moves when its Code Mode cells
+    /// change rows under an unmoved cursor.
+    pub nested: u64,
 }
 
 /// What an open agent transcript last delivered, kept on the socket: the
@@ -330,6 +340,8 @@ struct AgentMark {
     revision: u64,
     session: String,
     cursor: u64,
+    #[serde(default)]
+    nested: u64,
     start: Option<RowKey>,
     end: Option<RowKey>,
     sealed: String,
@@ -361,11 +373,13 @@ impl AgentRead {
     /// loads any.
     pub(in crate::hosted::cloud) fn unmoved(&self, at: AgentCursor<'_>) -> Option<AgentView> {
         let held = self.held()?;
-        (held.session == at.session && held.cursor == at.cursor).then(|| AgentView {
-            seq: self.seq,
-            mark: self.mark.clone().unwrap_or_default(),
-            frames: Vec::new(),
-        })
+        (held.session == at.session && held.cursor == at.cursor && held.nested == at.nested).then(
+            || AgentView {
+                seq: self.seq,
+                mark: self.mark.clone().unwrap_or_default(),
+                frames: Vec::new(),
+            },
+        )
     }
 }
 
@@ -407,6 +421,7 @@ impl Viewport<'_> {
             revision: self.revision,
             session: at.session.to_owned(),
             cursor: at.cursor,
+            nested: at.nested,
             start,
             end,
             sealed: now.sealed,
@@ -425,6 +440,7 @@ impl Viewport<'_> {
                     seq: read.seq,
                     mark: text(&AgentMark {
                         cursor: at.cursor,
+                        nested: at.nested,
                         ..held
                     })?,
                     frames: Vec::new(),
@@ -923,6 +939,7 @@ mod tests {
             active: Some("turn"),
             latest: None,
             rows: BTreeMap::new(),
+            binding: None,
         };
         let mut input = json!({"attachment":1,"generation":"2","seq":1,"cursor":"7",
             "seed":{"kind":"text","turn":"wrong","text":"é"}});
@@ -967,6 +984,7 @@ mod tests {
             active: Some("turn"),
             latest: None,
             rows: rows.clone(),
+            binding: None,
         };
         let render = |value: Value| {
             viewport()
@@ -1015,6 +1033,7 @@ mod tests {
         AgentCursor {
             session: SESSION,
             cursor,
+            nested: 0,
         }
     }
 
@@ -1040,6 +1059,7 @@ mod tests {
             active: None,
             latest: None,
             rows,
+            binding: None,
         }
         .render_agent(&read(seq, mark), at)
         .unwrap()
@@ -1151,8 +1171,15 @@ mod tests {
         let other = AgentCursor {
             session: "tree:c1:rebound",
             cursor: 20,
+            nested: 0,
         };
         assert!(read(4, Some(&open.mark)).unmoved(other).is_none());
+        // Rows a cell changed under the same cursor are read in full too.
+        let nested = AgentCursor {
+            nested: 1,
+            ..at(20)
+        };
+        assert!(read(4, Some(&open.mark)).unmoved(nested).is_none());
         assert!(read(4, None).unmoved(at(20)).is_none());
         assert!(read(4, Some("{}")).unmoved(at(20)).is_none());
         assert_eq!(

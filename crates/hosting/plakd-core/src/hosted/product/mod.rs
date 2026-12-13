@@ -345,6 +345,17 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
         views::view_cursor(&self.sql, id).map_err(views::ReadError::into_tree_error)
     }
 
+    /// The projector cursor and the nested revision of `id`'s views: what
+    /// moves whenever its transcript rows change.
+    pub(crate) fn view_position(
+        &self,
+        id: &str,
+    ) -> std::result::Result<Option<(u64, u64)>, TreeStoreError> {
+        Ok(views::view_cursor_and_state(&self.sql, id)
+            .map_err(views::ReadError::into_tree_error)?
+            .map(|(cursor, state)| (cursor.get(), state.nested_revision)))
+    }
+
     /// Loads the root's committed intent journal in submission order.
     pub fn intents(&self, id: &str) -> std::result::Result<ProductIntents, TreeStoreError> {
         intents::read(&self.sql, id).map_err(tree_error)
@@ -595,6 +606,28 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
             || (rows_change && writes.cursor == writes.expected_cursor)
         {
             return Err(TreeStoreError::corrupt("invalid line projection frontier"));
+        }
+        views::require_projectable(&self.sql, id, state, Some(node.active_turn))
+            .map_err(tree_error)?;
+        self.commit_views(id, writes, state)
+    }
+
+    /// Saves rows a line's Code Mode cells changed outside any record: the
+    /// cursor stays where the views stand, and `state` carries the moved
+    /// nested revision readers compare instead.
+    pub(crate) fn save_line_nested(
+        &self,
+        id: &str,
+        node: &str,
+        writes: &ViewWrites,
+        state: &SessionViewState,
+    ) -> std::result::Result<(), TreeStoreError> {
+        let node = self
+            .tree
+            .node(node)
+            .map_err(|_| TreeStoreError::corrupt("line node missing"))?;
+        if !writes.successors.is_empty() || writes.cursor != writes.expected_cursor {
+            return Err(TreeStoreError::corrupt("invalid nested row frontier"));
         }
         views::require_projectable(&self.sql, id, state, Some(node.active_turn))
             .map_err(tree_error)?;
