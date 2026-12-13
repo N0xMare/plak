@@ -884,8 +884,9 @@ attachment loss accounting.
   `session_options` reads the paired runners with their known presence, the
   profiles, one row per settings template, the gateway's accounts by
   provider kind and an optional workspace probe. A template is ready when the
-  gateway reports a ready account of its kind, and not ready, with a reason,
-  when it does not. Home reads the accounts from the gateway's account list
+  gateway reports its kind's default account ready, the account a session
+  binds without a choice, and not ready, with a reason, when it does not. A
+  profile row names the kinds its root and cards bind. Home reads the accounts from the gateway's account list
   for at most two seconds; a gateway that does not answer in time leaves the
   answer without accounts and every template not evaluated. The model catalog
   stays empty.

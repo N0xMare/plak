@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::hosted_settings::HostedTemplate;
@@ -218,9 +218,10 @@ fn kind_accounts(accounts: &[GatewayAccount]) -> Vec<KindAccounts> {
         .collect()
 }
 
-/// One row per settings template. A template is ready when the gateway has
-/// a ready account of its provider kind; without a gateway answer
-/// (`accounts` is `None`) none is evaluated.
+/// One row per settings template. A template is ready when the account a
+/// session of it binds without a choice, its provider kind's default
+/// account, is ready; without a gateway answer (`accounts` is `None`) none
+/// is evaluated.
 fn build_templates(
     settings: Option<&HostedSettings>,
     accounts: Option<&[KindAccounts]>,
@@ -238,17 +239,16 @@ fn build_templates(
                     .iter()
                     .find(|row| row.kind == kind)
                     .map_or(&[][..], |row| row.rows.as_slice());
-                if rows.iter().any(|row| row.ready) {
-                    TemplateReadiness::Ready
+                let reason = if rows.iter().any(|row| row.ready && row.account == kind) {
+                    return TemplateReadiness::Ready;
                 } else if rows.is_empty() {
-                    TemplateReadiness::NotReady {
-                        reason: format!("no {kind} account"),
-                    }
+                    format!("no {kind} account")
+                } else if rows.iter().any(|row| row.ready) {
+                    format!("the default {kind} account is not ready; a named one is")
                 } else {
-                    TemplateReadiness::NotReady {
-                        reason: format!("no {kind} account is ready"),
-                    }
-                }
+                    format!("no {kind} account is ready")
+                };
+                TemplateReadiness::NotReady { reason }
             });
             TemplateRow {
                 name: name.clone(),
@@ -294,10 +294,16 @@ fn build_profiles(settings: Option<&HostedSettings>) -> ProfilesView {
         let Some(root) = build_role(root_name, settings) else {
             continue;
         };
-        let cards = profile
+        let cards: Vec<ProfileRole> = profile
             .working_set
             .iter()
             .filter_map(|name| build_role(name, settings))
+            .collect();
+        // The kinds a session of the profile binds, so a client offers an
+        // account choice for those alone.
+        let account_kinds: BTreeSet<String> = std::iter::once(&root)
+            .chain(&cards)
+            .filter_map(|role| kind_of(&role.account))
             .collect();
         if default == Some(id.as_str()) {
             current = Some(id.clone());
@@ -308,7 +314,7 @@ fn build_profiles(settings: Option<&HostedSettings>) -> ProfilesView {
             aliases: Vec::new(),
             root,
             cards,
-            account_kinds: Vec::new(),
+            account_kinds: account_kinds.into_iter().collect(),
         });
     }
     if current.is_none() {
@@ -606,11 +612,11 @@ mod tests {
             },
             path: "/work/repo".into(),
         };
-        // The kind's default slot is signed out, a named account of it is
-        // ready, and the other kind's only account is not.
+        // One kind's default account is signed out while a named account of
+        // it is ready; the other kind's default account is ready.
         let accounts: Vec<GatewayAccount> = serde_json::from_value(json!([
             {"account": "openai", "ready": false},
-            {"account": "claude", "ready": false},
+            {"account": "claude", "ready": true},
             {"account": "openai/work", "ready": true},
         ]))
         .unwrap();
@@ -652,7 +658,21 @@ mod tests {
             valid["outcome"]["ok"]["options"]["workspace"]["canonical_path"],
             "/work/repo"
         );
-        // One row per template, ready when its kind has a ready account.
+        // Each profile names the kinds its root and cards bind.
+        assert_eq!(
+            valid["outcome"]["ok"]["options"]["profiles"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| (&row["id"], &row["account_kinds"]))
+                .collect::<Vec<_>>(),
+            [
+                (&json!("claude"), &json!(["claude"])),
+                (&json!("coder"), &json!(["openai"])),
+            ]
+        );
+        // One row per template, ready when its kind's default account is:
+        // the account a session binds without a choice.
         let templates = &valid["outcome"]["ok"]["options"]["templates"];
         let readiness: Vec<_> = templates
             .as_array()
@@ -666,17 +686,19 @@ mod tests {
                 (
                     &json!("claude"),
                     &json!("claude"),
-                    &json!({"state": "not_ready", "reason": "no claude account is ready"})
+                    &json!({"state": "ready"})
                 ),
                 (
                     &json!("coder"),
                     &json!("openai"),
-                    &json!({"state": "ready"})
+                    &json!({"state": "not_ready",
+                        "reason": "the default openai account is not ready; a named one is"})
                 ),
                 (
                     &json!("helper"),
                     &json!("openai"),
-                    &json!({"state": "ready"})
+                    &json!({"state": "not_ready",
+                        "reason": "the default openai account is not ready; a named one is"})
                 ),
             ]
         );
@@ -689,7 +711,7 @@ mod tests {
         assert_eq!(
             valid["outcome"]["ok"]["options"]["accounts"],
             json!([
-                {"kind": "claude", "rows": [{"account": "claude", "ready": false}]},
+                {"kind": "claude", "rows": [{"account": "claude", "ready": true}]},
                 {"kind": "openai", "rows": [
                     {"account": "openai", "ready": false},
                     {"account": "openai/work", "ready": true}

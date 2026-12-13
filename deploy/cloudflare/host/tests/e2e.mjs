@@ -867,7 +867,7 @@ export const e2e = {
         check(options?.runners?.length === 1 && options.runners[0].runner.runner_id === pin.machine
             && options.runners[0].status.status === "ready", "without a relay a paired runner stays ready", options);
         // The gateway's accounts by kind, and a row per template, ready when
-        // its kind has a ready account.
+        // its kind's default account is.
         check(JSON.stringify(options.accounts) === JSON.stringify([
             { kind: "claude", rows: [{ account: "claude/work", ready: false }] },
             { kind: "openai", rows: [{ account: "openai", ready: true }] },
