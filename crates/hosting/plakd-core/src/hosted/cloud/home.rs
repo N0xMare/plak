@@ -385,8 +385,11 @@ impl<S: Sql> HomeTransaction<'_, S> {
             let ov = overrides.get(&src);
             let mut body: Value = serde_json::from_str(&row)?;
             if let Some(object) = body.as_object_mut()
-                && object.get("profile").is_none_or(Value::is_null)
-                && let Some(name) = self.created_default_profile(&src, &mut defaults)?
+                && let Some(name) = self.created_profile(
+                    &src,
+                    object.get("profile").is_none_or(Value::is_null),
+                    &mut defaults,
+                )?
             {
                 object.insert("profile".to_owned(), Value::String(name));
             }
@@ -416,27 +419,49 @@ impl<S: Sql> HomeTransaction<'_, S> {
         Ok(out)
     }
 
-    /// The profile of a session whose tree recorded no name although it was
-    /// created with the default profile: that default's name in the settings
-    /// revision the creation pinned, which Home keeps while the session
-    /// lives. `names` holds each revision's answer for one directory read.
-    fn created_default_profile(
+    /// The name a session's row takes from Home's record of its creation,
+    /// when that record decides it. A creation that named a root template
+    /// names that template, which trees created before this recorded as the
+    /// default's name. A tree that recorded no name although it was created
+    /// from the default (`unnamed`) names that default's name in the
+    /// settings revision the creation pinned, which Home keeps while the
+    /// session lives. `names` holds each revision's answer for one
+    /// directory read.
+    fn created_profile(
         &self,
         tree_key: &str,
+        unnamed: bool,
         names: &mut BTreeMap<u64, Option<String>>,
     ) -> Result<Option<String>> {
         let Some(tree_id) = tree_key.strip_prefix("tree:") else {
             return Ok(None);
         };
-        let Some(revision) = self.object.sql().optional(
-            "SELECT settings_revision FROM home_new_session
-             WHERE tree_id=?1 AND json_extract(request,'$[1].profile') IS NULL",
+        let Some((revision, profile, template)) = self.object.sql().optional(
+            "SELECT settings_revision,json_extract(request,'$[1].profile'),
+                    json_extract(request,'$[1].template')
+             FROM home_new_session WHERE tree_id=?1",
             &[Text(tree_id)],
-            |row| row.u64(0),
+            |row| {
+                Ok((
+                    row.u64(0)?,
+                    !row.is_null(1)?,
+                    if row.is_null(2)? {
+                        None
+                    } else {
+                        Some(row.text(2)?.to_owned())
+                    },
+                ))
+            },
         )?
         else {
             return Ok(None);
         };
+        if template.is_some() {
+            return Ok(template);
+        }
+        if profile || !unnamed {
+            return Ok(None);
+        }
         if let Some(name) = names.get(&revision) {
             return Ok(name.clone());
         }

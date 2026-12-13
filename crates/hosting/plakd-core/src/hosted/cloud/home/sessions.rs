@@ -392,11 +392,13 @@ impl<S: Sql> HomeTransaction<'_, S> {
                         settings_revision: settings.revision,
                         runner,
                         profile: TreeProfile {
-                            // The directory row shows the profile the
-                            // session runs as, so the default is named.
+                            // The directory row shows what the session was
+                            // created from: its profile, its root template,
+                            // or else the default's name.
                             name: request
                                 .profile
                                 .clone()
+                                .or_else(|| request.template.clone())
                                 .or_else(|| default_profile_name(&document).map(str::to_owned)),
                             epoch,
                             composition,

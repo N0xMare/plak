@@ -862,17 +862,21 @@ attachment loss accounting.
   tombstone whose revision still fences delayed updates. Rows report
   `environment: host` and never `hosted_elsewhere`. A row is `resident`
   unless its session is archived: Home holds every session it lists, and an
-  attach wakes nothing. A row names the profile its session runs as; a
-  session created with the default profile names the profile that default
-  was, when it was a named one. Directory reads never open a tree or a line.
+  attach wakes nothing. A row's `profile` names what its session was
+  created from: the profile a creation named; else the root template a
+  creation named; else the named profile the default was, also under a root
+  model override. Home's creation record decides a template; a row that
+  neither it nor the tree names carries no `profile`, rather than a guess.
+  Directory reads never open a tree or a line.
 - **Creation.** `new_session {runner, workspace, profile?, request_id}` is
   idempotent on `request_id`. Home reserves one tree per creation request
   and answers `created` only after the new tree's committed genesis receipt;
   a replay returns the same result, and differing input cannot reuse the id.
-  Template or model overrides and explicit account choices are refused
-  `unsupported`. Every hosted session names a paired runner; there is no
-  `local` placement. Before reserving, Home asks the paired runner to
-  `workspace.validate` the workspace as spelled and refuses the creation with
+  A creation may carry an inline root template, model and account choices
+  instead of a profile ([§4.4.1](#441-session-account-choice)). Every hosted
+  session names a paired runner; there is no `local` placement. Before
+  reserving, Home asks the paired runner to `workspace.validate` the
+  workspace as spelled and refuses the creation with
   the runner's verdict, naming the canonical spelling when it has one; a
   runner that is offline, unrouted or without the workspace verbs leaves the
   check to the runner when the session opens the workspace. A replayed

@@ -342,8 +342,15 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
 }
 
 #[test]
-fn a_session_of_the_default_profile_is_listed_under_that_profile() {
+fn a_session_is_listed_under_the_profile_or_template_it_was_created_from() {
     use super::super::tree::TreeRequest;
+    use plakd_wire_types::wire::CreationModel;
+    const TEMPLATE: &str = "00000000-0000-4000-8000-000000000031";
+    const TEMPLATE_TREE: &str = "00000000-0000-4000-8000-000000000032";
+    const MODEL: &str = "00000000-0000-4000-8000-000000000033";
+    const MODEL_TREE: &str = "00000000-0000-4000-8000-000000000034";
+    const UNNAMED: &str = "00000000-0000-4000-8000-000000000035";
+    const UNNAMED_TREE: &str = "00000000-0000-4000-8000-000000000036";
     let db = database();
     let home = Home::open(&db, "home-id", 0).unwrap();
     let identity = identity("browser");
@@ -361,6 +368,7 @@ fn a_session_of_the_default_profile_is_listed_under_that_profile() {
     };
     // The default is the named `main`; `other` binds something else.
     let mut named = settings(&["browser"]);
+    named.templates.get_mut("coder").unwrap().account = "claude".into();
     let mut main = named.default_profile.clone();
     main.display_name = Some("Main".into());
     named.profiles.insert("main".into(), main);
@@ -393,19 +401,35 @@ fn a_session_of_the_default_profile_is_listed_under_that_profile() {
             None,
             &PairingProof::Bound(pin()),
         )?;
-        // Home passes the tree the profile the session runs as.
-        for (id, tree, profile, expected) in [
-            (REQUEST, TREE, None, "main"),
-            (STOP, OTHER_TREE, Some("other"), "other"),
+        // Home passes the tree what the session was created from: its
+        // profile, its root template, or else the default's name, also
+        // under a root model override.
+        let model = CreationModel {
+            account: "claude/other".into(),
+            model: "example-model".into(),
+        };
+        for (id, tree, profile, template, model, expected) in [
+            (REQUEST, TREE, None, None, None, "main"),
+            (STOP, OTHER_TREE, Some("other"), None, None, "other"),
+            (TEMPLATE, TEMPLATE_TREE, None, Some("coder"), None, "coder"),
+            (UNNAMED, UNNAMED_TREE, None, Some("coder"), None, "coder"),
+            (MODEL, MODEL_TREE, None, None, Some(model), "main"),
         ] {
-            tx.new_session(
+            let mut request = request(id, profile);
+            request.template = template.map(str::to_owned);
+            request.model = model;
+            let created = tx.new_session(
                 &identity,
-                &request(id, profile),
+                &request,
                 &WorkspaceVerdict::Unchecked,
                 tree,
                 tree,
                 0,
             )?;
+            assert!(
+                matches!(created, SessionCreation::Pending { .. }),
+                "{id}: {created:?}"
+            );
             let envelope = tx.protocol().pending(&format!("tree:{tree}"), 1)?.remove(0);
             let TreeRequest::CreateTree(create) = serde_json::from_value(envelope.body)? else {
                 panic!("expected a create");
@@ -418,10 +442,18 @@ fn a_session_of_the_default_profile_is_listed_under_that_profile() {
         tx.project_directory(&row(OTHER_TREE, 1, Some("other")))?;
         // A tree Home has no creation record of stays unnamed.
         tx.project_directory(&row(SESSION, 1, None))?;
+        // A template creation names its template, also when its tree
+        // recorded the default's name or no name.
+        tx.project_directory(&row(TEMPLATE_TREE, 1, Some("main")))?;
+        tx.project_directory(&row(UNNAMED_TREE, 1, None))?;
+        tx.project_directory(&row(MODEL_TREE, 1, None))?;
         let expected = vec![
             (json!(TREE), json!("main")),
             (json!(OTHER_TREE), json!("other")),
             (json!(SESSION), json!(null)),
+            (json!(TEMPLATE_TREE), json!("coder")),
+            (json!(MODEL_TREE), json!("main")),
+            (json!(UNNAMED_TREE), json!("coder")),
         ];
         assert_eq!(listed(&tx)?, expected);
         // A later default does not rename a session that froze the old one.
