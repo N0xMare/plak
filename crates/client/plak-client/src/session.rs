@@ -274,6 +274,15 @@ impl View {
         self.rows.values()
     }
 
+    /// Whether the queue holds prompts the session starts on its own: a
+    /// drain held after an interrupt, failure or recovery waits instead,
+    /// and so does a prompt the host refused.
+    pub fn draining(&self) -> bool {
+        self.queue.as_ref().is_some_and(|(items, drain)| {
+            *drain == QueueDrainState::LiveAutoDrain && items.iter().any(|item| !item.rejected)
+        })
+    }
+
     /// The key of the last user row.
     pub fn last_prompt(&self) -> Option<RowKey> {
         self.rows
@@ -564,16 +573,23 @@ impl Tracker {
                 None
             }
             Some(SessionObservation::SetBusy(false)) => self.idle(view),
+            // An idle session's drain was held. A queue that empties while
+            // idle is being dispatched: its turn starts next.
+            Some(SessionObservation::QueueSnapshot {
+                drain: QueueDrainState::RestoredPaused,
+                ..
+            }) if view.busy == Some(false) => self.idle(view),
             _ => None,
         };
         let outcome = outcome.or_else(|| self.admitted(view, until));
         outcome.map(|outcome| self.finished(outcome))
     }
 
-    /// The session went idle without the terminal this wait needs.
+    /// The session went idle without the terminal this wait needs. An idle
+    /// wait goes on while the queue drains: the next turn is about to start.
     fn idle(&self, view: &View) -> Option<Outcome> {
         match &self.sent {
-            None if self.busy_seen => Some(self.last.as_ref().map_or_else(
+            None if self.busy_seen && !view.draining() => Some(self.last.as_ref().map_or_else(
                 || Outcome::read(&view.turn(view.last_prompt())),
                 Outcome::seen,
             )),
@@ -682,9 +698,7 @@ impl Connection {
         }
         match matches.len() {
             1 => Ok(matches.remove(0)),
-            0 => Err(Error::Config(format!(
-                "no session matches {arg}"
-            ))),
+            0 => Err(Error::Config(format!("no session matches {arg}"))),
             n => Err(Error::Config(format!(
                 "{n} sessions match {arg}; give more of the ID"
             ))),
@@ -714,9 +728,7 @@ impl Connection {
                     || row.aliases.iter().any(|alias| alias == name)
             })
             .map(|row| row.runner)
-            .ok_or_else(|| {
-                Error::Config(format!("no paired machine named {name}"))
-            })
+            .ok_or_else(|| Error::Config(format!("no paired machine named {name}")))
     }
 
     /// Creates a session; a repeat with the same request ID answers the
@@ -874,7 +886,8 @@ impl Connection {
             .await
     }
 
-    /// Waits until the session, seen busy, goes idle.
+    /// Waits until the session, seen busy or draining its queue, goes idle
+    /// with nothing left to drain.
     pub async fn wait_idle(
         &mut self,
         view: &mut View,
@@ -882,7 +895,7 @@ impl Connection {
         progress: &mut dyn FnMut(&View),
     ) -> Result<Finished> {
         let mut tracker = Tracker::new(None);
-        tracker.busy_seen = view.busy == Some(true);
+        tracker.busy_seen = view.busy == Some(true) || view.draining();
         self.follow(view, tracker, Until::Ended, deadline, progress)
             .await
     }
@@ -1443,6 +1456,67 @@ mod tests {
             finished.map(|finished| finished.outcome),
             Some(ended(TurnPhase::Failed, true))
         );
+    }
+
+    #[test]
+    fn an_idle_wait_goes_on_while_the_queue_drains_and_ends_when_it_is_held() {
+        let mut view = view_of(vec![user("x")]);
+        let mut tracker = Tracker::new(None);
+        let done = lifecycle("t1", TurnPhase::Completed);
+        assert!(tracker.step(&view, Some(&done), Until::Ended).is_none());
+        let item = QueueItem {
+            rejected: false,
+            id: "q1".into(),
+            revision: 1,
+            text: "next".into(),
+            images: Vec::new(),
+        };
+        // Idle between a turn and the follow-up the session starts next.
+        view.busy = Some(false);
+        view.queue = Some((vec![item.clone()], QueueDrainState::LiveAutoDrain));
+        let idle = SessionObservation::SetBusy(false);
+        assert!(tracker.step(&view, Some(&idle), Until::Ended).is_none());
+        // The host empties the queue to dispatch it before the turn starts.
+        view.queue = Some((Vec::new(), QueueDrainState::LiveAutoDrain));
+        let dispatched = SessionObservation::QueueSnapshot {
+            items: Vec::new(),
+            drain: QueueDrainState::LiveAutoDrain,
+        };
+        assert!(
+            tracker
+                .step(&view, Some(&dispatched), Until::Ended)
+                .is_none()
+        );
+        // The host holds the drain: the session stays idle with it queued.
+        view.queue = Some((vec![item], QueueDrainState::RestoredPaused));
+        let held = SessionObservation::QueueSnapshot {
+            items: Vec::new(),
+            drain: QueueDrainState::RestoredPaused,
+        };
+        let finished = tracker.step(&view, Some(&held), Until::Ended);
+        assert_eq!(
+            finished.map(|finished| finished.outcome),
+            Some(ended(TurnPhase::Completed, true))
+        );
+    }
+
+    #[test]
+    fn a_refused_queued_prompt_is_not_a_drain() {
+        let mut view = view_of(vec![user("x")]);
+        let item = |rejected| QueueItem {
+            rejected,
+            id: "q1".into(),
+            revision: 1,
+            text: "next".into(),
+            images: Vec::new(),
+        };
+        view.queue = Some((vec![item(true)], QueueDrainState::LiveAutoDrain));
+        assert!(!view.draining());
+        view.queue = Some((
+            vec![item(true), item(false)],
+            QueueDrainState::LiveAutoDrain,
+        ));
+        assert!(view.draining());
     }
 
     #[test]

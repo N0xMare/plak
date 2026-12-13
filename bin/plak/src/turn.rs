@@ -416,7 +416,7 @@ pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit,
         .attach(&row.node)
         .await
         .map_err(|error| Failure::from_error("attach the session", &error))?;
-    if view.busy == Some(false) {
+    if view.busy == Some(false) && !view.draining() {
         let finished = last_turn(&view);
         return conclude(
             out,
