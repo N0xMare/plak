@@ -283,6 +283,21 @@ pub struct SessionViewState {
     /// feed sequence. Retained facts still derive usage, calls and counters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_through: Option<u64>,
+    /// Moves each time the line's Code Mode cells change the rows outside a
+    /// record, so a reader that compares the cursor sees the change.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub nested_revision: u64,
+    /// The composition the line presents, as it reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_presentation: Option<String>,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde requires a borrowed predicate"
+)]
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// Durable observations used by the host directory, not pause authority.

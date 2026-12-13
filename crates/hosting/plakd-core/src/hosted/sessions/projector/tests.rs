@@ -2567,6 +2567,21 @@ fn retained_history_frontier_survives_an_interrupted_replay() {
 }
 
 #[test]
+fn a_view_state_reads_the_cell_fields_and_a_state_without_them_writes_none() {
+    // A build that shows a line's Code Mode cells writes these two fields.
+    // This one sets neither, reads both, and keeps what it read.
+    let mut stored = serde_json::to_value(SessionViewState::default()).unwrap();
+    assert!(stored.get("nested_revision").is_none());
+    assert!(stored.get("effective_presentation").is_none());
+    stored["nested_revision"] = 3.into();
+    stored["effective_presentation"] = "native-ptc".into();
+    let read: SessionViewState = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(read.nested_revision, 3);
+    assert_eq!(read.effective_presentation.as_deref(), Some("native-ptc"));
+    assert_eq!(serde_json::to_value(&read).unwrap(), stored);
+}
+
+#[test]
 fn records_of_another_runtime_session_are_refused() {
     let feed = feed_of(&[]);
     let applied = project_all(&feed).views;
