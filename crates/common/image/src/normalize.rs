@@ -81,8 +81,6 @@ pub struct NormalizedImage {
     pub media_type: &'static str,
     /// The encoded image.
     pub bytes: Vec<u8>,
-    /// The source's width and height when the image was downscaled.
-    pub source_dimensions: Option<(u32, u32)>,
 }
 
 /// Why an image could not be brought within the bounds.
@@ -176,7 +174,6 @@ pub fn normalize_tool(
         return Ok(NormalizedImage {
             media_type,
             bytes: bytes.to_vec(),
-            source_dimensions: None,
         });
     }
     fit(
@@ -237,30 +234,23 @@ fn fit(image: &DynamicImage, lossless: bool) -> Result<NormalizedImage, Normaliz
         if lossless {
             let png = encode_png(&scaled)?;
             if png.len() <= MAX_TOOL_IMAGE_BYTES {
-                return Ok(fitted("image/png", png, &scaled, source));
+                return Ok(NormalizedImage {
+                    media_type: "image/png",
+                    bytes: png,
+                });
             }
         }
         let jpeg = encode_jpeg(&opaque(&scaled))?;
         if jpeg.len() <= MAX_TOOL_IMAGE_BYTES {
-            return Ok(fitted("image/jpeg", jpeg, &scaled, source));
+            return Ok(NormalizedImage {
+                media_type: "image/jpeg",
+                bytes: jpeg,
+            });
         }
         if edge <= MIN_EDGE {
             return Err(NormalizeError::Unfit);
         }
         edge = (edge * 3 / 4).max(MIN_EDGE);
-    }
-}
-
-fn fitted(
-    media_type: &'static str,
-    bytes: Vec<u8>,
-    scaled: &DynamicImage,
-    source: (u32, u32),
-) -> NormalizedImage {
-    NormalizedImage {
-        media_type,
-        bytes,
-        source_dimensions: ((scaled.width(), scaled.height()) != source).then_some(source),
     }
 }
 

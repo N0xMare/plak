@@ -79,7 +79,6 @@ fn clean_fitting_still_frames_pass_through_and_a_gif_becomes_its_first_frame() {
         let image = normalize(&bytes).unwrap();
         assert_eq!(image.media_type, media);
         assert_eq!(image.bytes, bytes);
-        assert_eq!(image.source_dimensions, None);
     }
 
     let gif = animated_gif();
@@ -142,11 +141,10 @@ fn transparency_is_composed_over_white_for_jpeg() {
 }
 
 /// Exact encodings of images the normalizer passes through or encodes
-/// without resizing: media type, source dimensions and the sha256 of the
-/// bytes. Resized outputs are held to their bounds below instead.
+/// without resizing: media type and the sha256 of the bytes. Resized outputs are held to their bounds below instead.
 const UNRESIZED_OUTPUTS: [&str; 2] = [
-    "passthrough-png image/png None 54c21ec5bb0afbc278d72cfedde4b5f4c7383c87d390f7e97caccadb6114b440",
-    "tool-gif image/png None 539c7cfbbe985e9879365f7e9eda5fffc706447f40447eaed8d6fbd15fe06cb1",
+    "passthrough-png image/png 54c21ec5bb0afbc278d72cfedde4b5f4c7383c87d390f7e97caccadb6114b440",
+    "tool-gif image/png 539c7cfbbe985e9879365f7e9eda5fffc706447f40447eaed8d6fbd15fe06cb1",
 ];
 
 #[test]
@@ -160,10 +158,7 @@ fn unresized_images_keep_their_pinned_encodings() {
                 write!(hex, "{byte:02x}").unwrap();
                 hex
             });
-        format!(
-            "{name} {} {:?} {hex}",
-            image.media_type, image.source_dimensions
-        )
+        format!("{name} {} {hex}", image.media_type)
     };
     let actual = [
         line(
@@ -190,7 +185,6 @@ fn resized_outputs_keep_their_media_type_aspect_ratio_and_bounds() {
     // A lossless source over the edge stays PNG and keeps its aspect ratio.
     let image = normalize(&encoded(gradient(2600, 300), ImageFormat::Png)).unwrap();
     assert_eq!(image.media_type, "image/png");
-    assert_eq!(image.source_dimensions, Some((2600, 300)));
     let (width, height) = within(&image);
     assert_eq!(width, 2048);
     assert!((236..=237).contains(&height), "{height}");
@@ -198,7 +192,6 @@ fn resized_outputs_keep_their_media_type_aspect_ratio_and_bounds() {
     // A lossy source over the edge becomes a JPEG.
     let image = normalize(&encoded(gradient(1000, 4000), ImageFormat::Jpeg)).unwrap();
     assert_eq!(image.media_type, "image/jpeg");
-    assert_eq!(image.source_dimensions, Some((1000, 4000)));
     assert_eq!(within(&image), (512, 2048));
 
     // Incompressible pixels within the edge but over the byte bound fall
