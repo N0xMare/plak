@@ -340,11 +340,12 @@ fn outer_call_in(
     let attempt = AttemptId::from_str(ids.attempt)?;
     let call = CallId::from_str(ids.call)?;
     let mut builder = ToolRegistryBuilder::default();
-    for registration in super::super::code_mode_registrations(
-        &(Arc::new(Rows::default()) as Arc<dyn CellStore>),
-        &clock()?,
-        Vec::new(),
-        &super::super::CodeModeToolOptions::default(),
+    for registration in super::super::ptc_registrations(
+        super::super::Ptc::JavaScript,
+        false,
+        &super::super::PtcCells::default(),
+        "plakous.test",
+        b"session-test",
     )? {
         builder.register(registration)?;
     }
@@ -354,9 +355,9 @@ fn outer_call_in(
         turn,
         attempt,
         call,
-        ToolName::new("code_js")?,
+        ToolName::new("exec_js")?,
         ToolCorrelation::default(),
-        Arc::<str>::from(r#"{"code":"text(1)"}"#),
+        Arc::<str>::from(r#"{"source":"text(1)"}"#),
     ))?;
     let intent = Digest::sha256(DigestDomain::Snapshot, 1, &[b"session-intent"])?;
     let claim = Digest::sha256(DigestDomain::Snapshot, 1, &[b"session-claim", &[ids.tag]])?;

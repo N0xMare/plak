@@ -4,9 +4,8 @@
 //! [`CellSession::exec`] starts a cell and runs it for a yield window;
 //! [`CellSession::wait`] runs it for another window, or terminates it. Each
 //! returns the output produced since the last observation, and the cell's
-//! end once it ended. Every presentation drives this one session: `code_js`
-//! and `code_py` run a cell to its end in one call, and `exec`/`wait`,
-//! `exec_js`/`wait_js` and `exec_py`/`wait_py` observe it in windows.
+//! end once it ended. Every presentation drives this one session: `exec`/`wait`,
+//! `exec_js`/`wait_js` and `exec_py`/`wait_py` observe a cell in windows.
 //!
 //! # Durability
 //!
@@ -465,6 +464,7 @@ pub(super) struct Driving<'a> {
 
 impl Driving<'_> {
     /// The driven cell's id.
+    #[cfg(test)]
     pub(super) fn cell(&self) -> &str {
         &self.cell
     }
@@ -657,30 +657,6 @@ impl CellSession {
         self.remove_rows(cell, &rows);
         self.store.remove(&cell_key(cell));
         let _ = self.update_index(|index| index.open.retain(|(open, _)| open != cell));
-    }
-
-    /// Forgets every open cell no call of this session drives or keeps in
-    /// memory, for a presentation whose cells never outlive their call.
-    pub(super) fn forget_orphans(&self) -> Result<(), CellSessionError> {
-        let orphans = {
-            let _held = self
-                .index_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let index = self.index()?;
-            let live = self.live();
-            let driving = self.driving();
-            index
-                .open
-                .into_iter()
-                .filter(|(cell, _)| !live.contains_key(cell) && !driving.contains(cell))
-                .map(|(cell, _)| cell)
-                .collect::<Vec<_>>()
-        };
-        for cell in orphans {
-            self.forget(&cell);
-        }
-        Ok(())
     }
 
     /// Opens a cell id for `language`, driven from the moment it is open.

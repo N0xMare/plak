@@ -40,8 +40,8 @@ web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-
 # The in-process Code Mode engines (`plakous::codemode`): djs for JavaScript and
 # TypeScript, micro-monty for Python. Pure Rust, `wasm32-unknown-unknown`
 # compatible, with durable suspend and resume of a cell waiting on tool calls.
-# `code_mode_registrations` packages them as the durable `code_js` and
-# `code_py` tools over an embedder's nested tools and suspended-cell store.
+# `ptc_registrations` packages them as `exec` and `wait` tools over an
+# embedder's nested tools and cell store.
 # The pinned Codex Code Mode text (`exec`/`wait` descriptions, Lark grammar
 # and pragma parser) comes from the vendored protocol snapshot.
 codemode = ["dep:djs-core", "dep:djs-prelude", "dep:getrandom", "dep:micro-monty", "dep:plakous-codex-code-mode-protocol", "dep:thiserror"]

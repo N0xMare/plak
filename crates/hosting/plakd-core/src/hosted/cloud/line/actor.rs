@@ -1302,12 +1302,7 @@ impl<H: LineHost> LineActor<H> {
             super::composition::pin(self.host.database(), CompositionSelection::Direct)?;
         }
         let configured = match Box::pin(self.tools(state)).await {
-            Ok(mut tools) => {
-                // The retired `code_js` cell, and with it `code_py`, stays
-                // on a line whose session froze it; no new line gets it.
-                tools.code_cells = self.froze_tool(state, "code_js").await;
-                self.host.configure(binding, tools).await
-            }
+            Ok(tools) => self.host.configure(binding, tools).await,
             Err(error) => Err(ConfigureFailure::Transient(
                 format!("runner tools: {error}").into(),
             )),
@@ -1329,35 +1324,6 @@ impl<H: LineHost> LineActor<H> {
                 Ok(Err(Step::Deferred))
             }
         }
-    }
-
-    /// Whether the line's session froze the tool `name`, read from its
-    /// exact head, which may be ahead of the head the line published. A
-    /// line not yet created froze nothing, and one whose head cannot be
-    /// read is opened without it: the open reports why the session does
-    /// not reopen.
-    async fn froze_tool(&self, state: &LineState, name: &str) -> bool {
-        if !state.created {
-            return false;
-        }
-        let Ok(name) = plakous::model::ToolName::new(name) else {
-            return false;
-        };
-        let sessions = self.sessions();
-        let mut head = state.head;
-        for _ in 0..2 {
-            match sessions
-                .created_tool_registration_and_sources(head, &name)
-                .await
-            {
-                Ok((frozen, _)) => return frozen,
-                Err(error) => match error.current_locator() {
-                    Some(current) if current != head => head = current,
-                    _ => return false,
-                },
-            }
-        }
-        false
     }
 
     /// Retries with exponential backoff, or at the bound records a typed

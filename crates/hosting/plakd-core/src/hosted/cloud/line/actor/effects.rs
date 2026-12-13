@@ -200,7 +200,6 @@ impl<H: LineHost> LineActor<H> {
                     placement,
                     registration,
                 }),
-                code_cells: false,
             });
         }
         if record.descriptor.is_none() {
@@ -247,7 +246,6 @@ impl<H: LineHost> LineActor<H> {
                 sources,
             }),
             legacy: None,
-            code_cells: false,
         })
     }
 

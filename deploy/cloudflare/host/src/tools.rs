@@ -1,7 +1,6 @@
 //! Line tools: Streamable HTTP MCP servers called over Fetch and the
-//! external agent tools, each enabled per settings template, and the retired
-//! `code_js` and `code_py` cells of a line whose session froze them. The settings document's `line_tools` table configures
-//! them; a home whose settings have none falls back to the deployment's
+//! external agent tools, each enabled per settings template. The settings
+//! document's `line_tools` table configures them; a home whose settings have none falls back to the deployment's
 //! `LINE_TOOLS` document of the same shape:
 //!
 //! ```json
@@ -22,15 +21,13 @@ use std::time::Duration;
 
 use plakd_core::hosted::line_settings::DEPLOYMENT_NAMES;
 use plakd_wire_types::hosted_settings::{HostedLineTools, HostedTemplateTools};
-use plakous::codemode::NestedCallObserver;
 use plakous::mcp::{McpClient, McpHttpEndpoint, McpToolPack, McpToolSelection};
-use plakous::model::Clock;
-use plakous::tools::{McpServerName, ToolPack as _, ToolPolicy, ToolRegistryBuilder};
+use plakous::tools::{McpServerName, ToolPack as _, ToolRegistryBuilder};
 use wasm_bindgen::prelude::*;
 
 use plakd_core::hosted::cloud::line::cell_heap::{self, CellHeap};
 
-use crate::codemode::{self, CellJournal, NestedTool};
+use crate::codemode::NestedTool;
 use crate::gateway::McpFetchTransport;
 
 /// Bound on connecting to a server and its `initialize`.
@@ -224,27 +221,13 @@ impl LineTools {
     }
 
     /// Connects to the MCP servers `template` enables and registers their
-    /// frozen tools, then, for a line whose session froze them
-    /// (`code_cells`), the retired `code_js` and `code_py` cells, whose
-    /// nested calls reach those tools. A server that does not answer fails
-    /// the configuration; a retry may succeed.
-    /// `nested` holds the line's other tools a cell may call, each call
-    /// admitted under `policy` as the line's direct call of it is and told to
-    /// `observer`. Returns
-    /// `nested` with the MCP tools added, unless the cells took them.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "each input is one distinct fact of the line's tools"
-    )]
+    /// frozen tools. A server that does not answer fails the configuration;
+    /// a retry may succeed. `nested` holds the line's other tools a cell may
+    /// call. Returns `nested` with the MCP tools added.
     pub(crate) async fn register(
         &self,
         template: Option<&str>,
-        code_cells: bool,
         mut nested: Vec<NestedTool>,
-        journal: impl FnOnce() -> Result<CellJournal, Box<dyn std::error::Error>>,
-        clock: &Arc<dyn Clock>,
-        policy: &Arc<dyn ToolPolicy>,
-        observer: &Arc<dyn NestedCallObserver>,
         tools: &mut ToolRegistryBuilder,
     ) -> Result<Vec<NestedTool>, Box<dyn std::error::Error>> {
         let servers = template
@@ -278,14 +261,6 @@ impl LineTools {
             for registration in pack.registrations()? {
                 tools.register(registration.nested_eligible())?;
             }
-        }
-        if code_cells {
-            for registration in
-                codemode::registrations(&journal()?, clock, nested, policy, observer)?
-            {
-                tools.register(registration)?;
-            }
-            return Ok(Vec::new());
         }
         Ok(nested)
     }

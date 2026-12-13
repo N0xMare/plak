@@ -1,34 +1,25 @@
-//! `code_js` and `code_py`: durable Code Mode tools over a [`CellSession`].
-//!
-//! Each call runs one cell to its end. Whenever the cell waits on nested
-//! calls, its suspended bytes go to a [`CellStore`] and the cell is dropped;
-//! once the calls answer, the cell is restored from those bytes and resumes.
-//! Between fuel slices the cell yields to the host's event loop, so a stop
-//! reaches it. Any store works: a Durable Object's SQLite, a database row or
-//! [`MemoryCellStore`].
+//! What a [`CellSession`](super::CellSession) runs over: the [`CellStore`] that keeps its cells
+//! between activations ([`MemoryCellStore`] in process memory), the
+//! [`NestedTool`]s a cell calls and the [`NestedCallObserver`] told of each
+//! call, and the text and value helpers the presentations share.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use plakous_model::{
-    Clock, ImageDetailHint, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract,
-    ToolName, ToolOutputContract, ToolResultPart,
+    ImageDetailHint, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName,
+    ToolOutputContract, ToolResultPart,
 };
 use plakous_tools::{
-    AlwaysAllowPolicy, FrozenToolRegistry, RegisteredToolId, ToolContext, ToolExecutor,
-    ToolExecutorBindingIdentity, ToolExecutorId, ToolFuture, ToolInvocation, ToolOutcome,
-    ToolPolicy, ToolProjectionMap, ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
+    FrozenToolRegistry, ToolContext, ToolOutcome, ToolProjectionMap, ToolRegistration,
+    ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde_json::{Value, json};
 
 use super::presentation::{CatalogInput, CatalogReturns, CatalogTool};
-use super::{
-    CellSession, CellSessionOptions, CellState, CellValue, Completion, Language, Limits, OutputItem,
-};
+use super::{CellValue, OutputItem};
 
 /// Why a [`CellStore`] could not keep or return a suspended cell.
 pub type CellStoreError = Box<dyn std::error::Error + Send + Sync>;
@@ -607,286 +598,9 @@ impl NestedCall for McpNested {
     }
 }
 
-/// Bounds, identity and nested-call policy of the `code_js` and `code_py`
-/// tools.
-#[derive(Clone)]
-pub struct CodeModeToolOptions {
-    /// Engine bounds of one cell.
-    pub limits: Limits,
-    /// Most wall-clock time one cell spends running slices, waits excluded.
-    pub max_running: Duration,
-    /// Most nested tools one cell is offered.
-    pub max_nested: usize,
-    /// Most suspensions of one cell.
-    pub max_suspensions: u32,
-    /// Most result text one cell returns.
-    pub max_result_bytes: usize,
-    /// Dotted prefix of the tools' registered, executor and definition ids,
-    /// such as `plakous.code-mode`: `<prefix>.code_js.v1` and so on. It is
-    /// part of the registry identity a session records.
-    pub id_prefix: String,
-    /// The policy each nested call is admitted under, by the nested tool's
-    /// own definition, as a direct call of it would be.
-    pub policy: Arc<dyn ToolPolicy>,
-    /// Told of each nested call the cells make.
-    pub observer: Option<Arc<dyn NestedCallObserver>>,
-}
-
-impl std::fmt::Debug for CodeModeToolOptions {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("CodeModeToolOptions")
-            .field("limits", &self.limits)
-            .field("max_running", &self.max_running)
-            .field("max_nested", &self.max_nested)
-            .field("max_suspensions", &self.max_suspensions)
-            .field("max_result_bytes", &self.max_result_bytes)
-            .field("id_prefix", &self.id_prefix)
-            .field("policy", &self.policy.revision())
-            .field("observer", &self.observer.is_some())
-            .finish()
-    }
-}
-
-impl Default for CodeModeToolOptions {
-    /// The bounds of one cell in a 128 MiB isolate shared with the session:
-    /// a 16 MiB interpreter heap, a bounded fuel budget in short slices that
-    /// return control to the host, and output no larger than its result.
-    fn default() -> Self {
-        const MAX_RESULT_BYTES: usize = 256 * 1024;
-        Self {
-            limits: Limits {
-                memory_bytes: 16 * 1024 * 1024,
-                fuel: Some(20_000_000),
-                slice_fuel: 50_000,
-                recursion_depth: 400,
-                output_bytes: MAX_RESULT_BYTES as u64,
-            },
-            max_running: Duration::from_secs(30),
-            max_nested: 64,
-            max_suspensions: 64,
-            max_result_bytes: MAX_RESULT_BYTES,
-            id_prefix: "plakous.code-mode".to_owned(),
-            // Every registered nested tool, as before nested calls were
-            // admitted; an embedder with a fenced policy passes it here.
-            policy: Arc::new(AlwaysAllowPolicy),
-            observer: None,
-        }
-    }
-}
-
-/// The `code_js` and `code_py` registrations over `nested`, keeping waiting
-/// cells in `store` and reading wall time from `clock`. Only the first
-/// [`CodeModeToolOptions::max_nested`] nested tools are offered.
-///
-/// # Errors
-///
-/// Returns an invalid-definition error for an id prefix or nested tool name
-/// that does not form valid tool ids.
-pub fn code_mode_registrations(
-    store: &Arc<dyn CellStore>,
-    clock: &Arc<dyn Clock>,
-    mut nested: Vec<NestedTool>,
-    options: &CodeModeToolOptions,
-) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
-    nested.truncate(options.max_nested);
-    let mut session = CellSession::new(
-        Arc::clone(store),
-        Arc::clone(clock),
-        nested,
-        Arc::clone(&options.policy),
-        CellSessionOptions {
-            javascript: options.limits,
-            python: options.limits,
-            max_running: options.max_running,
-            max_suspensions: options.max_suspensions,
-            max_cells: usize::MAX,
-            retain_state: false,
-            ..CellSessionOptions::default()
-        },
-    )?;
-    if let Some(observer) = &options.observer {
-        session = session.with_observer(Arc::clone(observer));
-    }
-    let session = Arc::new(session);
-    [Language::JavaScript, Language::Python]
-        .into_iter()
-        .map(|language| {
-            registration(
-                Executor {
-                    language,
-                    session: Arc::clone(&session),
-                    max_result_bytes: options.max_result_bytes,
-                },
-                &options.id_prefix,
-            )
-        })
-        .collect()
-}
-
-/// Forgets a cell however its call ends, a dropped one too.
-struct Forget<'a> {
-    session: &'a CellSession,
-    cell: &'a str,
-}
-
-impl Drop for Forget<'_> {
-    fn drop(&mut self) {
-        self.session.forget(self.cell);
-    }
-}
-
-struct Executor {
-    language: Language,
-    session: Arc<CellSession>,
-    max_result_bytes: usize,
-}
-
 fn invalid(error: impl std::fmt::Display) -> ToolRuntimeError {
     ToolRuntimeError::new(
         ToolRuntimeErrorKind::InvalidDefinition,
         format!("code mode tool definition is invalid: {error}"),
     )
 }
-
-fn registration(executor: Executor, prefix: &str) -> Result<ToolRegistration, ToolRuntimeError> {
-    let nested = executor.session.nested();
-    let names = nested
-        .iter()
-        .map(NestedTool::member)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let (name, description) = match executor.language {
-        Language::JavaScript => (
-            "code_js",
-            format!(
-                "Run a JavaScript or TypeScript async function body in an in-process sandbox. \
-                 Call tools as `await tools.<name>(input)`, write output with `text(value)`. \
-                 Tools: {names}."
-            ),
-        ),
-        Language::Python => (
-            "code_py",
-            format!(
-                "Run Python 3 in an in-process sandbox. Call tools as `await <name>(**input)` \
-                 or `call_tool(name, input)`; `print` writes output and a final expression is \
-                 returned. Tools: {names}."
-            ),
-        ),
-    };
-    let namespace = format!("{prefix}.v1");
-    let definition = ToolDefinition::new(
-        ToolName::new(name).map_err(invalid)?,
-        namespace.clone(),
-        description,
-        ToolInputContract::structured(json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "properties": {"code": {"type": "string", "minLength": 1}},
-            "required": ["code"],
-            "additionalProperties": false
-        }))
-        .map_err(invalid)?,
-        ToolOutputContract::portable_model_content(),
-        ToolConcurrency::Serial,
-        // A cell may call mutating tools.
-        ToolEffect::Mutating,
-    )
-    .map_err(invalid)?;
-    let mut identity: Vec<&[u8]> = vec![
-        namespace.as_bytes(),
-        executor.language.engine().as_bytes(),
-        executor.language.revision().as_bytes(),
-    ];
-    for tool in nested {
-        identity.push(tool.name().as_bytes());
-    }
-    let binding = ToolExecutorBindingIdentity::new(1, &identity)?;
-    Ok(ToolRegistration::new(
-        RegisteredToolId::new(format!("{prefix}.{name}.v1"))?,
-        ToolExecutorId::new(format!("{prefix}.{name}.executor.v1"))?,
-        binding,
-        definition,
-        Arc::new(executor),
-    )
-    .nested_eligible())
-}
-
-impl ToolExecutor for Executor {
-    fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
-        Box::pin(async move {
-            let code = invocation
-                .arguments()
-                .value()
-                .get("code")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let execution =
-                |error: String| ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, error);
-            // No cell outlives its call here: any still open was left by
-            // an activation that ended.
-            self.session
-                .forget_orphans()
-                .map_err(|error| execution(error.to_string()))?;
-            let driving = self
-                .session
-                .open(self.language)
-                .map_err(|error| execution(error.to_string()))?;
-            let cell = driving.cell().to_owned();
-            let _forget = Forget {
-                session: &self.session,
-                cell: &cell,
-            };
-            // No window: the cell runs to its end within this call.
-            let observation = self
-                .session
-                .start(driving, self.language, &code, None, &context)
-                .await
-                .map_err(|error| execution(error.to_string()))?;
-            match observation.state {
-                CellState::Done(completion) => {
-                    present(observation.output, &completion, self.max_result_bytes)
-                }
-                _ => Err(execution("the cell did not finish".to_owned())),
-            }
-        })
-    }
-}
-
-/// The cell's output and its end as the tool's result.
-fn present(
-    output: Vec<OutputItem>,
-    completion: &Completion,
-    max_bytes: usize,
-) -> Result<ToolOutcome, ToolRuntimeError> {
-    let mut text = String::new();
-    for item in output {
-        let part = item_text(item);
-        text.push_str(&part);
-        if !part.ends_with('\n') {
-            text.push('\n');
-        }
-    }
-    if let Some(value) = &completion.value {
-        let _ = writeln!(text, "{value}");
-    }
-    if let Some(error) = &completion.error {
-        let _ = writeln!(text, "{error}");
-    }
-    if cut_to(&mut text, max_bytes) {
-        text.push_str("\n[output truncated]");
-    }
-    if text.is_empty() {
-        text.push_str("(no output)");
-    }
-    cell_result(text, completion.error.is_some())
-}
-
-#[cfg(all(test, unix))]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
-mod tests;

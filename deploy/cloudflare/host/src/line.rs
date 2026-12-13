@@ -685,8 +685,7 @@ async fn configure(
         }
         for registration in pack.registrations().map_err(refused)? {
             // The line's menu presents nested-eligible tools. A PTC line's
-            // cells call all six, `spawn` and `send` included; a frozen
-            // `code_js` nests none of them.
+            // cells call all six, `spawn` and `send` included.
             let registration = registration.nested_eligible();
             if ptc.is_some() {
                 agents.push(crate::codemode::external_agent_tool(&registration).map_err(refused)?);
@@ -740,16 +739,7 @@ async fn configure(
     // MCP servers answer over the network, so their listing may recover; a
     // server definition no request can fix refuses the line.
     let nested = line_tools
-        .register(
-            template,
-            runner.code_cells,
-            nested,
-            || CellJournal::new(sql.clone()),
-            &utc,
-            &tool_policy,
-            &cell_rows,
-            line_registry,
-        )
+        .register(template, nested, line_registry)
         .await
         .map_err(|error| match error.downcast_ref::<McpError>() {
             Some(mcp) if mcp.kind() == McpErrorKind::Definition => refused(&error),

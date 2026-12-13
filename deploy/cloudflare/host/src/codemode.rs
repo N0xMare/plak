@@ -1,11 +1,9 @@
 //! In-process Code Mode on a line (`plakous::codemode`), with cells in the
 //! object's SQLite: a `js-ptc` or `py-ptc` line's `exec`/`wait` tools over
 //! a cell session that outlives each call, whose cells call the line's
-//! other tools under its prompt's names, and the retired durable `code_js`
-//! and `code_py` a line keeps when its session froze them, which nest the
-//! line's MCP, topology and runner coding tools. A PTC line's cells also call the
-//! external agent tools. A nested runner call carries the
-//! claim of the call driving the cell, under its own derived call id.
+//! MCP, topology, runner coding and external agent tools under its prompt's
+//! names. A nested runner call carries the claim of the call driving the
+//! cell, under its own derived call id.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -257,31 +255,6 @@ pub(crate) fn external_agent_tool(
     )
 }
 
-/// The `code_js` and `code_py` registrations over `nested`, under the
-/// hosted registry identity sessions already recorded, with each nested
-/// call admitted under the line's `policy` and told to `observer`.
-pub(crate) fn registrations(
-    journal: &CellJournal,
-    clock: &Arc<dyn Clock>,
-    nested: Vec<NestedTool>,
-    policy: &Arc<dyn ToolPolicy>,
-    observer: &Arc<dyn NestedCallObserver>,
-) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
-    use plakous::codemode::{CodeModeToolOptions, code_mode_registrations};
-    let options = CodeModeToolOptions {
-        id_prefix: CELL_TOOL_ID_PREFIX.trim_end_matches('.').to_owned(),
-        policy: Arc::clone(policy),
-        observer: Some(Arc::clone(observer)),
-        ..CodeModeToolOptions::default()
-    };
-    code_mode_registrations(
-        &(Arc::new(journal.clone()) as Arc<dyn CellStore>),
-        clock,
-        nested,
-        &options,
-    )
-}
-
 /// A `js-ptc` or `py-ptc` line's cells: the model sees only their `exec`
 /// and `wait` tools, and a cell calls the line's other tools under the
 /// names the line's prompt lists, its route's coding vocabulary among them.
@@ -297,8 +270,8 @@ pub(crate) struct PtcLine {
     /// The registered names whose calls the line answers again from its
     /// record: the topology tools and the runner coding tools.
     replay_safe: BTreeSet<String>,
-    /// The line's nested tools a cell calls under their own names, as
-    /// `code_js` does: the topology and MCP tools.
+    /// The line's nested tools a cell calls under their own names: the
+    /// topology and MCP tools.
     direct: Mutex<Vec<NestedTool>>,
 }
 

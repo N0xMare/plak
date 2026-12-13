@@ -18,9 +18,9 @@
 //! A [`CellSession`] keeps cells by cell id in an embedder's [`CellStore`],
 //! so a cell outlives the tool call that started it: `exec` starts one and
 //! `wait` observes it in yield windows, and each nested call runs under its
-//! own derived call id ([`nested_call_id`]). [`code_mode_registrations`]
-//! packages the session as the durable `code_js` and `code_py` tools, and
-//! [`presentation`] holds the text of the `exec`/`wait` presentations.
+//! own derived call id ([`nested_call_id`]). [`ptc_registrations`] packages
+//! the session as the `exec` and `wait` tools, and [`presentation`] holds the
+//! text of their presentations.
 
 #![forbid(unsafe_code)]
 
@@ -42,9 +42,8 @@ use std::sync::Arc;
 use serde_json::Value;
 
 pub use executor::{
-    CellStore, CellStoreError, CodeModeToolOptions, MemoryCellStore, NestedCall, NestedCallEvent,
-    NestedCallFuture, NestedCallObserver, NestedCallPhase, NestedCallSite, NestedTool, cell_value,
-    code_mode_registrations,
+    CellStore, CellStoreError, MemoryCellStore, NestedCall, NestedCallEvent, NestedCallFuture,
+    NestedCallObserver, NestedCallPhase, NestedCallSite, NestedTool, cell_value,
 };
 pub use javascript::{JavaScriptCell, JavaScriptSetup, JavaScriptTool, JavaScriptToolKind};
 pub use ptc::{Ptc, PtcCells, ptc_custom, ptc_pack, ptc_registrations};

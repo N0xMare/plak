@@ -236,9 +236,7 @@ mod tests {
 
     #[test]
     fn every_tier_runs_cell_tools_by_registered_id_not_by_name() {
-        for name in [
-            "code_js", "code_py", "exec_js", "wait_js", "exec_py", "wait_py",
-        ] {
+        for name in ["exec", "wait", "exec_js", "wait_js", "exec_py", "wait_py"] {
             assert!(occupancy_allows(
                 &format!("plak.hosted.code-mode.{name}.v1"),
                 name,
