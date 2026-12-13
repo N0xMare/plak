@@ -164,6 +164,8 @@ const SETTINGS = {
         codex_amp: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
         // A PTC template a line refuses: `LINE_TOOLS` gives it `code_mode`.
         cells_code: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
+        // A `js-ptc` line whose cells search the web and fetch a page.
+        cells_web: { ...template("openai", "gpt-5.6-luna", "low", ["web_search", "fetch_url"]), composition: "js-ptc" },
         // A `js-ptc` line whose cells call `image_gen`.
         cells_image: { ...template("openai", "gpt-5.6-luna", "low", ["image_gen"]), composition: "js-ptc" },
         // `plakous-default` on the fixture's `code_mode_only` Codex row.
@@ -1250,6 +1252,53 @@ export const external_agents = {
         check(root.dispatches === 2 * turns, "two model rounds per root turn", root);
         await listing("amp-settings", "root", false, 2, true);
         console.log("line external agents passed: " + JSON.stringify({ turns, relayed }));
+    },
+};
+
+// A `js-ptc` cell calls `web_search` and `fetch_url` under the route's
+// names and gets their results: the search through the route's side
+// request, the page over the isolate's Fetch.
+export const codemode_retrieval = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const tree = env.TREE.getByName(TREE);
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const operation = "tree:t1:cells-web:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        check(applied(await tree.send(key, "create", {}, create(id, operation, null, "cells_web")))?.line === id,
+            "cells_web create");
+        let n = 0;
+        const turn = async text => {
+            const command = "cells-web-" + (++n);
+            check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, text)))
+                === "accepted", "accepted " + command);
+            const [terminal] = await waitFor(command + " terminal", async () => {
+                const found = terminals(await tree.facts(), command);
+                return found.length > 0 && found;
+            }, 60_000);
+            check(JSON.stringify(terminal.outcome).includes("completed"), command + " completed", terminal);
+            return (await counts()).toolResults.at(-1) ?? "";
+        };
+        await turn("hello");
+        const named = (await counts()).tools.at(-1).names;
+        check(named.join() === "exec_js,wait_js", "only exec_js and wait_js", named);
+        const result = await turn("call:exec_js " + JSON.stringify({ yield_time_ms: 10_000, source: [
+            'const found = await tools.web_search({ query: "plak fixture" });',
+            "text(`found ${found}`);",
+            'const page = await tools.fetch_url({ url: "https://docs.example/page" });',
+            "text(`page ${page}`);",
+        ].join("\n") }));
+        const { searches, pages } = await counts();
+        check(result.startsWith("Script completed") && result.includes("Fixture search answer for: ")
+            && result.includes("plak fixture") && result.includes("https://docs.example/page"),
+            "the cell got the search's answer and source", result);
+        check(result.includes("Fixture page") && result.includes("Public fixture body."),
+            "the cell got the fetched page", result);
+        check(searches.length === 1 && pages.map(entry => entry.url).join() === "https://docs.example/page",
+            "one search side request and one page fetch", { searches, pages });
+        console.log("line code mode retrieval passed: " + JSON.stringify({ result, searches }));
     },
 };
 

@@ -60,6 +60,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:e
 # and wait on it; a reset while the spawn is out sends it no second time.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_amp"
+# A `js-ptc` cell searches the web and fetches a page, and gets both results.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_retrieval"
 # A gateway outage at configure, open and mid-turn on root and Codex lines.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:outage"

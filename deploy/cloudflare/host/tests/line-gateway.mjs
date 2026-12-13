@@ -16,7 +16,8 @@ const model = "vendor/model-v1";
 const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], histories: [], toolResults: [],
-    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [] };
+    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [],
+    searches: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
 // Gateway calls left before the fixture plays an outage; null while it is up.
@@ -233,6 +234,25 @@ function responsesEvents(model, text) {
         { type: "response.output_item.done", output_index: 0, item: message },
         { type: "response.completed", response: { id: "resp_fixture", object: "response", status: "completed", model,
             output: [message], usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 } } },
+    ].map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
+}
+
+// The Responses stream that answers a web search side request: one search
+// call with its source, then an answer citing it.
+function searchEvents(model, prompt) {
+    const url = "https://docs.example/page";
+    const call = { type: "web_search_call", id: "ws_fixture", status: "completed",
+        action: { type: "search", query: prompt, sources: [{ type: "url", url }] } };
+    const text = "Fixture search answer for: " + prompt;
+    const message = { type: "message", id: "msg_search", status: "completed", role: "assistant",
+        content: [{ type: "output_text", text,
+            annotations: [{ type: "url_citation", url, title: "Fixture page", start_index: 0, end_index: 7 }] }] };
+    return [
+        { type: "response.created", response: { id: "resp_search", object: "response", status: "in_progress", model } },
+        { type: "response.output_item.done", output_index: 0, item: call },
+        { type: "response.output_item.done", output_index: 1, item: message },
+        { type: "response.completed", response: { id: "resp_search", object: "response", status: "completed", model,
+            output: [call, message], usage: { input_tokens: 8, output_tokens: 6, total_tokens: 14 } } },
     ].map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
 }
 
@@ -529,6 +549,17 @@ export default {
         if (envelope.account === "openai" && envelope.url === "https://api.openai.com/v1/images/generations") {
             counts.images = (counts.images ?? 0) + 1;
             return response(200, "application/json", fixtureImage(), false);
+        }
+        // A `web_search` side request is a side exchange of the turn's tool
+        // call too: it requires its one search tool, and is answered with
+        // one search and a cited answer.
+        if (envelope.url === inference.get(envelope.account) && body.includes('"tool_choice":"required"')) {
+            const selected = JSON.parse(body);
+            if (selected.tools?.length === 1 && selected.tools[0].type === "web_search") {
+                const prompt = userText(selected);
+                counts.searches.push(prompt);
+                return response(200, "text/event-stream", searchEvents(selected.model, prompt), false);
+            }
         }
         const [seenInstance, id] = (request.headers.get("plak-gateway-transmission") || "").split(".");
         const reserved = reservations.get(id);
