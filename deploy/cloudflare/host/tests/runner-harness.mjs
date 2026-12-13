@@ -18,6 +18,7 @@ const ATTEMPT = "c1-a1";
 const LEASE_MS = 2_000;
 const MACHINE = "fixture-machine";
 const INSTANCE = "fake-runner-instance";
+const STOPS = new Set(["process.stop", "process.foreground_stop", "jobs.stop"]);
 // The runner's hello descriptor, as `runner_descriptor` encodes a Linux host's.
 const DESCRIPTOR = { containment: { filesystem: "LinuxDescriptorRelativeNoFollow", network: "InheritsHostAuthority",
     process: "InheritsHostAuthority" }, kind: "Runner", operating_system: "linux", path_format: "UnixUtf8",
@@ -400,6 +401,11 @@ export class FakeRunner extends DurableObject {
         state.journal.set(key, { digest, payload, state: "answered", instance, requestId: id, requests: 1, acked: false,
             verb: operation.verb });
         if (state.mode.delete("drop_after_accept")) return this.#drop(conn);
+        // `slow_stop` answers the next stop after a real runner's kill grace.
+        if (STOPS.has(operation.verb) && state.mode.delete("slow_stop")) {
+            setTimeout(() => this.#send(conn, { kind: "result", request_id: id, payload }), 3_000);
+            return;
+        }
         this.#send(conn, { kind: "result", request_id: id, payload });
     }
 

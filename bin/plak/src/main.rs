@@ -78,7 +78,7 @@ enum Command {
     /// Show a session's state, queue, agents and usage.
     #[command(after_help = "Example: plak show 9f2c")]
     Show(Target),
-    /// Interrupt the root turn.
+    /// Interrupt the root turn and wait for it to end.
     #[command(after_help = "Example: plak interrupt --last")]
     Interrupt(Target),
     /// Stop the turn, its processes and its subagents.

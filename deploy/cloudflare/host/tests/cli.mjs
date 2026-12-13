@@ -320,10 +320,14 @@ check(/^\S+  busy  /.test(busyAgents.stdout), "agents prints a busy root as busy
 const shown = cli(["show", stall[0].session, "--json"]).lines()[0];
 check(shown.busy === true && shown.agents.length === 1 && shown.agents[0].parent === null, "show a busy session", shown);
 
-// Interrupt the stalled turn, then delete it once it is idle.
+// Interrupt the stalled turn, then delete it once it is idle. The runner
+// answers the stop late, as a real one does after its kill grace.
+await fetch(control + "/arm?mode=slow_stop", { method: "POST" });
 const interrupted = cli(["interrupt", stall[0].session]);
 expectExit(interrupted, 0, "interrupt");
 check(interrupted.stdout === `interrupted ${stall[0].session}\n`, "interrupt reports itself", interrupted.stdout);
+const settled = cli(["show", stall[0].session, "--json"]).lines()[0];
+check(settled.busy === false, "interrupt returns once the session is idle", settled);
 const removedLater = cli(["rm", stall[0].session, "--wait", "--timeout", "30s"]);
 expectExit(removedLater, 0, "rm --wait");
 

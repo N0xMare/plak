@@ -99,7 +99,7 @@ Row keys come from `--json` output.
 | `plak new [--title T]` | Create a session and print its ID |
 | `plak ls [--all] [--watch]` | List sessions and their activity |
 | `plak show SESSION` | State, machine, workspace, profile, queue, agents and last usage |
-| `plak interrupt SESSION` | Interrupt the root turn |
+| `plak interrupt SESSION` | Interrupt the root turn and wait up to 30 s for it to end |
 | `plak stop SESSION` | Stop the turn, its processes and its subagents |
 | `plak compact SESSION` | Compact an idle session's history |
 | `plak fork SESSION` | Copy an idle session into a new one and print its ID |
@@ -146,6 +146,6 @@ refused, and the command to try next. With `--json` it is also a
 | 2 | Bad arguments, or no such session |
 | 3 | The host refused the request |
 | 4 | The turn was interrupted or stopped |
-| 5 | `--timeout` passed, or a queue or attach wait timed out; the session keeps running and its ID is printed |
+| 5 | `--timeout` passed, or a queue, attach or interrupt wait timed out; the session keeps running and its ID is printed |
 | 6 | Could not connect or authenticate; nothing was sent |
 | 7 | Outcome unknown: the prompt may have been delivered; do not resend it, read `plak log SESSION` |

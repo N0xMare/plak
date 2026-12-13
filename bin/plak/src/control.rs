@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use plak_client::Connection;
-use plak_client::session::View;
+use plak_client::session::{Outcome, View};
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::SessionIntent;
 use plakd_wire_types::observation::QueueItem;
@@ -21,6 +21,9 @@ use crate::{Exit, Failure, Out, Target};
 /// How long `queue` waits for the queue snapshot the host sends with an
 /// attach when the attach itself did not carry it.
 const QUEUE_WAIT: Duration = Duration::from_secs(10);
+
+/// How long `interrupt` waits for the interrupted root turn to end.
+const INTERRUPT_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Args)]
 pub struct RenameArgs {
@@ -218,14 +221,32 @@ pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
 }
 
 pub async fn interrupt(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
-    let session = session_intent(
-        host,
-        &target,
-        "interrupt the turn",
-        SessionIntent::Interrupt,
-    )
-    .await?;
-    Ok(done(out, "interrupted", "interrupted", &session))
+    let (mut connection, row, mut view) = attached(host, &target).await?;
+    connection
+        .control(&view, SessionIntent::Interrupt)
+        .await
+        .map_err(|error| Failure::from_error("interrupt the turn", &error))?;
+    // The host answers once the tree queued the interrupt, before the line
+    // has stopped the turn's runner work: wait until the root reads idle.
+    if view.busy == Some(true) {
+        let deadline = Instant::now() + INTERRUPT_WAIT;
+        let finished = connection
+            .wait_idle(&mut view, Some(deadline), &mut |_| {})
+            .await
+            .map_err(|error| Failure::from_error("wait for the interrupted turn", &error))?;
+        if finished.outcome == Outcome::Deadline {
+            return Err(Failure::new(
+                Exit::Timeout,
+                format!(
+                    "interrupt sent; session {} is still busy after {}s",
+                    row.session,
+                    INTERRUPT_WAIT.as_secs()
+                ),
+            )
+            .hint(format!("plak wait {}", row.session)));
+        }
+    }
+    Ok(done(out, "interrupted", "interrupted", &row.session))
 }
 
 pub async fn stop(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
