@@ -35,8 +35,9 @@ use super::sql::{
     SchemaStep, Sql, sql_i64,
 };
 use super::tree::{
-    ControlReply, CreatedLine, HistorySeed, LineControl, LineFacts, MAX_LINE_FACT_READS,
-    MAX_LINE_FACT_RECORDS, TopologyCall, TopologyReply, TopologyTool, TreeRequest,
+    ControlReply, CreatedLine, HistorySeed, LineControl, LineFacts, MAX_LINE_FACT_ANSWERS,
+    MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS, TopologyCall, TopologyReply, TopologyTool,
+    TreeRequest,
 };
 use super::{
     Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Receipt,
@@ -1256,6 +1257,27 @@ fn control_line<S: Sql>(
                 }
             }
         }
+        // The tree retired a cell's parked wait when the turn that sent it
+        // ended. The call keeps a result that already arrived; otherwise its
+        // pending reply becomes the refusal, which a parked or replayed call
+        // reads like any recorded reply.
+        (
+            LineControl::WaitRefused {
+                call,
+                code,
+                message,
+            },
+            Some(_),
+        ) => {
+            let pending = serde_json::to_string(&TopologyReply::Pending)?;
+            let refused = serde_json::to_string(&TopologyReply::Refused { code, message })?;
+            tx.run(
+                "UPDATE line_topology SET reply=?2 WHERE call=?1 AND reply=?3
+                 AND NOT EXISTS (SELECT 1 FROM line_wait WHERE call=?1)",
+                &[Text(&call), Text(&refused), Text(&pending)],
+            )?;
+            reply(EffectOutcome::Accepted)
+        }
     }
 }
 
@@ -1709,6 +1731,7 @@ pub fn topology_call<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
     call: &str,
     tool: &TopologyTool,
+    nested: bool,
     now: i64,
 ) -> Result<Option<TopologyReply>> {
     let state = require_state(protocol)?;
@@ -1749,6 +1772,7 @@ pub fn topology_call<S: Sql>(
                 call: call.to_owned(),
                 attempt: state.attempt.clone(),
                 tool: tool.clone(),
+                nested,
             });
             protocol.enqueue(
                 &state.tree,
@@ -1869,7 +1893,9 @@ pub fn reads_for(record: &FeedRecord) -> Vec<ReadRequest> {
 /// Queues committed feed records not yet published, in order, in facts
 /// messages of at most [`FACTS_RECORDS`] records with the reads each record
 /// needs, and moves the published head with each record of the line's
-/// branch. Returns how many records were queued.
+/// branch. The call identities whose answers the line's cells stored ride
+/// ahead of the records, at most [`MAX_LINE_FACT_ANSWERS`] per message.
+/// Returns how many records and how many of `cell_answers` were queued.
 ///
 /// # Errors
 /// Returns an error if the line is not created or SQL fails.
@@ -1877,8 +1903,9 @@ pub fn publish_feed<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
     records: &[FeedRecord],
     reads: &ReadCache,
+    cell_answers: &[String],
     now: i64,
-) -> Result<usize> {
+) -> Result<(usize, usize)> {
     let state = require_state(protocol)?;
     let genesis = state.genesis;
     let active = state.turn.as_ref().map(|turn| turn.command.as_str());
@@ -1890,9 +1917,16 @@ pub fn publish_feed<S: Sql>(
     let mut batch = LineFacts {
         records: Vec::new(),
         reads: Vec::new(),
+        cell_answers: Vec::new(),
     };
     let mut bytes = 0;
     let mut queued = 0;
+    let mut answered = 0;
+    let mut answers = |batch: &mut LineFacts| {
+        let next = (answered + MAX_LINE_FACT_ANSWERS).min(cell_answers.len());
+        batch.cell_answers = cell_answers[answered..next].to_vec();
+        answered = next;
+    };
     for record in records {
         let header = record.header();
         let record_seq = header.seq.get();
@@ -1950,6 +1984,7 @@ pub fn publish_feed<S: Sql>(
                 || batch.reads.len() + record_reads.len() > MAX_LINE_FACT_READS
                 || bytes + size > FACTS_BYTES)
         {
+            answers(&mut batch);
             queue_facts(
                 protocol,
                 &state.tree,
@@ -1959,6 +1994,7 @@ pub fn publish_feed<S: Sql>(
                     LineFacts {
                         records: Vec::new(),
                         reads: Vec::new(),
+                        cell_answers: Vec::new(),
                     },
                 ),
                 now,
@@ -1972,6 +2008,7 @@ pub fn publish_feed<S: Sql>(
         queued += 1;
     }
     if !batch.records.is_empty() {
+        answers(&mut batch);
         queue_facts(protocol, &state.tree, genesis, batch, now)?;
     }
     if let (Some(turn), Some(command)) = (accepted, active) {
@@ -1998,7 +2035,7 @@ pub fn publish_feed<S: Sql>(
             ],
         )?;
     }
-    Ok(queued)
+    Ok((queued, answered))
 }
 
 fn queue_facts<S: Sql>(

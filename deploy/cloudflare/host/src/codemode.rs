@@ -139,11 +139,17 @@ impl NestedCall for TopologyNested {
     ) -> NestedCallFuture<'a> {
         Box::pin(async move {
             let identity = topology::call_identity(&site.turn, &site.call);
-            let outcome = topology::call_nested(&self.port, &self.name, &input, identity, context)
-                .await
-                .map_err(|error| error.to_string())?;
+            let outcome =
+                topology::call_nested(&self.port, &self.name, &input, identity, true, context)
+                    .await
+                    .map_err(|error| error.to_string())?;
             cell_value(&outcome, true)
         })
+    }
+
+    fn stored(&self, site: &NestedCallSite) {
+        self.port
+            .stored(topology::call_identity(&site.turn, &site.call));
     }
 }
 

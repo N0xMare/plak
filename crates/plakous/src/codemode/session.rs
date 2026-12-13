@@ -59,7 +59,7 @@ use plakous_tools::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::executor::{CellStore, NestedCallSite, NestedTool};
+use super::executor::{CellStore, NestedCall, NestedCallSite, NestedTool};
 use super::{
     Cell, CellValue, Completion, JavaScriptCell, JavaScriptSetup, JavaScriptTool,
     JavaScriptToolKind, Language, Limits, OutputItem, PythonBinding, PythonBootstrap, PythonInput,
@@ -323,6 +323,9 @@ struct Flight {
     /// The nested call's own cancellation.
     cancel: CancellationToken,
     future: Pin<Box<dyn Future<Output = Result<CellValue, String>> + Send>>,
+    /// The target and site, told once the answer is stored.
+    target: Arc<dyn NestedCall>,
+    site: NestedCallSite,
 }
 
 impl Flight {
@@ -926,6 +929,7 @@ impl CellSession {
                             return Err(cancelled(error));
                         }
                         self.journal(cell, ordinal, &answer)?;
+                        flight.target.stored(&flight.site);
                         drive.progressed = true;
                         answers.push((ordinal, answer));
                     }
@@ -1062,10 +1066,13 @@ impl CellSession {
             call: id.to_string(),
         };
         let target = Arc::clone(&nested.target);
+        let (called, at) = (Arc::clone(&target), site.clone());
         Ok(Dispatch::Flight(Flight {
             ordinal,
             cancel,
-            future: Box::pin(async move { target.call(input, site, &nested_context).await }),
+            future: Box::pin(async move { called.call(input, at, &nested_context).await }),
+            target,
+            site,
         }))
     }
 

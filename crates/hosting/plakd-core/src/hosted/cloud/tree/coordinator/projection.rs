@@ -7,7 +7,7 @@ use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, Sessio
 use crate::orchestration::tree::CommandFact;
 use crate::orchestration::tree::hosted::line_create_id;
 
-use super::super::{LineFacts, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS};
+use super::super::{LineFacts, MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS};
 use super::genesis::seeded_root;
 use super::waits::ReceiptEnd;
 use super::{
@@ -62,7 +62,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         } else {
             ProductIntents::default()
         };
-        if facts.records.len() > MAX_LINE_FACT_RECORDS || facts.reads.len() > MAX_LINE_FACT_READS {
+        if facts.records.len() > MAX_LINE_FACT_RECORDS
+            || facts.reads.len() > MAX_LINE_FACT_READS
+            || facts.cell_answers.len() > MAX_LINE_FACT_ANSWERS
+        {
             return fact_fault(
                 tree,
                 &node,
@@ -99,6 +102,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
             cursor = header.seq;
         }
+        // Answers the line's cells stored before these records committed,
+        // so ahead of the terminal of the turn that drove them.
+        self.retire_cell_answers(tx, tree, &node, &facts.cell_answers)?;
         if records.is_empty() {
             return encode(cursor);
         }
@@ -167,6 +173,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                                 turn,
                                 calls: tool_results,
                             },
+                            now,
                         )?;
                     }
                     FeedFact::TurnTerminal {
@@ -186,6 +193,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                                 closed: *closed_exchange,
                                 recovering: matches!(outcome, FeedTurnOutcome::RecoveryRequired),
                             },
+                            now,
                         )?;
                         if tree.hosted_terminal(
                             &node,
@@ -218,6 +226,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     closed: false,
                     recovering: false,
                 },
+                now,
             )?;
         }
         tree.seed_feed_cursor(&head.session_id().to_string(), cursor.get());

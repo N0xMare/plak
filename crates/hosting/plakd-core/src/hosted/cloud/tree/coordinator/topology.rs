@@ -579,7 +579,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<()> {
         let control: LineControl = decode(&frame.body)?;
-        if matches!(control, LineControl::WaitResult { .. }) {
+        if matches!(
+            control,
+            LineControl::WaitResult { .. } | LineControl::WaitRefused { .. }
+        ) {
             return Ok(());
         }
         let line = frame
@@ -665,7 +668,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 self.settle_waits(tx, tree, now)?;
             }
-            LineControl::WaitResult { .. } => {}
+            LineControl::WaitResult { .. } | LineControl::WaitRefused { .. } => {}
         }
         Ok(())
     }

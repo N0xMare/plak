@@ -1785,7 +1785,8 @@ or turn. Amp's Threads API takes no idempotency key, so the line's record
 alone keeps `external_agent_spawn` and `external_agent_send` single: a cell
 restored after a reset gets a call's recorded answer, and for one sent and
 never answered it gets that the outcome is unknown, and nothing is sent
-again. The four reading tools are sent again.
+again. The four reading tools are sent again. A topology call such
+a cell makes belongs to the turn driving the cell, and its receipt follows chapter 03 section 4.4.
 
 ### 6.6 The template card
 

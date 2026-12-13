@@ -19,6 +19,11 @@ use crate::hosted::cloud::line::topology::call_identity;
 pub(super) const WAIT: &str = "hosted_wait";
 pub(super) const TOPOLOGY: &str = "hosted_topology";
 
+/// What a cell's parked `wait_agent` answers when the turn that sent it
+/// ended.
+const WAIT_TURN_ENDED: &str = "the turn that sent this wait_agent ended, so the wait was \
+    abandoned; the agents' results reach you as messages, and wait_agent can be called again";
+
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct ReceiptScope {
     pub(super) call: String,
@@ -53,6 +58,10 @@ struct Wait {
     turn: Option<String>,
     #[serde(default)]
     consumed: Consumption,
+    /// Sent by a Code Mode cell: a committed tool result never names it,
+    /// and the Line reports when the cell stored its answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    nested: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -92,6 +101,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             deadline: now.saturating_add(i64::try_from(timeout).unwrap_or(i64::MAX)),
             turn: tree.hosted_active_turn(caller).map(str::to_owned),
             consumed: Consumption::default(),
+            nested: call.nested,
         };
         let reply = if let Some((reply, consumed)) =
             wait_result(tree, caller, &wait.targets, wait.named, false)?
@@ -254,12 +264,44 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(())
     }
 
+    /// Retires the receipts of `caller`'s topology calls whose answers a
+    /// Code Mode cell stored, the nested equivalent of a committed tool
+    /// result: a wait's consumed mail stays consumed.
+    pub(super) fn retire_cell_answers(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        caller: &str,
+        calls: &[String],
+    ) -> Result<()> {
+        let mut taken = Vec::new();
+        for record in tree.operations().values().filter(|record| {
+            matches!(record.tool_name.as_str(), WAIT | TOPOLOGY) && record.caller_agent_id == caller
+        }) {
+            let scope = serde_json::from_str::<Option<ReceiptScope>>(&record.canonical_request)
+                .map_err(|error| TreeStoreError::corrupt(error.to_string()))?
+                .unwrap_or_default();
+            if calls.contains(&scope.call) {
+                taken.push((record.operation_id.clone(), record.tool_name == WAIT));
+            }
+        }
+        for (id, wait) in taken {
+            if wait {
+                self.retire_wait(tx, tree, &id)?;
+            } else {
+                tree.remove_hosted_operation(&id);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn finalize_topology_receipts(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         caller: &str,
         end: ReceiptEnd<'_>,
+        now: i64,
     ) -> Result<()> {
         let records: Vec<_> = tree
             .operations()
@@ -296,6 +338,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 tree.remove_hosted_operation(&id);
                 continue;
             }
+            let pending = record.terminal_response.is_none();
             let wait = read_wait(record)?;
             if matches!(
                 end,
@@ -306,6 +349,26 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             ) && !wait.consumed.is_empty()
             {
                 continue;
+            }
+            if wait.nested && pending {
+                // The cell outlives the turn that sent its wait; answer its
+                // call so its `await` ends. The watched children's results
+                // reach the idle root as messages.
+                self.enqueue_control(
+                    tx,
+                    &wait.line,
+                    &format!("wait-refused:{id}"),
+                    Expectations {
+                        attempt: wait.attempt.clone(),
+                        ..Expectations::default()
+                    },
+                    &LineControl::WaitRefused {
+                        call: wait.call.clone(),
+                        code: TopologyErrorCode::WaitCallerSettled,
+                        message: WAIT_TURN_ENDED.to_owned(),
+                    },
+                    now,
+                )?;
             }
             if matches!(end, ReceiptEnd::Terminal { closed: false, .. }) {
                 for witness in wait.consumed.witnesses {

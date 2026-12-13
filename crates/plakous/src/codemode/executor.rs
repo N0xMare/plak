@@ -112,6 +112,13 @@ pub trait NestedCall: Send + Sync {
         site: NestedCallSite,
         context: &'a ToolContext,
     ) -> NestedCallFuture<'a>;
+
+    /// Told once the session stored the answer of the call made at `site`:
+    /// the cell took that reply, and a restored cell reads it from the
+    /// store instead of sending the call again. Not told for a call whose
+    /// answer was dropped, and lost if the process stops right after the
+    /// answer was stored.
+    fn stored(&self, _site: &NestedCallSite) {}
 }
 
 /// One tool a cell may call.

@@ -1216,6 +1216,46 @@ export const e2e = {
     },
 };
 
+// A root whose Code Mode cell waits for its child: the cell takes the
+// child's result, the turn ends on text, and no second root turn follows.
+export const cellwait = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const settings = { ...SETTINGS, line_tools: { templates: { coder: { code_mode: true } } } };
+        const put = await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
+            new Response(JSON.stringify(settings)).body);
+        check(put.status === 204, "settings with a code_mode root pushed", put.status);
+        const staged = await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
+            new Response(JSON.stringify(pin)).body);
+        check(staged.status === 204, "preview runner pin staged", staged.status);
+        const client = wireClient(await openSocket(home));
+        client.hello();
+        await client.read(frame => frame.frame === "welcome", "welcome");
+        client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
+            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+        const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
+        check(created?.answer === "created", "session created", created);
+        client.req(2, { op: "attach", node: created.node });
+        const attachment = (await client.read(frame => frame.id === 2, "attach")).outcome.ok.attachment;
+        client.req(3, { op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
+            intent: { kind: "prompt", body: { text: "cellwait for a helper", images: [] } } });
+        check((await client.read(frame => frame.id === 3, "prompt receipt")).outcome.ok?.answer === "accepted",
+            "prompt accepted");
+        await client.read(hasText("cell waited"), "the cell's answer", 60_000);
+        await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+            "the root turn idle");
+        // A host wake would start its root turn well within this.
+        await sleep(3000);
+        const { rounds } = await counts(env);
+        const waited = rounds.find(round => round.call === null && round.output?.includes("pong"));
+        check(rounds.some(round => round.call === "code_js") && waited, "the cell took the child's result", rounds);
+        const woken = rounds.filter(round => round.prompt.includes("sub-agent results arrived"));
+        check(woken.length === 0, "no second root turn after the cell took the result", woken);
+        console.log("cellwait: the root's cell took its child's result and no host wake followed");
+        client.socket.close(1000);
+    },
+};
+
 // A root line whose configure is refused: the prompt ends in a failed turn
 // that names the refusal, the session goes idle, and it can be deleted.
 export const refused = {

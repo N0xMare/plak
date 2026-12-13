@@ -186,7 +186,13 @@ fn a_dropped_flush_leaves_the_outbox_deliverable() {
     let actor = actor(gate);
     actor
         .transaction(|protocol| {
-            super::super::topology_call(protocol, "topology:x", &TopologyTool::ListAgents, 100)
+            super::super::topology_call(
+                protocol,
+                "topology:x",
+                &TopologyTool::ListAgents,
+                false,
+                100,
+            )
         })
         .unwrap();
     // The first delivery never completes; the turn that awaited it ends.
@@ -223,7 +229,13 @@ fn failed_deliveries_back_off_to_the_cap_and_a_settled_one_resets() {
     let actor = actor(gate);
     actor
         .transaction(|protocol| {
-            super::super::topology_call(protocol, "topology:x", &TopologyTool::ListAgents, 100)
+            super::super::topology_call(
+                protocol,
+                "topology:x",
+                &TopologyTool::ListAgents,
+                false,
+                100,
+            )
         })
         .unwrap();
     actor.host().failing.set(10);
@@ -243,7 +255,13 @@ fn failed_deliveries_back_off_to_the_cap_and_a_settled_one_resets() {
     assert!(!actor.host().delivered.borrow().is_empty());
     actor
         .transaction(|protocol| {
-            super::super::topology_call(protocol, "topology:y", &TopologyTool::ListAgents, 100)
+            super::super::topology_call(
+                protocol,
+                "topology:y",
+                &TopologyTool::ListAgents,
+                false,
+                100,
+            )
         })
         .unwrap();
     actor.host().failing.set(1);
@@ -261,6 +279,7 @@ fn a_served_topology_call_asks_for_a_detached_flush() {
     port.send_for_test(TopologyRequest {
         call: "topology:y".to_owned(),
         tool: TopologyTool::ListAgents,
+        nested: false,
         reply,
     });
     // Serving never completes; one poll records the call and wakes a flush.

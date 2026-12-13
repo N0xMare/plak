@@ -35,7 +35,7 @@ use plakous::sessions::{
 use serde_json::json;
 
 use super::link::{LinkJob, RunnerTools};
-use super::topology::TopologyRequest;
+use super::topology::{TopologyMessage, TopologyRequest};
 use super::{
     ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
 };
@@ -281,7 +281,11 @@ pub struct LineActor<H: LineHost> {
     seed_failures: Cell<u32>,
     reclaimed: Cell<bool>,
     topology: RefCell<Vec<TopologyRequest>>,
-    requests: RefCell<Option<UnboundedReceiver<TopologyRequest>>>,
+    requests: RefCell<Option<UnboundedReceiver<TopologyMessage>>>,
+    /// Call identities whose answers the line's cells stored, not yet
+    /// published to the tree. Lost with the activation, which costs at most
+    /// one extra root wake.
+    cell_answers: RefCell<Vec<String>>,
     /// The runner queue every link of this actor sends to: one channel for
     /// the actor's life, so a call in flight is never stranded.
     jobs: RefCell<UnboundedReceiver<LinkJob>>,
@@ -369,6 +373,7 @@ impl<H: LineHost> LineActor<H> {
             reclaimed: Cell::new(false),
             topology: RefCell::new(Vec::new()),
             requests: RefCell::new(None),
+            cell_answers: RefCell::new(Vec::new()),
             jobs: RefCell::new(jobs),
             jobs_sender,
             serve_gate: futures_util::lock::Mutex::new(()),
@@ -499,7 +504,7 @@ impl<H: LineHost> LineActor<H> {
 
     /// Takes the receiving half of the line's topology port. Calls are
     /// served while a turn runs, in the turn's own task.
-    pub fn attach_topology(&self, requests: UnboundedReceiver<TopologyRequest>) {
+    pub fn attach_topology(&self, requests: UnboundedReceiver<TopologyMessage>) {
         *self.requests.borrow_mut() = Some(requests);
     }
 
@@ -517,15 +522,45 @@ impl<H: LineHost> LineActor<H> {
                     })
             })
             .await;
-            let Some(request) = next else {
+            let Some(message) = next else {
                 return std::future::pending().await;
             };
-            self.topology.borrow_mut().push(request);
+            self.take_topology(vec![message]);
+        }
+    }
+
+    /// Takes what the line's tool executors sent: records each call for the
+    /// tree and asks for its delivery, and keeps each stored cell answer
+    /// for the next facts.
+    fn take_topology(&self, messages: Vec<TopologyMessage>) {
+        let mut called = false;
+        for message in messages {
+            match message {
+                TopologyMessage::Call(request) => {
+                    self.topology.borrow_mut().push(request);
+                    called = true;
+                }
+                TopologyMessage::Stored(call) => self.cell_answers.borrow_mut().push(call),
+            }
+        }
+        if called {
             self.answer_topology();
-            // This future is dropped when the turn ends; delivery must not
-            // run inside it.
+            // The serving future is dropped when the turn ends; delivery
+            // must not run inside it.
             self.host.wake_flush();
         }
+    }
+
+    /// Takes every message already sent without waiting, so a cell answer
+    /// stored before a feed record committed is published with it.
+    fn take_sent_topology(&self) {
+        let mut messages = Vec::new();
+        if let Some(requests) = self.requests.borrow_mut().as_mut() {
+            while let Ok(message) = requests.try_recv() {
+                messages.push(message);
+            }
+        }
+        self.take_topology(messages);
     }
 
     /// Answers every parked call whose reply is committed; drops calls whose
@@ -539,7 +574,7 @@ impl<H: LineHost> LineActor<H> {
                 continue;
             }
             match self.transaction(|protocol| {
-                super::topology_call(protocol, &request.call, &request.tool, now)
+                super::topology_call(protocol, &request.call, &request.tool, request.nested, now)
             }) {
                 Ok(Some(reply)) => {
                     let _ = request.reply.send(reply);
@@ -913,6 +948,9 @@ impl<H: LineHost> LineActor<H> {
         let Some(state) = self.state()? else {
             return Ok(());
         };
+        // A cell stores its answer before the call driving it returns, so
+        // before any record that call's turn commits later.
+        self.take_sent_topology();
         let mut seq = state.feed_seq;
         let page_size = NonZeroUsize::new(FEED_PAGE).ok_or(Error::Protocol("zero feed page"))?;
         loop {
@@ -940,7 +978,11 @@ impl<H: LineHost> LineActor<H> {
             .await
             .map_err(failure)?;
             let now = self.host.now_ms();
-            self.transaction(|protocol| super::publish_feed(protocol, &records, &reads, now))?;
+            let answers = self.cell_answers.borrow().clone();
+            let (_, published) = self.transaction(|protocol| {
+                super::publish_feed(protocol, &records, &reads, &answers, now)
+            })?;
+            self.cell_answers.borrow_mut().drain(..published);
             // A root's prose is the session's history; a child's is its
             // parent's assignment.
             if !state.binding.spawned_child {

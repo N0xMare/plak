@@ -27,25 +27,46 @@ pub struct TopologyRequest {
     pub call: String,
     /// The validated invocation.
     pub tool: TopologyTool,
+    /// Sent by a Code Mode cell nested in a tool call.
+    pub nested: bool,
     /// Receives the committed reply.
     pub reply: oneshot::Sender<TopologyReply>,
+}
+
+/// What the line's tool executors send its actor.
+pub enum TopologyMessage {
+    /// A call waiting for the tree's reply.
+    Call(TopologyRequest),
+    /// A Code Mode cell stored the answer of the call with this identity.
+    Stored(String),
 }
 
 /// The sending half the line's tool executors share. It is `Send`; the
 /// receiving half stays with the single-threaded line actor.
 #[derive(Clone)]
-pub struct TopologyPort(mpsc::UnboundedSender<TopologyRequest>);
+pub struct TopologyPort(mpsc::UnboundedSender<TopologyMessage>);
 
 impl TopologyPort {
     #[cfg(test)]
     pub(crate) fn send_for_test(&self, request: TopologyRequest) {
-        assert!(self.0.unbounded_send(request).is_ok());
+        assert!(
+            self.0
+                .unbounded_send(TopologyMessage::Call(request))
+                .is_ok()
+        );
+    }
+
+    /// Tells the actor that a cell stored the answer of the call `call`,
+    /// which the line reports to the tree with its next facts. Dropped when
+    /// the actor is gone.
+    pub fn stored(&self, call: String) {
+        let _ = self.0.unbounded_send(TopologyMessage::Stored(call));
     }
 }
 
 /// A port and the receiver the actor serves.
 #[must_use]
-pub fn topology_port() -> (TopologyPort, mpsc::UnboundedReceiver<TopologyRequest>) {
+pub fn topology_port() -> (TopologyPort, mpsc::UnboundedReceiver<TopologyMessage>) {
     let (sender, receiver) = mpsc::unbounded();
     (TopologyPort(sender), receiver)
 }
@@ -147,6 +168,7 @@ impl ToolExecutor for LineTopologyTool {
                 &self.name,
                 invocation.arguments().value().as_ref(),
                 call,
+                false,
                 &context,
             )
             .await
@@ -154,8 +176,8 @@ impl ToolExecutor for LineTopologyTool {
     }
 }
 
-/// Runs topology tool `name` as the tree call `call`, for the model or for a
-/// caller nested in its tool call, such as a Code Mode cell. A call replayed
+/// Runs topology tool `name` as the tree call `call`, for the model or, when
+/// `nested`, for a Code Mode cell nested in its tool call. A call replayed
 /// under the same identity receives the tree's recorded reply.
 ///
 /// # Errors
@@ -166,6 +188,7 @@ pub async fn call_nested(
     name: &str,
     arguments: &Value,
     call: String,
+    nested: bool,
     context: &ToolContext,
 ) -> Result<ToolOutcome, ToolRuntimeError> {
     let tool = match tool_request(name, arguments) {
@@ -178,7 +201,12 @@ pub async fn call_nested(
         }
     };
     let (reply, receiver) = oneshot::channel();
-    let request = TopologyRequest { call, tool, reply };
+    let request = TopologyMessage::Call(TopologyRequest {
+        call,
+        tool,
+        nested,
+        reply,
+    });
     let unavailable = || {
         ToolRuntimeError::new(
             ToolRuntimeErrorKind::Execution,

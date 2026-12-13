@@ -136,6 +136,25 @@ function script(input) {
         }
         return { text: "child answered: " + (outputOf("wait_agent") ?? "").slice(0, 200) };
     }
+    if (users.at(-1)?.startsWith("cellwait")) {
+        // Spawn, then wait for the child from inside a Code Mode cell.
+        if (last?.type !== "function_call_output") {
+            return { call: { name: "spawn_agent", args: { template: "helper", description: "pong", prompt: "answer pong",
+                output_schema_json: "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"]}",
+                tier: "read_only" } } };
+        }
+        if (lastCall.name === "spawn_agent") {
+            let child = "c1";
+            try {
+                child = JSON.parse(outputOf("spawn_agent") ?? "{}").agent_id ?? child;
+            } catch {
+                return { text: "spawn failed: " + outputOf("spawn_agent") };
+            }
+            return { call: { name: "code_js", args: { code: "const r = await tools.wait_agent({ agent_ids: ["
+                + JSON.stringify(child) + "], timeout_ms: 30000 }); text(JSON.stringify(r).slice(0, 300));" } } };
+        }
+        return { text: "cell waited: " + (outputOf("code_js") ?? "").slice(0, 200) };
+    }
     if (users.at(-1)?.startsWith("recall")) {
         // Session history: search past turns, then report what came back.
         if (last?.type !== "function_call_output") {

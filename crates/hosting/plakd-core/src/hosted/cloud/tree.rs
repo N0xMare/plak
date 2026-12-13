@@ -22,6 +22,8 @@ use super::{Envelope, Stream};
 pub const MAX_LINE_FACT_RECORDS: usize = 32;
 /// Maximum number of checkpoint reads in one line fact batch.
 pub const MAX_LINE_FACT_READS: usize = 512;
+/// Maximum cell answers reported by one line facts message.
+pub const MAX_LINE_FACT_ANSWERS: usize = 64;
 /// Serialized output budget for a wait result.
 pub const WAIT_OUTPUT_BYTES: usize = 256 * 1024;
 
@@ -205,6 +207,17 @@ pub enum LineControl {
         /// Outcome committed by the tree.
         result: WaitResult,
     },
+    /// The tree retired a Code Mode cell's parked topology wait when the
+    /// turn that sent it ended: the cell's call is answered with this
+    /// refusal instead of waiting on.
+    WaitRefused {
+        /// Original call identity.
+        call: String,
+        /// Refusal code.
+        code: TopologyErrorCode,
+        /// Refusal text the cell sees.
+        message: String,
+    },
 }
 
 /// A Line's response to a create, evidencing the installed seed and head.
@@ -229,6 +242,10 @@ pub struct TopologyCall {
     pub attempt: Option<AttemptId>,
     /// Exact tool invocation.
     pub tool: TopologyTool,
+    /// Sent by a Code Mode cell nested in a tool call, under the identity
+    /// of the cell's origin turn and its derived nested call id.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested: bool,
 }
 
 /// The tree-owned topology requests sent by lines.
@@ -262,6 +279,12 @@ pub struct LineFacts {
     pub records: Vec<FeedRecord>,
     /// Exact reads at the feed checkpoints, not read from the Line's live head.
     pub reads: Vec<(ReadRequest, ReadValue)>,
+    /// Topology call identities whose answers a Code Mode cell stored since
+    /// the previous page: the nested equivalent of a committed tool result.
+    /// A page carries them ahead of its records, so they reach the tree no
+    /// later than the terminal of the turn that drove the cell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_answers: Vec<String>,
 }
 
 /// The tree's accepted cross-object messages. The stream source is checked

@@ -454,7 +454,7 @@ fn record(line: &Line, seq: u64, facts: Value) -> FeedRecord {
 
 fn publish(line: &Line, seq: u64, facts: Value) {
     let record = record(line, seq, facts);
-    line.tx(|p| publish_feed(p, &[record], &ReadCache::default(), 10));
+    line.tx(|p| publish_feed(p, &[record], &ReadCache::default(), &[], 10));
 }
 
 fn terminal_fact(command: &str) -> Value {
@@ -841,14 +841,14 @@ fn a_parked_topology_wait_completes_with_the_trees_wait_result() {
     let mut line = Line::new();
     line.create();
     assert_eq!(
-        line.tx(|p| topology_call(p, "topology:w", &list_tool(), 10)),
+        line.tx(|p| topology_call(p, "topology:w", &list_tool(), false, 10)),
         None
     );
     let pending = serde_json::to_value(TopologyReply::Pending).unwrap();
     let (frame, receipt) = topology_receipt(&line, "topology:w", Settlement::Applied(pending));
     line.tx(|p| record_topology_receipt(p, &frame, &receipt));
     assert_eq!(
-        line.tx(|p| topology_call(p, "topology:w", &list_tool(), 11)),
+        line.tx(|p| topology_call(p, "topology:w", &list_tool(), false, 11)),
         None
     );
     let result = WaitResult {
@@ -865,7 +865,7 @@ fn a_parked_topology_wait_completes_with_the_trees_wait_result() {
         .unwrap(),
     );
     assert_eq!(
-        line.tx(|p| topology_call(p, "topology:w", &list_tool(), 12)),
+        line.tx(|p| topology_call(p, "topology:w", &list_tool(), false, 12)),
         Some(TopologyReply::Completed {
             result: serde_json::to_value(&result).unwrap()
         })
@@ -873,15 +873,93 @@ fn a_parked_topology_wait_completes_with_the_trees_wait_result() {
 }
 
 #[test]
+fn a_cells_parked_wait_answers_the_trees_refusal_unless_its_result_came() {
+    let result = WaitResult::default();
+    for (call, result_first) in [("topology:n", false), ("topology:k", true)] {
+        let mut line = Line::new();
+        line.create();
+        assert_eq!(
+            line.tx(|p| topology_call(p, call, &list_tool(), true, 10)),
+            None
+        );
+        let sent = line.tx(|p| p.pending(TREE, 32)).pop().unwrap();
+        assert_eq!(
+            sent.body["nested"], true,
+            "the tree learns the call is a cell's"
+        );
+        let pending = serde_json::to_value(TopologyReply::Pending).unwrap();
+        let (frame, receipt) = topology_receipt(&line, call, Settlement::Applied(pending));
+        line.tx(|p| record_topology_receipt(p, &frame, &receipt));
+        if result_first {
+            line.send(
+                "wait",
+                Expectations::default(),
+                serde_json::to_value(LineControl::WaitResult {
+                    call: call.to_owned(),
+                    result: result.clone(),
+                })
+                .unwrap(),
+            );
+        }
+        line.send(
+            "refused",
+            Expectations::default(),
+            serde_json::to_value(LineControl::WaitRefused {
+                call: call.to_owned(),
+                code: TopologyErrorCode::WaitCallerSettled,
+                message: "the turn ended".to_owned(),
+            })
+            .unwrap(),
+        );
+        let expected = if result_first {
+            TopologyReply::Completed {
+                result: serde_json::to_value(&result).unwrap(),
+            }
+        } else {
+            TopologyReply::Refused {
+                code: TopologyErrorCode::WaitCallerSettled,
+                message: "the turn ended".to_owned(),
+            }
+        };
+        assert_eq!(
+            line.tx(|p| topology_call(p, call, &list_tool(), true, 11)),
+            Some(expected),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn stored_cell_answers_ride_ahead_of_the_next_published_records() {
+    let line = open_with_turn("cmd-1");
+    let answers = ["topology:a".to_owned(), "topology:b".to_owned()];
+    // A page with nothing new to publish carries none of them.
+    publish(&line, 2, serde_json::json!([]));
+    let stale = record(&line, 2, serde_json::json!([]));
+    assert_eq!(
+        line.tx(|p| publish_feed(p, &[stale], &ReadCache::default(), &answers, 10)),
+        (0, 0)
+    );
+    let fresh = record(&line, 3, terminal_fact("cmd-1"));
+    assert_eq!(
+        line.tx(|p| publish_feed(p, &[fresh], &ReadCache::default(), &answers, 11)),
+        (1, 2)
+    );
+    let page = line.tx(|p| p.pending(TREE, 32)).pop().unwrap();
+    assert_eq!(page.body["kind"], "facts");
+    assert_eq!(page.body["cell_answers"], serde_json::json!(answers));
+}
+
+#[test]
 fn a_fenced_or_pruned_topology_receipt_answers_attempt_mismatch() {
     for settlement in [Settlement::Fenced, Settlement::AlreadyApplied] {
         let mut line = Line::new();
         line.create();
-        line.tx(|p| topology_call(p, "topology:f", &list_tool(), 10));
+        line.tx(|p| topology_call(p, "topology:f", &list_tool(), false, 10));
         let (frame, receipt) = topology_receipt(&line, "topology:f", settlement);
         line.tx(|p| record_topology_receipt(p, &frame, &receipt));
         assert!(matches!(
-            line.tx(|p| topology_call(p, "topology:f", &list_tool(), 11)),
+            line.tx(|p| topology_call(p, "topology:f", &list_tool(), false, 11)),
             Some(TopologyReply::Refused {
                 code: TopologyErrorCode::AttemptMismatch,
                 ..
@@ -894,7 +972,7 @@ fn a_fenced_or_pruned_topology_receipt_answers_attempt_mismatch() {
 fn a_replayed_topology_call_returns_its_recorded_reply_without_resending() {
     let mut line = Line::new();
     line.create();
-    line.tx(|p| topology_call(p, "topology:r", &list_tool(), 10));
+    line.tx(|p| topology_call(p, "topology:r", &list_tool(), false, 10));
     let completed = TopologyReply::Completed {
         result: serde_json::json!({"agents": []}),
     };
@@ -907,7 +985,7 @@ fn a_replayed_topology_call_returns_its_recorded_reply_without_resending() {
     let frames = line.tx(|p| p.pending(TREE, 32)).len();
     for now in [11, 12] {
         assert_eq!(
-            line.tx(|p| topology_call(p, "topology:r", &list_tool(), now)),
+            line.tx(|p| topology_call(p, "topology:r", &list_tool(), false, now)),
             Some(completed.clone())
         );
     }

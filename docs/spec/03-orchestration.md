@@ -479,11 +479,21 @@ context-capacity stops all count as closed. Apply only the caller's feed:
 - A committed `HistoryAppended` call id retires the receipt regardless of
   later compaction. A closed-exchange terminal retires remaining receipts
   for that turn (including nested waits and submit-harness rounds).
+- A Code Mode cell's topology call is named by the cell's origin turn and
+  its derived nested call id, which history never commits. Its receipt
+  belongs to the turn active when the call arrives, the turn driving the
+  cell. Once the cell stored the answer, its line reports the call on its
+  next facts message, ahead of that message's records, and the report
+  retires the receipt as a committed call id does. A report lost with the
+  line's activation leaves the receipt to its terminal.
 - An unclosed terminal, including abandonment, restores mail and forgets
   new delivery for remaining receipts. A recovery-required terminal leaves
   them for its closure. Operator invokes are not in canonical history and
   restore at the next terminal. Restore from saved snapshots even if
   ordinary read history was pruned; never remove other callers' receipts.
+- A cell's wait still pending at its turn's terminal is retired, and the
+  line answers the cell's call `wait_caller_settled`, so the cell does not
+  wait on; the watched children's results reach the idle caller as mail.
 
 The root actor applies its tree feed at exactly four points: model-round
 committed prefix at ModelStarted, command acknowledgement's sequence,

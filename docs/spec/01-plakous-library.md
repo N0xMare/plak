@@ -5511,7 +5511,10 @@ for a yield window, and `wait` runs it for another or terminates it, each
 returning only output not delivered before. `code_js` and `code_py` drive
 their own session with no window. A cell that waits on nested calls MUST be
 stored before any of those calls is sent; each call MUST be marked sent
-before it is sent, and its answer is stored as it arrives. A nested call
+before it is sent, and its answer is stored as it arrives. Once an answer
+it waited for is stored, the session tells the call's target
+(`NestedCall::stored`), so a target can learn that the cell took that reply;
+a stop right after the store loses the notice. A nested call
 still running when a window ends stays in memory and the cell is reported
 running; a later `wait` in the same activation awaits the same call. An
 activation that ends meanwhile, as a hosted line's does once its turn

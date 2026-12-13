@@ -194,6 +194,7 @@ fn tool(
             call: id.to_owned(),
             attempt: None,
             tool,
+            nested: false,
         }),
         100,
     )
@@ -310,6 +311,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         TreeRequest::Facts(LineFacts {
             records: vec![admission],
             reads: vec![],
+            cell_answers: Vec::new(),
         }),
         130,
     );
@@ -329,6 +331,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
                 call: call.into(),
                 attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
                 tool: TopologyTool::SendAgentMessage(mail),
+                nested: false,
             }),
             140,
         )
@@ -421,6 +424,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             },
             ReadValue::Terminal(TerminalRead::Other),
         )],
+        cell_answers: Vec::new(),
     });
     let tree = reopen(dir, 150);
     send(&tree, &line_object(&line), 4, terminal.clone(), 150);
@@ -581,7 +585,11 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
             tree,
             &src,
             seq,
-            TreeRequest::Facts(LineFacts { records, reads }),
+            TreeRequest::Facts(LineFacts {
+                records,
+                reads,
+                cell_answers: Vec::new(),
+            }),
             100 + seq,
         )
         .settlement
@@ -610,6 +618,7 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
         call,
         attempt: None,
         tool: TopologyTool::ListAgents,
+        nested: false,
     };
     tree.store
         .update_with(|tx, rows| {
@@ -872,6 +881,7 @@ fn a_seeded_root_stages_commands_only_once_its_genesis_is_committed() {
     let fact = TreeRequest::Facts(LineFacts {
         records: vec![created],
         reads: vec![],
+        cell_answers: Vec::new(),
     });
     assert_eq!(
         send(&tree, &src, 1, fact.clone(), 21).settlement,
@@ -971,6 +981,7 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
             TreeRequest::Facts(LineFacts {
                 records,
                 reads: vec![],
+                cell_answers: Vec::new(),
             }),
             20 + seq,
         )
@@ -1174,6 +1185,7 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
                 refresh: None,
                 acknowledge_recovery: None,
             }),
+            nested: false,
         }),
         20,
     );
@@ -1292,6 +1304,7 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
             ),
         ],
         reads: vec![],
+        cell_answers: Vec::new(),
     });
     assert_eq!(
         send(&tree, &root, 3, accepted, 60).settlement,
@@ -1630,6 +1643,7 @@ fn facts(node: &str, seq: u64, facts: Vec<FeedFact>) -> TreeRequest {
     TreeRequest::Facts(LineFacts {
         records: vec![feed(node, seq, facts)],
         reads,
+        cell_answers: Vec::new(),
     })
 }
 
@@ -2008,6 +2022,7 @@ fn a_fenced_root_wake_restages_under_a_fresh_id() {
             call: "ask".into(),
             attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
             tool: TopologyTool::SendAgentMessage(question),
+            nested: false,
         }),
         120,
     );
@@ -2089,6 +2104,7 @@ fn a_queued_root_followup_leaves_child_mail_for_the_running_turn() {
             call: "ask".into(),
             attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
             tool: TopologyTool::SendAgentMessage(question),
+            nested: false,
         }),
         132,
     );
@@ -2232,6 +2248,7 @@ fn a_followup_to_a_finished_child_runs_on_its_real_line() {
                 turn_token: 2,
                 output_json: "{}".into(),
             }),
+            nested: false,
         }),
         141,
     )
@@ -2284,6 +2301,7 @@ fn a_child_without_submit_gets_two_corrective_rounds_then_wakes_the_idle_root() 
             call: "finding".into(),
             attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
             tool: TopologyTool::SendAgentMessage(finding),
+            nested: false,
         }),
         125,
     );
@@ -2809,6 +2827,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
                     ReadValue::Call(CallRead::NotRetained),
                 ),
             ],
+            cell_answers: Vec::new(),
         })
     };
     // The text-only last record of a turn closes no tool exchange.
@@ -2828,6 +2847,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
                 agent_ids: Some(vec!["c1".to_owned()]),
                 timeout_ms: Some(60_000),
             }),
+            nested: false,
         })
     };
     let submit = |attempt: u8| {
@@ -2838,6 +2858,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
                 turn_token: attempt.into(),
                 output_json: "{}".into(),
             }),
+            nested: false,
         })
     };
 
@@ -2899,6 +2920,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
                 purpose: Some(crate::orchestration::protocol::MessagePurpose::Followup),
                 ..mail_to("c1", "again")
             }),
+            nested: false,
         }),
         137,
     );
@@ -2920,4 +2942,259 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
         140,
     );
     assert_eq!(wakes(&tree), 1, "a result after the root's turn wakes it");
+}
+
+/// The texts of the host wakes the tree staged.
+fn host_wake_texts(tree: &TreeCoordinator<NativeDatabase>) -> Vec<String> {
+    tree.store
+        .update_with(|_, rows| {
+            Ok(rows
+                .commands()
+                .values()
+                .filter(|command| command.command_id.starts_with("host-wake:"))
+                .map(|command| command.text.clone())
+                .collect())
+        })
+        .unwrap()
+}
+
+/// A `wait_agent` on c1 that a Code Mode cell of the root sends: the Line
+/// names it by the cell's origin turn and the nested call id Code Mode
+/// derives from the starting call, the cell and the call's ordinal.
+fn nested_wait(origin: TurnId) -> (String, TreeRequest) {
+    let nested = "00000000-0000-8000-8000-000000000393";
+    let call = crate::hosted::cloud::line::topology::call_identity(&origin.to_string(), nested);
+    let request = TreeRequest::Topology(TopologyCall {
+        call: call.clone(),
+        attempt: None,
+        tool: TopologyTool::WaitAgent(WaitAgentRequest {
+            agent_ids: Some(vec!["c1".to_owned()]),
+            timeout_ms: Some(60_000),
+        }),
+        nested: true,
+    });
+    (call, request)
+}
+
+/// c1 submits its result and ends its first turn.
+fn child_submits_and_ends(tree: &TreeCoordinator<NativeDatabase>, child: &str, now: i64) {
+    use crate::orchestration::protocol::{AttemptId, SubmitResultRequest};
+    send(
+        tree,
+        child,
+        2,
+        TreeRequest::Topology(TopologyCall {
+            call: "submit-1".into(),
+            attempt: Some(AttemptId::new("c1", 1)),
+            tool: TopologyTool::SubmitResult(SubmitResultRequest {
+                turn_token: 1,
+                output_json: "{}".into(),
+            }),
+            nested: false,
+        }),
+        now,
+    );
+    let start = tree
+        .store
+        .update_with(|_, rows| {
+            Ok(rows
+                .commands()
+                .values()
+                .filter(|command| command.kind == AgentCommandKind::Start)
+                .map(|command| command.command_id.clone())
+                .next_back()
+                .unwrap())
+        })
+        .unwrap();
+    send(
+        tree,
+        child,
+        3,
+        facts("c1", 2, vec![ended(&start, turn(1), completed())]),
+        now + 1,
+    );
+}
+
+/// The root's turn ends on a text-only record, which closes no exchange.
+fn text_end(command: &str, turn: TurnId) -> FeedFact {
+    FeedFact::TurnTerminal {
+        turn_id: turn,
+        command_id: CommandId::new(command).unwrap(),
+        outcome: completed(),
+        closed_exchange: false,
+        steering_settled_unapplied: false,
+        usage: TurnUsage::default(),
+    }
+}
+
+/// A root line's facts page that also reports the cell answers it stored.
+fn with_cell_answers(request: TreeRequest, answers: &[&str]) -> TreeRequest {
+    let TreeRequest::Facts(mut page) = request else {
+        panic!("expected facts");
+    };
+    page.cell_answers = answers.iter().map(|call| (*call).to_owned()).collect();
+    TreeRequest::Facts(page)
+}
+
+/// A tree with a running c1 whose root runs turn 50 of command `first`.
+fn root_turn_with_child(dir: &Path) -> (TreeCoordinator<NativeDatabase>, String, String) {
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    send(&tree, "home", 2, root_submission("first", "go"), 130);
+    drain(&tree, dir, 130);
+    send(
+        &tree,
+        &root,
+        2,
+        facts(ID, 1, vec![accepted("first", turn(50))]),
+        131,
+    );
+    (tree, child, root)
+}
+
+#[test]
+fn a_child_result_the_roots_cell_took_starts_no_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (tree, child, root) = root_turn_with_child(dir);
+    let (call, wait) = nested_wait(turn(50));
+    let pending = send(&tree, &root, 3, wait, 132).settlement;
+    assert_eq!(pending, Settlement::Applied(json!({ "kind": "pending" })));
+    child_submits_and_ends(&tree, &child, 133);
+    drain(&tree, dir, 135);
+    // The cell stored the wait's answer; the page that ends the turn on
+    // text reports it ahead of its records.
+    send(
+        &tree,
+        &root,
+        4,
+        with_cell_answers(facts(ID, 2, vec![text_end("first", turn(50))]), &[&call]),
+        136,
+    );
+    assert_eq!(
+        host_wake_texts(&tree),
+        Vec::<String>::new(),
+        "a result the root's cell took starts no wake"
+    );
+}
+
+#[test]
+fn a_child_result_a_cell_took_in_a_later_turn_starts_no_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (tree, child, root) = root_turn_with_child(dir);
+    // Turn 50's `exec` returned with the cell still running, and the turn
+    // ended; turn 51's `wait` drives the cell, which sends the wait under
+    // its origin turn's identity.
+    send(
+        &tree,
+        &root,
+        3,
+        facts(ID, 2, vec![text_end("first", turn(50))]),
+        132,
+    );
+    send(&tree, "home", 3, root_submission("second", "go on"), 133);
+    drain(&tree, dir, 133);
+    send(
+        &tree,
+        &root,
+        4,
+        facts(ID, 3, vec![accepted("second", turn(51))]),
+        134,
+    );
+    let (call, wait) = nested_wait(turn(50));
+    let pending = send(&tree, &root, 5, wait, 135).settlement;
+    assert_eq!(pending, Settlement::Applied(json!({ "kind": "pending" })));
+    child_submits_and_ends(&tree, &child, 136);
+    drain(&tree, dir, 138);
+    send(
+        &tree,
+        &root,
+        6,
+        with_cell_answers(facts(ID, 4, vec![text_end("second", turn(51))]), &[&call]),
+        139,
+    );
+    assert_eq!(
+        host_wake_texts(&tree),
+        Vec::<String>::new(),
+        "a result a cell took in a later turn starts no wake"
+    );
+}
+
+#[test]
+fn a_nested_wait_pending_at_its_turns_end_is_refused_and_its_result_wakes_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (tree, child, root) = root_turn_with_child(dir);
+    let (call, wait) = nested_wait(turn(50));
+    let pending = send(&tree, &root, 3, wait, 132).settlement;
+    assert_eq!(pending, Settlement::Applied(json!({ "kind": "pending" })));
+    // The `exec` call returns while the cell still waits; the turn ends.
+    send(
+        &tree,
+        &root,
+        4,
+        facts(ID, 2, vec![text_end("first", turn(50))]),
+        133,
+    );
+    // The tree answers the cell's call, so its `await` does not hang.
+    let mut refusals = Vec::new();
+    for delivery in tree.alarm(134).unwrap() {
+        if let Ok(LineControl::WaitRefused {
+            call: refused,
+            code,
+            message,
+        }) = decode(&delivery.envelope.body)
+        {
+            refusals.push((refused, code, message));
+        }
+        tree.acknowledge(&fake_line(dir, &delivery, true, false), 134)
+            .unwrap();
+    }
+    assert_eq!(refusals.len(), 1, "one refusal for the cell's call");
+    let (refused, code, message) = refusals.remove(0);
+    assert_eq!(
+        (refused.as_str(), code),
+        (call.as_str(), TopologyErrorCode::WaitCallerSettled)
+    );
+    assert!(message.contains("wait_agent"), "{message}");
+    // The child's result reaches the idle root once, as a host wake.
+    child_submits_and_ends(&tree, &child, 135);
+    let wakes = host_wake_texts(&tree);
+    assert_eq!(wakes.len(), 1, "{wakes:#?}");
+    assert!(
+        wakes[0].contains("from=\"c1\" purpose=\"result\""),
+        "{}",
+        wakes[0]
+    );
+}
+
+#[test]
+fn a_child_result_delivered_to_a_parked_cell_wakes_the_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (tree, child, root) = root_turn_with_child(dir);
+    let (_, wait) = nested_wait(turn(50));
+    send(&tree, &root, 3, wait, 132);
+    child_submits_and_ends(&tree, &child, 133);
+    drain(&tree, dir, 135);
+    // The wait's result reached the Line, but no call drove the cell to
+    // take it before the turn ended: the root is woken with the result.
+    send(
+        &tree,
+        &root,
+        4,
+        facts(ID, 2, vec![text_end("first", turn(50))]),
+        136,
+    );
+    let wakes = host_wake_texts(&tree);
+    assert_eq!(wakes.len(), 1, "{wakes:#?}");
+    assert!(
+        wakes[0].contains("from=\"c1\" purpose=\"result\""),
+        "{}",
+        wakes[0]
+    );
 }

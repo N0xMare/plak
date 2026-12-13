@@ -77,6 +77,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:re
 # A gateway outage longer than the refusal bound holds root prompts visibly.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:outage"
+# A root's Code Mode cell takes its child's result without a second root turn.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:cellwait"
 
 # The Line's coding tools against a fake runner through the real relay object,
 # with connection cuts and object resets. The fixture build adds the fake

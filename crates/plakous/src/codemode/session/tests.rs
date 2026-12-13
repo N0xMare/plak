@@ -168,6 +168,8 @@ struct Target {
     sent: Mutex<Vec<Seen>>,
     executions: Mutex<Vec<CallId>>,
     answers: Mutex<HashMap<CallId, Value>>,
+    /// The sites the session said it stored an answer for.
+    stored: Mutex<Vec<NestedCallSite>>,
 }
 
 impl Target {
@@ -237,6 +239,10 @@ impl NestedCall for Target {
             }
             Ok(CellValue::from(answer))
         })
+    }
+
+    fn stored(&self, site: &NestedCallSite) {
+        self.stored.lock().unwrap().push(site.clone());
     }
 }
 
@@ -490,6 +496,14 @@ async fn a_cell_resumes_from_the_store_alone_after_a_reset_between_every_step() 
             "{language:?}"
         );
         assert_eq!(target.executions(), ids, "{language:?}");
+        // Each answer, once stored, is reported under the site it was
+        // sent at, also across the resets.
+        let sites = target
+            .sent()
+            .into_iter()
+            .map(|seen| seen.site)
+            .collect::<Vec<_>>();
+        assert_eq!(*target.stored.lock().unwrap(), sites, "{language:?}");
         // Nothing of the cell is left in the store; the session's retained
         // Python globals are.
         let left = store
@@ -654,6 +668,10 @@ async fn a_cancelled_calls_answer_is_not_stored() -> TestResult {
     let cell = store.open_cells()?.pop().ok_or("no open cell")?;
     assert!(!store.has(&format!("answer:{cell}:1")));
     assert!(store.has(&format!("sent:{cell}:1")));
+    assert!(
+        target.stored.lock().unwrap().is_empty(),
+        "a dropped answer is not reported"
+    );
     let waiter = outer_call(LATER)?;
     let observed = session(&store, &target, false)?
         .wait(&cell, None, false, &waiter.context)
