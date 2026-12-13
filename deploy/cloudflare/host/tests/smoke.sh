@@ -128,6 +128,9 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:
 # Tree's alarm publishes it again and the socket shows the end.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:repair"
+# A job left running holds a fork with its own refusal until its end is delivered.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:fork"
 # A `js-ptc` and a `py-ptc` cell's two nested `bash` calls run once each
 # across a reset after the first is sent.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

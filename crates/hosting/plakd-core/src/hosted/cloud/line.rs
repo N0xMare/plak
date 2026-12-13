@@ -1358,6 +1358,10 @@ pub enum ExportReply {
     Refused {
         /// Redacted reason.
         reason: String,
+        /// The head has background processes whose outcomes are not yet
+        /// settled; a later head may export once they end.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        processes: bool,
     },
 }
 

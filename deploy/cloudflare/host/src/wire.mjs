@@ -975,6 +975,7 @@ export class WireSockets {
                 if (!source) { reply("fork_busy"); break; }
                 const exported = JSON.parse(await objectStub(this.env.LINE, "line:" + source.source_line)
                     .exportHistory(source.source_head));
+                if (exported?.refused?.processes === true) { reply("fork_processes"); break; }
                 if (!exported?.export) { reply("fork_busy"); break; }
                 const result = await this.home.forkSession(identity(state), {
                     request_id: op.client_id, tree_id: attached.tree_id, source,

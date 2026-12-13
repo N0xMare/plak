@@ -659,6 +659,7 @@ enum Reply {
     CompactBusy,
     NothingToCompact,
     ForkBusy,
+    ForkProcesses,
     /// A created fork; any other result answers as a `creation`.
     Forked {
         tree_id: String,
@@ -737,6 +738,10 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
         Reply::CompactBusy => unavailable(id, "compaction waits for an idle session"),
         Reply::NothingToCompact => unavailable(id, "nothing to compact yet"),
         Reply::ForkBusy => unavailable(id, "fork waits for an idle session"),
+        Reply::ForkProcesses => unavailable(
+            id,
+            "fork waits for the session's background processes to end",
+        ),
         Reply::Forked { tree_id } => ok(
             id,
             Answer::Moved {

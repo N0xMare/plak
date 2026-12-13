@@ -315,3 +315,35 @@ export const repair = {
         console.log("repair passed: a refused publication reached the socket " + late + " ms after the first refusal");
     },
 };
+
+export const fork = {
+    async test(_ctrl, env) {
+        const { connect, ask, start } = await host(env, { account: "openrouter", model: "vendor/model-wide" }, "bash");
+        // A turn that leaves a job running, as a steer that ends a turn
+        // during a foreground command promotes it: the fork says the job
+        // holds it, then forks once the job watch has delivered its end.
+        const client = await connect();
+        const session = await start(client);
+        const prompt = await ask(client, { op: "intent", attachment: session.attachment, client_id: crypto.randomUUID(),
+            blobs: [], intent: { kind: "prompt", body: {
+                text: "call:bash " + JSON.stringify({ command: "sleep 3", timeout: 0 }), images: [] } } },
+        "prompt receipt");
+        check(prompt.ok?.answer === "accepted", "prompt accepted", prompt);
+        await client.read(frame => frame.observation?.body?.phase === "completed", "terminal", 30_000);
+        const forkOnce = () => ask(client, { op: "intent", attachment: session.attachment,
+            client_id: crypto.randomUUID(), blobs: [],
+            intent: { kind: "fork_session", body: { account: null, compact: false } } }, "fork receipt", 30_000);
+        const held = await forkOnce();
+        check(held.refused?.refusal === "session_unavailable"
+            && held.refused.detail === "fork waits for the session's background processes to end",
+        "a fork while a job runs says the job holds it", held);
+        let forked = held;
+        for (const end = Date.now() + 30_000; !forked.ok && Date.now() < end; await sleep(500)) {
+            forked = await forkOnce();
+            check(forked.ok || forked.refused?.refusal === "session_unavailable", "the fork waits or forks", forked);
+        }
+        check(forked.ok?.answer === "moved", "the session forks once its job ended", forked);
+        client.socket.close(1000);
+        console.log("fork passed: a running job held the fork with its own refusal, then the session forked");
+    },
+};

@@ -269,7 +269,7 @@ impl LineHost for Host {
                 .map_err(|error| SeedFailure::Refused(format!("invalid export: {error}")))?
             {
                 ExportReply::Export(export) => export,
-                ExportReply::Refused { reason } => return Err(SeedFailure::Refused(reason)),
+                ExportReply::Refused { reason, .. } => return Err(SeedFailure::Refused(reason)),
             };
             let source = export
                 .admit(seed)
@@ -2214,7 +2214,11 @@ impl LineObject {
         let actor = self.actor.clone();
         plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
             let refused = |reason: String| {
-                serde_json::to_string(&ExportReply::Refused { reason }).map_err(js_error)
+                serde_json::to_string(&ExportReply::Refused {
+                    reason,
+                    processes: false,
+                })
+                .map_err(js_error)
             };
             let Some(state) = actor.state().map_err(js_error)? else {
                 return refused("line is not created".to_owned());
@@ -2224,6 +2228,15 @@ impl LineObject {
             };
             let (line, history) = match actor.sessions().export_wasm_line(head).await {
                 Ok(exported) => exported,
+                // A job a steer or background start left running holds the
+                // head until the job watch delivers its end.
+                Err(error) if error.kind() == AgentSessionsErrorKind::UnsettledProcesses => {
+                    return serde_json::to_string(&ExportReply::Refused {
+                        reason: error.to_string(),
+                        processes: true,
+                    })
+                    .map_err(js_error);
+                }
                 Err(error) if definitive_export_refusal(error.kind()) => {
                     return refused(error.to_string());
                 }
