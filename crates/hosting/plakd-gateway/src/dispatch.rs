@@ -42,6 +42,8 @@ pub(crate) struct GatewayState {
     /// Each streaming relay's cut, keyed by its unique server-generated id,
     /// for `disable --cut`.
     pub relays: Mutex<std::collections::HashMap<u64, RelayCut>>,
+    /// Model relays in flight and waiting, per gateway account.
+    pub account_limit: Arc<super::account_limit::AccountLimit>,
 }
 
 /// Who one in-flight relay runs for and how to end it.
@@ -351,6 +353,7 @@ fn admin(
         AdminRequest::Enable { target } => enable(state, &target),
         AdminRequest::Drain {} => {
             state.draining.store(true, Ordering::Relaxed);
+            state.account_limit.drain();
             state.shutdown.notify_one();
             AdminResponse::Draining {}
         }

@@ -23,6 +23,8 @@ pub struct ServerConfig {
     pub audit_retention_days: u16,
     pub max_inflight: u32,
     pub max_inflight_per_caller: u32,
+    /// Model relays one gateway account may have in flight; more wait.
+    pub max_inflight_per_account: u32,
     pub max_request_body_bytes: u64,
     pub allow_non_tailnet: bool,
     /// The one compatible Chat endpoint the `openai-compat` account relays
@@ -46,6 +48,7 @@ struct File {
     audit_retention_days: Option<u16>,
     max_inflight: Option<u32>,
     max_inflight_per_caller: Option<u32>,
+    max_inflight_per_account: Option<u32>,
     max_request_body_bytes: Option<u64>,
     allow_non_tailnet: Option<bool>,
     openai_compat: Option<OpenAiCompatFile>,
@@ -88,6 +91,7 @@ impl ServerConfig {
                 audit_retention_days: None,
                 max_inflight: None,
                 max_inflight_per_caller: None,
+                max_inflight_per_account: None,
                 max_request_body_bytes: None,
                 allow_non_tailnet: None,
                 openai_compat: None,
@@ -123,6 +127,10 @@ impl ServerConfig {
         if max_inflight == 0 || max_inflight_per_caller == 0 {
             return Err("inflight limits must be at least 1".to_owned());
         }
+        let max_inflight_per_account = file.max_inflight_per_account.unwrap_or(16);
+        if !(1..=64).contains(&max_inflight_per_account) {
+            return Err("max_inflight_per_account must be 1..=64".to_owned());
+        }
         let connection_cap = MAX_UNIX_CONNECTIONS
             + if listen_tcp.is_some() {
                 MAX_TCP_CONNECTIONS
@@ -153,6 +161,7 @@ impl ServerConfig {
             audit_retention_days,
             max_inflight: max_inflight.min(connection_cap),
             max_inflight_per_caller,
+            max_inflight_per_account,
             max_request_body_bytes,
             allow_non_tailnet,
             openai_compat,
@@ -203,11 +212,12 @@ fn render(config: &ServerConfig) -> String {
         body.push_str(&format!("listen_tcp = \"{addr}\"\n"));
     }
     body.push_str(&format!(
-        "state_root = \"{}\"\naudit_retention_days = {}\nmax_inflight = {}\nmax_inflight_per_caller = {}\nmax_request_body_bytes = {}\nallow_non_tailnet = {}\n",
+        "state_root = \"{}\"\naudit_retention_days = {}\nmax_inflight = {}\nmax_inflight_per_caller = {}\nmax_inflight_per_account = {}\nmax_request_body_bytes = {}\nallow_non_tailnet = {}\n",
         config.state_root.display(),
         config.audit_retention_days,
         config.max_inflight,
         config.max_inflight_per_caller,
+        config.max_inflight_per_account,
         config.max_request_body_bytes,
         config.allow_non_tailnet,
     ));
@@ -309,6 +319,34 @@ mod tests {
             "[openai_compat]\nbase_url = 'https://user@llm.example.test/v1'\n",
             "[openai_compat]\nbase_url = 'http://192.168.50.3:8080/v1'\napi_key = 'literal'\n",
             "[openai_compat]\n",
+        ] {
+            assert!(load(refused).is_err(), "{refused}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn max_inflight_per_account_defaults_to_16_within_1_to_64() -> Result<(), String> {
+        let load = |text: &str| {
+            ServerConfig::parse_with_socket(
+                &format!("state_root = '/state'\n{text}"),
+                PathBuf::from("/gateway.sock"),
+            )
+        };
+        assert_eq!(load("")?.max_inflight_per_account, 16);
+        let config = load("max_inflight_per_account = 64\n")?;
+        assert_eq!(config.max_inflight_per_account, 64);
+        assert_eq!(
+            ServerConfig::parse_with_socket(&render(&config), PathBuf::from("/gateway.sock"))?,
+            config
+        );
+        assert_eq!(
+            load("max_inflight_per_account = 1\n")?.max_inflight_per_account,
+            1
+        );
+        for refused in [
+            "max_inflight_per_account = 0\n",
+            "max_inflight_per_account = 65\n",
         ] {
             assert!(load(refused).is_err(), "{refused}");
         }

@@ -66,10 +66,6 @@ max_attempts = 64
 # type: integer · default: 1 · 0..=2
 transient_resumes = 1
 
-# Model requests one account may have in flight across the root and every descendant; excess requests wait in order for a slot. Takes effect on the next launch.
-# type: integer · default: 8 · 1..=64
-max_concurrent_requests_per_account = 8
-
 # When true, adopt_candidate refuses unless its evidence names a subtree attempt that referenced the candidate.
 # type: bool · default: false · true or false
 require_review_evidence = false

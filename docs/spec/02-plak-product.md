@@ -1127,6 +1127,15 @@ The gateway relays at most one upstream exchange per relay request or v3
 transmission and grants no session or store authority.
 
 **Capacity.** Exceeding `max_inflight` or `max_inflight_per_caller` is busy.
+`max_inflight_per_account` bounds the model relays one gateway account has
+in flight, counted from before custody injection until the relay ends,
+completes, fails, is cut or is abandoned; credential calls are not counted.
+A relay past the bound waits in arrival order for a bounded hold, then is
+refused busy and keeps its place briefly for the same caller and operation.
+An account's waiters are bounded in count and buffered bytes, so one
+saturated account cannot exhaust capacity shared with others; an ask past
+that bound is busy at once. Drain ends every wait busy. The hold, grace and
+waiting bounds live in `crates/hosting/plakd-gateway/src/account_limit.rs`.
 Buffered bodies share a separate fixed budget: reserve the exact length or
 maximum envelope before reading, hold it through forwarding and refuse
 exhaustion as pre-dispatch busy.

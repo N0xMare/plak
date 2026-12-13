@@ -64,6 +64,7 @@ impl Gateway {
         let lock = Arc::new(lock);
         let (bridge, accounts) = AccountWorker::start(bridge, Arc::clone(&lock))
             .map_err(|error| format!("could not start gateway account worker: {error}"))?;
+        let account_limit = super::account_limit::AccountLimit::for_config(&config);
         let state = Arc::new(GatewayState {
             instance,
             config,
@@ -78,6 +79,7 @@ impl Gateway {
             shutdown: tokio::sync::Notify::new(),
             next_relay_id: std::sync::atomic::AtomicU64::new(1),
             relays: Mutex::new(std::collections::HashMap::new()),
+            account_limit,
         });
         let product = Arc::new(ProductGateway::new(home, Arc::clone(&state), extension));
         let bound = usize::try_from(state.config.max_request_body_bytes).unwrap_or(usize::MAX);
@@ -127,6 +129,7 @@ impl Gateway {
                     () = stop_state.shutdown.notified() => {}
                 }
                 stop_state.draining.store(true, Ordering::Relaxed);
+                stop_state.account_limit.drain();
                 Ok(())
             };
             run(

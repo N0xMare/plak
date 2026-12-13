@@ -20,6 +20,7 @@ use super::http::Request;
 use super::server_config::ServerConfig;
 use plakd_accounts::home::{AccountHome, SecretHome as _};
 
+mod account_limit;
 mod adoption;
 pub(crate) mod gateway_seed;
 mod openai_compat;
@@ -34,16 +35,22 @@ pub(crate) fn home() -> (tempfile::TempDir, AccountHome) {
 }
 
 pub(crate) fn state_for(paths: &AccountHome) -> Arc<GatewayState> {
+    state_with(paths, "")
+}
+
+/// A gateway state whose `gateway.toml` adds `settings`.
+pub(crate) fn state_with(paths: &AccountHome, settings: &str) -> Arc<GatewayState> {
     let socket = paths.home().join("gateway.sock");
     let state_root = paths.home().join("state");
     std::fs::create_dir_all(&state_root).unwrap();
     let text = format!(
-        "socket = \"{}\"\nstate_root = \"{}\"\n",
+        "socket = \"{}\"\nstate_root = \"{}\"\n{settings}",
         socket.display(),
         state_root.display(),
     );
     let config = ServerConfig::parse(paths, &text).unwrap();
     let instance = UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap();
+    let account_limit = super::account_limit::AccountLimit::for_config(&config);
     Arc::new(GatewayState {
         instance: instance.clone(),
         config,
@@ -58,6 +65,7 @@ pub(crate) fn state_for(paths: &AccountHome) -> Arc<GatewayState> {
         shutdown: tokio::sync::Notify::new(),
         next_relay_id: std::sync::atomic::AtomicU64::new(1),
         relays: Mutex::new(std::collections::HashMap::new()),
+        account_limit,
     })
 }
 

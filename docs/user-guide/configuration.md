@@ -225,6 +225,7 @@ secrets in it.
 | `audit_retention_days` | `30` | 1 to 365. |
 | `max_inflight` | `256` | In-flight calls across callers, at least 1; capped at 256 per enabled listener. |
 | `max_inflight_per_caller` | `128` | In-flight calls per caller, at least 1. |
+| `max_inflight_per_account` | `16` | Model requests one account may have in flight, 1 to 64, across every session and agent using it. Further requests wait their turn inside the gateway and do not fail. |
 | `max_request_body_bytes` | the server default | The largest request body accepted. |
 | `allow_non_tailnet` | `false` | Admits a TCP address outside loopback and the tailnet. A wildcard address is never admitted. |
 | `[openai_compat]` `base_url` | none | The OpenAI-compatible server the gateway relays the `openai-compat` account to, under the same rules as the settings document's [`openai_compat`](#openai_compat) `base_url`. Unset, the gateway has no such account. |

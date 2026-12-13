@@ -19,6 +19,7 @@ use plakous::gateway::server::{
     ServiceFuture,
 };
 
+use super::account_limit::TicketKey;
 use super::audit::{AuditEvent, stamp};
 use super::auth::{self, Peer, Principal};
 use super::custody::{self, local_custody};
@@ -225,12 +226,20 @@ impl GatewayService for ProductGateway {
             if self.state.draining.load(Ordering::Relaxed) {
                 return Err(busy(1000));
             }
-            dispatch::gate_relay(
-                &self.state,
-                &principal.principal,
-                principal.scopes.as_ref(),
-                &envelope.account,
-            )?;
+            let caller = self.relay_caller(principal, &envelope.account)?;
+            // The account's slot is taken before the credential is leased,
+            // so a waiting relay holds no lease, and is kept until the relay
+            // ends: complete, failed, cut or abandoned.
+            let slot = Arc::clone(&self.state.account_limit)
+                .acquire(
+                    TicketKey {
+                        account: envelope.account.clone(),
+                        caller,
+                        operation: envelope.operation.clone(),
+                    },
+                    envelope.body_len,
+                )
+                .await?;
             let injection = self.custody.inject(version, envelope).await?;
             let relay_id = self.state.next_relay_id.fetch_add(1, Ordering::Relaxed);
             let token = plakous::gateway::server::CancellationToken::new();
@@ -255,7 +264,9 @@ impl GatewayService for ProductGateway {
                 principal.scopes.as_ref(),
                 &envelope.account,
             )?;
-            Ok(injection.cut_by(token).guarded_by(Box::new(cut_guard)))
+            Ok(injection
+                .cut_by(token)
+                .guarded_by(Box::new((cut_guard, slot))))
         })
     }
 

@@ -111,7 +111,6 @@ deployment's `LINE_TOOLS` (chapter 02 §4.8) for that home.
 | `orchestration.child_retention_count` | integer | `128` | 1..=65535 | Dormant conversations retained; protected work refs never expire. |
 | `orchestration.max_attempts` | integer | `64` | 1..=256 | Attempts one root prompt may open across the tree. |
 | `orchestration.transient_resumes` | integer | `1` | 0..=2 | New continuation turns after transient failure per root user prompt or child attempt; 0 disables automatic continuation. |
-| `orchestration.max_concurrent_requests_per_account` | integer | `8` | 1..=64 | Model requests one account may have in flight across the root and every descendant; excess requests wait in order for a slot. Takes effect on the next launch. |
 | `orchestration.require_review_evidence` | bool | `false` | true or false | When true, adopt_candidate refuses unless its evidence names a subtree attempt that referenced the candidate. |
 | `turn.auto_continue` | bool | `true` | true or false | Wake an idle interactive root when background processes finish or child results or questions arrive. Takes effect immediately; JSONL and children do not auto-continue. |
 | `turn.max_model_rounds` | integer | `512` | 1..=1024 | Model rounds one root turn may run; the next round must answer without tools. A turn has no wall clock, so this is what stops a runaway turn. Takes effect when a session next attaches; a running turn keeps the cap it was admitted under. |
@@ -259,7 +258,6 @@ not exact reopen; `next_attach` does not change a running turn.
 | `orchestration.child_retention_count` | `new_session` | Epoch workspace policy. |
 | `orchestration.max_attempts` | `new_session` | Epoch admission bounds. |
 | `orchestration.transient_resumes` | `new_session` | Epoch recovery bounds. |
-| `orchestration.max_concurrent_requests_per_account` | `next_attach` | Attachment installs budgets for subsequently built agents; existing agents keep their slots. |
 | `orchestration.require_review_evidence` | `new_session` | Epoch adoption policy. |
 | `turn.auto_continue` | `immediate` | Live idle-root wake policy. |
 | `turn.max_model_rounds` | `next_attach` | A running turn retains its admitted cap. |
