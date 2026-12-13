@@ -15,8 +15,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use plakous_model::{
-    ProjectedCustomToolFormatV2, Timestamp, ToolConcurrency, ToolDefinition, ToolEffect,
-    ToolInputContract, ToolName, ToolOutputContract, Utf8TextContractV1,
+    ImageBlock, ImageDetailHint, MediaSource, ProjectedCustomToolFormatV2, TextBlock, Timestamp,
+    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
+    ToolResultPart, Utf8TextContractV1,
 };
 use plakous_tools::{
     CodingPresentation, MenuBinding, MenuEntry, MenuShape, PromptPin, RegisteredToolId,
@@ -29,7 +30,7 @@ use serde_json::Value;
 use super::executor::{cell_result, cut_to, item_text};
 use super::presentation::{
     self, CODEX_EXEC_GRAMMAR, CODEX_EXEC_MAX_BYTES, CODEX_WAIT_DESCRIPTION, CatalogTool,
-    CodexCatalog, ContentItem, DEFAULT_OUTPUT_TOKENS, DEFAULT_YIELD_MS,
+    CodexCatalog, ContentItem, DEFAULT_OUTPUT_TOKENS, DEFAULT_YIELD_MS, ImageDetail,
     JAVASCRIPT_WAIT_DESCRIPTION, MAX_WAIT_MS, PYTHON_CUSTOM_EXEC_GRAMMAR, PYTHON_MAX_OUTPUT_BYTES,
     PYTHON_SOURCE_BYTES, PYTHON_WAIT_DESCRIPTION,
 };
@@ -471,8 +472,15 @@ fn javascript_result(
     let failed = error.is_some();
     let mut items = output
         .into_iter()
-        .map(|item| ContentItem::InputText {
-            text: item_text(item),
+        .map(|item| match item {
+            OutputItem::Image { url, detail } => ContentItem::InputImage {
+                image_url: url,
+                detail: detail
+                    .and_then(|detail| serde_json::from_value(Value::String(detail)).ok()),
+            },
+            item => ContentItem::InputText {
+                text: item_text(item),
+            },
         })
         .collect::<Vec<_>>();
     if let Some(error) = error {
@@ -482,17 +490,66 @@ fn javascript_result(
     }
     let seconds = (wall.as_secs_f64() * 10.0).round() / 10.0;
     let mut text = format!("{status}\nWall time {seconds:.1} seconds\nOutput:\n");
-    // One text holds every item, each starting on its own line.
-    let header = text.len();
+    // A text holds the items up to the next image, each starting on its
+    // own line; an image is its own part, in order.
+    let mut parts = Vec::new();
+    let mut fresh = true;
     for item in presentation::truncate_content_items(items, max_tokens) {
-        if let ContentItem::InputText { text: part } = item {
-            if text.len() > header && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&part);
+        let part = match item {
+            ContentItem::InputImage { image_url, detail } => match image_part(&image_url, detail) {
+                Some(image) => {
+                    if !text.is_empty() {
+                        parts.push(text_part(std::mem::take(&mut text))?);
+                    }
+                    parts.push(ToolResultPart::Image(image));
+                    fresh = true;
+                    continue;
+                }
+                None => "[image omitted]".to_owned(),
+            },
+            ContentItem::InputText { text } => text,
+            ContentItem::InputAudio { .. } => "[audio omitted]".to_owned(),
+        };
+        if !fresh && !text.ends_with('\n') {
+            text.push('\n');
         }
+        text.push_str(&part);
+        fresh = false;
     }
-    cell_result(text, failed)
+    if parts.is_empty() {
+        return cell_result(text, failed);
+    }
+    if !text.is_empty() {
+        parts.push(text_part(text)?);
+    }
+    if failed {
+        ToolOutcome::failure(parts)
+    } else {
+        ToolOutcome::success(parts)
+    }
+}
+
+/// A cell's `image(...)` output as a result image, or `None` for a URL no
+/// image part holds.
+fn image_part(url: &str, detail: Option<ImageDetail>) -> Option<ImageBlock> {
+    let media_type = url
+        .strip_prefix("data:")?
+        .split([';', ','])
+        .next()
+        .filter(|media_type| !media_type.is_empty())?;
+    let detail = detail.map(|detail| match detail {
+        ImageDetail::Auto => ImageDetailHint::Auto,
+        ImageDetail::Low => ImageDetailHint::Low,
+        ImageDetail::High => ImageDetailHint::High,
+        ImageDetail::Original => ImageDetailHint::Original,
+    });
+    ImageBlock::with_detail(media_type, MediaSource::data_url(url).ok()?, detail).ok()
+}
+
+fn text_part(text: String) -> Result<ToolResultPart, ToolRuntimeError> {
+    TextBlock::new(text, None)
+        .map(ToolResultPart::Text)
+        .map_err(|error| ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, error.to_string()))
 }
 
 /// The Python PTC result grammar: a status line, then the output bounded

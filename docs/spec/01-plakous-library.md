@@ -5568,15 +5568,21 @@ surface's projection to the canonical tool and returns the canonical result
 text, not the direct call's result envelope. The session's policy admits the
 call under the canonical definition of each operation the name lowers to,
 as it admits a direct call of that name, and only when it allows every one. It returns an object only where the projection returns one to
-programs (Codex `exec_command` and `write_stdin`), returns model content for
-`view_image`, and refuses images otherwise. Results follow the product
+programs (Codex `exec_command` and `write_stdin`). A result that carries
+only images, as `view_image`'s does, reaches the cell as
+`{image_url, detail}` per image, the data URL inline; a result with text
+beside its images, as `image_gen`'s, reaches the cell as its text alone, so
+no image bytes enter the cell's heap or its snapshots. Results follow the product
 result grammars: a JavaScript status (`Script running with cell ID <id>`, `Script
 completed`, `Script failed` or `Script terminated`), the wall time and the
 output cut to the token budget, with a host error appended; a Python status
 line (`Python cell running with cell ID <id>`, `Python cell completed`,
 `Python cell failed`, or `Python interpreter reset` after terminate), then
 the output cut to `max_output_bytes`. A cell lost between observations
-reports failed with that reason. Media a cell emits shows as a placeholder.
+reports failed with that reason. In a JavaScript result an image a cell
+emits with `image(...)` is an image part of the result, in output order,
+which the host then admits or omits as any tool-result image (section
+8.2); other media shows as a placeholder.
 
 `plakous::codemode::presentation` holds the model-visible text of the cell
 presentations as pure text and schema over a catalog: Codex `exec`/`wait`,

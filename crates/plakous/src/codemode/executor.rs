@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use plakous_model::{
-    Clock, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName,
-    ToolOutputContract,
+    Clock, ImageDetailHint, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract,
+    ToolName, ToolOutputContract, ToolResultPart,
 };
 use plakous_tools::{
     AlwaysAllowPolicy, FrozenToolRegistry, RegisteredToolId, ToolContext, ToolExecutor,
@@ -334,6 +334,49 @@ pub fn cell_value(outcome: &ToolOutcome, json: bool) -> Result<CellValue, String
     Ok(CellValue::Str(text))
 }
 
+/// A nested call's `outcome` as a cell value: [`cell_value`] of its text,
+/// or, when it carries images and no text, as `view_image` does, each image
+/// as `{image_url, detail}`, one image as the object itself. Images beside
+/// text, as `image_gen` returns, are dropped, so their bytes never reach
+/// the cell's heap or its snapshots.
+fn nested_value(outcome: &ToolOutcome, json: bool) -> Result<CellValue, String> {
+    let images = outcome
+        .parts()
+        .iter()
+        .filter_map(|part| match part {
+            ToolResultPart::Image(image) => Some(image),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if images.is_empty()
+        || outcome.kind() != plakous_tools::ToolOutcomeKind::Success
+        || !outcome.joined_text().is_empty()
+    {
+        return cell_value(outcome, json);
+    }
+    let mut values = images
+        .into_iter()
+        .map(|image| {
+            let url = plakous_tools::internal::inline_image_data_url(image)
+                .ok_or("this tool returned an image a cell cannot hold")?;
+            let detail = image.detail().map(|detail| match detail {
+                ImageDetailHint::Low => "low",
+                ImageDetailHint::High => "high",
+                ImageDetailHint::Original => "original",
+                _ => "auto",
+            });
+            Ok(CellValue::from(
+                json!({ "image_url": url, "detail": detail }),
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(if values.len() == 1 {
+        values.remove(0)
+    } else {
+        CellValue::List(values)
+    })
+}
+
 /// What an output item shows as text: its own, or a placeholder for media
 /// a tool result does not carry.
 pub(super) fn item_text(item: OutputItem) -> String {
@@ -413,24 +456,17 @@ impl NestedCall for ProjectedNested {
                 .await
                 .map_err(|error| error.to_string())?;
             // The canonical text, which a cell need not unwrap from a
-            // `{"result": ...}` envelope, and no images; an object where the
-            // projection returns one to programs, and model content as a
-            // direct call raises it.
+            // `{"result": ...}` envelope; an object where the projection
+            // returns one to programs, and model content as a direct call
+            // raises it.
             let outcome = match receipt {
                 Some(receipt) if self.object || self.content => self
                     .projection
                     .raise(&receipt, outcome)
                     .map_err(|error| error.to_string())?,
-                _ if outcome
-                    .parts()
-                    .iter()
-                    .any(|part| matches!(part, plakous_model::ToolResultPart::Image(_))) =>
-                {
-                    return Err("this tool returns images, which a cell cannot receive".to_owned());
-                }
                 _ => outcome,
             };
-            cell_value(&outcome, self.object)
+            nested_value(&outcome, self.object)
         })
     }
 }
@@ -476,7 +512,7 @@ impl NestedCall for RegisteredNested {
                 .execute(invocation, context.clone())
                 .await
                 .map_err(|error| error.to_string())?;
-            cell_value(&outcome, true)
+            nested_value(&outcome, true)
         })
     }
 }

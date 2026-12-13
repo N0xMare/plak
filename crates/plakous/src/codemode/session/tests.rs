@@ -62,6 +62,8 @@ struct Rows {
     fail_cell_save: AtomicUsize,
     /// Slow down index reads, to widen a read-modify-write race.
     slow_index: AtomicBool,
+    /// Every row ever saved, in order.
+    written: Mutex<Vec<Vec<u8>>>,
 }
 
 impl Rows {
@@ -71,6 +73,15 @@ impl Rows {
 
     fn has(&self, key: &str) -> bool {
         self.held.lock().unwrap().contains_key(key)
+    }
+
+    /// Whether any row ever saved contains `needle`.
+    fn ever_held(&self, needle: &[u8]) -> bool {
+        self.written
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|row| row.windows(needle.len()).any(|window| window == needle))
     }
 
     fn open_cells(&self) -> TestResult<Vec<String>> {
@@ -101,6 +112,7 @@ impl CellStore for Rows {
                 self.frozen.store(true, Ordering::Release);
             }
         }
+        self.written.lock().unwrap().push(bytes.to_vec());
         self.held
             .lock()
             .unwrap()
@@ -1327,10 +1339,12 @@ fn pi_cells_under(
         custom,
         policy,
         plakous_tools::CodingPresentation::Pi,
+        Vec::new(),
     )
 }
 
-/// The cells of `ptc` over the standard coding tools in `vocabulary`.
+/// The cells of `ptc` over the standard coding tools in `vocabulary`, and
+/// the tools of `extra`.
 #[cfg(feature = "coding-tools")]
 fn cells_in(
     store: &Arc<Rows>,
@@ -1338,6 +1352,7 @@ fn cells_in(
     custom: bool,
     policy: Arc<dyn ToolPolicy>,
     vocabulary: plakous_tools::CodingPresentation,
+    extra: Vec<Arc<dyn plakous_tools::ToolPack>>,
 ) -> TestResult<(
     FrozenToolRegistry,
     Vec<super::super::presentation::CatalogTool>,
@@ -1345,10 +1360,9 @@ fn cells_in(
     use plakous_model::{EffectiveProviderConfigurationId, IntegrationClass};
     use plakous_tools::ProviderModelProjectionIdentityV2;
     let mut nested = ToolRegistryBuilder::default();
-    plakous_tools::register_packs(
-        &crate::coding::standard_coding_packs_in_memory()?,
-        &mut nested,
-    )?;
+    let mut packs = crate::coding::standard_coding_packs_in_memory()?;
+    packs.extend(extra.iter().cloned());
+    plakous_tools::register_packs(&packs, &mut nested)?;
     let nested = nested.freeze();
     let effective: EffectiveProviderConfigurationId =
         serde_json::from_value(serde_json::to_value(Digest::sha256(
@@ -1367,12 +1381,9 @@ fn cells_in(
         effective,
         plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
     )?;
-    let surface = plakous_tools::compile_over(
-        &crate::coding::standard_coding_menus(plakous_tools::JobConfig::default()),
-        vocabulary,
-        nested.clone(),
-        target,
-    )?;
+    let mut menus = crate::coding::standard_coding_menus(plakous_tools::JobConfig::default());
+    menus.extend(extra);
+    let surface = plakous_tools::compile_over(&menus, vocabulary, nested.clone(), target)?;
     let tools = surface
         .exposed_names()
         .iter()
@@ -1403,6 +1414,19 @@ async fn call_outer(
     input: Value,
     outer: &Outer,
 ) -> TestResult<(String, plakous_tools::ToolOutcomeKind)> {
+    let outcome = call_raw(registry, name, &input.to_string(), outer).await?;
+    Ok((outcome.joined_text(), outcome.kind()))
+}
+
+/// Calls `name` of `registry` with the raw input `raw` under `outer`, as
+/// the agent dispatches a direct call; returns its outcome.
+#[cfg(feature = "coding-tools")]
+async fn call_raw(
+    registry: &FrozenToolRegistry,
+    name: &str,
+    raw: &str,
+    outer: &Outer,
+) -> TestResult<plakous_tools::ToolOutcome> {
     let invocation = registry.prepare(ToolInvocationRequest::new(
         outer.context.run_id(),
         outer.context.turn_id(),
@@ -1410,11 +1434,10 @@ async fn call_outer(
         outer.context.call_id(),
         ToolName::new(name)?,
         ToolCorrelation::default(),
-        Arc::<str>::from(input.to_string()),
+        Arc::<str>::from(raw),
     ))?;
     let executor = plakous_tools::internal::executor(registry, &invocation)?;
-    let outcome = executor.execute(invocation, outer.context.clone()).await?;
-    Ok((outcome.joined_text(), outcome.kind()))
+    Ok(executor.execute(invocation, outer.context.clone()).await?)
 }
 
 /// The cell id a running result names, after `prefix`.
@@ -1766,6 +1789,7 @@ async fn codex_exec_presents_the_restored_text_and_wait_resumes_after_a_reset() 
             false,
             Arc::new(AlwaysAllowPolicy),
             CodingPresentation::Codex,
+            Vec::new(),
         )
     };
     let (registry, catalog) = cells_of(&store)?;
@@ -1865,5 +1889,263 @@ async fn codex_exec_presents_the_restored_text_and_wait_resumes_after_a_reset() 
     }
     assert!(seen.contains("Script completed"), "{seen}");
     assert!(seen.contains("hello from a"), "{seen}");
+    Ok(())
+}
+
+/// A tiny PNG an image sniff accepts, ending in `marker`.
+#[cfg(feature = "coding-tools")]
+fn png(marker: &[u8]) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&[0, 0, 0, 13]);
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&1_u32.to_be_bytes());
+    png.extend_from_slice(&1_u32.to_be_bytes());
+    png.extend_from_slice(marker);
+    png
+}
+
+/// Takes every image as it is.
+#[cfg(feature = "coding-tools")]
+struct AsIs;
+
+#[cfg(feature = "coding-tools")]
+impl plakous_tools::ImageNormalizer for AsIs {
+    fn normalize(
+        &self,
+        bytes: &[u8],
+    ) -> Result<plakous_tools::PreparedImage, plakous_tools::ImageNormalizationError> {
+        Ok(plakous_tools::PreparedImage::new(
+            "image/png",
+            bytes.to_vec(),
+        ))
+    }
+}
+
+/// The Codex cells over the coding tools and `extra`, nested calls allowed.
+#[cfg(feature = "coding-tools")]
+fn codex_cells(
+    store: &Arc<Rows>,
+    extra: Vec<Arc<dyn plakous_tools::ToolPack>>,
+) -> TestResult<FrozenToolRegistry> {
+    Ok(cells_in(
+        store,
+        super::super::Ptc::Codex,
+        false,
+        Arc::new(AlwaysAllowPolicy),
+        plakous_tools::CodingPresentation::Codex,
+        extra,
+    )?
+    .0)
+}
+
+/// Runs the cell `exec` started to its end, each `wait` on a fresh session
+/// over `store`; returns every part `exec` and the waits returned.
+#[cfg(feature = "coding-tools")]
+async fn exec_to_the_end(
+    store: &Arc<Rows>,
+    extra: &[Arc<dyn plakous_tools::ToolPack>],
+    source: &str,
+    outer: &Outer,
+    waiter: &Outer,
+) -> TestResult<Vec<plakous_model::ToolResultPart>> {
+    let started = call_raw(&codex_cells(store, extra.to_vec())?, "exec", source, outer).await?;
+    let mut parts = started.parts().to_vec();
+    let mut text = started.joined_text();
+    for _ in 0..50 {
+        if !text.starts_with("Script running") {
+            return Ok(parts);
+        }
+        let cell = running_cell(&text, "Script running with cell ID ")?;
+        let observed = call_raw(
+            &codex_cells(store, extra.to_vec())?,
+            "wait",
+            &json!({"cell_id": cell, "yield_time_ms": 10_000}).to_string(),
+            waiter,
+        )
+        .await?;
+        parts.extend(observed.parts().iter().cloned());
+        text = observed.joined_text();
+    }
+    Err("the cell did not finish".into())
+}
+
+/// The text of `parts`.
+#[cfg(feature = "coding-tools")]
+fn text_of(parts: &[plakous_model::ToolResultPart]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            plakous_model::ToolResultPart::Text(text) => Some(text.text()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A cell shows the model a workspace image: `view_image` gives the cell
+/// `{image_url, detail}`, `image(...)` adds it to the cell's output, and
+/// the `wait` that finishes the cell on a fresh session returns it as an
+/// image part.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cell_shows_the_model_an_image_it_viewed_after_a_reset() -> TestResult {
+    use plakous_model::{ImageBlock, ImageDetailHint, MediaSource, ToolResultPart};
+    let store = Arc::new(Rows::default());
+    let workspace = tempfile::tempdir()?;
+    let image = png(b"viewed");
+    std::fs::write(workspace.path().join("a.png"), &image)?;
+    let environment = ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run(RunId::from_str(RUN)?),
+        workspace.path(),
+        workspace.path(),
+        ExecutionEnvironmentConfig::default(),
+    )?;
+    let environment = Arc::new(plakous_tools::internal::install_visual_read(
+        environment,
+        "test",
+        "test",
+        true,
+        Some(Arc::new(AsIs)),
+    ));
+    let outer = outer_call_in(ORIGIN, Arc::clone(&environment), workspace)?;
+    let waiter = outer_call_in(LATER, environment, tempfile::tempdir()?)?;
+    let parts = exec_to_the_end(
+        &store,
+        &[],
+        "// @exec: {\"yield_time_ms\": 0}\n\
+         const seen = await tools.view_image({path: \"a.png\"});\n\
+         text(`${typeof seen.image_url} ${seen.detail}`);\n\
+         image(seen);",
+        &outer,
+        &waiter,
+    )
+    .await?;
+    let text = text_of(&parts);
+    assert!(
+        text.contains("Script completed") && text.contains("string high"),
+        "{text}"
+    );
+    let images = parts
+        .iter()
+        .filter_map(|part| match part {
+            ToolResultPart::Image(image) => Some(image),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(images.len(), 1, "{parts:?}");
+    let expected = ImageBlock::new("image/png", MediaSource::bytes(image)?)?;
+    assert_eq!(
+        plakous_tools::internal::inline_image_data_url(images[0]),
+        plakous_tools::internal::inline_image_data_url(&expected)
+    );
+    assert_eq!(images[0].detail(), Some(ImageDetailHint::High));
+    Ok(())
+}
+
+/// Draws an image beside its text, as `image_gen` does, counting its calls.
+#[cfg(feature = "coding-tools")]
+struct Drawing {
+    definition: ToolDefinition,
+    calls: AtomicUsize,
+}
+
+#[cfg(feature = "coding-tools")]
+const DRAWN: &[u8] = b"drawn-image-bytes";
+
+#[cfg(feature = "coding-tools")]
+impl ToolExecutor for Drawing {
+    fn execute(self: Arc<Self>, _invocation: ToolInvocation, _context: ToolContext) -> ToolFuture {
+        use plakous_model::{ImageBlock, MediaSource, TextBlock, ToolResultPart};
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            let invalid = |error: plakous_model::ContentError| {
+                ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, error.to_string())
+            };
+            plakous_tools::ToolOutcome::success(vec![
+                ToolResultPart::Text(TextBlock::new("drew out.png", None).map_err(invalid)?),
+                ToolResultPart::Image(
+                    ImageBlock::new(
+                        "image/png",
+                        MediaSource::bytes(png(DRAWN)).map_err(invalid)?,
+                    )
+                    .map_err(invalid)?,
+                ),
+            ])
+        })
+    }
+}
+
+#[cfg(feature = "coding-tools")]
+struct DrawingPack(Arc<Drawing>);
+
+#[cfg(feature = "coding-tools")]
+impl plakous_tools::ToolPack for DrawingPack {
+    fn id(&self) -> &'static str {
+        "test.draw"
+    }
+
+    fn registrations(&self) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
+        Ok(vec![
+            ToolRegistration::new(
+                RegisteredToolId::new("test.draw.v1")?,
+                ToolExecutorId::new("test.draw.executor.v1")?,
+                ToolExecutorBindingIdentity::new(1, &[b"draw"])?,
+                self.0.definition.clone(),
+                Arc::clone(&self.0) as Arc<dyn ToolExecutor>,
+            )
+            .nested_eligible(),
+        ])
+    }
+
+    fn menu(
+        &self,
+        _presentation: plakous_tools::CodingPresentation,
+    ) -> Result<Vec<plakous_tools::MenuEntry>, ToolRuntimeError> {
+        plakous_tools::PassthroughPack::appended_menu(&[self.0.definition.name().clone()])
+    }
+
+    fn pins(&self) -> &'static [plakous_tools::PromptPin] {
+        &[]
+    }
+}
+
+/// A tool that returns text and an image, as `image_gen` does, gives a cell
+/// its text: no image bytes reach the cell's rows, and a reset after the
+/// call does not run it again.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cell_gets_the_text_of_a_tool_that_also_returns_an_image() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let drawing = Arc::new(Drawing {
+        definition: tool("draw", ToolEffect::Mutating, &Arc::new(Target::default()))?
+            .definition
+            .clone(),
+        calls: AtomicUsize::new(0),
+    });
+    let extra = [Arc::new(DrawingPack(Arc::clone(&drawing))) as Arc<dyn plakous_tools::ToolPack>];
+    let outer = outer_call(ORIGIN)?;
+    let waiter = outer_call_in(
+        LATER,
+        Arc::clone(outer.context.environment()),
+        tempfile::tempdir()?,
+    )?;
+    let parts = exec_to_the_end(
+        &store,
+        &extra,
+        "// @exec: {\"yield_time_ms\": 0}\n\
+         const drawn = await tools.draw({n: 1});\n\
+         await tools.exec_command({cmd: \"true\"});\n\
+         text(`${typeof drawn}: ${drawn}`);",
+        &outer,
+        &waiter,
+    )
+    .await?;
+    let text = text_of(&parts);
+    assert!(
+        text.contains("Script completed") && text.contains("string: drew out.png"),
+        "{text}"
+    );
+    assert!(store.ever_held(b"drew out.png"), "the answer was stored");
+    assert!(!store.ever_held(DRAWN), "no image bytes were stored");
+    assert_eq!(drawing.calls.load(Ordering::Acquire), 1);
     Ok(())
 }
