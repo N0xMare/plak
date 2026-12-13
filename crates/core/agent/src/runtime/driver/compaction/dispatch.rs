@@ -172,14 +172,19 @@ impl Driver {
         &mut self,
         live: &mut LiveCompaction,
     ) -> Result<ModelResponse, AgentError> {
-        let result = Box::pin(self.run_compaction_call_inner(live)).await;
+        let parking = plakous_model::ModelDispatchParking::new();
+        let result = Box::pin(self.run_compaction_call_inner(live, &parking)).await;
         self.request_slot.take();
+        self.dispatch_parked_elapsed = self
+            .dispatch_parked_elapsed
+            .saturating_add(parking.parked());
         result
     }
 
     async fn run_compaction_call_inner(
         &mut self,
         live: &mut LiveCompaction,
+        parking: &plakous_model::ModelDispatchParking,
     ) -> Result<ModelResponse, AgentError> {
         self.wait_for_placement(live.cancellation().clone()).await?;
         self.request_slot = self
@@ -188,6 +193,7 @@ impl Driver {
         let wait_elapsed_before = self.credential_wait_elapsed;
         let held_before = self.placement_wait_elapsed;
         let (base_deadline, context) = live.begin_call()?;
+        let context = context.with_dispatch_parking(parking.clone());
         let mut deadline_at;
         let mut slot_wait_elapsed = std::time::Duration::ZERO;
         let identity = live.identity();
@@ -279,7 +285,12 @@ impl Driver {
                 std::task::Poll::Ready(result) => ModelStartAdmission::Ready(result),
             };
         };
-        let mut timeout = Box::pin(crate::executor::sleep_until(deadline_at));
+        // Time the dispatch parked before sending moves the start bound.
+        let mut unparked = Some(crate::executor::sleep_until(deadline_at));
+        let mut timeout = Box::pin(parking.expiry(|parked| match unparked.take() {
+            Some(sleep) if parked.is_zero() => sleep,
+            _ => crate::executor::sleep_until(deadline_at + parked),
+        }));
         let mut stream = match start {
             ModelStartAdmission::Ready(result) => result.map_err(compaction_provider_error)?,
             ModelStartAdmission::Pending(mut start) => loop {

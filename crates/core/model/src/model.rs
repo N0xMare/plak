@@ -24,6 +24,7 @@ pub use error::{
 
 mod authority;
 mod cancellation;
+mod dispatch_parking;
 mod family_artifact;
 mod preparation;
 mod prepared_call;
@@ -41,6 +42,7 @@ pub use authority::{
     RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, RuntimeModelAuthorityWaitOperation,
 };
 pub use cancellation::{CancellationFuture, CancellationToken};
+pub use dispatch_parking::ModelDispatchParking;
 pub use family_artifact::{
     ActiveFamilyArtifact, FamilyArtifactError, FamilyArtifactProducerFacts,
     MAX_FAMILY_ARTIFACT_BYTES,
@@ -74,6 +76,7 @@ pub struct ModelCallContext {
     dispatch_timeout: Option<std::time::Duration>,
     ordinary_round: bool,
     dispatch_fence: Option<ModelDispatchFence>,
+    dispatch_parking: Option<ModelDispatchParking>,
 }
 
 impl ModelCallContext {
@@ -91,6 +94,7 @@ impl ModelCallContext {
             dispatch_timeout: None,
             ordinary_round: false,
             dispatch_fence: None,
+            dispatch_parking: None,
         }
     }
 
@@ -146,6 +150,21 @@ impl ModelCallContext {
     #[must_use]
     pub const fn dispatch_fence(&self) -> Option<&ModelDispatchFence> {
         self.dispatch_fence.as_ref()
+    }
+
+    /// Installs the meter of time each dispatch spends parked before it
+    /// sends anything. Deadlines that run until the response starts move
+    /// later by its total.
+    #[must_use]
+    pub fn with_dispatch_parking(mut self, parking: ModelDispatchParking) -> Self {
+        self.dispatch_parking = Some(parking);
+        self
+    }
+
+    /// The dispatch parking meter, when the caller installed one.
+    #[must_use]
+    pub const fn dispatch_parking(&self) -> Option<&ModelDispatchParking> {
+        self.dispatch_parking.as_ref()
     }
 
     /// Returns an optional hard deadline for the entire logical call.

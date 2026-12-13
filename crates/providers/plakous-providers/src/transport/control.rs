@@ -87,6 +87,8 @@ pub struct ExchangeControl {
     relay_deadline: Option<Instant>,
     #[cfg(feature = "gateway-client")]
     dispatch_fence: Option<plakous_model::ModelDispatchFence>,
+    #[cfg(feature = "gateway-client")]
+    dispatch_parking: Option<plakous_model::ModelDispatchParking>,
 }
 
 impl ExchangeControl {
@@ -112,6 +114,8 @@ impl ExchangeControl {
             relay_deadline: None,
             #[cfg(feature = "gateway-client")]
             dispatch_fence: None,
+            #[cfg(feature = "gateway-client")]
+            dispatch_parking: None,
         }
     }
 
@@ -133,6 +137,8 @@ impl ExchangeControl {
             relay_deadline: None,
             #[cfg(feature = "gateway-client")]
             dispatch_fence: None,
+            #[cfg(feature = "gateway-client")]
+            dispatch_parking: None,
         }
     }
 
@@ -183,6 +189,34 @@ impl ExchangeControl {
         &self,
     ) -> Option<&plakous_model::ModelDispatchFence> {
         self.dispatch_fence.as_ref()
+    }
+
+    /// Installs the caller's meter of time parked before anything was sent.
+    /// With one, a busy gateway is asked again after a pause instead of
+    /// failing the exchange, and the head deadline moves later by the wait.
+    #[cfg(feature = "gateway-client")]
+    #[must_use]
+    pub fn with_dispatch_parking(
+        mut self,
+        parking: Option<plakous_model::ModelDispatchParking>,
+    ) -> Self {
+        self.dispatch_parking = parking;
+        self
+    }
+
+    #[cfg(feature = "gateway-client")]
+    pub(in crate::transport) const fn dispatch_parking(
+        &self,
+    ) -> Option<&plakous_model::ModelDispatchParking> {
+        self.dispatch_parking.as_ref()
+    }
+
+    /// Moves the head deadline later by `parked`, time in which nothing was
+    /// sent. The body deadline is the caller's hard deadline and stays.
+    #[cfg(feature = "gateway-client")]
+    pub(in crate::transport) fn parked_by(mut self, parked: std::time::Duration) -> Self {
+        self.deadline = self.deadline.checked_add(parked).unwrap_or(self.deadline);
+        self
     }
 
     #[cfg(all(feature = "gateway-client", feature = "exchange"))]

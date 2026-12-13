@@ -2828,7 +2828,13 @@ Negotiate the highest common version once per custody. Native socket carriers
 open a fresh HTTP/1.1 connection per exchange. A bound HTTP carrier sends the
 same method, path, headers and body and exposes a streaming response without
 requiring caller-owned sockets. No redirect, carrier-level retry or fallback;
-only the preparation wait below repeats a call.
+only the preparation wait below and a parked busy relay repeat a call. When
+the caller installed a dispatch parking meter (`ModelDispatchParking`), a
+`busy` relay refusal is asked again as the next attempt of the same operation,
+proven unsent, after the gateway's advice capped and no sooner than the
+spacing floor in `crates/providers/plakous-providers/src/transport/relay.rs`;
+the ask and the pause are parked time, cancellation ends the pause unsent, and
+the refusal spends no retry budget. Without a meter, `busy` fails as below.
 The protocol owns endpoint, key/header, scope and frame values. Caller
 scopes restrict operation and account shapes independent of provider and
 keys restrict arriving networks. Secret admin input/output is zeroized
@@ -7121,7 +7127,7 @@ relay request can be sent. A gateway hop that failed before the gateway could
 hold the whole relay request (`NotStarted` or `RequestIncomplete`) is an
 upstream `NotStarted`: the gateway dials only after a full read. A gateway
 initial relay admission refusal (a non-200 answer with `plak-gateway-error`)
-is unsent: `busy` is a
+is unsent: `busy`, unless parked (Section 7.5), is a
 `Connect`/`NotStarted` I/O failure that enters the unreachable budget, and every
 other refusal is an unsent `InvalidResponse` with a `gateway_<code>` cause that
 no turn replays (`fence_moved` first re-prepares, above). A hop lost after the
@@ -7619,6 +7625,10 @@ write/head phase; consumed HTTP/2 frames can precede physical transmission.
 Every streaming inference route, including compaction, has a fresh dispatch
 deadline for preparation, revalidation, refresh, connect, write and head, not
 retry waits or an active body. Only a real caller hard deadline caps all three.
+Time a dispatch's transport parks on its meter before sending anything moves
+the dispatch deadline and the runtime's model-operation start bound later and
+is excluded from ModelFinished elapsed, like credential parking; the runtime
+publishes one `ModelRequestQueued` with an empty label when parking begins.
 Code owns the operation timeouts, which cannot exceed that caller deadline.
 Native Responses uses `crates/plakous/src/subscriptions/responses_budget.rs:3`.
 OpenRouter uses

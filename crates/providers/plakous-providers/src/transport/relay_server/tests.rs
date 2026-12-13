@@ -158,6 +158,17 @@ struct Service {
     cut: Mutex<Option<crate::transport::CancellationToken>>,
     facts_gate: Option<Arc<FactsGate>>,
     permit: AtomicBool,
+    /// Relays still to refuse `busy` from `inject`, and its advice.
+    busy: AtomicU64,
+    busy_after_ms: AtomicU64,
+    /// Relays still to refuse `busy` from `admit_relay`, as a gateway at
+    /// capacity does.
+    admit_busy: AtomicU64,
+    /// When each ask reached the service.
+    asks: Mutex<Vec<Instant>>,
+    /// Relay guards alive, when `guard_relays`.
+    guard_relays: AtomicBool,
+    relay_guards: Arc<AtomicUsize>,
 }
 
 #[derive(Default)]
@@ -188,6 +199,12 @@ impl Service {
             cut: Mutex::new(None),
             facts_gate: None,
             permit: AtomicBool::new(true),
+            busy: AtomicU64::new(0),
+            busy_after_ms: AtomicU64::new(0),
+            admit_busy: AtomicU64::new(0),
+            asks: Mutex::new(Vec::new()),
+            guard_relays: AtomicBool::new(false),
+            relay_guards: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -232,6 +249,19 @@ impl GatewayService for Service {
         Ok(String::new())
     }
 
+    fn admit_relay(
+        &self,
+        (): &(),
+    ) -> Result<Option<Box<dyn std::any::Any + Send>>, GatewayRefusal> {
+        if take_one(&self.admit_busy) {
+            self.asks.lock().unwrap().push(Instant::now());
+            return Err(GatewayRefusal::Busy {
+                retry_after_ms: 500,
+            });
+        }
+        Ok(None)
+    }
+
     fn inject<'a>(
         &'a self,
         (): &'a (),
@@ -239,6 +269,12 @@ impl GatewayService for Service {
         envelope: &'a RelayEnvelope,
     ) -> ServiceFuture<'a, Injection> {
         Box::pin(async move {
+            self.asks.lock().unwrap().push(Instant::now());
+            if take_one(&self.busy) {
+                return Err(GatewayRefusal::Busy {
+                    retry_after_ms: self.busy_after_ms.load(Ordering::SeqCst),
+                });
+            }
             if !self.permit.load(Ordering::SeqCst) {
                 return Err(GatewayRefusal::ScopeDenied {});
             }
@@ -275,6 +311,12 @@ impl GatewayService for Service {
             } else {
                 injection.reuse_upstream()
             };
+            let injection = if self.guard_relays.load(Ordering::SeqCst) {
+                self.relay_guards.fetch_add(1, Ordering::SeqCst);
+                injection.guarded_by(Box::new(Hold(self.relay_guards.clone())))
+            } else {
+                injection
+            };
             Ok(match self.cut.lock().unwrap().clone() {
                 Some(cut) => injection.cut_by(cut),
                 None => injection,
@@ -310,6 +352,15 @@ impl GatewayService for Service {
             self.failure_audited.notify_one();
         }
     }
+}
+
+/// Takes one from a positive count; `false` at zero.
+fn take_one(count: &AtomicU64) -> bool {
+    count
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        })
+        .is_ok()
 }
 
 fn gateway(service: Arc<Service>, upstream: &Upstream, peer: Peer) -> GatewayEndpoint {
@@ -1932,4 +1983,140 @@ async fn admit_relay_runs_before_request_budget_and_buffer_hold_releases_before_
         "buffer_hold must be released before response streaming completes"
     );
     drop(body);
+}
+
+/// Streaming control with a parking meter, as the runtime installs for a
+/// turn's or compaction's dispatch.
+fn parked_control(
+    head: Duration,
+) -> (
+    ExchangeControl,
+    plakous_model::ModelDispatchParking,
+    crate::transport::CancellationToken,
+) {
+    let parking = plakous_model::ModelDispatchParking::new();
+    let cancellation = crate::transport::CancellationToken::new();
+    let control = ExchangeControl::streaming(Instant::now() + head, cancellation.clone())
+        .with_dispatch_parking(Some(parking.clone()));
+    (control, parking, cancellation)
+}
+
+#[tokio::test]
+async fn a_busy_gateway_is_asked_again_no_faster_than_the_floor_until_it_admits() {
+    let fixture = upstream(Script::Reply(ok_reply("text/plain", b"ok"))).await;
+    // Without a meter a busy answer is an unsent failure, as before.
+    let service = Service::new();
+    service.busy.store(1, Ordering::SeqCst);
+    let failure = relayed(gateway(Arc::clone(&service), &fixture, Peer::InProcess))
+        .execute(logical_request(), control())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (failure.transmission(), failure.cause()),
+        (TransmissionFact::NotStarted, Some("gateway_busy"))
+    );
+    assert_eq!(service.asks.lock().unwrap().len(), 1);
+
+    // With one, a relay refused at once by the account limit (advice 0)
+    // and by a gateway at capacity (advice 500 ms) keeps asking, at least
+    // the floor apart, past its 300 ms head deadline, and then runs.
+    let service = Service::new();
+    service.busy.store(2, Ordering::SeqCst);
+    service.admit_busy.store(1, Ordering::SeqCst);
+    let (control, parking, _cancellation) = parked_control(Duration::from_millis(300));
+    let started = Instant::now();
+    let response = relayed(gateway(Arc::clone(&service), &fixture, Peer::InProcess))
+        .execute(logical_request(), control)
+        .await
+        .unwrap();
+    assert_eq!(body_chunks(response).await.unwrap().concat(), b"ok");
+    let asks = service.asks.lock().unwrap().clone();
+    assert_eq!(asks.len(), 4, "three refusals and the admitted ask");
+    let floor = crate::transport::relay::BUSY_ASK_SPACING.saturating_sub(Duration::from_millis(50));
+    for pair in asks.windows(2) {
+        let gap = pair[1].duration_since(pair[0]);
+        assert!(gap >= floor, "{gap:?}");
+    }
+    assert!(parking.parked() >= 3 * floor, "{:?}", parking.parked());
+    assert!(started.elapsed() >= 3 * floor);
+    assert_eq!(fixture.accepted.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn cancelling_the_pause_between_asks_ends_the_wait_unsent() {
+    let fixture = upstream(Script::Reply(ok_reply("text/plain", b"ok"))).await;
+    let service = Service::new();
+    service.busy.store(u64::MAX, Ordering::SeqCst);
+    service.busy_after_ms.store(10_000, Ordering::SeqCst);
+    let (control, _parking, cancellation) = parked_control(Duration::from_secs(10));
+    let client = relayed(gateway(Arc::clone(&service), &fixture, Peer::InProcess));
+    let started = Instant::now();
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        cancellation.cancel();
+    });
+    let failure = client
+        .execute(logical_request(), control)
+        .await
+        .unwrap_err();
+    canceller.await.unwrap();
+    assert_eq!(
+        (failure.kind(), failure.transmission()),
+        (ErrorKind::Cancelled, TransmissionFact::NotStarted)
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(service.asks.lock().unwrap().len(), 1);
+    assert_eq!(fixture.accepted.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_relay_guard_lives_until_the_relay_ends_however_it_ends() {
+    let streaming =
+        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: 1\n\n"
+            .to_vec();
+    let truncated =
+        b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 64\r\n\r\npart".to_vec();
+    let released = |service: &Arc<Service>| {
+        let guards = service.relay_guards.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while guards.load(Ordering::SeqCst) != 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the relay guard was released");
+        }
+    };
+    for ending in ["complete", "upstream-failed", "cut", "abandoned"] {
+        let script = match ending {
+            "complete" => Script::Reply(ok_reply("text/plain", b"ok")),
+            "upstream-failed" => Script::Reply(truncated.clone()),
+            _ => Script::HangAfter(streaming.clone()),
+        };
+        let fixture = upstream(script).await;
+        let service = Service::new();
+        service.guard_relays.store(true, Ordering::SeqCst);
+        let cut = crate::transport::CancellationToken::new();
+        *service.cut.lock().unwrap() = Some(cut.clone());
+        let response = relayed(gateway(Arc::clone(&service), &fixture, Peer::InProcess))
+            .execute(logical_request(), control())
+            .await
+            .unwrap();
+        let mut body = response.into_body();
+        match ending {
+            "complete" | "upstream-failed" => while body.next_chunk().await.is_some() {},
+            "cut" => {
+                assert!(body.next_chunk().await.unwrap().is_ok());
+                assert_eq!(service.relay_guards.load(Ordering::SeqCst), 1);
+                cut.cancel();
+            }
+            _ => {
+                assert!(body.next_chunk().await.unwrap().is_ok());
+                assert_eq!(service.relay_guards.load(Ordering::SeqCst), 1);
+                drop(body);
+            }
+        }
+        released(&service).await;
+    }
 }

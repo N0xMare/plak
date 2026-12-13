@@ -228,7 +228,12 @@ impl Driver {
             }
         };
         let started = crate::executor::now();
-        let parked_before = (self.credential_wait_elapsed, self.placement_wait_elapsed);
+        let parked_before = (
+            self.credential_wait_elapsed,
+            self.placement_wait_elapsed,
+            self.dispatch_parked_elapsed,
+        );
+        let parking = plakous_model::ModelDispatchParking::new();
         let operation_deadline = started + self.config.model_operation_timeout;
         let context = self
             .telemetry_context
@@ -250,6 +255,7 @@ impl Driver {
             request,
             started,
             operation_deadline,
+            &parking,
             &mut usage,
             &mut operation_id,
             &mut validated_plan,
@@ -262,6 +268,9 @@ impl Driver {
         .await
         .map(|response| self.land_tool_calls(command, attempt_id, response));
         self.request_slot.take();
+        self.dispatch_parked_elapsed = self
+            .dispatch_parked_elapsed
+            .saturating_add(parking.parked());
         if let Err(error) = &mut result {
             error.fill_missing_wire_output_limit(prepared_wire_output_limit);
         }
@@ -321,12 +330,16 @@ impl Driver {
         status
     }
 
-    /// Credential and placement parking since `before`, which no model
-    /// operation's budget or active duration counts.
-    fn parked_since(&self, (credential, placement): (Duration, Duration)) -> Duration {
+    /// Credential, placement and dispatch parking since `before`, which no
+    /// model operation's budget or active duration counts.
+    fn parked_since(
+        &self,
+        (credential, placement, dispatch): (Duration, Duration, Duration),
+    ) -> Duration {
         self.credential_wait_elapsed
             .saturating_sub(credential)
             .saturating_add(self.placement_wait_elapsed.saturating_sub(placement))
+            .saturating_add(self.dispatch_parked_elapsed.saturating_sub(dispatch))
     }
 
     /// Takes a slot in the host's shared request budget, if it set one,
@@ -377,6 +390,7 @@ impl Driver {
         request: RoundRequest,
         started: crate::executor::Instant,
         operation_deadline: crate::executor::Instant,
+        parking: &plakous_model::ModelDispatchParking,
         observed_usage: &mut Option<Usage>,
         operation_id: &mut Option<OperationId>,
         validated_plan: &mut Option<ValidatedRequestPlan>,
@@ -652,7 +666,8 @@ impl Driver {
             command.shared.begin_model_streaming()?;
             let mut context = ModelCallContext::new(attempt_id, command.cancellation.clone(), None)
                 .with_ordinary_round()
-                .with_dispatch_timeout(self.config.model_operation_timeout);
+                .with_dispatch_timeout(self.config.model_operation_timeout)
+                .with_dispatch_parking(parking.clone());
             if let Some(fence) = fence {
                 context = context.with_dispatch_fence(fence);
             } else {
@@ -684,8 +699,20 @@ impl Driver {
             };
         };
         let digest = plan.digest();
-        let operation_timeout = crate::executor::sleep_until(operation_deadline);
+        // Time the dispatch parked before sending moves the start bound.
+        let mut unparked = Some(crate::executor::sleep_until(operation_deadline));
+        let operation_timeout = parking.expiry(|parked| match unparked.take() {
+            Some(sleep) if parked.is_zero() => sleep,
+            _ => crate::executor::sleep_until(operation_deadline + parked),
+        });
         tokio::pin!(operation_timeout);
+        let first_park = parking.expiry(|parked| async move {
+            if parked.is_zero() {
+                std::future::pending::<()>().await;
+            }
+        });
+        tokio::pin!(first_park);
+        let mut queued_published = false;
         let mut stream = match start {
             ModelStartAdmission::Ready(result) => {
                 if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
@@ -725,6 +752,13 @@ impl Driver {
                     }
                     intent = next_dispatch_intent(&mut dispatch_intent) => {
                         self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent).await?;
+                    }
+                    () = &mut first_park, if !queued_published => {
+                        queued_published = true;
+                        let _ = command.shared.events.publish(
+                            EventContext::turn(command.turn_id),
+                            AgentEventKind::ModelRequestQueued { slots: String::new() },
+                        );
                     }
                     control = self.control_receiver.recv() => {
                         let Some(control) = control else {

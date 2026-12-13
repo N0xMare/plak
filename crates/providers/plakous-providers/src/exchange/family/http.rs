@@ -443,6 +443,7 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> HttpGeneration<W, H> {
             attempt.context().ordinary_round(),
             None,
             attempt.context().dispatch_fence(),
+            attempt.context().dispatch_parking(),
         );
         let cancellation = transport.cancellation().clone();
         let exchanged = transport

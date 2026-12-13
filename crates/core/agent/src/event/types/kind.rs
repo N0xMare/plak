@@ -157,11 +157,15 @@ pub enum AgentEventKind {
     SteeringApplied,
     /// A model request is waiting for a slot in a shared request budget.
     ///
-    /// Published once per wait, before the request's operation deadline
-    /// starts; the request proceeds with `ModelDispatchStarted` once a slot
-    /// frees. `slots` is the host's label for the budget.
+    /// Published once per wait. A wait for the host's budget is published
+    /// before the request's operation deadline starts, and the request
+    /// proceeds with `ModelDispatchStarted` once a slot frees. A dispatch
+    /// whose transport parked it before sending anything publishes it once,
+    /// with an empty `slots`, when the parking begins; parked time does not
+    /// count against the operation deadline.
     ModelRequestQueued {
-        /// The host-supplied label of the budget the request waits on.
+        /// The host-supplied label of the budget the request waits on, or
+        /// empty for a parked dispatch.
         slots: String,
     },
     /// An undispatched request is waiting for the selected credential.

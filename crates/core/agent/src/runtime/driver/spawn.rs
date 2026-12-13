@@ -261,6 +261,7 @@ impl PreparedAgent {
             request_slot: None,
             credential_wait_elapsed: std::time::Duration::ZERO,
             placement_wait_elapsed: std::time::Duration::ZERO,
+            dispatch_parked_elapsed: std::time::Duration::ZERO,
             prompt_in_history: None,
             restored_turn: None,
             appended_prompt: None,

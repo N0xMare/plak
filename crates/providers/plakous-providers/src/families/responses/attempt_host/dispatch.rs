@@ -125,6 +125,7 @@ async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
         attempt.ordinary_round,
         attempt.hard_deadline,
         fence.as_ref(),
+        attempt.dispatch_parking.as_ref(),
     );
     let http_cancellation = transport.cancellation().clone();
     let revalidation = ResponsesRevalidationRequest {
@@ -148,10 +149,23 @@ async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
             facts: attempt.facts(),
         });
     }
-    let response = match transport
+    let parked_before = attempt
+        .dispatch_parking
+        .as_ref()
+        .map(plakous_model::ModelDispatchParking::parked);
+    let head = transport
         .send_authorized(client, request, &attempt.cancellation)
-        .await
-    {
+        .await;
+    // Time parked during this send moved its head deadline; the attempt's
+    // later reads keep the same shift.
+    if let (Some(parking), Some(before)) = (&attempt.dispatch_parking, parked_before) {
+        let parked = parking.parked().saturating_sub(before);
+        attempt.deadline = attempt
+            .deadline
+            .checked_add(parked)
+            .unwrap_or(attempt.deadline);
+    }
+    let response = match head {
         AuthorizedHead::Ready(response) => response,
         AuthorizedHead::Cancelled => {
             finish_after_authorization(attempt);

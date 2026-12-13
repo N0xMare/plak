@@ -533,9 +533,12 @@ impl RelayClient {
             .hop
             .with_limits(hop_limits(limits))
             .map_err(|_| unsent(ErrorKind::Internal, "relay_limits"))?;
+        let mut control = control;
         let mut expected = prepared.expected.clone();
         let mut attempt = 0;
+        let mut reprepared = 0;
         loop {
+            let asked = Instant::now();
             let envelope = RelayEnvelope {
                 operation: operation.clone(),
                 attempt,
@@ -604,9 +607,34 @@ impl RelayClient {
             };
             match exchange.send(exchange_attempt).await? {
                 Answer::Relayed(response) => return Ok(response),
+                Answer::Refused(GatewayRefusal::Busy { retry_after_ms })
+                    if control.dispatch_parking().is_some() =>
+                {
+                    // Nothing was sent: the whole ask and the pause before
+                    // the next one are parked time.
+                    let parking = control.dispatch_parking().cloned();
+                    let pause = busy_pause(retry_after_ms, asked.elapsed());
+                    let parked = asked.elapsed().saturating_add(pause);
+                    if let Some(parking) = parking {
+                        parking.park(parked);
+                    }
+                    control = control.parked_by(parked);
+                    if !pause_unless_cancelled(pause, control.cancellation()).await {
+                        return Err(Failure::new(
+                            Phase::Connect,
+                            TransmissionFact::NotStarted,
+                            ErrorKind::Cancelled,
+                        )
+                        .with_cause("gateway_busy"));
+                    }
+                    attempt += 1;
+                    if let Some(fence) = control.dispatch_fence() {
+                        fence.permit_retry(plakous_model::ModelDispatchRetry::ProvenUnsent);
+                    }
+                }
                 Answer::Refused(GatewayRefusal::FenceMoved { facts })
                     if !control.exact_fence()
-                        && attempt < MAX_FENCE_REPREPARATIONS
+                        && reprepared < MAX_FENCE_REPREPARATIONS
                         && facts.account == prepared.account =>
                 {
                     let Some(moved) = facts.expected_fence().filter(|moved| {
@@ -617,6 +645,7 @@ impl RelayClient {
                     };
                     expected = moved;
                     attempt += 1;
+                    reprepared += 1;
                     if let Some(fence) = control.dispatch_fence() {
                         fence.permit_retry(plakous_model::ModelDispatchRetry::ProvenUnsent);
                     }
@@ -934,6 +963,40 @@ fn relay_limits(limits: &Limits) -> RelayLimits {
         max_chunk_bytes: u32::try_from(limits.max_response_chunk_bytes.min(MAX_DATA_BYTES))
             .unwrap_or(1)
             .max(1),
+    }
+}
+
+/// The least time between two asks of a busy gateway, however fast it
+/// refuses, so a waiting request never spins against it.
+pub const BUSY_ASK_SPACING: Duration = Duration::from_secs(1);
+
+/// The longest pause a gateway's `retry_after_ms` can ask for.
+const MAX_BUSY_PAUSE: Duration = Duration::from_secs(10);
+
+/// The pause before asking a busy gateway again: its advice, capped, and at
+/// least what keeps successive asks [`BUSY_ASK_SPACING`] apart.
+fn busy_pause(retry_after_ms: u64, ask_took: Duration) -> Duration {
+    Duration::from_millis(retry_after_ms)
+        .min(MAX_BUSY_PAUSE)
+        .max(BUSY_ASK_SPACING.saturating_sub(ask_took))
+}
+
+/// Sleeps for `pause`; `false` when `cancellation` ends it first.
+async fn pause_unless_cancelled(
+    pause: Duration,
+    cancellation: &crate::transport::CancellationToken,
+) -> bool {
+    if cancellation.is_cancelled() {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let sleep = tokio::time::sleep(pause);
+    #[cfg(target_arch = "wasm32")]
+    let sleep = plakous_model::local_runtime::sleep(pause);
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => false,
+        () = sleep => true,
     }
 }
 

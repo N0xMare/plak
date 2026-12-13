@@ -586,6 +586,7 @@ fn monotonic_now() -> Instant {
 pub struct ResponsesAttempt {
     ordinary_round: bool,
     dispatch_fence: Option<plakous_model::ModelDispatchFence>,
+    dispatch_parking: Option<plakous_model::ModelDispatchParking>,
     #[cfg(all(
         feature = "gateway-client",
         any(
@@ -620,6 +621,7 @@ impl ResponsesAttempt {
 
     pub(super) fn with_dispatch_fence(mut self, context: &plakous_model::ModelCallContext) -> Self {
         self.dispatch_fence = context.dispatch_fence().cloned();
+        self.dispatch_parking = context.dispatch_parking().cloned();
         self
     }
 
@@ -654,6 +656,7 @@ impl ResponsesAttempt {
             authority,
             ordinary_round: false,
             dispatch_fence: None,
+            dispatch_parking: None,
             #[cfg(all(
                 feature = "gateway-client",
                 any(

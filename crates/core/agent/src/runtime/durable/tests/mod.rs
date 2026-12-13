@@ -93,6 +93,7 @@ mod continuation_refusal;
 mod continuation_reopen;
 mod descriptor_fixtures;
 mod direct_patch;
+mod dispatch_parking;
 mod fence_compaction;
 mod historical_compaction;
 mod lease_permits;

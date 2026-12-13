@@ -150,6 +150,9 @@ struct Driver {
     /// Time this driver spent parked on a held runner placement; excluded
     /// from every model operation's budget like credential parking.
     placement_wait_elapsed: Duration,
+    /// Time this driver's dispatches spent parked before anything was sent,
+    /// as their transports metered it; excluded like credential parking.
+    dispatch_parked_elapsed: Duration,
     credential_wait: Arc<Mutex<Option<super::CredentialWait>>>,
     effect_decision_tombstones: VecDeque<EffectDecisionTombstone>,
     command_ledger: BTreeMap<CommandId, CommandLedgerEntry>,
