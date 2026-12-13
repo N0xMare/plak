@@ -20,6 +20,8 @@ const stalls = new Set();
 let hold = null;
 // Whether the fixture plays a gateway outage (`/fixture-outage`).
 let down = false;
+// How long `/versions` waits before it answers (`/fixture-slow-status`).
+let slowStatusMs = 0;
 let nextId = 0;
 
 function frame(kind, payload) {
@@ -240,7 +242,10 @@ export default {
         if (url.origin !== "http://gateway.invalid" || request.headers.get("plak-gateway-key") !== caller) {
             return new Response(null, { status: 403 });
         }
-        if (request.method === "GET" && url.pathname === "/versions") return Response.json({ versions: [2, 3], instance });
+        if (request.method === "GET" && url.pathname === "/versions") {
+            if (slowStatusMs > 0) await new Promise(resolve => setTimeout(resolve, slowStatusMs));
+            return Response.json({ versions: [2, 3], instance });
+        }
         if (request.method === "GET" && url.pathname === "/fixture-counts") {
             return Response.json({ ...counts, open: stalls.size });
         }
@@ -249,6 +254,10 @@ export default {
             const { held } = await request.json();
             hold = held === "all" || held === "final" || held === "tools" ? held : null;
             return Response.json({ held: hold });
+        }
+        if (url.pathname === "/fixture-slow-status") {
+            slowStatusMs = (await request.json()).delay_ms;
+            return Response.json({ delay_ms: slowStatusMs });
         }
         if (url.pathname === "/fixture-outage") {
             down = (await request.json()).down === true;

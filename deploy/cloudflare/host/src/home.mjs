@@ -29,6 +29,8 @@ const etag = revision => ({ etag: '"' + revision + '"' });
 const response = (status, headers) => new Response(null, { status, headers });
 const liveKey = (tree, line) => JSON.stringify([tree, line]);
 const PRESENCE_MS = 2_000;
+// How long `session_options` waits for the gateway's account list.
+const ACCOUNTS_MS = 2_000;
 const REVISION = /^(0|[1-9][0-9]{0,19})$/;
 const principalSet = principals => JSON.stringify([...new Set(principals)].sort());
 
@@ -885,6 +887,28 @@ export class Home extends DurableObject {
             if (online !== null) presence[name] = online;
         }
         return presence;
+    }
+
+    /**
+     * Wire `session_options`: each gateway account and whether it is ready,
+     * from the fast account list. `null` when the gateway is unconfigured,
+     * refuses or does not answer within `timeout`, so a slow gateway never
+     * delays the answer by more than that.
+     */
+    async optionAccounts(timeout = ACCOUNTS_MS) {
+        let timer;
+        try {
+            const read = await Promise.race([
+                readGatewayAccounts(this.env.GATEWAY, this.env.GATEWAY_KEY),
+                new Promise(resolve => { timer = setTimeout(() => resolve(null), timeout); }),
+            ]);
+            const rows = read?.ok ? read.body.accounts : null;
+            return Array.isArray(rows) ? rows.map(({ account, ready }) => ({ account, ready })) : null;
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */

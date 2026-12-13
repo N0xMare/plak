@@ -15,7 +15,7 @@ use super::{
     SubmitSession,
 };
 
-pub use directory::{DirectoryRead, DirectoryWatch, list, options, watch};
+pub use directory::{DirectoryRead, DirectoryWatch, GatewayAccount, list, options, watch};
 pub(in crate::hosted::cloud) use viewport::{AgentCursor, Viewport};
 pub use viewport::{
     AgentRead, AgentView, AttachmentRead, AttachmentView, LineDelta, LiveText, body_mut,

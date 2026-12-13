@@ -108,6 +108,16 @@ pub async fn machines(
     Ok(Exit::Completed)
 }
 
+/// A template's readiness as one word, with the reason a not-ready one gives.
+pub fn readiness(readiness: &plakd_wire_types::v14::TemplateReadiness) -> String {
+    use plakd_wire_types::v14::TemplateReadiness;
+    match readiness {
+        TemplateReadiness::Ready => "ready".to_owned(),
+        TemplateReadiness::NotEvaluated => "not_evaluated".to_owned(),
+        TemplateReadiness::NotReady { reason } => format!("not_ready: {reason}"),
+    }
+}
+
 pub async fn profiles(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
     let host = crate::host(host)?;
     let mut connection = crate::connect(&host).await?;
@@ -136,8 +146,7 @@ pub async fn profiles(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
         }
     }
     for template in &options.templates {
-        let readiness =
-            crate::turn::tag(serde_json::to_value(&template.readiness).unwrap_or_default());
+        let readiness = readiness(&template.readiness);
         if out.json {
             let mut object = serde_json::to_value(template).unwrap_or_default();
             object["type"] = "template".into();

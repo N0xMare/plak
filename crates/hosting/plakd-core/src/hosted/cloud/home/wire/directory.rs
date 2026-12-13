@@ -1,20 +1,23 @@
 use std::collections::BTreeMap;
 
 use plakd_wire_types::HostedSettings;
+use plakd_wire_types::hosted_settings::HostedTemplate;
 use plakd_wire_types::topology::NodeStatus;
 use plakd_wire_types::v14::{
     self, AttentionReason, Cost, LiveWork, PlacementReasonV14, ProfileRole, ProfileRow,
-    ProfilesView, RunnerPhase, ServiceTier, SessionRow, TreeCost,
+    ProfilesView, RunnerPhase, ServiceTier, SessionRow, TemplateReadiness, TemplateRow, TreeCost,
 };
 use plakd_wire_types::views::ReadyCatalog;
 use plakd_wire_types::wire::{
-    AttachmentId, NodeAddress, PlacementReason as SharedPlacementReason, RecentWorkspace,
-    RequestId, RunnerLabel, SessionActivity, SessionEnvironment, SessionResidency, WireError,
-    WorkspaceProbe, WorkspaceRefusalKind,
+    AccountOption, AttachmentId, KindAccounts, NodeAddress,
+    PlacementReason as SharedPlacementReason, RecentWorkspace, RequestId, RunnerLabel,
+    SessionActivity, SessionEnvironment, SessionResidency, WireError, WorkspaceProbe,
+    WorkspaceRefusalKind,
 };
 use serde::Deserialize;
 
 use super::{answer, text};
+use crate::hosted::account::AccountRef;
 use crate::hosted::cloud::home::{DirectoryProjection, RunnerPin};
 use crate::hosted::line_settings::default_profile_name;
 use crate::hosted::sessions::RunnerDisplay;
@@ -172,13 +175,97 @@ pub fn watch(
     })
 }
 
-fn build_role(name: &str, settings: &HostedSettings) -> Option<ProfileRole> {
-    let template = settings.templates.get(name)?;
-    let service_tier = match template.processing_tier.as_deref() {
+/// One account the credential gateway reported, with its readiness.
+#[derive(Deserialize)]
+pub struct GatewayAccount {
+    account: String,
+    ready: bool,
+}
+
+fn service_tier(template: &HostedTemplate) -> Option<ServiceTier> {
+    match template.processing_tier.as_deref() {
         Some("fast") => Some(ServiceTier::Fast),
         Some("ultrafast") => Some(ServiceTier::Ultrafast),
         _ => None,
+    }
+}
+
+/// The provider kind an account reference names, such as `codex` for
+/// `codex/work`.
+fn kind_of(account: &str) -> Option<String> {
+    account
+        .parse::<AccountRef>()
+        .ok()
+        .map(|account| account.vertical().as_str().to_owned())
+}
+
+/// The gateway's accounts, one row per provider kind.
+fn kind_accounts(accounts: &[GatewayAccount]) -> Vec<KindAccounts> {
+    let mut grouped: BTreeMap<String, Vec<AccountOption>> = BTreeMap::new();
+    for row in accounts {
+        let Some(kind) = kind_of(&row.account) else {
+            continue;
+        };
+        grouped.entry(kind).or_default().push(AccountOption {
+            account: row.account.clone(),
+            ready: row.ready,
+            label: None,
+        });
+    }
+    grouped
+        .into_iter()
+        .map(|(kind, rows)| KindAccounts { kind, rows })
+        .collect()
+}
+
+/// One row per settings template. A template is ready when the gateway has
+/// a ready account of its provider kind; without a gateway answer
+/// (`accounts` is `None`) none is evaluated.
+fn build_templates(
+    settings: Option<&HostedSettings>,
+    accounts: Option<&[KindAccounts]>,
+) -> Vec<TemplateRow> {
+    let Some(settings) = settings else {
+        return Vec::new();
     };
+    settings
+        .templates
+        .iter()
+        .map(|(name, template)| {
+            let readiness = accounts.map_or(TemplateReadiness::NotEvaluated, |accounts| {
+                let kind = kind_of(&template.account).unwrap_or_else(|| template.account.clone());
+                let rows = accounts
+                    .iter()
+                    .find(|row| row.kind == kind)
+                    .map_or(&[][..], |row| row.rows.as_slice());
+                if rows.iter().any(|row| row.ready) {
+                    TemplateReadiness::Ready
+                } else if rows.is_empty() {
+                    TemplateReadiness::NotReady {
+                        reason: format!("no {kind} account"),
+                    }
+                } else {
+                    TemplateReadiness::NotReady {
+                        reason: format!("no {kind} account is ready"),
+                    }
+                }
+            });
+            TemplateRow {
+                name: name.clone(),
+                account: template.account.clone(),
+                model: template.model.clone(),
+                effort: template.effort.clone(),
+                composition: template.composition.as_str().to_owned(),
+                service_tier: service_tier(template),
+                readiness,
+            }
+        })
+        .collect()
+}
+
+fn build_role(name: &str, settings: &HostedSettings) -> Option<ProfileRole> {
+    let template = settings.templates.get(name)?;
+    let service_tier = service_tier(template);
     Some(ProfileRole {
         label: name.to_owned(),
         template: Some(name.to_owned()),
@@ -260,14 +347,21 @@ fn validate_workspace_path(path: &str) -> Result<(), (WorkspaceRefusalKind, Opti
 }
 
 /// Encode `session_options` from proven runner pins, settings profiles and
-/// recent workspaces in the hosted Home directory. `presence` holds the relay's
-/// live verdict by runner name; a runner without one keeps the paired default,
-/// ready, as when the deployment binds no relay.
+/// templates, the gateway's accounts and recent workspaces in the hosted Home
+/// directory. `presence` holds the relay's live verdict by runner name; a
+/// runner without one keeps the paired default, ready, as when the deployment
+/// binds no relay. `accounts` is `None` when the gateway did not answer: the
+/// answer then lists no accounts and evaluates no template.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each input is one distinct source of the answer"
+)]
 pub fn options(
     id: RequestId,
     settings: Option<&HostedSettings>,
     pins: &[(String, RunnerPin)],
     presence: &BTreeMap<String, bool>,
+    accounts: Option<&[GatewayAccount]>,
     projections: Vec<DirectoryProjection>,
     workspace: Option<&WorkspaceProbe>,
     now_secs: u64,
@@ -338,6 +432,8 @@ pub fn options(
         .collect();
 
     let profiles = build_profiles(settings);
+    let accounts = accounts.map(kind_accounts);
+    let templates = build_templates(settings, accounts.as_deref());
     let workspace = workspace.map(|probe| {
         let paired = pins
             .iter()
@@ -352,7 +448,7 @@ pub fn options(
             Ok(()) => v14::WorkspaceOptions::Valid {
                 canonical_path: probe.path.clone(),
                 profiles: profiles.clone(),
-                templates: Vec::new(),
+                templates: templates.clone(),
                 models: ReadyCatalog::new(Vec::new()),
             },
             Err((kind, canonical)) => v14::WorkspaceOptions::Refused {
@@ -372,9 +468,9 @@ pub fn options(
                 runners,
                 models: ReadyCatalog::new(Vec::new()),
                 profiles,
-                templates: Vec::new(),
+                templates,
                 workspace,
-                accounts: Vec::new(),
+                accounts: accounts.unwrap_or_default(),
             }),
         },
     )
@@ -510,12 +606,21 @@ mod tests {
             },
             path: "/work/repo".into(),
         };
+        // The kind's default slot is signed out, a named account of it is
+        // ready, and the other kind's only account is not.
+        let accounts: Vec<GatewayAccount> = serde_json::from_value(json!([
+            {"account": "openai", "ready": false},
+            {"account": "claude", "ready": false},
+            {"account": "openai/work", "ready": true},
+        ]))
+        .unwrap();
         let valid: Value = serde_json::from_str(
             &options(
                 7,
                 Some(&settings),
                 &pins,
                 &BTreeMap::new(),
+                Some(&accounts),
                 vec![row("s1", 5000, false)],
                 Some(&probe),
                 1234,
@@ -547,6 +652,50 @@ mod tests {
             valid["outcome"]["ok"]["options"]["workspace"]["canonical_path"],
             "/work/repo"
         );
+        // One row per template, ready when its kind has a ready account.
+        let templates = &valid["outcome"]["ok"]["options"]["templates"];
+        let readiness: Vec<_> = templates
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (&row["name"], &row["account"], &row["readiness"]))
+            .collect();
+        assert_eq!(
+            readiness,
+            [
+                (
+                    &json!("claude"),
+                    &json!("claude"),
+                    &json!({"state": "not_ready", "reason": "no claude account is ready"})
+                ),
+                (
+                    &json!("coder"),
+                    &json!("openai"),
+                    &json!({"state": "ready"})
+                ),
+                (
+                    &json!("helper"),
+                    &json!("openai"),
+                    &json!({"state": "ready"})
+                ),
+            ]
+        );
+        assert_eq!(templates[1]["model"], "gpt-5.4");
+        assert_eq!(templates[1]["composition"], "direct");
+        assert_eq!(
+            &valid["outcome"]["ok"]["options"]["workspace"]["templates"],
+            templates
+        );
+        assert_eq!(
+            valid["outcome"]["ok"]["options"]["accounts"],
+            json!([
+                {"kind": "claude", "rows": [{"account": "claude", "ready": false}]},
+                {"kind": "openai", "rows": [
+                    {"account": "openai", "ready": false},
+                    {"account": "openai/work", "ready": true}
+                ]}
+            ])
+        );
 
         let trailing = WorkspaceProbe {
             path: "/work/repo/".into(),
@@ -558,6 +707,7 @@ mod tests {
                 Some(&settings),
                 &pins,
                 &BTreeMap::new(),
+                None,
                 Vec::new(),
                 Some(&trailing),
                 1234,
@@ -568,6 +718,20 @@ mod tests {
         assert_eq!(
             non_canonical["outcome"]["ok"]["options"]["workspace"]["refusal"]["kind"],
             "not_canonical"
+        );
+        // Without a gateway answer no account is listed and no template
+        // is evaluated.
+        assert!(
+            non_canonical["outcome"]["ok"]["options"]
+                .get("accounts")
+                .is_none()
+        );
+        assert!(
+            non_canonical["outcome"]["ok"]["options"]["templates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["readiness"] == json!({"state": "not_evaluated"}))
         );
         assert_eq!(
             non_canonical["outcome"]["ok"]["options"]["workspace"]["refusal"]["canonical"],
@@ -584,6 +748,7 @@ mod tests {
                 Some(&settings),
                 &pins,
                 &BTreeMap::new(),
+                None,
                 Vec::new(),
                 Some(&traversal),
                 1234,
@@ -609,6 +774,7 @@ mod tests {
                 Some(&settings),
                 &pins,
                 &BTreeMap::new(),
+                None,
                 Vec::new(),
                 Some(&unpaired),
                 1234,
@@ -636,7 +802,7 @@ mod tests {
         ];
         let presence = BTreeMap::from([("away".to_owned(), false), ("here".to_owned(), true)]);
         let reply: Value = serde_json::from_str(
-            &options(1, None, &pins, &presence, Vec::new(), None, 99).unwrap(),
+            &options(1, None, &pins, &presence, None, Vec::new(), None, 99).unwrap(),
         )
         .unwrap();
         let runners = &reply["outcome"]["ok"]["options"]["runners"];

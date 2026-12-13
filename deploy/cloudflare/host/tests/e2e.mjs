@@ -866,6 +866,29 @@ export const e2e = {
         const options = (await client.read(frame => frame.id === 100, "session options")).outcome.ok?.options;
         check(options?.runners?.length === 1 && options.runners[0].runner.runner_id === pin.machine
             && options.runners[0].status.status === "ready", "without a relay a paired runner stays ready", options);
+        // The gateway's accounts by kind, and a row per template, ready when
+        // its kind has a ready account.
+        check(JSON.stringify(options.accounts) === JSON.stringify([
+            { kind: "claude", rows: [{ account: "claude/work", ready: false }] },
+            { kind: "openai", rows: [{ account: "openai", ready: true }] },
+        ]), "session options list the gateway's accounts by kind", options.accounts);
+        check(JSON.stringify(options.templates.map(row => [row.name, row.account, row.readiness])) === JSON.stringify([
+            ["coder", "openai", { state: "ready" }], ["helper", "openai", { state: "ready" }],
+        ]), "session options list each template with its readiness", options.templates);
+        // A gateway slower than the bound delays the answer by the bound
+        // alone, which then lists no account and evaluates no template.
+        const slowStatus = delay_ms => env.GATEWAY.fetch("http://gateway.invalid/fixture-slow-status", {
+            method: "POST", headers: { "plak-gateway-key": "offline-e2e-gateway" }, body: JSON.stringify({ delay_ms }),
+        });
+        await slowStatus(4_000);
+        const asked = Date.now();
+        client.req(101, { op: "session_options" });
+        const slow = (await client.read(frame => frame.id === 101, "slow session options")).outcome.ok?.options;
+        const waited = Date.now() - asked;
+        await slowStatus(0);
+        check(waited < 3_500 && slow?.accounts === undefined && slow?.templates?.length === 2
+            && slow.templates.every(row => row.readiness.state === "not_evaluated"),
+        "a slow gateway leaves the templates unevaluated", { waited, slow });
         client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
             runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
         const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;

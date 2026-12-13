@@ -325,8 +325,10 @@ impl HomeActivation {
         workspace: &str,
         now_secs: u64,
         presence: &str,
+        accounts: &str,
     ) -> std::result::Result<String, JsError> {
         let presence: std::collections::BTreeMap<String, bool> = serde_json::from_str(presence)?;
+        let accounts: Option<Vec<wire::GatewayAccount>> = serde_json::from_str(accounts)?;
         let (settings, pins, directory) = self.run(|home| {
             Ok((
                 home.settings()?.document,
@@ -340,6 +342,7 @@ impl HomeActivation {
             settings.as_ref(),
             &pins,
             &presence,
+            accounts.as_deref(),
             directory,
             probe.as_ref(),
             now_secs,

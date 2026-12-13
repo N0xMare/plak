@@ -840,14 +840,20 @@ export class WireSockets {
                 }
                 return;
             }
-            case "options":
+            case "options": {
+                // Both reads are bounded, and run together.
+                const [presence, accounts] = await Promise.all([
+                    this.home.runnerPresence(), this.home.optionAccounts(),
+                ]);
                 send(this.activation.wire_options(
                     BigInt(op.id),
                     encode(op.workspace ?? null),
                     BigInt(Math.floor(Date.now() / 1000)),
-                    encode(await this.home.runnerPresence()),
+                    encode(presence),
+                    encode(accounts),
                 ));
                 return;
+            }
             case "watch":
                 if (state.watch) { reply("one_in_flight"); return; }
                 state.watch = { attachment: state.next++, seq: 0, include_archived: op.include_archived };

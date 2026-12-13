@@ -545,6 +545,9 @@ expectExit(cli(["machines", "dirs", "nosuch"]), 3, "machines dirs of an unpaired
 const profiles = cli(["profiles"]);
 expectExit(profiles, 0, "profiles");
 check(profiles.stdout.includes("* profile main  openrouter/vendor/model-wide\n"), "profiles", profiles.stdout);
+// This fixture gateway answers no account status, so no template is evaluated.
+check(profiles.stdout.includes("  template coder  openrouter/vendor/model-wide  not_evaluated\n"),
+    "profiles list each template with its readiness", profiles.stdout);
 // The fixture gateway answers but refuses its account list.
 const accounts = cli(["accounts"]);
 expectExit(accounts, 3, "accounts on a refusing gateway");

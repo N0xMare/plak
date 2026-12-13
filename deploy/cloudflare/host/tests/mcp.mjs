@@ -76,6 +76,9 @@ const catalog = await tool("plak_catalog");
 check(!catalog.error && catalog.value.defaults.machine === "fake" && catalog.value.defaults.workspace === "/work"
     && catalog.value.machines.some(machine => machine.name === "fake" && machine.online === true)
     && catalog.value.profiles.some(profile => profile.id === "main"), "plak_catalog", catalog);
+check(JSON.stringify(catalog.value.templates.map(row => [row.name, row.model, row.readiness])) === JSON.stringify(
+    [["coder", "openrouter=vendor/model-wide", "not_evaluated"]]),
+"plak_catalog lists each template with its readiness", catalog.value.templates);
 
 // A run on the defaults that finishes within its wait.
 const done = await tool("plak_run", { prompt: bash("echo mcp-one") });

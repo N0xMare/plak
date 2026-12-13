@@ -777,7 +777,7 @@ async fn catalog(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Fail
         .map(|template| {
             json!({"name": template.name,
                 "model": format!("{}={}", template.account, template.model),
-                "readiness": turn::tag(serde_json::to_value(&template.readiness).unwrap_or_default())})
+                "readiness": crate::catalog::readiness(&template.readiness)})
         })
         .collect();
     let accounts: Vec<Value> = options
