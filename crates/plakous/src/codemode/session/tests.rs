@@ -24,8 +24,8 @@ use plakous_tools::{
 use serde_json::{Value, json};
 
 use super::super::{
-    CellStore, CellStoreError, CellValue, Completion, NestedCall, NestedCallFuture, NestedCallSite,
-    NestedTool, OutputItem,
+    CellStore, CellStoreError, CellValue, Completion, NestedCall, NestedCallEvent,
+    NestedCallFuture, NestedCallObserver, NestedCallPhase, NestedCallSite, NestedTool, OutputItem,
 };
 use super::*;
 
@@ -516,6 +516,98 @@ async fn a_cell_resumes_from_the_store_alone_after_a_reset_between_every_step() 
     Ok(())
 }
 
+/// Every report a session's observer was told, across sessions.
+#[derive(Default)]
+struct Reports(Mutex<Vec<NestedCallEvent>>);
+
+impl NestedCallObserver for Reports {
+    fn observe(&self, event: NestedCallEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+impl Reports {
+    /// The phases reported for each call, by call in the order first seen.
+    fn by_call(&self) -> Vec<(String, Vec<NestedCallPhase>)> {
+        let mut calls: Vec<(String, Vec<NestedCallPhase>)> = Vec::new();
+        for event in self.0.lock().unwrap().iter() {
+            match calls.iter_mut().find(|(call, _)| *call == event.call) {
+                Some((_, phases)) => phases.push(event.phase.clone()),
+                None => calls.push((event.call.clone(), vec![event.phase.clone()])),
+            }
+        }
+        calls
+    }
+}
+
+/// A host that shows a cell's nested calls is told of each one as the cell
+/// makes it and again as its answer arrives, under the call that started
+/// the cell, even when later calls on fresh sessions drive it.
+#[tokio::test]
+async fn an_observer_sees_each_nested_call_sent_and_answered_across_resets() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let reports = Arc::new(Reports::default());
+    let observed = |session: CellSession| {
+        session.with_observer(Arc::clone(&reports) as Arc<dyn NestedCallObserver>)
+    };
+    let outer = outer_call(ORIGIN)?;
+    let first = observed(session(&store, &target, false)?)
+        .exec(
+            Language::JavaScript,
+            "const a = await tools.double({n: 3}); await tools.double({n: a.doubled});",
+            ZERO,
+            &outer.context,
+        )
+        .await?;
+    let waiter = outer_call(LATER)?;
+    let mut state = first.state;
+    for _ in 0..20 {
+        if state != CellState::Running {
+            break;
+        }
+        state = observed(session(&store, &target, false)?)
+            .wait(&first.cell, ZERO, false, &waiter.context)
+            .await?
+            .state;
+    }
+    assert!(matches!(state, CellState::Done(_)), "{state:?}");
+    let origin = CallId::from_str(OUTER_CALL)?;
+    let ids = [
+        nested_call_id(origin, &first.cell, 1)?.to_string(),
+        nested_call_id(origin, &first.cell, 2)?.to_string(),
+    ];
+    let calls = reports.by_call();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(call, _)| call.as_str())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    for ((_, phases), (input, answer)) in calls.iter().zip([(3, 6), (6, 12)]) {
+        // A restored cell reads a stored answer again and reports it again;
+        // the first report is the send, and every later one the answer.
+        assert_eq!(phases[0], NestedCallPhase::Sent(json!({"n": input})));
+        assert!(phases.len() > 1);
+        for phase in &phases[1..] {
+            assert_eq!(
+                *phase,
+                NestedCallPhase::Answered(Ok(CellValue::from(json!({"doubled": answer}))))
+            );
+        }
+    }
+    for event in reports.0.lock().unwrap().iter() {
+        assert_eq!(event.origin, OUTER_CALL);
+        assert_eq!(event.cell, first.cell);
+        assert_eq!(
+            (event.tool.as_str(), event.canonical.as_str()),
+            ("double", "double")
+        );
+    }
+    Ok(())
+}
+
 /// The nested call's key (run, turn, attempt, call id) is the starting
 /// call's however late it is sent; its claim evidence and deadline are
 /// those of the call sending it. A reset after a replay-safe call ran but
@@ -752,7 +844,9 @@ async fn terminate_cancels_a_nested_call_in_flight() -> TestResult {
     let target = Arc::new(Target::default());
     target.hold.store(true, Ordering::Release);
     let outer = outer_call(ORIGIN)?;
-    let session = session(&store, &target, false)?;
+    let reports = Arc::new(Reports::default());
+    let session = session(&store, &target, false)?
+        .with_observer(Arc::clone(&reports) as Arc<dyn NestedCallObserver>);
     let started = session
         .exec(
             Language::JavaScript,
@@ -768,6 +862,15 @@ async fn terminate_cancels_a_nested_call_in_flight() -> TestResult {
         .await?;
     assert_eq!(ended.state, CellState::Terminated);
     assert!(target.saw_cancel.load(Ordering::Acquire));
+    // A host showing the call sees it end unanswered.
+    let phases = reports.by_call().pop().map(|(_, phases)| phases);
+    assert_eq!(
+        phases,
+        Some(vec![
+            NestedCallPhase::Sent(json!({"n": 5})),
+            NestedCallPhase::Dropped
+        ])
+    );
     assert_eq!(target.executions(), Vec::<CallId>::new());
     assert_eq!(store.keys(), [INDEX]);
     Ok(())

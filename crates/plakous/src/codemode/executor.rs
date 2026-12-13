@@ -94,6 +94,49 @@ pub struct NestedCallSite {
     pub call: String,
 }
 
+/// One nested call of a cell, as a [`NestedCallObserver`] is told of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NestedCallEvent {
+    /// The call that started the cell, which its nested calls belong to
+    /// however many later calls observe it.
+    pub origin: String,
+    /// The cell's id.
+    pub cell: String,
+    /// The nested call's derived id ([`super::nested_call_id`]).
+    pub call: String,
+    /// The tool, by the name the cell called it.
+    pub tool: String,
+    /// The registered tool it runs as: for a projected tool the one
+    /// canonical tool it lowers to, else `tool`.
+    pub canonical: String,
+    /// What happened to the call.
+    pub phase: NestedCallPhase,
+}
+
+/// What happened to a nested call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NestedCallPhase {
+    /// The session took the request with this input. A call sent again
+    /// after a restore, or refused without running, is reported again.
+    Sent(Value),
+    /// The cell got this answer: the call's, or one the session gave
+    /// without running it. Reported again when a restored cell reads a
+    /// stored answer.
+    Answered(Result<CellValue, String>),
+    /// The call was dropped unanswered: the call driving the cell was
+    /// cancelled, or the cell ended or was terminated first.
+    Dropped,
+}
+
+/// Told of each nested call a [`super::CellSession`]'s cells make, as it
+/// happens, for a host that shows them. It is told synchronously and must
+/// not block; a report may repeat, and one made just before the process
+/// stops may be lost.
+pub trait NestedCallObserver: Send + Sync {
+    /// Takes one report.
+    fn observe(&self, event: NestedCallEvent);
+}
+
 /// The future of one nested call: JSON or text for the cell, or the error
 /// the cell sees.
 pub type NestedCallFuture<'a> =
@@ -585,6 +628,8 @@ pub struct CodeModeToolOptions {
     /// The policy each nested call is admitted under, by the nested tool's
     /// own definition, as a direct call of it would be.
     pub policy: Arc<dyn ToolPolicy>,
+    /// Told of each nested call the cells make.
+    pub observer: Option<Arc<dyn NestedCallObserver>>,
 }
 
 impl std::fmt::Debug for CodeModeToolOptions {
@@ -598,6 +643,7 @@ impl std::fmt::Debug for CodeModeToolOptions {
             .field("max_result_bytes", &self.max_result_bytes)
             .field("id_prefix", &self.id_prefix)
             .field("policy", &self.policy.revision())
+            .field("observer", &self.observer.is_some())
             .finish()
     }
 }
@@ -624,6 +670,7 @@ impl Default for CodeModeToolOptions {
             // Every registered nested tool, as before nested calls were
             // admitted; an embedder with a fenced policy passes it here.
             policy: Arc::new(AlwaysAllowPolicy),
+            observer: None,
         }
     }
 }
@@ -643,7 +690,7 @@ pub fn code_mode_registrations(
     options: &CodeModeToolOptions,
 ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
     nested.truncate(options.max_nested);
-    let session = Arc::new(CellSession::new(
+    let mut session = CellSession::new(
         Arc::clone(store),
         Arc::clone(clock),
         nested,
@@ -657,7 +704,11 @@ pub fn code_mode_registrations(
             retain_state: false,
             ..CellSessionOptions::default()
         },
-    )?);
+    )?;
+    if let Some(observer) = &options.observer {
+        session = session.with_observer(Arc::clone(observer));
+    }
+    let session = Arc::new(session);
     [Language::JavaScript, Language::Python]
         .into_iter()
         .map(|language| {

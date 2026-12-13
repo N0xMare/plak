@@ -59,7 +59,10 @@ use plakous_tools::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::executor::{CellStore, NestedCall, NestedCallSite, NestedTool};
+use super::executor::{
+    CellStore, NestedCall, NestedCallEvent, NestedCallObserver, NestedCallPhase, NestedCallSite,
+    NestedTool,
+};
 use super::{
     Cell, CellValue, Completion, JavaScriptCell, JavaScriptSetup, JavaScriptTool,
     JavaScriptToolKind, Language, Limits, OutputItem, PythonBinding, PythonBootstrap, PythonInput,
@@ -326,6 +329,8 @@ struct Flight {
     /// The target and site, told once the answer is stored.
     target: Arc<dyn NestedCall>,
     site: NestedCallSite,
+    /// The call as an observer is told of it.
+    event: NestedCallEvent,
 }
 
 impl Flight {
@@ -341,7 +346,7 @@ impl Flight {
 /// What became of one nested request this observation.
 enum Dispatch {
     /// The cell's answer, without a call: refused, denied or unknown.
-    Answer(Result<CellValue, String>),
+    Answer(Result<CellValue, String>, NestedCallEvent),
     /// The call is on its way.
     Flight(Flight),
 }
@@ -442,6 +447,7 @@ pub struct CellSession {
     /// The Python a session runs before each cell's source, in place of
     /// one plain wrapper per nested tool.
     python_bootstrap: Option<PythonBootstrap>,
+    observer: Option<Arc<dyn NestedCallObserver>>,
     live: Mutex<HashMap<String, Live>>,
     /// Nested calls in flight, by cell.
     flights: Mutex<HashMap<String, Flight>>,
@@ -506,6 +512,7 @@ impl CellSession {
             policy,
             options,
             python_bootstrap: None,
+            observer: None,
             live: Mutex::new(HashMap::new()),
             flights: Mutex::new(HashMap::new()),
             driving: Mutex::new(HashSet::new()),
@@ -519,6 +526,13 @@ impl CellSession {
     #[must_use]
     pub fn with_python_bootstrap(mut self, bootstrap: PythonBootstrap) -> Self {
         self.python_bootstrap = Some(bootstrap);
+        self
+    }
+
+    /// Tells `observer` of each nested call its cells make.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn NestedCallObserver>) -> Self {
+        self.observer = Some(observer);
         self
     }
 
@@ -589,7 +603,7 @@ impl CellSession {
         };
         if terminate {
             if let Some(flight) = self.flights().remove(cell) {
-                flight.cancel();
+                self.drop_flight(flight);
             }
             if let Some(mut live) = live {
                 match &mut live {
@@ -629,7 +643,7 @@ impl CellSession {
     /// removes its rows. Best effort.
     pub fn forget(&self, cell: &str) {
         if let Some(flight) = self.flights().remove(cell) {
-            flight.cancel();
+            self.drop_flight(flight);
         }
         let mut rows = self
             .live()
@@ -886,6 +900,10 @@ impl CellSession {
                     Request::Tool { call, tool, input } => (call, tool, input),
                 };
                 if let Some(answer) = self.answer(cell, ordinal)? {
+                    // A restored cell reads it again: its observer may not
+                    // have been told before the host stopped.
+                    let event = self.event(&drive.record, cell, ordinal, &tool)?;
+                    self.report(&event, NestedCallPhase::Answered(answer.clone()));
                     answers.push((ordinal, answer));
                     continue;
                 }
@@ -898,14 +916,17 @@ impl CellSession {
                     Some(flight) if flight.ordinal == ordinal => flight,
                     stale => {
                         if let Some(stale) = stale {
-                            stale.cancel();
+                            self.drop_flight(stale);
                         }
+                        let event = self.event(&drive.record, cell, ordinal, &tool)?;
+                        self.report(&event, NestedCallPhase::Sent(input.clone()));
                         match self
-                            .dispatch(&drive.record, cell, ordinal, &tool, input, context)
+                            .dispatch(&drive.record, cell, ordinal, &tool, input, context, event)
                             .await?
                         {
                             Dispatch::Flight(flight) => flight,
-                            Dispatch::Answer(answer) => {
+                            Dispatch::Answer(answer, event) => {
+                                self.report(&event, NestedCallPhase::Answered(answer.clone()));
                                 self.journal(cell, ordinal, &answer)?;
                                 drive.progressed = true;
                                 answers.push((ordinal, answer));
@@ -925,16 +946,18 @@ impl CellSession {
                         // A call that returned because its caller was
                         // cancelled has no answer to keep: it stays sent.
                         if let Err(error) = context.check_cancelled() {
+                            self.report(&flight.event, NestedCallPhase::Dropped);
                             self.mark_cancelled(cell, ordinal)?;
                             return Err(cancelled(error));
                         }
                         self.journal(cell, ordinal, &answer)?;
+                        self.report(&flight.event, NestedCallPhase::Answered(answer.clone()));
                         flight.target.stored(&flight.site);
                         drive.progressed = true;
                         answers.push((ordinal, answer));
                     }
                     Raced::Cancelled => {
-                        flight.cancel();
+                        self.drop_flight(flight);
                         self.mark_cancelled(cell, ordinal)?;
                         return Err(cancelled("the calling tool call was cancelled"));
                     }
@@ -1015,6 +1038,10 @@ impl CellSession {
     /// Sends nested request `ordinal` of `cell`, or answers it without a
     /// call: an unknown tool, a policy denial, or a call that was sent
     /// before a reset to a tool that is not replay-safe.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each input is one distinct fact of the request"
+    )]
     async fn dispatch(
         &self,
         record: &Record,
@@ -1023,9 +1050,10 @@ impl CellSession {
         tool: &str,
         input: Value,
         context: &ToolContext,
+        event: NestedCallEvent,
     ) -> Result<Dispatch, CellSessionError> {
         let Some(nested) = self.nested.iter().find(|nested| nested.name() == tool) else {
-            return Ok(Dispatch::Answer(Err(format!("no tool {tool}"))));
+            return Ok(Dispatch::Answer(Err(format!("no tool {tool}")), event));
         };
         let mark = self
             .store
@@ -1041,17 +1069,20 @@ impl CellSession {
                 "the host running the cell stopped before it answered, so its answer was \
                  not kept"
             };
-            return Ok(Dispatch::Answer(Err(format!(
-                "the outcome of this {tool} call is unknown: it was sent, and {why}; it was \
-                 not sent again"
-            ))));
+            return Ok(Dispatch::Answer(
+                Err(format!(
+                    "the outcome of this {tool} call is unknown: it was sent, and {why}; it was \
+                     not sent again"
+                )),
+                event,
+            ));
         }
         let origin = CallId::from_str(&record.origin_call).map_err(failed)?;
         let id = nested_call_id(origin, cell, ordinal).map_err(failed)?;
         let (mut nested_context, cancel) =
             match self.admit(record, nested, id, &input, context).await? {
                 Ok(admitted) => admitted,
-                Err(refusal) => return Ok(Dispatch::Answer(Err(refusal))),
+                Err(refusal) => return Ok(Dispatch::Answer(Err(refusal), event)),
             };
         if sent {
             // Sent before under this id: its target may only look it up.
@@ -1073,6 +1104,7 @@ impl CellSession {
             future: Box::pin(async move { called.call(input, at, &nested_context).await }),
             target,
             site,
+            event,
         }))
     }
 
@@ -1167,6 +1199,49 @@ impl CellSession {
             None => nested_context,
         };
         Ok(Ok((nested_context, cancel)))
+    }
+
+    /// Nested request `ordinal` of `cell`, to `tool`, as an observer is told
+    /// of it, without a phase yet.
+    fn event(
+        &self,
+        record: &Record,
+        cell: &str,
+        ordinal: u64,
+        tool: &str,
+    ) -> Result<NestedCallEvent, CellSessionError> {
+        let origin = CallId::from_str(&record.origin_call).map_err(failed)?;
+        let derived = nested_call_id(origin, cell, ordinal).map_err(failed)?;
+        let canonical = match self.nested.iter().find(|nested| nested.name() == tool) {
+            Some(nested) if nested.admitted.len() == 1 => {
+                nested.admitted[0].name().as_str().to_owned()
+            }
+            _ => tool.to_owned(),
+        };
+        Ok(NestedCallEvent {
+            origin: record.origin_call.clone(),
+            cell: cell.to_owned(),
+            call: derived.to_string(),
+            tool: tool.to_owned(),
+            canonical,
+            phase: NestedCallPhase::Dropped,
+        })
+    }
+
+    /// Tells the observer, if any, that `event`'s call reached `phase`.
+    fn report(&self, event: &NestedCallEvent, phase: NestedCallPhase) {
+        if let Some(observer) = &self.observer {
+            observer.observe(NestedCallEvent {
+                phase,
+                ..event.clone()
+            });
+        }
+    }
+
+    /// Cancels `flight` and reports it dropped.
+    fn drop_flight(&self, flight: Flight) {
+        self.report(&flight.event, NestedCallPhase::Dropped);
+        flight.cancel();
     }
 
     /// Records that request `ordinal` was sent and its answer dropped by a
