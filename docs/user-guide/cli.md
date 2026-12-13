@@ -115,6 +115,7 @@ Row keys come from `--json` output.
 | `plak status` | Host protocol and build, gateway readiness and machine presence |
 | `plak wire schema` | The protocol 14 JSON Schema of this build |
 | `plak skill` | The agent skill that matches this build |
+| `plak mcp` | Serve sessions to an agent as MCP tools on stdio; see below |
 
 The host sends a session's queue, empty or not, when a client attaches, so
 `plak queue` answers at once. It delivers operator mail only to the root, and
@@ -125,6 +126,42 @@ as `running` or `completed`, and the root's turn activity, `busy` or `idle`:
 the root's lifecycle status stays `running` while its tree is open. With
 `--json`, `state` is the lifecycle status for every agent and `active_turn`
 says whether it holds a turn.
+
+## Serve an agent over MCP
+
+`plak mcp` is an MCP server on stdin and stdout for an agent that drives
+Plak through tools instead of a shell. It reads the same configuration as
+the other commands, so with a default machine, workspace and profile a run
+needs only a prompt; `--host NAME` picks another host.
+
+```sh
+claude mcp add plak -- plak mcp
+amp mcp add plak -- plak mcp
+codex mcp add plak -- plak mcp
+```
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `plak_run` | `prompt`, `machine`, `workspace`, `profile` or `template` and `model`, `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome`, `text` and `usage` |
+| `plak_send` | `session`, `prompt`, `mode` (`prompt`, `queue`, `steer`), `wait_seconds` | The same; a refusal is an error and nothing was sent |
+| `plak_wait` | `session`, `timeout_seconds` | `running`, or `idle` with the last turn's `outcome`, `text` and `usage` |
+| `plak_read` | `session`, `since`, `agent`, `detail` (`summary`, `full`) | Up to 20 KB of transcript lines, and `next` to page on from |
+| `plak_list` | `include_archived` | Up to 50 sessions with activity, machine, workspace and title |
+| `plak_stop` | `session`, `mode` (`interrupt`, `stop`) | The session's state once it is idle, waiting up to 30 s |
+| `plak_catalog` | none | The host's defaults, machines with presence and roots, profiles, templates and account readiness |
+
+A tool call never waits longer than 50 seconds, because MCP clients
+commonly end a call after 60. A turn still going returns `"state":
+"running"`, and the agent calls `plak_wait` until it reads `idle`.
+`wait_seconds: 0` returns once the turn is admitted. `plak_read` without
+`since` shows the last turn; `since: "start"` and then each result's `next`
+page forward through the whole transcript.
+
+A failed call is one line with `isError` set: what failed, the host's
+refusal name, and the tool to try next. The server never sends a prompt
+twice. After a dropped connection it attaches again and reports what the
+transcript shows, and a prompt whose delivery is unknown says not to resend
+it. Delete, archive, rename, settings and account refresh are commands only.
 
 ## Output and exit codes
 

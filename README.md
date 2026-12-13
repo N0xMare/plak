@@ -51,7 +51,8 @@ review notices, exact model selection and supported compositions.
 
 `plak` runs prompts, waits for answers, reads transcripts and reaches every
 operation the host serves, with short output and stable exit codes for
-scripts and agents. See [the command line](docs/user-guide/cli.md).
+scripts and agents. `plak mcp` serves the same sessions to an agent as
+seven MCP tools on stdio. See [the command line](docs/user-guide/cli.md).
 
 ```sh
 plak run "run the tests and summarize failures"
