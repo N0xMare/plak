@@ -510,6 +510,8 @@ pub mod subscriptions {
         any(feature = "claude", feature = "codex", feature = "grok")
     ))]
     mod scope;
+    #[cfg(all(feature = "gateway-client", feature = "codex"))]
+    pub use gateway_routes::GatewayCodexCatalog;
     #[cfg(all(feature = "gateway-client", feature = "claude"))]
     pub use gateway_routes::claude_with_gateway;
     #[cfg(all(feature = "gateway-client", feature = "grok"))]
@@ -521,8 +523,6 @@ pub mod subscriptions {
     pub use gateway_routes::{
         GatewaySubscriptionError, GatewaySubscriptionRoute, gateway_route_selection,
     };
-    #[cfg(all(feature = "gateway-client", feature = "codex"))]
-    pub use gateway_routes::{codex_tool_mode_with_gateway, codex_with_gateway};
 }
 
 /// Curated Anthropic integration configuration.

@@ -17,7 +17,7 @@ const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], histories: [], toolResults: [],
     notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [],
-    searches: [] };
+    searches: [], catalogReads: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
 // Gateway calls left before the fixture plays an outage; null while it is up.
@@ -538,6 +538,7 @@ export default {
             const catalog = envelope.url.startsWith("https://chatgpt.com/backend-api/codex/models?")
                 ? codexCatalog : catalogs.get(envelope.url);
             if (!catalog) return invalid("catalog " + envelope.url);
+            counts.catalogReads.push(envelope.account);
             if (envelope.account === "openrouter" && catalogOutages > 0) {
                 catalogOutages--;
                 counts.outages = (counts.outages ?? 0) + 1;

@@ -1745,7 +1745,8 @@ The hosted host binds Direct, `js-ptc`, `py-ptc` and `native-ptc`
 (section 4.1); a template that selects `py-sdk` refuses line settings.
 `native-ptc` is Codex Code Mode: the restored Codex `exec` and `wait` over
 JavaScript cells, which only a `CodeModeOnly` row admits. A Codex row's
-tool mode is its account's live catalog row; an `openai` row is
+tool mode is its account's live catalog row, from the one catalog read the
+line's configure also configures its route from; an `openai` row is
 `CodeModeOnly` when the reviewed OpenAI API model is in the hosted table
 (`OPENAI_API_CODE_MODE_ONLY` in
 `crates/hosting/plakd-core/src/hosted/line_settings.rs`), and every other

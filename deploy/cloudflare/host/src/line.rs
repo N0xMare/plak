@@ -61,8 +61,8 @@ use plakous::sessions::{
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::subscriptions::{
-    GatewaySubscriptionError, GatewaySubscriptionRoute, NativeProvider, NativeToolMode,
-    TurnScopedSubscriptionRequestGate, gateway_route_selection,
+    GatewayCodexCatalog, GatewaySubscriptionError, GatewaySubscriptionRoute, NativeProvider,
+    NativeToolMode, TurnScopedSubscriptionRequestGate, gateway_route_selection,
 };
 use plakous::tools::web::{
     FetchUrlLimits, FetchUrlPack, ImageGenFuture, ImageGenPack, ImageGenPort, ImageGenRequest,
@@ -590,20 +590,27 @@ async fn configure(
                 CompositionSelection::FollowCatalog | CompositionSelection::NativePtc
             )
         });
+    // The Codex route configures from the catalog read for the row, so one
+    // configure reads it once.
+    let mut codex_catalog = None;
     let followed = match composition::pinned(database).map_err(transient)? {
         Some(pinned) => Followed::Pinned(pinned),
-        None if follows_row && account.vertical() == Vertical::Codex => Followed::Row(
-            plakous::subscriptions::codex_tool_mode_with_gateway(
+        None if follows_row && account.vertical() == Vertical::Codex => {
+            let catalog = GatewayCodexCatalog::read(
                 &gateway,
                 utc.clone(),
                 account.as_str(),
                 subscription_gate.clone(),
-                &binding.model,
             )
             .await
-            .map_err(subscription_failure)?
-            .unwrap_or(NativeToolMode::Direct),
-        ),
+            .map_err(subscription_failure)?;
+            let mode = catalog
+                .tool_mode(&binding.model)
+                .map_err(subscription_failure)?
+                .unwrap_or(NativeToolMode::Direct);
+            codex_catalog = Some(catalog);
+            Followed::Row(mode)
+        }
         None => Followed::Row(api_row_mode(account.vertical(), &binding.model)),
     };
     let follow = CatalogFollow {
@@ -798,6 +805,7 @@ async fn configure(
         protocol: line.protocol,
         tools: presented,
         subscription_gate,
+        codex_catalog,
         full_window: line.full_window,
         retrieval: ports.retrieval.is_some(),
         image_gen: ports.image_gen.is_some(),
@@ -1135,6 +1143,8 @@ struct Route<'a> {
     protocol: ResolvedProtocol,
     tools: Vec<ConfiguredTool>,
     subscription_gate: Arc<TurnScopedSubscriptionRequestGate>,
+    /// A Codex account's catalog, where configure already read it.
+    codex_catalog: Option<GatewayCodexCatalog>,
     lineage: SessionLineage,
     /// `[api] full_window`: a direct API route binds its model's full
     /// input window instead of its working window.
@@ -1619,6 +1629,7 @@ async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         processing_tier,
         tools,
         subscription_gate,
+        codex_catalog,
         ..
     } = route;
     let build = |parallel: bool, tools: Vec<ConfiguredTool>| {
@@ -1646,29 +1657,22 @@ async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     // require parallel: false. Prefer parallel: false so every release-enrolled
     // Lite model configures in one call; configure again with the behavior the
     // catalog row admits only when it rejects that choice.
+    let catalog = match codex_catalog {
+        Some(catalog) => catalog,
+        None => GatewayCodexCatalog::read(gateway, utc, account.as_str(), subscription_gate)
+            .await
+            .map_err(subscription_failure)?,
+    };
     let selected = build(false, tools.clone())?;
-    match plakous::subscriptions::codex_with_gateway(
-        gateway,
-        utc.clone(),
-        account.as_str(),
-        subscription_gate.clone(),
-        &selected,
-    )
-    .await
-    {
+    match catalog.configure(&selected).await {
         Ok(configured) => Ok(subscription_ports(configured)),
         Err(GatewaySubscriptionError::ParallelTools { admitted: true }) => {
             let selected = build(true, tools)?;
-            plakous::subscriptions::codex_with_gateway(
-                gateway,
-                utc,
-                account.as_str(),
-                subscription_gate,
-                &selected,
-            )
-            .await
-            .map(subscription_ports)
-            .map_err(subscription_failure)
+            catalog
+                .configure(&selected)
+                .await
+                .map(subscription_ports)
+                .map_err(subscription_failure)
         }
         Err(error) => Err(subscription_failure(error)),
     }

@@ -1362,9 +1362,17 @@ export const codemode_amp = {
                 await waitFor(command + " settled", async () => (await probe()).state.turn === null);
                 return (await counts()).toolResults.at(-1) ?? "";
             };
+            const codexReads = async () => (await counts()).catalogReads.filter(account => account === "codex").length;
+            const readsBefore = await codexReads();
             check(applied(await tree.send(key, "create", {}, create(id, operation, null, template)))?.line === id,
                 label + " create");
             await waitFor(label + " created", async () => (await probe()).state.created);
+            // A Codex root that follows its row reads the catalog once for
+            // the row and its route.
+            if (label === "codex") {
+                check(await codexReads() - readsBefore === 1, label + ": configure read the catalog once",
+                    await codexReads() - readsBefore);
+            }
             await turn("hello");
             const named = (await counts()).tools.at(-1).names;
             if (label === "codex") {
@@ -1506,7 +1514,7 @@ export const outage = {
             .filter(body => body.kind === kind && body.command === command);
         // Gateway calls a released line's turn makes before the outage lands
         // where named: its configure, its session open, or its turn.
-        const lands = { root: { configure: 0, open: 3, turn: 4 }, codex: { configure: 0, open: 16, turn: 18 } };
+        const lands = { root: { configure: 0, open: 3, turn: 4 }, codex: { configure: 0, open: 10, turn: 12 } };
         for (const template of ["root", "codex"]) {
             const operation = `tree:t1:outage-${template}:create`;
             const id = line_for_operation(operation);
