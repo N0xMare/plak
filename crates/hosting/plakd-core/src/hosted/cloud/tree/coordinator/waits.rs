@@ -14,6 +14,7 @@ use super::{
     Database, Expectations, LineControl, NodeLineId, ProductAgentTree, Result, TopologyErrorCode,
     TreeCoordinator, TreeStoreError, Value, encode, product,
 };
+use crate::hosted::cloud::line::topology::call_identity;
 
 pub(super) const WAIT: &str = "hosted_wait";
 pub(super) const TOPOLOGY: &str = "hosted_topology";
@@ -25,7 +26,12 @@ pub(super) struct ReceiptScope {
 }
 
 pub(super) enum ReceiptEnd<'a> {
-    History(&'a [plakous::model::CallId]),
+    /// A turn's committed tool results, which the Line named by
+    /// `call_identity` when it sent their topology calls.
+    History {
+        turn: &'a plakous::model::TurnId,
+        calls: &'a [plakous::model::CallId],
+    },
     Terminal {
         turn: &'a str,
         closed: bool,
@@ -273,8 +279,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .map_err(|error| TreeStoreError::corrupt(error.to_string()))?
                 .unwrap_or_default();
             let matches = match &end {
-                ReceiptEnd::History(calls) => {
-                    calls.iter().any(|call| call.to_string() == scope.call)
+                ReceiptEnd::History { turn, calls } => {
+                    let turn = turn.to_string();
+                    calls
+                        .iter()
+                        .any(|call| call_identity(&turn, &call.to_string()) == scope.call)
                 }
                 ReceiptEnd::Terminal { turn, .. } => {
                     scope.turn.as_deref().is_none_or(|bound| bound == *turn)

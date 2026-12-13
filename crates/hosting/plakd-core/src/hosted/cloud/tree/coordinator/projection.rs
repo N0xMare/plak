@@ -154,12 +154,19 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             header.seq.get(),
                         );
                     }
-                    FeedFact::HistoryAppended { tool_results, .. } if !tool_results.is_empty() => {
+                    FeedFact::HistoryAppended {
+                        turn_id: Some(turn),
+                        tool_results,
+                        ..
+                    } if !tool_results.is_empty() => {
                         self.finalize_topology_receipts(
                             tx,
                             tree,
                             &node,
-                            ReceiptEnd::History(tool_results),
+                            ReceiptEnd::History {
+                                turn,
+                                calls: tool_results,
+                            },
                         )?;
                     }
                     FeedFact::TurnTerminal {

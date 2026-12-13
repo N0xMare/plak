@@ -615,7 +615,10 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
         .update_with(|tx, rows| {
             for index in 0..MAX_TOPOLOGY_RECEIPTS {
                 let call = if index == 0 {
-                    committed.to_string()
+                    crate::hosted::cloud::line::topology::call_identity(
+                        &turn.to_string(),
+                        &committed.to_string(),
+                    )
                 } else {
                     format!("first-{index}")
                 };
@@ -2727,4 +2730,194 @@ fn fork_carries_projected_transcript_into_wire_attach() {
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["row"]["text"], "hello fork");
     assert_eq!(items[1]["row"]["text"], "DIAG_FORK_OK");
+}
+
+#[test]
+fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
+    use crate::hosted::cloud::line::topology::call_identity;
+    use crate::hosted::sessions::projector::{CallRead, CallTarget};
+    use crate::orchestration::protocol::{AttemptId, SubmitResultRequest};
+    use plakous::model::CallId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    let wakes = |tree: &TreeCoordinator<NativeDatabase>| {
+        tree.store
+            .update_with(|_, rows| {
+                Ok(rows
+                    .commands()
+                    .values()
+                    .filter(|command| command.command_id.starts_with("host-wake:"))
+                    .count())
+            })
+            .unwrap()
+    };
+    let start = |tree: &TreeCoordinator<NativeDatabase>, kind| {
+        tree.store
+            .update_with(|_, rows| {
+                Ok(rows
+                    .commands()
+                    .values()
+                    .filter(|command| command.kind == kind)
+                    .map(|command| command.command_id.clone())
+                    .next_back()
+                    .unwrap())
+            })
+            .unwrap()
+    };
+    // The root's committed tool result for `call`, as a Line publishes it.
+    let committed = |seq: u64, turn: TurnId, call: CallId| {
+        let locator = head(&line_create_id(ID, ID));
+        let entry: EntryId = "00000000-0000-4000-8000-000000000390".parse().unwrap();
+        TreeRequest::Facts(LineFacts {
+            records: vec![feed(
+                ID,
+                seq,
+                vec![FeedFact::HistoryAppended {
+                    turn_id: Some(turn),
+                    segment: HistorySegmentKind::ToolExchange,
+                    first_ordinal: 0,
+                    count: 1,
+                    first_entry: entry,
+                    last_entry: entry,
+                    tool_results: vec![call],
+                }],
+            )],
+            reads: vec![
+                (
+                    ReadRequest::Items {
+                        branch: locator.branch_id(),
+                        checkpoint: locator.checkpoint_id(),
+                        first_ordinal: 0,
+                        count: 1,
+                        first_entry: Some(entry),
+                        last_entry: Some(entry),
+                    },
+                    ReadValue::Items(None),
+                ),
+                (
+                    ReadRequest::Call {
+                        branch: locator.branch_id(),
+                        checkpoint: locator.checkpoint_id(),
+                        target: CallTarget::Call(call),
+                    },
+                    ReadValue::Call(CallRead::NotRetained),
+                ),
+            ],
+        })
+    };
+    // The text-only last record of a turn closes no tool exchange.
+    let text_end = |command: &str, turn: TurnId| FeedFact::TurnTerminal {
+        turn_id: turn,
+        command_id: CommandId::new(command).unwrap(),
+        outcome: completed(),
+        closed_exchange: false,
+        steering_settled_unapplied: false,
+        usage: TurnUsage::default(),
+    };
+    let wait = |call: &str| {
+        TreeRequest::Topology(TopologyCall {
+            call: call.to_owned(),
+            attempt: None,
+            tool: TopologyTool::WaitAgent(WaitAgentRequest {
+                agent_ids: Some(vec!["c1".to_owned()]),
+                timeout_ms: Some(60_000),
+            }),
+        })
+    };
+    let submit = |attempt: u8| {
+        TreeRequest::Topology(TopologyCall {
+            call: format!("submit-{attempt}"),
+            attempt: Some(AttemptId::new("c1", attempt.into())),
+            tool: TopologyTool::SubmitResult(SubmitResultRequest {
+                turn_token: attempt.into(),
+                output_json: "{}".into(),
+            }),
+        })
+    };
+
+    // The root's turn waits for c1, which submits and ends; the wait
+    // returns c1's result inside the turn, under the Line's call identity.
+    send(&tree, "home", 2, root_submission("first", "go"), 130);
+    drain(&tree, dir, 130);
+    send(
+        &tree,
+        &root,
+        2,
+        facts(ID, 1, vec![accepted("first", turn(50))]),
+        131,
+    );
+    let call: CallId = "00000000-0000-4000-8000-000000000391".parse().unwrap();
+    let pending = send(
+        &tree,
+        &root,
+        3,
+        wait(&call_identity(&turn(50).to_string(), &call.to_string())),
+        132,
+    )
+    .settlement;
+    assert_eq!(pending, Settlement::Applied(json!({ "kind": "pending" })));
+    send(&tree, &child, 2, submit(1), 133);
+    let first = start(&tree, AgentCommandKind::Start);
+    send(
+        &tree,
+        &child,
+        3,
+        facts("c1", 2, vec![ended(&first, turn(1), completed())]),
+        134,
+    );
+    drain(&tree, dir, 134);
+    // The wait's result is committed, then the turn ends on text.
+    send(&tree, &root, 4, committed(2, turn(50), call), 135);
+    send(
+        &tree,
+        &root,
+        5,
+        facts(ID, 3, vec![text_end("first", turn(50))]),
+        136,
+    );
+    assert_eq!(
+        wakes(&tree),
+        0,
+        "a result the root's turn read starts no wake"
+    );
+
+    // A follow-up's result that arrives once the root is idle wakes it.
+    send(
+        &tree,
+        &root,
+        6,
+        TreeRequest::Topology(TopologyCall {
+            call: "followup".into(),
+            attempt: None,
+            tool: TopologyTool::SendAgentMessage(SendAgentMessageRequest {
+                purpose: Some(crate::orchestration::protocol::MessagePurpose::Followup),
+                ..mail_to("c1", "again")
+            }),
+        }),
+        137,
+    );
+    drain(&tree, dir, 137);
+    let again = start(&tree, AgentCommandKind::Followup);
+    send(
+        &tree,
+        &child,
+        4,
+        facts("c1", 3, vec![accepted(&again, turn(2))]),
+        138,
+    );
+    send(&tree, &child, 5, submit(2), 139);
+    send(
+        &tree,
+        &child,
+        6,
+        facts("c1", 4, vec![ended(&again, turn(2), completed())]),
+        140,
+    );
+    assert_eq!(wakes(&tree), 1, "a result after the root's turn wakes it");
 }
