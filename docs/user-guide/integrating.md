@@ -99,7 +99,7 @@ inferring a lost outcome.
 | --- | --- |
 | `ping` | Answers `pong`. |
 | `list_sessions`, `watch_sessions`, `unwatch_sessions` | The session directory, once or as a stream. |
-| `session_options` | What a new session can use, including each paired runner's presence. |
+| `session_options` | What a new session can use: each paired runner's presence, the profiles and templates, and the gateway's accounts with whether each is ready. |
 | `new_session` | Needs a UUID `request_id`, a `runner` (`{"name", "runner_id"}` of a paired runner), an absolute `workspace`, and either an optional `profile` or an inline root `template` with an optional `model` (`{"account", "model"}`, where the model must be the template's). `accounts` takes at most one `{"kind", "account"}` per provider kind and rebinds every template of that kind. Reuse the same `request_id` if the answer is lost. |
 | `rename_session`, `archive_session`, `delete_session`, `stop_session`, `release_session` | Directory changes. Delete refuses a busy session. |
 | `attach`, `detach`, `older_history`, `read_transcript_row`, `attachment_status` | Reading a session. |

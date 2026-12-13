@@ -204,8 +204,9 @@ server the document lacks, or that sets an `Authorization` header instead of
 - `binding` and `bearer_secret` may not name the Worker's own bindings,
   secrets or variables.
 - `code_mode` is retired: it still parses and does nothing. Choose Code Mode
-  with the template's `composition`. A session that already had `code_js`
-  and `code_py` keeps them.
+  with the template's `composition`. A session that had `code_js` and
+  `code_py` no longer reopens; `plak fork` continues its work in a new
+  session.
 - `external_agents` gives a root line `external_agent_spawn`, `_wait`,
   `_list`, `_status`, `_read` and `_send`, which run Amp threads with the
   gateway's `amp` key and spend that account's credits.

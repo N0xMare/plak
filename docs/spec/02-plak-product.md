@@ -882,7 +882,13 @@ attachment loss accounting.
   check to the runner when the session opens the workspace. A replayed
   `request_id` returns its recorded result whatever the verdict.
   `session_options` reads the paired runners with their known presence, the
-  profiles and an optional workspace probe.
+  profiles, one row per settings template, the gateway's accounts by
+  provider kind and an optional workspace probe. A template is ready when the
+  gateway reports a ready account of its kind, and not ready, with a reason,
+  when it does not. Home reads the accounts from the gateway's account list
+  for at most two seconds; a gateway that does not answer in time leaves the
+  answer without accounts and every template not evaluated. The model catalog
+  stays empty.
 - **Attach.** An attach names a node of a tree this Home owns; any other is
   `unknown_node`. The owning tree renders the bounded committed viewport and
   Home relays it. An exact retained committed revision can be reused; an
@@ -1314,14 +1320,12 @@ actors and is not a second runtime.
   composition (section 6.5) gives a line in-process Code Mode cells that run
   inside the object's Wasm under heap, fuel, output and running-time bounds,
   yield between fuel slices so a stop reaches them, and call every other tool
-  the line has. The retired `code_mode` switch still decodes and is ignored;
-  no new line gets its `code_js` and `code_py` cells, and a line whose session
-  froze them keeps them, nesting the line's MCP, topology and runner coding
-  tools, until it closes. A cell waiting on nested calls exists
-  only as suspended bytes in the line's storage and is restored when the
-  calls answer. The cell session's rows outlive an activation: a later call
-  forgets a cell an evicted activation left, and the next admission removes
-  any other row. Nested calls are admitted under the line's tool policy, each
+  the line has. The retired `code_mode` switch still decodes and is ignored,
+  and no line is offered its `code_js` and `code_py` cells. A cell waiting
+  on nested calls exists only as suspended bytes in the line's storage and
+  is restored when the calls answer. The cell session's rows outlive an
+  activation: a later `wait` restores a cell an evicted activation left, and
+  the next admission removes any other row. Nested calls are admitted under the line's tool policy, each
   under its own call id derived from the calling call, the cell and the
   request ordinal (chapter 01 section 9.1). A fenced child's tier admits the
   Code Mode tools by their registered ids (`plak.hosted.code-mode.*`) and
@@ -1343,11 +1347,11 @@ actors and is not a second runtime.
   a self-hosted workerd may raise them. The bounds and reserved names are
   owned by `plakd_core::hosted::cloud::line::cell_heap`; a value that is
   not such an object, or a bound outside that range, refuses every line, and
-  a bound that is omitted or `null` keeps its default. A line reads whether
-  its session froze `code_js` from the session's head before it reopens it;
-  the frozen registry must match on reopen, so a line whose cells' nested
-  tools changed refuses to reopen (reconstruction: harness plan), and its
-  work continues on a new line.
+  a bound that is omitted or `null` keeps its default. The frozen registry
+  must match on reopen, so a line whose tools changed refuses to reopen
+  (reconstruction: harness plan): one whose cells' nested tools changed, and
+  one whose session froze the retired `code_js`. Its work continues on a new
+  line.
 - **Cell rows.** Each nested call a line's cell makes is its own tool row in
   the line's transcript, with `cell_id` naming the cell and `parent_call_id`
   the call that started it, also when a later `wait` continues the cell. No

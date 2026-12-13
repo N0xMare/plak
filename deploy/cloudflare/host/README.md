@@ -59,7 +59,10 @@ leaves `accounts` null with `accounts_error`.
 
 `GET /api/gateway/accounts` is the same read without the `allowance` reads:
 `GET /versions` and one admin `status` call, so it answers without waiting
-for any provider. `GET /api/gateway/account/<provider>` and
+for any provider. The wire's `session_options` makes the same read, waits
+at most two seconds for it, and lists each account's name and readiness by
+provider kind, never its email or plan.
+`GET /api/gateway/account/<provider>` and
 `GET /api/gateway/account/<provider>/<name>` send one admin `status` call
 naming only that account and its `allowance` read, and answer
 `{account, checked_at}` with the same row projection; `POST` (same-origin
@@ -391,7 +394,7 @@ missing server or secret refuses the activation.
 
 The retired `code_mode` key still parses and does nothing: Code Mode comes
 from a template's `composition`. A line whose session froze the old
-`code_js` and `code_py` keeps them until it closes; no new line gets them.
+`code_js` and `code_py` no longer reopens; its work continues on a new line.
 
 A settings template whose `composition` is `js-ptc` or `py-ptc` presents the
 model only `exec_js` and `wait_js`, or `exec_py` and `wait_py`, over the same
