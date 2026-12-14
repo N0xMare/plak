@@ -138,6 +138,19 @@ def block(found: dict[str, str], table: str) -> list[str]:
             "run_worker_first = true",
             'not_found_handling = "single-page-application"',
         ]
+    # Workers Logs keep every console line and exception. Invocation logs stay
+    # off: their request URLs and headers carry upload tickets and the
+    # Access identity's email.
+    lines += [
+        "",
+        f"[{dot}observability]",
+        "enabled = true",
+        "head_sampling_rate = 1",
+        "",
+        f"[{dot}observability.logs]",
+        "enabled = true",
+        "invocation_logs = false",
+    ]
     for binding, name in (("HOME", "Home"), ("TREE", "Tree"), ("LINE", "Line")):
         lines += ["", f"[[{dot}durable_objects.bindings]]", f'name = "{binding}"', f'class_name = "{name}"']
     if found.get("RUNNER_LINK_SCRIPT"):

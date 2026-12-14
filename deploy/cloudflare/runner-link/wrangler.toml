@@ -4,6 +4,16 @@ compatibility_date = "2026-11-29"
 workers_dev = false
 preview_urls = false
 
+# Workers Logs keep exceptions; invocation logs, which would record every
+# relayed chunk and the runners' Access headers, stay off.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
 [[durable_objects.bindings]]
 name = "RUNNER_LINK"
 class_name = "RunnerLink"

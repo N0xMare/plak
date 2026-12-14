@@ -23,6 +23,17 @@ binding = "ASSETS"
 run_worker_first = true
 not_found_handling = "single-page-application"
 
+# Workers Logs keep every console line and exception. Invocation logs stay
+# off: their request URLs and headers carry upload tickets and the Access
+# identity's email.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
 [[durable_objects.bindings]]
 name = "HOME"
 class_name = "Home"

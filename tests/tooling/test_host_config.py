@@ -4,6 +4,7 @@ import importlib.util
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -40,6 +41,30 @@ class HostConfigTests(unittest.TestCase):
                     result = self.check(f'[{table}]\n{name} = "loopback"\n')
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"{name} is a self-hosted local setting", result.stderr)
+
+    def test_every_deployed_worker_keeps_logs_without_invocation_logs(self):
+        logs = {
+            "enabled": True,
+            "head_sampling_rate": 1,
+            "logs": {"enabled": True, "invocation_logs": False},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / "host.env"
+            env.write_text("PLAK_HOST_NAME=host\nPLAK_PREVIEW_NAME=preview\n", encoding="utf-8")
+            out = Path(directory) / "wrangler.toml"
+            script = ROOT / "deploy/cloudflare/host/deploy.py"
+            result = subprocess.run(
+                [sys.executable, str(script), "render", str(env), str(out)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rendered = tomllib.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(rendered["observability"], logs)
+        self.assertEqual(rendered["env"]["preview"]["observability"], logs)
+        for template in ("host/wrangler.template.toml", "runner-link/wrangler.toml"):
+            text = (ROOT / "deploy/cloudflare" / template).read_text(encoding="utf-8")
+            self.assertEqual(tomllib.loads(text)["observability"], logs, template)
 
     def test_unrelated_and_preview_settings_keep_their_rules(self):
         self.assertEqual(self.check('[vars]\nWEB_ORIGIN = "https://x.test"\n').returncode, 0)
