@@ -539,7 +539,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
     pub fn has_pending_tree_outbox(&self, tree_id: &str) -> Result<bool> {
         let dst = format!("tree:{tree_id}");
         let pending = self.object.sql().optional(
-            "SELECT 1 FROM object_protocol_outbox WHERE dst=?1 LIMIT 1",
+            // Hosted SQL refuses INTEGER cells: select a TEXT column.
+            "SELECT dst FROM object_protocol_outbox WHERE dst=?1 LIMIT 1",
             &[Text(&dst)],
             |_| Ok(()),
         )?;
