@@ -609,11 +609,60 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .as_ref()
                     .and_then(|view| view.state.effective_presentation.as_deref())
                     .and_then(|presentation| binding(record, presentation)),
+                usage: Some(Self::session_usage(tx, tree, node)?),
             }
             .render(read)
             .map(Some)
             .map_err(|error| TreeStoreError::corrupt(error.to_string()))
         })
+    }
+
+    /// The recorded usage of `node` and every agent below it: each agent's
+    /// own session ledger, in tree order, and their sum.
+    fn session_usage(
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        node: &str,
+    ) -> Result<plakd_wire_types::v14::SessionUsageView> {
+        use plakd_wire_types::v14::{AgentUsage, SessionUsageView, UsageTotals};
+        let product = ProductTransaction::new(tx, tree);
+        let mut within = std::collections::BTreeSet::new();
+        let mut view = SessionUsageView::default();
+        // Preorder lists a parent before its children.
+        for id in tree.preorder_ids() {
+            let below = tree.node(&id).is_ok_and(|record| {
+                record
+                    .parent_agent_id
+                    .as_ref()
+                    .is_some_and(|parent| within.contains(parent))
+            });
+            if id != node && !below {
+                continue;
+            }
+            let recorded = Self::conversation(tx, tree, &id)?
+                .map(|session| product.view_usage(&session))
+                .transpose()?
+                .flatten()
+                .unwrap_or_default();
+            let usage = UsageTotals {
+                turns: recorded.turns,
+                model_calls: recorded.model_calls,
+                input_tokens: recorded.input_tokens,
+                cached_input_tokens: recorded.cached_input_tokens,
+                output_tokens: recorded.output_tokens,
+                reasoning_tokens: recorded.reasoning_tokens,
+                cache_write_tokens: recorded.cache_write_tokens,
+                cost_micros: recorded.cost_micros,
+                costed_turns: recorded.costed_turns,
+            };
+            view.total.add(&usage);
+            view.agents.push(AgentUsage {
+                agent_id: id.clone(),
+                usage,
+            });
+            within.insert(id);
+        }
+        Ok(view)
     }
 
     /// Where `call_id` is read for a call-detail request: the root's Line
@@ -720,6 +769,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 latest: None,
                 rows,
                 binding: None,
+                usage: None,
             }
             .render_agent(read, at)
             .map(Some)

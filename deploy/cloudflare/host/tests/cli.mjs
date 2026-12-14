@@ -263,6 +263,14 @@ check(/completed in/.test(progressed.stderr) && !progressed.stderr.includes("ech
 const sent = cli(["send", prefix, "second prompt"]);
 expectExit(sent, 0, "send");
 check(sent.stdout === "echo second prompt\n", "send prints the answer", sent.stdout);
+// Every fixture model call reports 8 input and 4 output tokens and no cost.
+const used = cli(["show", first, "--json"]).lines()[0];
+check(used.usage?.turns === 3 && used.usage.model_calls === 4 && used.usage.input_tokens === 32
+    && used.usage.output_tokens === 16 && used.usage.cost_micros === null
+    && JSON.stringify(used.agents[0].usage) === JSON.stringify(used.usage),
+"show sums the session's recorded usage", used);
+check(/^usage 3 turns, 32 in \/ 16 out tokens, cost not reported$/m.test(cli(["show", first]).stdout),
+    "show prints the recorded usage");
 
 // The log: the last turn by default, every turn with --full.
 const last = cli(["log", first]);

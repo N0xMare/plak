@@ -846,6 +846,54 @@ fn terminal_usage_is_fact_derived_and_identical_on_rebuild_not_replay() {
     assert_eq!(replay.terminal_usages, [] as [ProjectedTurnUsage; 0]);
 }
 
+#[test]
+fn a_session_ledger_sums_its_terminals_once_and_keeps_a_partial_cost_partial() {
+    let mut feed = Feed::new();
+    let terminal = |turn: u64, usage: TurnUsage| FeedFact::TurnTerminal {
+        turn_id: id(turn),
+        command_id: CommandId::new(format!("usage-{turn}")).unwrap(),
+        outcome: FeedTurnOutcome::Completed {
+            finish: FinishReason::Stop,
+        },
+        closed_exchange: false,
+        steering_settled_unapplied: false,
+        usage,
+    };
+    let priced = plakous::model::Usage::new(1_000, 200, 50, 400, 30).with_cost_micros(Some(2_500));
+    feed.advance(
+        vec![terminal(91, TurnUsage::new(priced, 3, 3, 1).unwrap())],
+        Reads::default(),
+    );
+    let unpriced = plakous::model::Usage::new(10, 2, 0, 0, 0);
+    feed.advance(
+        vec![terminal(92, TurnUsage::new(unpriced, 2, 1, 0).unwrap())],
+        Reads::default(),
+    );
+    let live = project_all(&feed);
+    assert_eq!(
+        live.views.state.usage,
+        SessionUsage {
+            turns: 2,
+            model_calls: 5,
+            input_tokens: 1_010,
+            cached_input_tokens: 400,
+            output_tokens: 202,
+            reasoning_tokens: 50,
+            cache_write_tokens: 30,
+            cost_micros: Some(2_500),
+            costed_turns: 1,
+        }
+    );
+    let replay = project(
+        live.views.clone(),
+        &feed.intents,
+        &feed.records,
+        &feed.reads,
+    )
+    .unwrap();
+    assert_eq!(replay.views.state.usage, live.views.state.usage);
+}
+
 /// Applies `records` page by page, each page replaying up to `replay`
 /// records before it, and folds every page's writes into a stored row map
 /// as the store would.

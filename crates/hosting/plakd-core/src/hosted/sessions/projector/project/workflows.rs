@@ -42,6 +42,8 @@ impl Applier<'_> {
             );
         let seed = if can_seed {
             let mut inherited = self.views.clone();
+            // The source's turns stay on the source's ledger.
+            inherited.state.usage = super::super::SessionUsage::default();
             for request in &self.intents.workflow_requests {
                 if request.kind == crate::hosted::sessions::SessionWorkflowKind::New {
                     inherited.state.workflows.remove(&request.operation_id);

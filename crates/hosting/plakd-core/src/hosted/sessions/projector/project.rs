@@ -460,6 +460,7 @@ impl Applier<'_> {
                 let header = self.record.header();
                 // Inherited terminals rebuild the view, not a second usage event.
                 if self.views.state.branch() == Some(header.branch_id) {
+                    self.views.state.usage.record(usage);
                     self.terminal_usages.push(ProjectedTurnUsage {
                         session_id: header.session_id,
                         branch_id: header.branch_id,

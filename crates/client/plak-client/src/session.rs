@@ -43,6 +43,8 @@ pub(crate) enum Seen<'a> {
     Session(&'a SessionObservation),
     /// Live text for a row.
     Stream(&'a TranscriptStream),
+    /// The attachment's recorded usage.
+    Usage(&'a v14::SessionUsageView),
     /// Another protocol 14 observation.
     Other,
 }
@@ -67,6 +69,7 @@ pub(crate) fn seen(frame: &HostFrame) -> Option<(u64, Seen<'_>)> {
             v14::Observation::Draft(ObservationV14::TranscriptStream(stream)) => {
                 Seen::Stream(stream)
             }
+            v14::Observation::Draft(ObservationV14::SessionUsage(usage)) => Seen::Usage(usage),
             v14::Observation::Draft(_) => Seen::Other,
         },
     ))
@@ -144,6 +147,8 @@ pub struct View {
     /// The latest queue snapshot.
     pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
     pub usage: Option<Usage>,
+    /// The recorded usage of the attached agent and those below it.
+    pub session_usage: Option<v14::SessionUsageView>,
 }
 
 impl View {
@@ -161,6 +166,7 @@ impl View {
             turn: None,
             queue: None,
             usage: None,
+            session_usage: None,
         }
     }
 
@@ -221,6 +227,7 @@ impl View {
                 }
             }
             Seen::Stream(stream) => self.append(stream),
+            Seen::Usage(usage) => self.session_usage = Some(usage.clone()),
             Seen::Session(SessionObservation::SetBusy(busy)) => self.busy = Some(*busy),
             Seen::Session(SessionObservation::TurnLifecycle(lifecycle)) => {
                 if lifecycle.phase == TurnPhase::Admitted {

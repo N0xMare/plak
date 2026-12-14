@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`c41a912156c658ba11305ed79da72fcd26ed87f5310c87acd0362501dbecc7b5`.
+`4082b39fce0920a2c107b6ab4e168496cd979609d10d39c329624cf4eb501b71`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
@@ -174,6 +174,13 @@ session tier in `root_service_tier`.
 `readiness: {"state":"not_evaluated"}`. Use the `template_readiness`
 observation at session open or after RefreshTemplates for evaluated readiness:
 `ready` or `not_ready` with a reason.
+
+Every attachment baseline includes `session_usage`, a state: the recorded
+usage of the attached agent and each agent below it, in tree order, and
+their sum, from the terminals of finished turns. Token counts are
+provider-reported subtotals. `cost_micros` is USD micro-units summed over
+`costed_turns`: null when no turn reported a cost, and a lower bound when
+fewer turns than `turns` did.
 
 The root attachment snapshot includes the current `session_profile` state.
 The host publishes it again after a profile switch lands, without a

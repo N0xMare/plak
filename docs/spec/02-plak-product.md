@@ -1922,6 +1922,14 @@ by age and count and rolls them up per account over fixed windows
 events are presentation, never admission, recovery or billing authority, and
 a dropped event is not reconstructed from history.
 
+Each agent's projected session view also keeps its own ledger, summed from
+the terminals of the session's own turns as the projector applies them: an
+inherited terminal stays on its source's ledger, and a rebuild behind
+retention counts the retained window. Every attachment baseline carries
+`session_usage`: the ledgers of the attached agent and each agent below it,
+and their sum. A cost summed over fewer turns than the ledger counts is a
+lower bound. The ledger is presentation like the events.
+
 ### 7.2 Usage and allowances
 
 Usage is a host projection, not client provider policy. Show exact

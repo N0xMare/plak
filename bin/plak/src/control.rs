@@ -9,7 +9,7 @@ use plak_client::session::{Outcome, View};
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::SessionIntent;
 use plakd_wire_types::observation::QueueItem;
-use plakd_wire_types::v14::SessionRow;
+use plakd_wire_types::v14::{SessionRow, UsageTotals};
 use plakd_wire_types::views::TreeView;
 use plakd_wire_types::wire;
 use serde_json::{Value, json};
@@ -176,10 +176,14 @@ pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
         let mut object = crate::directory::row_object(&row);
         object["type"] = "session".into();
         object["busy"] = view.busy.into();
-        object["usage"] = json!(view.usage);
+        object["usage"] = json!(view.session_usage.as_ref().map(|usage| usage.total));
         object["queue"] =
             json!(queue.map(|items| items.iter().map(queue_object).collect::<Vec<_>>()));
-        object["agents"] = tree.nodes.iter().map(agent_object).collect();
+        object["agents"] = tree
+            .nodes
+            .iter()
+            .map(|node| agent_object(node, agent_usage(&view, &node.agent_id)))
+            .collect();
         out.object(&object);
         return Ok(Exit::Completed);
     }
@@ -201,11 +205,8 @@ pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
         row.workspace,
         row.profile.as_deref().unwrap_or("-")
     ));
-    if let Some(usage) = view.usage {
-        out.line(&format!(
-            "last turn {} in / {} out tokens",
-            usage.input_tokens, usage.output_tokens
-        ));
+    if let Some(usage) = &view.session_usage {
+        out.line(&format!("usage {}", usage_text(&usage.total)));
     }
     if let Some(items) = queue.filter(|items| !items.is_empty()) {
         out.line(&format!("queue {}", items.len()));
@@ -215,7 +216,10 @@ pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
     }
     out.line(&format!("agents {}", tree.nodes.len()));
     for node in &tree.nodes {
-        out.line(&format!("  {}", agent_line(node)));
+        out.line(&format!(
+            "  {}",
+            agent_line(node, agent_usage(&view, &node.agent_id))
+        ));
     }
     Ok(Exit::Completed)
 }
@@ -462,15 +466,47 @@ pub async fn queue(out: &Out, host: Option<&str>, args: QueueArgs) -> Result<Exi
     Ok(Exit::Completed)
 }
 
-fn agent_object(node: &plakd_wire_types::views::NodeView) -> Value {
+fn agent_object(node: &plakd_wire_types::views::NodeView, usage: Option<&UsageTotals>) -> Value {
     json!({"type": "agent", "agent": node.agent_id, "parent": node.parent_agent_id,
         "state": tag(serde_json::to_value(node.status).unwrap_or_default()),
         "active_turn": node.active_turn, "description": node.description,
         "model": node.model_tuple, "turns": node.turns,
-        "unread_mail": node.unread_mail, "fault": node.fault})
+        "unread_mail": node.unread_mail, "fault": node.fault, "usage": usage})
 }
 
-fn agent_line(node: &plakd_wire_types::views::NodeView) -> String {
+/// The recorded usage of agent `id`, as the host sent it with the attach.
+fn agent_usage<'a>(view: &'a View, id: &str) -> Option<&'a UsageTotals> {
+    view.session_usage
+        .as_ref()?
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id == id)
+        .map(|agent| &agent.usage)
+}
+
+/// Tokens and cost of finished turns. A cost some turns did not report is
+/// a lower bound; none reported is said so, never `$0`.
+fn usage_text(usage: &UsageTotals) -> String {
+    let cost = match usage.cost_micros {
+        None => "cost not reported".to_owned(),
+        Some(micros) if usage.costed_turns < usage.turns => format!("at least {}", usd(micros)),
+        Some(micros) => usd(micros),
+    };
+    format!(
+        "{} turns, {} in / {} out tokens, {cost}",
+        usage.turns, usage.input_tokens, usage.output_tokens
+    )
+}
+
+/// Micro-USD as dollars, to the cent and below it when it is not whole.
+fn usd(micros: u64) -> String {
+    let fraction = format!("{:06}", micros % 1_000_000);
+    let fraction = fraction.trim_end_matches('0');
+    let fraction = format!("{fraction:0<2}");
+    format!("${}.{fraction}", micros / 1_000_000)
+}
+
+fn agent_line(node: &plakd_wire_types::views::NodeView, usage: Option<&UsageTotals>) -> String {
     // The root's lifecycle status reads `running` for as long as its tree is
     // open; what it is doing is whether it holds a turn.
     let state = match (&node.parent_agent_id, node.active_turn) {
@@ -478,12 +514,17 @@ fn agent_line(node: &plakd_wire_types::views::NodeView) -> String {
         (None, false) => "idle".to_owned(),
         (Some(_), _) => tag(serde_json::to_value(node.status).unwrap_or_default()),
     };
-    format!(
+    let mut line = format!(
         "{}{}  {state}  {}",
         "  ".repeat(usize::from(node.depth)),
         node.agent_id,
         one_line(&node.description, 80)
-    )
+    );
+    if let Some(usage) = usage.filter(|usage| usage.turns > 0) {
+        line.push_str("  · ");
+        line.push_str(&usage_text(usage));
+    }
+    line
 }
 
 /// The agent `node` names: `root`, an exact ID or a unique prefix.
@@ -518,10 +559,11 @@ pub async fn agents(out: &Out, host: Option<&str>, args: AgentsArgs) -> Result<E
         .map_err(|error| Failure::from_error("read the agent tree", &error))?;
     let Some(action) = args.action else {
         for node in &tree.nodes {
+            let usage = agent_usage(&view, &node.agent_id);
             if out.json {
-                out.object(&agent_object(node));
+                out.object(&agent_object(node, usage));
             } else {
-                out.line(&agent_line(node));
+                out.line(&agent_line(node, usage));
             }
         }
         return Ok(Exit::Completed);

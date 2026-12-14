@@ -84,6 +84,9 @@ pub(in crate::hosted::cloud) struct Viewport<'a> {
     /// The node's binding, once its line reported the composition it
     /// presents; sent with each baseline.
     pub binding: Option<SessionObservation>,
+    /// The recorded usage of the node and its descendants; sent with each
+    /// baseline, which every committed change brings.
+    pub usage: Option<v14::SessionUsageView>,
 }
 
 impl Viewport<'_> {
@@ -172,6 +175,15 @@ impl Viewport<'_> {
                 if let Some(binding) = self.binding {
                     seq += 1;
                     frames.push(event(read.attachment, seq, binding)?);
+                }
+                if let Some(usage) = self.usage {
+                    seq += 1;
+                    frames.push(event_frame(
+                        read.attachment,
+                        seq,
+                        ObservationClass::State,
+                        v14::Observation::Draft(v14::ObservationV14::SessionUsage(Box::new(usage))),
+                    )?);
                 }
             }
             // Initial attach seeds the terminal watermark from the baseline.
@@ -940,6 +952,7 @@ mod tests {
             latest: None,
             rows: BTreeMap::new(),
             binding: None,
+            usage: None,
         };
         let mut input = json!({"attachment":1,"generation":"2","seq":1,"cursor":"7",
             "seed":{"kind":"text","turn":"wrong","text":"é"}});
@@ -985,6 +998,7 @@ mod tests {
             latest: None,
             rows: rows.clone(),
             binding: None,
+            usage: None,
         };
         let render = |value: Value| {
             viewport()
@@ -1060,6 +1074,7 @@ mod tests {
             latest: None,
             rows,
             binding: None,
+            usage: None,
         }
         .render_agent(&read(seq, mark), at)
         .unwrap()

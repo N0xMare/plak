@@ -316,6 +316,22 @@
       ],
       "type": "object"
     },
+    "AgentUsage": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/UsageTotals"
+        }
+      },
+      "required": [
+        "agent_id",
+        "usage"
+      ],
+      "type": "object"
+    },
     "Answer": {
       "anyOf": [
         {
@@ -5102,6 +5118,24 @@
             "body"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "State: replaces the attachment's recorded usage. Sent with a first\npage and whenever a finished turn changes it.",
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/SessionUsageView"
+            },
+            "kind": {
+              "const": "session_usage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8479,6 +8513,28 @@
         "activity",
         "live_work",
         "environment"
+      ],
+      "type": "object"
+    },
+    "SessionUsageView": {
+      "additionalProperties": false,
+      "description": "Recorded model usage of an attached session: its agents' totals and each\nagent's own. Presentation only, never admission or billing authority.",
+      "properties": {
+        "agents": {
+          "description": "The attached agent and its descendants, in tree order.",
+          "items": {
+            "$ref": "#/$defs/AgentUsage"
+          },
+          "type": "array"
+        },
+        "total": {
+          "$ref": "#/$defs/UsageTotals",
+          "description": "Every listed agent's usage summed."
+        }
+      },
+      "required": [
+        "total",
+        "agents"
       ],
       "type": "object"
     },
@@ -14140,6 +14196,74 @@
           "type": "object"
         }
       ]
+    },
+    "UsageTotals": {
+      "additionalProperties": false,
+      "description": "What the terminals of finished turns reported. Token counts are\nprovider-reported subtotals.",
+      "properties": {
+        "cache_write_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cached_input_tokens": {
+          "description": "Included in `input_tokens`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cost_micros": {
+          "description": "Reported cost in micro-USD summed over `costed_turns`. Null when no\nturn reported a cost; a sum short of `turns` is a lower bound.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "costed_turns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_calls": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reasoning_tokens": {
+          "description": "Included in `output_tokens`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turns",
+        "model_calls",
+        "input_tokens",
+        "cached_input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "cache_write_tokens",
+        "costed_turns"
+      ],
+      "type": "object"
     },
     "UsageVertical": {
       "additionalProperties": false,

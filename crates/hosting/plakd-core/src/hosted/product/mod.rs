@@ -3,8 +3,8 @@
 
 use crate::hosted::cloud::sql::Sql as HostedSql;
 use crate::hosted::sessions::projector::{
-    HostPauseCause, OperatorNotice, ProductIntents, RootLossIntent, SessionViewState, SessionViews,
-    Submission, ViewWrites, WorkflowRequest,
+    HostPauseCause, OperatorNotice, ProductIntents, RootLossIntent, SessionUsage, SessionViewState,
+    SessionViews, Submission, ViewWrites, WorkflowRequest,
 };
 use crate::orchestration::tree::TreeStoreError;
 
@@ -354,6 +354,16 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
         Ok(views::view_cursor_and_state(&self.sql, id)
             .map_err(views::ReadError::into_tree_error)?
             .map(|(cursor, state)| (cursor.get(), state.nested_revision)))
+    }
+
+    /// The recorded usage of `id`'s own turns, without its rows.
+    pub(crate) fn view_usage(
+        &self,
+        id: &str,
+    ) -> std::result::Result<Option<SessionUsage>, TreeStoreError> {
+        Ok(views::view_cursor_and_state(&self.sql, id)
+            .map_err(views::ReadError::into_tree_error)?
+            .map(|(_, state)| state.usage))
     }
 
     /// Loads the root's committed intent journal in submission order.

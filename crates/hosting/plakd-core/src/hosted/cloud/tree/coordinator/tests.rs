@@ -1606,7 +1606,7 @@ fn call_detail_targets_and_agent_views_stay_inside_the_tree() {
 fn feed(node: &str, seq: u64, facts: Vec<FeedFact>) -> FeedRecord {
     let locator = head(&line_create_id(ID, node));
     let checkpoint = locator.checkpoint_id();
-    let change = if seq == 1 && node == ID {
+    let change = if seq == 1 {
         json!({"created": {"genesis": checkpoint, "revision": 1,
             "line": line_for_node(ID, node).unwrap(), "generation": 1}})
     } else {
@@ -1747,6 +1747,96 @@ fn mail_to(agent: &str, message: &str) -> SendAgentMessageRequest {
         refresh: None,
         acknowledge_recovery: None,
     }
+}
+
+#[test]
+fn an_attachment_carries_each_agents_recorded_usage_and_their_sum() {
+    use crate::hosted::cloud::home::wire::AttachmentRead;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    send(&tree, "home", 2, root_submission("first", "go"), 130);
+    drain(&tree, dir, 130);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    let used = |command: &str, turn, input, output, cost| FeedFact::TurnTerminal {
+        turn_id: turn,
+        command_id: CommandId::new(command).unwrap(),
+        outcome: completed(),
+        closed_exchange: true,
+        steering_settled_unapplied: false,
+        usage: TurnUsage::new(
+            plakous::model::Usage::new(input, output, 0, 0, 0).with_cost_micros(cost),
+            2,
+            2,
+            0,
+        )
+        .unwrap(),
+    };
+    send(
+        &tree,
+        &root,
+        2,
+        facts(
+            ID,
+            1,
+            vec![
+                accepted("first", turn(50)),
+                used("first", turn(50), 100, 10, Some(1_500)),
+            ],
+        ),
+        131,
+    );
+    send(
+        &tree,
+        &child,
+        2,
+        facts("c1", 2, vec![used("start", turn(1), 40, 4, None)]),
+        132,
+    );
+    let read: AttachmentRead = serde_json::from_value(json!({
+        "attachment": 1, "generation": "2", "seq": 1, "id": "1",
+    }))
+    .unwrap();
+    let usage = |node: &str| -> Value {
+        let view = serde_json::to_value(tree.wire_attach(node, &read).unwrap().unwrap()).unwrap();
+        view["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|frame| serde_json::from_str::<Value>(frame.as_str().unwrap()).unwrap())
+            .find(|frame| frame["observation"]["kind"] == "session_usage")
+            .unwrap()["observation"]["body"]
+            .clone()
+    };
+    let session = usage(ID);
+    let agents: Vec<_> = session["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| {
+            (
+                agent["agent_id"].as_str().unwrap(),
+                agent["usage"]["input_tokens"].as_u64().unwrap(),
+                agent["usage"]["cost_micros"].as_u64(),
+            )
+        })
+        .collect();
+    assert_eq!(agents, [(ID, 100, Some(1_500)), ("c1", 40, None)]);
+    assert_eq!(
+        session["total"],
+        json!({"turns": 2, "model_calls": 4, "input_tokens": 140, "cached_input_tokens": 0,
+            "output_tokens": 14, "reasoning_tokens": 0, "cache_write_tokens": 0,
+            "cost_micros": 1_500, "costed_turns": 1})
+    );
+    // A child's own attachment covers only its subtree.
+    let own = usage("c1");
+    assert_eq!(own["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(own["total"]["input_tokens"], 40);
+    assert_eq!(own["total"]["cost_micros"], Value::Null);
 }
 
 #[test]

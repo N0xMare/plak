@@ -280,4 +280,7 @@ pub enum ObservationV14 {
         tool: Box<crate::wire::WireToolItem>,
     },
     UsageLimits(Box<UsageLimitsView>),
+    /// State: replaces the attachment's recorded usage. Sent with a first
+    /// page and whenever a finished turn changes it.
+    SessionUsage(Box<SessionUsageView>),
 }

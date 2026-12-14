@@ -326,6 +326,28 @@ impl SessionUsage {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// Adds one turn terminal's usage.
+    pub(super) fn record(&mut self, usage: &plakous::agent::TurnUsage) {
+        let model = usage.model();
+        self.turns = self.turns.saturating_add(1);
+        self.model_calls = self.model_calls.saturating_add(usage.model_operations());
+        self.input_tokens = self.input_tokens.saturating_add(model.input_tokens());
+        self.cached_input_tokens = self
+            .cached_input_tokens
+            .saturating_add(model.cached_input_tokens());
+        self.output_tokens = self.output_tokens.saturating_add(model.output_tokens());
+        self.reasoning_tokens = self
+            .reasoning_tokens
+            .saturating_add(model.reasoning_tokens());
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(model.cache_write_tokens());
+        if let Some(cost) = model.cost_micros() {
+            self.cost_micros = Some(self.cost_micros.unwrap_or(0).saturating_add(cost));
+            self.costed_turns = self.costed_turns.saturating_add(1);
+        }
+    }
 }
 
 #[allow(

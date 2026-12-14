@@ -102,7 +102,7 @@ Row keys come from `--json` output.
 | --- | --- |
 | `plak new [--title T]` | Create a session and print its ID |
 | `plak ls [--all] [--watch]` | List sessions and their activity |
-| `plak show SESSION` | State, machine, workspace, profile, queue, agents and last usage |
+| `plak show SESSION` | State, machine, workspace, profile, queue, agents and recorded usage |
 | `plak interrupt SESSION` | Interrupt the root turn and wait up to 30 s for it to end |
 | `plak stop SESSION` | Stop the turn, its processes and its subagents |
 | `plak compact SESSION` | Compact an idle session's history |
@@ -139,6 +139,11 @@ as `running` or `completed`, and the root's turn activity, `busy` or `idle`:
 the root's lifecycle status stays `running` while its tree is open. With
 `--json`, `state` is the lifecycle status for every agent and `active_turn`
 says whether it holds a turn.
+
+Both print the tokens and cost each agent's finished turns reported, and
+`plak show` their sum for the session. A cost no turn reported is printed as
+not reported and is null in `--json`, never `$0`; a cost only some turns
+reported is a lower bound.
 
 ## Serve an agent over MCP
 
