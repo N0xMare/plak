@@ -12,7 +12,7 @@ use plakd_core::hosted::account::{AccountRef, Vertical, VerticalRoute as _};
 use plakd_core::hosted::binding::{CompositionSelection, ResolvedProtocol};
 use plakd_core::hosted::cloud::call_detail::{self, CanonicalRead};
 use plakd_core::hosted::cloud::home::{HistoryBatch, HistoryToolReply};
-use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure};
+use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure, SetupTimes};
 use plakd_core::hosted::cloud::line::actor::{
     HostError, LineActor, LineCut, LineHost, LocalFuture,
 };
@@ -234,9 +234,13 @@ impl LineHost for Host {
         &'a self,
         binding: &'a LineBinding,
         runner: RunnerTools,
+        setup: &'a SetupTimes,
     ) -> LocalFuture<'a, Result<AgentBuilder, ConfigureFailure>> {
         Box::pin(async move {
-            let settings = self.settings(binding.settings_revision).await?;
+            let since = self.now_ms();
+            let settings = self.settings(binding.settings_revision).await;
+            setup.add("settings", since, self.now_ms());
+            let settings = settings?;
             let os = runner
                 .placement()
                 .and_then(|placement| self.runners.os(&placement.runner));
@@ -252,6 +256,7 @@ impl LineHost for Host {
                 &self.tools,
                 &self.sql,
                 &self.database,
+                setup,
             )
             .await
         })
@@ -531,7 +536,13 @@ async fn configure(
     line_tools: &LineTools,
     sql: &Function,
     database: &DoDatabase,
+    setup: &SetupTimes,
 ) -> Result<AgentBuilder, ConfigureFailure> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a millisecond timestamp fits i64"
+    )]
+    let now = || js_sys::Date::now() as i64;
     let account: AccountRef = binding
         .account
         .parse()
@@ -618,14 +629,16 @@ async fn configure(
     let followed = match composition::pinned(database).map_err(transient)? {
         Some(pinned) => Followed::Pinned(pinned),
         None if follows_row && account.vertical() == Vertical::Codex => {
+            let since = now();
             let catalog = GatewayCodexCatalog::read(
                 &gateway,
                 utc.clone(),
                 account.as_str(),
                 subscription_gate.clone(),
             )
-            .await
-            .map_err(subscription_failure)?;
+            .await;
+            setup.add("catalog", since, now());
+            let catalog = catalog.map_err(subscription_failure)?;
             let mode = catalog
                 .tool_mode(&binding.model)
                 .map_err(subscription_failure)?
@@ -751,13 +764,15 @@ async fn configure(
     let cell_rows = crate::codemode::cell_rows(topology, &utc);
     // MCP servers answer over the network, so their listing may recover; a
     // server definition no request can fix refuses the line.
-    let nested = line_tools
-        .register(template, nested, line_registry)
-        .await
-        .map_err(|error| match error.downcast_ref::<McpError>() {
-            Some(mcp) if mcp.kind() == McpErrorKind::Definition => refused(&error),
-            _ => transient(&error),
-        })?;
+    let (since, before) = (now(), nested.len());
+    let nested = line_tools.register(template, nested, line_registry).await;
+    if nested.as_ref().is_ok_and(|nested| nested.len() > before) {
+        setup.add("mcp", since, now());
+    }
+    let nested = nested.map_err(|error| match error.downcast_ref::<McpError>() {
+        Some(mcp) if mcp.kind() == McpErrorKind::Definition => refused(&error),
+        _ => transient(&error),
+    })?;
     // The cells bind once their tools' surface compiles with the route.
     let cells = if let Some(ptc) = ptc {
         // A cell calls the topology, MCP and external agent tools by their
@@ -824,7 +839,8 @@ async fn configure(
     };
     // Each route refuses what the settings fix and defers what the gateway,
     // its custody or discovery may recover.
-    let (configured, mut route_ports) = match account.vertical() {
+    let since = now();
+    let configured = match account.vertical() {
         Vertical::OpenAi => openai(route).await,
         Vertical::Anthropic => anthropic(route).await,
         Vertical::XaiApi => xai(route).await,
@@ -835,7 +851,9 @@ async fn configure(
         Vertical::OpenAiCompat => openai_compat(route, line.openai_compat.as_ref())
             .await
             .map(|model| (model, RoutePorts::default())),
-    }?;
+    };
+    setup.add("route", since, now());
+    let (configured, mut route_ports) = configured?;
     let reresolution = route_ports.reresolution.take();
     ports.connect(route_ports)?;
     let (workspace, backend) = match &runner.runner {
@@ -2221,6 +2239,12 @@ impl LineObject {
         Rc::strong_count(&self.actor) == 1
             && self.actor.runner_owner().is_none()
             && self.runtime.pending_timers() > 0
+    }
+
+    /// Whether an idle activation is worth holding for the warm window: a
+    /// settled root line with its session open.
+    pub fn warm(&self) -> bool {
+        self.actor.warm()
     }
 
     /// Whether a deleted session may erase this line's storage: the line

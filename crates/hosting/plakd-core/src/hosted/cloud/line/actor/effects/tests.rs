@@ -45,7 +45,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::super::{
-    ConfigureFailure, HostError, LineActor, LineCut, LineHost, LocalFuture, SeedFailure,
+    ConfigureFailure, HostError, LineActor, LineCut, LineHost, LocalFuture, SeedFailure, SetupTimes,
 };
 use crate::hosted::cloud::line::link::{LineRunnerLink, RunnerTools, wire_owner};
 use crate::hosted::cloud::line::{self, LineBinding, runner as journal, sources};
@@ -347,6 +347,7 @@ impl LineHost for Host {
         &'a self,
         _: &'a LineBinding,
         tools: RunnerTools,
+        _: &'a SetupTimes,
     ) -> LocalFuture<'a, Result<AgentBuilder, ConfigureFailure>> {
         let built = match &self.build {
             Some(build) => build(tools),

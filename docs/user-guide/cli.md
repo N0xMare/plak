@@ -151,8 +151,12 @@ limit, and `--json` has `waiting_for_slot`.
 `plak show --timing SESSION` prints, for each agent, when each phase of its
 last finished turn happened, as milliseconds from the first: the line took
 the prompt (`admitted`), waited for a runner channel (`runner_wait`) or a
-configure retry, `configured`, and for each model request `model_started`,
-`model_queued` and `model_dispatched` around a wait for an account slot,
+configure retry, `configured`, which says `warm` when the agent's session was
+still open from its last turn, else how long setting it up took, such as
+`tools=3ms settings=12ms route=2410ms open=620ms` (`create` or `seed` for a
+new session, `catalog` and `mcp` when it read them), and for each model
+request `model_started`, `model_queued` and `model_dispatched` around a wait
+for an account slot,
 `first_token` and `model_ended`, then each tool call's start and end and
 `turn_ended`. A mark that ends a wait, request or tool call also prints how
 long it took. `--json` prints the recorded marks with their Unix
@@ -164,7 +168,7 @@ turn ended first; `turn_ended` bounds it.
 ```text
 agent 3b67ab1c-5aad-404a-a97b-c108472a9c4e
   +     0 ms  admitted
-  +   415 ms  configured  (415 ms)
+  +   415 ms  configured tools=2ms settings=9ms route=301ms open=96ms  (415 ms)
   +   520 ms  model_started
   +   603 ms  first_token  (83 ms)
   +   657 ms  model_ended  (137 ms)

@@ -614,7 +614,8 @@ export class FakeRunner extends DurableObject {
     report() {
         const state = this.#state;
         return { reads: state.reads, executions: state.executions, binds: state.binds, transfers: state.transfers,
-            renewals: state.renewals, closed: state.closed, notSeen: state.notSeen, lines: this.lines(),
+            renewals: state.renewals, closed: state.closed, channels: this.#active, notSeen: state.notSeen,
+            lines: this.lines(),
             dropped: state.dropped ?? 0,
             directories: state.directories, sources: state.sources, fenced: state.fenced, controls: state.controls,
             acks: state.acks, terminals: state.terminals,
@@ -1331,6 +1332,103 @@ export const jobs = {
             id: "00000000-0000-4000-8000-0000000000e9:p1" })).kind === "unknown_node", "another line's process");
         console.log("jobs passed: " + JSON.stringify({ acks: report.acks, controls: report.controls.length,
             processes: report.processes.length }));
+    },
+};
+
+// A settled root line stays warm for its window: a follow-up turn finds its
+// session open in the same activation, while the line gives its runner
+// channel back 2 s after each turn as any line does, and the next turn binds
+// again and adopts its owner from the same instance after the lease lapsed.
+// Once the window ends the line releases its activation and holds no timer
+// or alarm. A spawned child releases at once, whatever its window.
+export const warm = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const tree = env.TREE.getByName("tree:t1");
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const generation = instance => BigInt(instance.slice(instance.lastIndexOf(":") + 1));
+        const configured = (facts, command) => facts.find(body => body.kind === "facts" && body.timing
+            && body.records.some(record => record.facts.some(fact => fact.turn_terminal?.command_id === command)))
+            ?.timing.marks.find(mark => mark.phase === "configured")?.detail;
+        const open = async (name, parent = null) => {
+            const operation = "tree:t1:" + name + ":create";
+            const id = line_for_operation(operation);
+            const key = "line:" + id;
+            const stub = () => env.LINE.getByName(key);
+            await stub().testWarm(60_000);
+            const created = create(id, operation);
+            if (parent) Object.assign(created.node, { agent_id: name, parent_agent_id: parent, depth: 1 });
+            check(applied(await tree.send(key, "create", {}, created))?.line === id, name + " create");
+            await waitFor(name + " created", async () => (await stub().testState()).state.created);
+            let n = 0;
+            // Runs one turn to its settlement and answers its `configured` detail.
+            const turn = async text => {
+                const command = name + "-" + (++n);
+                check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, text)))
+                    === "accepted", "accepted " + command);
+                const [ended] = await waitFor("terminal " + command, async () => {
+                    const found = terminals(await tree.facts(), command);
+                    return found.length > 0 && found;
+                }, 60_000);
+                check(JSON.stringify(ended.outcome).includes("complet"), command + " completed", ended);
+                await waitFor("settled " + command, async () => (await stub().testState()).state.turn === null);
+                return configured(await tree.facts(), command);
+            };
+            // The line holds no runner owner and the runner serves it no channel.
+            const unbound = () => waitFor(name + " channel released", async () =>
+                (await stub().testState()).runner.owner === null && (await fake.report()).channels === 0, 10_000);
+            return { stub, turn, unbound };
+        };
+        await fake.start();
+
+        const root = await open("warm");
+        const setups = [await root.turn(bash("echo warm one"))];
+        const { hostInstance } = await root.stub().testState();
+        await root.unbound();
+        await waitFor("lease lapsed", async () => (await fake.report()).lines.every(line => !line.adopted));
+        check(await root.stub().testActive() && !(await root.stub().testQuiet()),
+            "the settled root holds its session in memory");
+
+        // The next turn binds again as the same instance, which re-adopts its owner.
+        const binds = (await fake.report()).binds.length;
+        setups.push(await root.turn(bash("echo warm two")));
+        const report = await fake.report();
+        check(setups[1] === "warm" && report.executions.filter(run => run === "echo warm two").length === 1,
+            "the warm tool turn ran once", { setups, report });
+        check(report.binds.length === binds + 1 && report.binds.at(-1) === hostInstance
+            && report.transfers.at(-1).instance === hostInstance
+            && (await root.stub().testState()).hostInstance === hostInstance,
+        "the same activation bound and adopted its owner again", report);
+        await root.unbound();
+        // A turn without runner work is warm too, and gives its channel back.
+        setups.push(await root.turn("hello warm"));
+        check(setups[2] === "warm", "a warm turn without runner work", setups);
+        await root.unbound();
+        // The turn's drive keepalive fires once more; the warm activation takes it.
+        await waitFor("keepalive taken", async () => await root.stub().testAlarm() === null, 30_000);
+        check(await root.stub().testActive() && (await root.stub().testState()).hostInstance === hostInstance,
+            "the keepalive found the warm activation");
+
+        // The window ends: the activation goes, with every timer and the alarm.
+        await root.stub().testWarm(1_500);
+        // Any call restarts the window, now at its new length.
+        await root.stub().testState();
+        const since = Date.now();
+        await waitFor("warm window ended", async () => !(await root.stub().testActive()), 10_000);
+        const held = Date.now() - since;
+        check(held >= 1_000 && await root.stub().testQuiet() && await root.stub().testAlarm() === null,
+            "the root released once its window ended, with no timer or alarm", { held });
+        setups.push(await root.turn("after the window"));
+        check(/^tools=\d+ms settings=\d+ms route=\d+ms open=\d+ms$/.test(setups[3])
+            && generation((await root.stub().testState()).hostInstance) > generation(hostInstance),
+        "the next turn opens the session in a new activation", setups);
+
+        // A child releases as soon as its runner channel does.
+        const child = await open("warm-child", "root");
+        const childSetup = await child.turn("hello child");
+        await waitFor("child released within its window", async () => !(await child.stub().testActive()), 15_000);
+        console.log("runner warm passed: " + JSON.stringify({ setups, child: childSetup, held,
+            binds: report.binds.length, transfers: report.transfers.length }));
     },
 };
 

@@ -438,7 +438,7 @@ export const channels = {
         // may also have cleared.
         const settled = frame => frame.observation?.body?.phase === "completed";
         await Promise.all(sessions.map(line => line.client.read(settled, "the turn settled", 30_000)));
-        // Every line's next turn starts at once and reopens a released line,
+        // Every line's next turn starts at once and takes a channel again,
         // so the lines past the runner's channels wait for one again. Each is
         // timed from its prompt's acceptance to its turn's completion.
         const burst = text => Promise.all(sessions.map(async (line, n) => {

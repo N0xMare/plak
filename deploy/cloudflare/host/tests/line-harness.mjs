@@ -11,9 +11,19 @@ import { Line, lineHooks } from "./worker.mjs";
 // The harness-only Line: resets at armed cuts and exposes committed state.
 export class TestLine extends Line {
     #cuts = new Set();
+    #warmMs;
 
     testCut(name) {
         this.#cuts.add(name);
+    }
+
+    /** Sets this object's warm window, as `LINE_WARM_MS` sets every line's. */
+    testWarm(ms) {
+        this.#warmMs = ms;
+    }
+
+    [lineHooks.warm]() {
+        return this.#warmMs ?? super[lineHooks.warm]();
     }
 
     testState() {
@@ -349,6 +359,11 @@ const records = facts => facts.flatMap(body => body.kind === "facts" ? body.reco
 const factsOf = facts => records(facts).flatMap(record => record.facts);
 const terminals = (facts, command) => factsOf(facts)
     .filter(fact => fact.turn_terminal?.command_id === command).map(fact => fact.turn_terminal);
+// The detail of the `configured` mark of `command`'s turn, from the facts
+// page that carried its timing.
+const configured = (facts, command) => facts.find(body => body.kind === "facts" && body.timing
+    && body.records.some(record => record.facts.some(fact => fact.turn_terminal?.command_id === command)))
+    ?.timing.marks.find(mark => mark.phase === "configured")?.detail;
 const accepted = (facts, command) => factsOf(facts)
     .find(fact => fact.command_accepted?.command_id === command)?.command_accepted;
 
@@ -723,7 +738,9 @@ export const hibernation = {
         check(await stub().testAlarm() === null, "a recreated settled line arms no alarm");
 
         // Parked: a transient settings outage defers configure to the drive
-        // timer. The parked line is released and evicted; the alarm resumes it.
+        // timer. The parked line is released, even with a warm window, and
+        // evicted; the alarm resumes it.
+        await stub().testWarm(60_000);
         await home.failSettings(1);
         check(applied(await tree.send(key, "p", { attempt: ATTEMPT }, submit(id, "cmd-p", "parked prompt")))
             === "accepted", "p");
@@ -745,12 +762,16 @@ export const hibernation = {
         check(applied(await tree.send(key, "c", { attempt: ATTEMPT }, submit(id, "cmd-c", "after the wake")))
             === "accepted", "c");
         await waitFor("terminal c", async () => terminals(await tree.facts(), "cmd-c").length === 1, 30_000);
+        // The released line set its session up again, and its timing names each span.
+        const setup = configured(await tree.facts(), "cmd-c");
+        check(/^tools=\d+ms settings=\d+ms route=\d+ms open=\d+ms$/.test(setup), "a reopened turn times its setup",
+            setup);
         const final = await counts();
         check(final.dispatches === 3 && final.invalid === 0 && final.prompts.at(-1) === "after the wake",
             "one dispatch per turn across releases and evictions", final);
         const all = factsOf(await tree.facts()).filter(fact => fact.turn_terminal);
         check(all.length === 3, "one terminal per admitted turn", all.length);
-        console.log("line hibernation passed: " + JSON.stringify({ dispatches: final.dispatches,
+        console.log("line hibernation passed: " + JSON.stringify({ dispatches: final.dispatches, configured: setup,
             generation: String(generation((await stub().testState()).hostInstance)) }));
     },
 };

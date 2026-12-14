@@ -113,11 +113,13 @@ pub trait LineHost {
     fn now_ms(&self) -> i64;
 
     /// Builds the line's agent over the gateway-custodied model route with
-    /// the tree's topology tools and the line's runner tools.
+    /// the tree's topology tools and the line's runner tools, adding the
+    /// spans it waited on to `setup`.
     fn configure<'a>(
         &'a self,
         binding: &'a LineBinding,
         runner: RunnerTools,
+        setup: &'a SetupTimes,
     ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>>;
 
     /// The paired runner named `runner`, or none when the home has no proven
@@ -247,6 +249,32 @@ pub enum ConfigureFailure {
     Transient(HostError),
 }
 
+/// The spans one cold session setup waited on, in milliseconds, which the
+/// `configured` mark reports as `name=Nms` words: fixed names, no content.
+#[derive(Debug, Default)]
+pub struct SetupTimes(RefCell<Vec<(&'static str, i64)>>);
+
+impl SetupTimes {
+    /// Adds the time from `since` to `now` to the span `name`.
+    pub fn add(&self, name: &'static str, since: i64, now: i64) {
+        let spent = now.saturating_sub(since).max(0);
+        let mut spans = self.0.borrow_mut();
+        match spans.iter_mut().find(|(span, _)| *span == name) {
+            Some((_, total)) => *total = total.saturating_add(spent),
+            None => spans.push((name, spent)),
+        }
+    }
+
+    fn summary(&self) -> String {
+        let spans = self.0.borrow();
+        let words: Vec<String> = spans
+            .iter()
+            .map(|(name, spent)| format!("{name}={spent}ms"))
+            .collect();
+        words.join(" ")
+    }
+}
+
 /// Bytes of live text that force a batch.
 const LIVE_BATCH_BYTES: usize = 2048;
 /// Milliseconds after which buffered live text is sent with the next delta.
@@ -356,7 +384,9 @@ impl Drop for Flushing<'_> {
 }
 
 enum Ensured {
-    Ready(Agent),
+    /// The open session's agent and how it got there: `warm` when it was
+    /// already open, else its setup spans.
+    Ready(Agent, String),
     Step(Step),
 }
 
@@ -742,6 +772,27 @@ impl<H: LineHost> LineActor<H> {
         self.reopen.set(true);
     }
 
+    /// Whether this activation is worth keeping in memory while idle, so the
+    /// next turn finds its session open: a root line's open session with no
+    /// turn or compaction. A spawned child, or a turn parked on the durable
+    /// alarm, is released at once.
+    pub fn warm(&self) -> bool {
+        if self.session.borrow().is_none() {
+            return false;
+        }
+        // A plain read: unlike `state`, it leaves the alarm alone.
+        let state = self
+            .host
+            .database()
+            .transaction(|tx| super::state(&self.object.bind(tx)?));
+        state.ok().flatten().is_some_and(|state| {
+            state.phase == Phase::Open
+                && !state.binding.spawned_child
+                && state.turn.is_none()
+                && !state.unsettled()
+        })
+    }
+
     /// Releases and forgets the in-memory session, awaiting the release.
     async fn drop_session(&self) {
         self.running.borrow_mut().take();
@@ -795,12 +846,18 @@ impl<H: LineHost> LineActor<H> {
                 let reopened = self.session.borrow().is_none();
                 match self.ensure_session(&state).await? {
                     Ensured::Step(step) => Ok(step),
-                    Ensured::Ready(agent) => {
-                        self.mark(TimingPhase::Configured, None);
+                    Ensured::Ready(agent, setup) => {
+                        let owner = self.session_owner();
+                        if !reopened
+                            && let Some(owner) = &owner
+                            && let Some(step) = self.hold_channel(owner).await?
+                        {
+                            return Ok(step);
+                        }
+                        self.mark(TimingPhase::Configured, Some(setup));
                         // A reopened session holds a newer lease: it adopts
                         // the line on the runner and replays the calls a
                         // reset interrupted.
-                        let owner = self.session_owner();
                         if reopened && let Some(owner) = owner {
                             self.reconcile_runner(&owner).await;
                         }
@@ -835,7 +892,7 @@ impl<H: LineHost> LineActor<H> {
 
     async fn ensure_session(&self, state: &LineState) -> Result<Ensured> {
         if let Some(session) = self.session.borrow().as_ref() {
-            return Ok(Ensured::Ready(session.agent().clone()));
+            return Ok(Ensured::Ready(session.agent().clone(), "warm".to_owned()));
         }
         let create = SessionOperationId::new(state.operation.as_str()).map_err(failure)?;
         // A wake before a transient configure failure's retry time waits;
@@ -847,7 +904,8 @@ impl<H: LineHost> LineActor<H> {
         {
             return Ok(Ensured::Step(Step::Deferred));
         }
-        let builder = match self.configure(state).await? {
+        let setup = SetupTimes::default();
+        let builder = match self.configure(state, &setup).await? {
             Ok(builder) => builder,
             Err(step) => return Ok(Ensured::Step(step)),
         };
@@ -862,7 +920,7 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| super::record_created(protocol))?;
             self.publish_feed().await?;
             let head = self.state()?.map_or(state.head, |state| state.head);
-            match self.open(head, builder, state).await? {
+            match self.open(head, builder, state, &setup).await? {
                 Opened::Session(session) => {
                     self.transaction(|protocol| super::clear_failures(protocol))?;
                     *session
@@ -870,7 +928,10 @@ impl<H: LineHost> LineActor<H> {
                 Opened::Step(step) => return Ok(Ensured::Step(step)),
             }
         } else if let Some(seed) = &state.seed {
-            match self.host.seed(seed, &state.operation, builder).await {
+            let since = self.host.now_ms();
+            let seeded = self.host.seed(seed, &state.operation, builder).await;
+            setup.add("seed", since, self.host.now_ms());
+            match seeded {
                 Ok((sessions, session)) => {
                     *self.sessions.borrow_mut() = Rc::new(sessions);
                     self.seed_failures.set(0);
@@ -892,11 +953,10 @@ impl<H: LineHost> LineActor<H> {
                 }
             }
         } else {
-            let CreateSessionOutcome::Created { session, .. } = builder
-                .create_session(&self.sessions(), create)
-                .await
-                .map_err(failure)?
-            else {
+            let since = self.host.now_ms();
+            let created = builder.create_session(&self.sessions(), create).await;
+            setup.add("create", since, self.host.now_ms());
+            let CreateSessionOutcome::Created { session, .. } = created.map_err(failure)? else {
                 return Err(Error::Protocol("line session create did not attach"));
             };
             self.transaction(|protocol| super::record_created(protocol))?;
@@ -908,7 +968,7 @@ impl<H: LineHost> LineActor<H> {
         let agent = session.agent().clone();
         *self.session.borrow_mut() = Some(session);
         self.publish_feed().await?;
-        Ok(Ensured::Ready(agent))
+        Ok(Ensured::Ready(agent, setup.summary()))
     }
 
     async fn open(
@@ -916,12 +976,13 @@ impl<H: LineHost> LineActor<H> {
         mut head: SessionLocator,
         builder: AgentBuilder,
         state: &LineState,
+        setup: &SetupTimes,
     ) -> Result<Opened> {
         let mut builder = Some(builder);
         loop {
             let builder = match builder.take() {
                 Some(builder) => builder,
-                None => match self.configure(state).await? {
+                None => match self.configure(state, setup).await? {
                     Ok(builder) => builder,
                     Err(step) => return Ok(Opened::Step(step)),
                 },
@@ -935,15 +996,17 @@ impl<H: LineHost> LineActor<H> {
                 self.object.generation()
             ))
             .map_err(failure)?;
-            let outcome = match self
+            let since = self.host.now_ms();
+            let opened = self
                 .sessions()
                 .open(OpenSessionRequest::new(
                     operation,
                     head,
                     SessionRuntimeBinding::new(builder),
                 ))
-                .await
-            {
+                .await;
+            setup.add("open", since, self.host.now_ms());
+            let outcome = match opened {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     let runner = self.link_failure.take();
@@ -1333,6 +1396,7 @@ impl<H: LineHost> LineActor<H> {
     async fn configure(
         &self,
         state: &LineState,
+        setup: &SetupTimes,
     ) -> Result<std::result::Result<AgentBuilder, Step>> {
         let binding = &state.binding;
         // A session created before lines recorded their composition bound
@@ -1340,8 +1404,11 @@ impl<H: LineHost> LineActor<H> {
         if state.created {
             super::composition::pin(self.host.database(), CompositionSelection::Direct)?;
         }
-        let configured = match Box::pin(self.tools(state)).await {
-            Ok(tools) => self.host.configure(binding, tools).await,
+        let since = self.host.now_ms();
+        let tools = Box::pin(self.tools(state)).await;
+        setup.add("tools", since, self.host.now_ms());
+        let configured = match tools {
+            Ok(tools) => self.host.configure(binding, tools, setup).await,
             // A runner whose channels are all in use is waited for on a
             // short pace, apart from the configure backoff.
             Err(Error::Operation(error)) if error.downcast_ref::<RunnerBusy>().is_some() => {
@@ -1381,6 +1448,21 @@ impl<H: LineHost> LineActor<H> {
         let now = self.host.now_ms();
         self.transaction(|protocol| super::defer_busy(protocol, &reason, now))?;
         Ok(Step::Deferred)
+    }
+
+    /// Takes a runner channel for a turn on a session still open from an
+    /// earlier turn, which gave its channel back since. As a reopen does,
+    /// the turn starts only once it holds one, waiting while the runner has
+    /// none free, so its runner calls never meet a full runner. Any other
+    /// failure is left to the turn's runner calls.
+    async fn hold_channel(&self, owner: &LineOwner) -> Result<Option<Step>> {
+        if self.owned_link(Some(owner)).await.is_ok() {
+            return Ok(None);
+        }
+        match self.link_failure.take() {
+            Some(LinkError::Busy(busy)) => self.wait_for_channel("start", &busy).map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// A refused open. One no retry can change refuses the line now, with
@@ -1477,7 +1559,7 @@ impl<H: LineHost> LineActor<H> {
         let Some(head) = self.session.borrow().as_ref().map(OpenedSession::locator) else {
             return Ok(Step::Reopen);
         };
-        let builder = match self.configure(state).await? {
+        let builder = match self.configure(state, &SetupTimes::default()).await? {
             Ok(builder) => builder,
             Err(step) => return Ok(step),
         };

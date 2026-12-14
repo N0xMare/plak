@@ -19,6 +19,8 @@ const config :Workerd.Config = (
                 (name = "HOME", durableObjectNamespace = "SettingsHome"),
                 (name = "GATEWAY", service = "gateway"),
                 (name = "GATEWAY_KEY", text = "offline-line-gateway"),
+                # Idle lines release at once; a stage sets a warm window per object.
+                (name = "LINE_WARM_MS", text = "0"),
                 # MCP for the `codemode`, `cells` and `cells_py` templates; the retired `code_mode`
                 # switch, which still parses and offers nothing, for `codemode`; the external agent
                 # tools for the `amp` and `cells_amp` templates.

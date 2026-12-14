@@ -40,6 +40,9 @@ the optional preview environment uses the same names with `PLAK_PREVIEW_`:
                          Worker secrets put by hand
     CODE_MODE_HEAP_MIB   optional one-line JSON: heap bounds in MiB of Code Mode
                          cells, such as {"javascript": 16, "python": 32}
+    LINE_WARM_MS         optional milliseconds a settled root agent keeps its
+                         session in memory for the next turn: 600000 when
+                         unset, at most 840000, 0 releases it at once
     HOME_TEST_HOOKS      preview only: `enabled` allows staged runner pins
     ACCESS_BROWSER_SERVICE_CLIENT_ID  preview only: one scripted wire client
 
@@ -68,6 +71,7 @@ VARS = (
     "ACCESS_BROWSER_SERVICE_CLIENT_ID",
     "LINE_TOOLS",
     "CODE_MODE_HEAP_MIB",
+    "LINE_WARM_MS",
 )
 SECRETS = {
     "GATEWAY_KEY": "GATEWAY_KEY_FILE",

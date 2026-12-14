@@ -199,6 +199,17 @@ durable alarm. The next call or alarm admits a new activation, as after an
 eviction. A turn waiting on a tool call, such as a child `wait`, stays in
 memory until the call is answered.
 
+A settled root line that holds its open session is kept for a warm window
+first, `LINE_WARM_MS` (600000 ms when unset, at most 840000, `0` releases at
+once), on one timer that each call or alarm restarts, so a follow-up turn
+finds its session open and reports `configured warm`. Its runner channel
+still goes back 2 s after the turn; its next turn binds again as the same
+host instance before it starts, which the runner lets re-adopt its owner,
+and waits as a reopen does while the runner has no free channel. A spawned
+child, a parked line and a closed line are released at once. The window
+costs duration while it lasts, about 77 GB-s per idle root line at the
+default, and nothing once it ends.
+
 Each line object keeps its sessions in the facade's `sessions-wasm-sql`
 store over its own SQLite storage (spec 01 §5.2): one session and branch,
 fenced by a durable generation on every open, with object bytes chunked
@@ -212,7 +223,11 @@ stored receipt for a duplicate submit, interrupt, close and seeded forks.
 Its `hibernation` stage checks that a settled line, and one parked on a
 settings outage, release their activation and arm no keepalive, then evicts
 each and checks that its durable state and the alarm resume it with one
-dispatch per turn.
+dispatch per turn. The harnesses set `LINE_WARM_MS` to `0`; the runner
+harness's `warm` stage gives one root and one child line a window and checks
+that the root's follow-up turns reuse its session after its channel went
+back, that it releases with no timer or alarm once the window ends, and that
+the child releases at once.
 The reset controls live only in the harness's `TestLine` subclass;
 `check-config.py` refuses a `LINE_TEST_HOOKS` variable.
 

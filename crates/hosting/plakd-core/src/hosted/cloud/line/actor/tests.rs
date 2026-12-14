@@ -50,6 +50,7 @@ impl LineHost for FakeHost {
         &'a self,
         _: &'a LineBinding,
         _: RunnerTools,
+        _: &'a SetupTimes,
     ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>> {
         self.configures.set(self.configures.get() + 1);
         let built = self.builder.as_ref().map(|build| build());
@@ -353,7 +354,13 @@ async fn a_line_built_before_recording_keeps_direct() {
         .transaction(|protocol| super::super::record_created(protocol))
         .unwrap();
     let state = built.state().unwrap().unwrap();
-    assert!(built.configure(&state).await.unwrap().is_err());
+    assert!(
+        built
+            .configure(&state, &SetupTimes::default())
+            .await
+            .unwrap()
+            .is_err()
+    );
     assert_eq!(built.host().configures.get(), 1);
     assert_eq!(
         composition::pinned(built.host().database()).unwrap(),
@@ -589,6 +596,87 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
             (1, "All done.".to_owned(), true)
         ],
         "{live:?}"
+    );
+}
+
+/// The `configured` mark says how the turn got its session: the first turn
+/// names the spans it waited on to create it, and a turn on the session the
+/// activation still holds says `warm`.
+#[tokio::test(flavor = "current_thread")]
+async fn configured_names_cold_setup_spans_and_warm_reuse() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    use plakous_offline_crash_harness::protocol::CrashBoundary;
+    use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
+    use plakous_offline_crash_harness::{BoundaryController, scripted_agent_builder};
+
+    use crate::hosted::cloud::line::tests::{expect, submit};
+
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path().to_path_buf();
+    let controller = BoundaryController::quiet_from_evidence_path(
+        CrashBoundary::None,
+        workspace.join("evidence.jsonl"),
+    )
+    .unwrap();
+    let plan: Arc<ScriptPlan> = Arc::new(
+        serde_json::from_value(serde_json::json!({
+            "version": SCRIPT_VERSION,
+            "steps": [{"output": {"text": "one"}}, {"output": {"text": "two"}}]
+        }))
+        .unwrap(),
+    );
+    let cursor = Arc::new(AtomicU64::new(1));
+    let build = move || {
+        scripted_agent_builder(
+            &workspace,
+            controller.clone(),
+            Arc::clone(&plan),
+            Arc::clone(&cursor),
+        )
+        .unwrap()
+    };
+    let (open, gate) = oneshot::channel();
+    drop(open);
+    let sessions = SessionBackend::sqlite(directory.path().join("runtime.sqlite"))
+        .and_then(AgentSessions::new)
+        .unwrap();
+    let actor = actor_with(gate, sessions, Some(Box::new(build)));
+    let mut configured = Vec::new();
+    for (seq, command) in [(2, "cmd-1"), (3, "cmd-2")] {
+        let start = Envelope {
+            proto: LINE_REVISION,
+            stream: Stream {
+                src: TREE.to_owned(),
+                dst: line_object(&line_id()),
+            },
+            seq,
+            msg_id: command.to_owned(),
+            expect: expect("c1-a1", None),
+            body: submit(command, "hello"),
+        };
+        actor.receive(&start, 0).unwrap();
+        actor.drive().await;
+        assert!(actor.state().unwrap().unwrap().turn.is_none(), "{command}");
+        let timing = actor.timing.borrow();
+        assert_eq!(timing.0, command);
+        configured.extend(
+            timing
+                .1
+                .marks
+                .iter()
+                .filter(|mark| mark.phase == TimingPhase::Configured)
+                .map(|mark| mark.detail.clone()),
+        );
+    }
+    // The fake host's clock stands still, and its configure waits on nothing.
+    assert_eq!(
+        configured,
+        [
+            Some("tools=0ms create=0ms".to_owned()),
+            Some("warm".to_owned())
+        ]
     );
 }
 

@@ -105,6 +105,10 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # A promoted job across eviction and lease lapse, its alarm wake and the user's stop through Home.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:jobs"
+# A settled root line stays warm across follow-up turns while its runner
+# channel is released; it releases once its window ends, and a child at once.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:warm"
 # The owner pairs, unpairs and re-pairs a rotated runner key through the real Home and relay.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:pairing"

@@ -11,6 +11,9 @@ preview_urls = false
 # ACCESS_BROWSER_AUD = ""
 # ACCESS_ADMIN_AUD = ""
 # WEB_ORIGIN = "https://<browser-host>"
+# Optional: how long a settled root agent keeps its session in memory for the
+# next turn, in milliseconds (600000 when unset, at most 840000, 0 for none).
+# LINE_WARM_MS = "600000"
 # Set ACCESS_ADMIN_CLIENT_ID as a Worker secret (the owner's service-token
 # Client ID, not the Client Secret; only the operator CLI needs the latter).
 

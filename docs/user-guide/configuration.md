@@ -174,6 +174,7 @@ production keys start with `PLAK_HOST_` and the preview environment's with
 | `RUNNER_LINK_SCRIPT`, `HOME_ID`, `RUNNERS`, `RUNNER_EDGE_KEY_FILE` | Runner pairing; see [Runners](runners.md). |
 | `LINE_TOOLS` | Optional one-line JSON: MCP servers and Code Mode per template. |
 | `CODE_MODE_HEAP_MIB` | Optional JSON such as `{"javascript": 16, "python": 32}`: the heap bound in MiB of each JavaScript cell and each Python session of a `js-ptc` or `py-ptc` line, 1 to 4096. A bound you omit or set to `null` keeps its default, 16 and 32, which fit Cloudflare; a self-hosted workerd may raise them (`run.sh` reads `PLAK_LOCAL_CODE_MODE_HEAP_MIB`). Any other value refuses every line until you fix it. |
+| `LINE_WARM_MS` | Optional whole milliseconds a root agent keeps its session in memory after a turn, so a follow-up within that time skips setting it up again: 600000 (10 minutes) when unset, at most 840000; `0` or any other value releases it at once. See [Limits and scaling](limits-and-scaling.md#agent-start-up-under-bursts). |
 | `HOME_TEST_HOOKS`, `ACCESS_BROWSER_SERVICE_CLIENT_ID` | Preview only; `check-config.py` refuses them elsewhere. |
 
 `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` come from the process

@@ -475,7 +475,21 @@ function lineKey(ctx) {
 
 // Symbol-keyed members are not RPC methods. Only the offline harness's
 // subclass overrides them.
-export const lineHooks = { cut: Symbol("line cut"), ready: Symbol("line ready"), held: Symbol("line held") };
+export const lineHooks = { cut: Symbol("line cut"), ready: Symbol("line ready"), held: Symbol("line held"),
+    warm: Symbol("line warm") };
+
+// How long a settled root line keeps its open session in memory for the next
+// turn: `LINE_WARM_MS`, 10 minutes when unset, at most 14 so the one timer
+// holding it stays under the platform's 15 minutes per pending operation.
+// `0`, or a value that is not a whole number of milliseconds, releases at once.
+const LINE_WARM_MS = 600_000;
+const LINE_WARM_CEILING_MS = 840_000;
+
+function lineWarmMs(value) {
+    if (value === undefined) return LINE_WARM_MS;
+    const ms = Number(value);
+    return Number.isSafeInteger(ms) && ms > 0 ? Math.min(ms, LINE_WARM_CEILING_MS) : 0;
+}
 
 // A Line holds one agent line's session store and drives its turns. The tree
 // reaches it only through `deliver`; every reply is a stored receipt.
@@ -485,13 +499,18 @@ export const lineHooks = { cut: Symbol("line cut"), ready: Symbol("line ready"),
 // Once background work ends, an activation holding only such timers is
 // released: committed state is durable and unsettled work is on the durable
 // alarm, so the object can hibernate. The next call or alarm admits a new
-// activation, as after an eviction.
+// activation, as after an eviction. A settled root line holding its session
+// is released only once it stays idle for its warm window, so a follow-up
+// turn skips configuring and opening it; its runner channel is released
+// apart from that, as on any line.
 export class Line extends DurableObject {
     #active;
     #object;
     #id;
     #calls = 0;
     #forgotten = false;
+    // The warm window's release timer.
+    #warm;
     // The owning tree, once a delivery names it.
     #tree;
     // The queue view last sent to Home, and the mark of the latest send.
@@ -580,12 +599,30 @@ export class Line extends DurableObject {
         return this.#queueMark;
     }
 
+    // Releases an idle activation, or restarts its warm window.
     #release() {
+        clearTimeout(this.#warm);
+        this.#warm = undefined;
         const object = this.#object;
         if (this.#calls !== 0 || !object?.idle()) return;
+        const ms = this[lineHooks.warm]();
+        if (ms > 0 && object.warm()) {
+            this.#warm = setTimeout(() => {
+                this.#warm = undefined;
+                if (this.#calls === 0 && object.idle()) this.#free();
+            }, ms);
+            return;
+        }
+        this.#free();
+    }
+
+    #free() {
+        clearTimeout(this.#warm);
+        this.#warm = undefined;
+        const object = this.#object;
         this.#object = undefined;
         this.#active = undefined;
-        object.free();
+        object?.free();
     }
 
     #platform() {
@@ -729,9 +766,7 @@ export class Line extends DurableObject {
             if (!object) return admission;
             if (!object.ended()) return { kind: "busy" };
             this.#forgotten = true;
-            this.#object = undefined;
-            this.#active = undefined;
-            object.free();
+            this.#free();
             await this.ctx.storage.deleteAlarm();
             await this.ctx.storage.deleteAll();
             return { kind: "forgotten" };
@@ -799,6 +834,11 @@ export class Line extends DurableObject {
     /** Recorded manual compactions and the facade's outcome for each. */
     compactions() {
         return this.#call(({ object, admission }) => object ? JSON.parse(object.compactions()) : admission);
+    }
+
+    /** The warm window in milliseconds; the harness shortens it per object. */
+    [lineHooks.warm]() {
+        return lineWarmMs(this.env.LINE_WARM_MS);
     }
 
     /** A reset point; production never resets. @param {string} _name */

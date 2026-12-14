@@ -239,7 +239,7 @@ const first = opened.session;
 const timed = cli(["show", first, "--timing", "--json"]).lines()[0];
 const phases = (timed.agents?.[0]?.last_turn?.marks ?? [])
     .map(mark => mark.phase + (mark.detail ? " " + mark.detail : "")).join(", ");
-check(timed.type === "timing" && timed.session === first && /^admitted, configured, model_started, first_token, model_ended, tool_started bash, tool_ended bash, model_started, .*turn_ended$/.test(phases),
+check(timed.type === "timing" && timed.session === first && /^admitted, configured (warm|tools=\d+ms settings=\d+ms route=\d+ms (create|open)=\d+ms), model_started, first_token, model_ended, tool_started bash, tool_ended bash, model_started, .*turn_ended$/.test(phases),
 "show --timing --json has the turn's phases in order", timed);
 const timing = cli(["show", first, "--timing"]).stdout;
 check(/^agent \S+\n  \+ +0 ms  admitted\n/.test(timing) && /^  \+ +\d+ ms  tool_ended bash  \(\d+ ms\)$/m.test(timing)

@@ -1345,7 +1345,14 @@ actors and is not a second runtime.
   a graceful release; the next activation reopens under a newer generation.
   A settled line has no alarm and can hibernate; a line parked on a backoff
   waits on its durable alarm. A turn waiting on a tool call stays in memory
-  until the call is answered.
+  until the call is answered. A settled root line holding its open session
+  is released only after it stays idle for a warm window, `LINE_WARM_MS`
+  (10 minutes when unset, at most 14, `0` for none), held by one timer that
+  each call or wake restarts, so a follow-up turn in it skips configuring
+  and opening the session; closing frees it at once. Its runner channel is
+  released on its own schedule; its next turn binds again as the same host
+  instance before it starts, waiting as a reopen does while the runner has
+  no free channel. A spawned child is released at once.
 - **Providers.** Line objects call the credential gateway (section 4.7).
   Admission fails closed without the gateway key. A reset after possible
   dispatch reattaches or settles as `OutcomeUnknown` under chapter 01 section
@@ -1945,15 +1952,19 @@ Each agent's entry also has `last_turn`, the timing of that session's last
 finished turn: when its line took the prompt, waited for a runner channel or
 a configure retry and configured, and each model request's start, account
 slot wait, first output and end, each tool call's start and end, and the
-terminal's commit, in Unix milliseconds. The line notes them in memory as its
-runtime publishes the turn's events and sends them on the facts page that
-carries the turn's terminal; the tree keeps the last in the session's view
-state, replaced by each timed terminal and cleared on a fork. A turn keeps at
-most 64 marks, its first 8 and the latest, and counts those it dropped. A
-line that restarts during a turn times it from that activation, and the last
-request's end is missing when the turn's result arrives before its event.
-Timing is presentation: it settles nothing, and a lost page loses only the
-timing.
+terminal's commit, in Unix milliseconds. The `configured` mark's detail is
+`warm` when the line's session was already open, else each setup span the
+line waited on in milliseconds, in order: `tools`, `settings`, `catalog` and
+`mcp` when read, `route`, then `create`, `seed` or `open`, such as
+`tools=3ms settings=12ms route=2410ms open=620ms`. The line notes them in
+memory as its runtime publishes the turn's events and sends them on the facts
+page that carries the turn's terminal; the tree keeps the last in the
+session's view state, replaced by each timed terminal and cleared on a fork.
+A turn keeps at most 64 marks, its first 8 and the latest, and counts those
+it dropped. A line that restarts during a turn times it from that activation,
+and the last request's end is missing when the turn's result arrives before
+its event. Timing is presentation: it settles nothing, and a lost page loses
+only the timing.
 
 ### 7.2 Usage and allowances
 
