@@ -625,8 +625,23 @@ fn python_result(
         Err(error) => return ToolOutcome::failure_text(error.to_string()),
     };
     let failed = error.is_some();
+    // The text before each image and after the last, and the images.
+    let mut runs = Vec::new();
     let mut body = String::new();
+    let mut images = Vec::new();
+    let mut image_bytes = 0_u64;
     for item in output {
+        if let OutputItem::Image { url, detail } = &item {
+            let detail = detail
+                .clone()
+                .and_then(|detail| serde_json::from_value(Value::String(detail)).ok());
+            if let Some(image) = image_part(url, detail) {
+                image_bytes += url.len() as u64 + super::IMAGE_PART_ENVELOPE;
+                images.push(image);
+                runs.push(std::mem::take(&mut body));
+                continue;
+            }
+        }
         // Printed text keeps its own line ends; a placeholder ends its line.
         let media = !matches!(item, OutputItem::Text { .. } | OutputItem::Notify { .. });
         body.push_str(&item_text(item));
@@ -640,9 +655,59 @@ fn python_result(
         }
         let _ = writeln!(body, "{line}");
     }
-    if cut_to(&mut body, max_bytes) {
-        let _ = write!(body, "\n[output truncated at {max_bytes} bytes]");
+    runs.push(body);
+    // Images are kept whole. When they and the text would pass the agent
+    // runtime's bound on one tool result, the text gets fewer bytes, first
+    // as many as the images leave room for, then half as many, until the
+    // result fits.
+    let mut budget = max_bytes;
+    loop {
+        let mut runs = runs.clone();
+        cut_runs(&mut runs, budget);
+        runs[0].insert_str(0, &format!("{status}\n"));
+        if images.is_empty() {
+            return cell_result(runs.remove(0), failed);
+        }
+        let mut parts = Vec::new();
+        for (index, run) in runs.into_iter().enumerate() {
+            if !run.is_empty() {
+                parts.push(text_part(run)?);
+            }
+            if let Some(image) = images.get(index) {
+                parts.push(ToolResultPart::Image(image.clone()));
+            }
+        }
+        let outcome = if failed {
+            ToolOutcome::failure(parts)
+        } else {
+            ToolOutcome::success(parts)
+        };
+        match outcome {
+            Err(error) if error.kind() == ToolRuntimeErrorKind::ResourceLimit && budget > 0 => {
+                let room = super::MAX_CELL_IMAGE_BYTES.saturating_sub(image_bytes);
+                // Room for JSON escapes.
+                let fits = usize::try_from(room / 2).unwrap_or(usize::MAX);
+                budget = (budget / 2).min(fits);
+            }
+            outcome => return outcome,
+        }
     }
-    let text = format!("{status}\n{body}");
-    cell_result(text, failed)
+}
+
+/// Cuts `runs`, in order, to `max_bytes` of text between them: the run
+/// the bound falls in ends with a truncation notice, and later runs are
+/// emptied.
+fn cut_runs(runs: &mut [String], max_bytes: usize) {
+    let mut left = max_bytes;
+    let mut cut = false;
+    for run in runs {
+        if cut {
+            run.clear();
+        } else if cut_to(run, left) {
+            let _ = write!(run, "\n[output truncated at {max_bytes} bytes]");
+            cut = true;
+        } else {
+            left -= run.len();
+        }
+    }
 }

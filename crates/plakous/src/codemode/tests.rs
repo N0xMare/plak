@@ -596,3 +596,173 @@ fn python_output_bound_survives_suspension() {
     assert!(output.len() < 64 * 1024 - 40_000, "{}", output.len());
     assert!(output.ends_with("\n[Python output truncated at 64 KiB]\n"));
 }
+
+/// Runs a Python cell to its end; its completion and output items.
+fn py_items(source: &str) -> (Completion, Vec<OutputItem>) {
+    let mut session = python(Limits::PYTHON);
+    session.start(source).expect("start");
+    let mut cell = Cell::Python(Box::new(session));
+    let mut output = Vec::new();
+    let completion = run_to_completion(&mut cell, &mut output, host);
+    (completion, output)
+}
+
+#[test]
+fn python_image_takes_the_javascript_helpers_values() {
+    let (completion, output) = py_items(
+        "print('before')\n\
+         shown = image('data:image/png;base64,AAAA')\n\
+         image({'image_url': 'DATA:image/png;base64,BBBB', 'detail': 'LOW'})\n\
+         image({'image_url': 'data:image/png;base64,CCCC', 'detail': 'low'}, detail='original')\n\
+         image({'type': 'image', 'data': 'DDDD', 'mimeType': 'image/webp',\n\
+                '_meta': {'codex/imageDetail': 'auto'}})\n\
+         image({'type': 'image', 'data': 'EEEE', 'mime_type': 'image/gif'}, None)\n\
+         image(value={'type': 'image', 'data': 'data:image/jpeg;base64,FFFF'})\n\
+         image({'type': 'image', 'data': 'GGGG'})\n\
+         print('after', shown)\n",
+    );
+    assert_eq!(completion.error, None);
+    let image = |url: &str, detail: &str| OutputItem::Image {
+        url: url.to_owned(),
+        detail: Some(detail.to_owned()),
+    };
+    assert_eq!(
+        output,
+        [
+            OutputItem::Text {
+                text: "before\n".into()
+            },
+            image("data:image/png;base64,AAAA", "high"),
+            image("DATA:image/png;base64,BBBB", "low"),
+            image("data:image/png;base64,CCCC", "original"),
+            image("data:image/webp;base64,DDDD", "auto"),
+            image("data:image/gif;base64,EEEE", "high"),
+            image("data:image/jpeg;base64,FFFF", "high"),
+            image("data:application/octet-stream;base64,GGGG", "high"),
+            OutputItem::Text {
+                text: "after None\n".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn python_image_refusals_raise_what_the_javascript_helper_throws() {
+    let cases = [
+        (
+            "'https://example.com/a.png'",
+            "ValueError",
+            "Tool call failed: remote image URLs are not supported in tool outputs. Pass a base64 data URI instead",
+        ),
+        (
+            "'file:///a.png'",
+            "ValueError",
+            "Tool call failed: invalid image output. Pass a base64 data URI instead",
+        ),
+        (
+            "'no scheme'",
+            "ValueError",
+            "Tool call failed: invalid image output. Pass a base64 data URI instead",
+        ),
+        (
+            "''",
+            "TypeError",
+            "image expects a non-empty image URL string, an object with image_url and optional detail, or a raw MCP image block",
+        ),
+        (
+            "[1]",
+            "TypeError",
+            "image expects a non-empty image URL string, an object with image_url and optional detail, or a raw MCP image block",
+        ),
+        (
+            "{'image_url': 3}",
+            "TypeError",
+            "image expects a non-empty image URL string, an object with image_url and optional detail, or a raw MCP image block",
+        ),
+        (
+            "{'type': 'audio', 'data': 'AAAA'}",
+            "TypeError",
+            "image only accepts MCP image blocks, got \"audio\"",
+        ),
+        (
+            "{'type': 'image', 'data': ''}",
+            "TypeError",
+            "image expected MCP image data",
+        ),
+        (
+            "'data:image/png;base64,AAAA', 'medium'",
+            "ValueError",
+            "image detail must be one of: auto, low, high, original",
+        ),
+        (
+            "'data:image/png;base64,AAAA', 2",
+            "TypeError",
+            "image detail must be a string when provided",
+        ),
+        (
+            "{'image_url': 'data:image/png;base64,AAAA', 'detail': 2}",
+            "TypeError",
+            "image detail must be a string when provided",
+        ),
+    ];
+    for (arguments, class, message) in cases {
+        let (completion, output) = py_items(&format!(
+            "try:\n    image({arguments})\nexcept Exception as error:\n    print(type(error).__name__, str(error))\n"
+        ));
+        assert_eq!(completion.error, None, "{arguments}");
+        assert_eq!(
+            output,
+            [OutputItem::Text {
+                text: format!("{class} {message}\n")
+            }],
+            "{arguments}"
+        );
+    }
+}
+
+#[test]
+fn python_images_are_bounded_apart_from_text_and_across_suspension() {
+    // The images a cell showed before it suspended count after it resumes.
+    let limits = Limits {
+        output_bytes: 64 * 1024,
+        ..Limits::PYTHON
+    };
+    let mut session = python(limits);
+    session
+        .start(
+            "dot = 'data:image/png;base64,AAAA'\n\
+             for _ in range(11):\n    image(dot)\n\
+             call_tool('tool_add', {'a': 1, 'b': 2})\n\
+             for _ in range(10):\n    image(dot)\n",
+        )
+        .expect("start");
+    let mut cell = Cell::Python(Box::new(session));
+    run_until_waiting(&mut cell);
+    assert_eq!(cell.take_output().len(), 11);
+    let (mut cell, requests) = round_trip(cell, limits);
+    cell.resolve(requests[0].call(), Ok(CellValue::Int(3)))
+        .expect("answer");
+    let (completion, _) = run(&mut cell);
+    assert_eq!(
+        completion.error.as_deref(),
+        Some("resource limit: cell shows more than 20 images")
+    );
+
+    // An image's bytes do not count against the printed-output bound, and
+    // images past their own bound end the cell, uncatchable.
+    let big = "'data:image/png;base64,' + 'A' * 600_000";
+    let (completion, output) = py_items(&format!(
+        "print('x' * 1000)\nimage({big})\ntry:\n    image({big})\nexcept Exception:\n    print('caught')\n"
+    ));
+    assert_eq!(
+        completion.error.as_deref(),
+        Some("resource limit: cell images exceed the 1 MiB tool result")
+    );
+    assert_eq!(output.len(), 2);
+    // An argument past the host-call bound ends the cell the same way.
+    let (completion, _) = py_items("image('data:image/png;base64,' + 'A' * 2_000_000)\n");
+    assert_eq!(
+        completion.error.as_deref(),
+        Some("resource limit: cell images exceed the 1 MiB tool result")
+    );
+}

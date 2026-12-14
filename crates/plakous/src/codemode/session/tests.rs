@@ -1834,6 +1834,93 @@ async fn exec_js_refuses_images_past_the_image_bound() -> TestResult {
     Ok(())
 }
 
+/// A Python cell's `image(...)` is an image part of its result in output
+/// order, as a JavaScript cell's is; beside more text than the result has
+/// room for, the largest normalized image is kept whole and the text cut.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_py_shows_images_as_result_parts_in_output_order() -> TestResult {
+    use plakous_model::ToolResultPart;
+    let store = Arc::new(Rows::default());
+    let (registry, _) = pi_cells(&store, super::super::Ptc::Python, false)?;
+    let outer = outer_call(ORIGIN)?;
+    let dot = "data:image/jpeg;base64,AAAA";
+    let outcome = call_raw(
+        &registry,
+        "exec_py",
+        &json!({"code": format!("print('before')\nimage('{dot}', 'low')\nprint('after')")})
+            .to_string(),
+        &outer,
+    )
+    .await?;
+    assert_eq!(outcome.kind(), plakous_tools::ToolOutcomeKind::Success);
+    let shape = outcome
+        .parts()
+        .iter()
+        .map(|part| match part {
+            ToolResultPart::Text(text) => text.text().to_owned(),
+            ToolResultPart::Image(image) => format!(
+                "{} {:?}",
+                image.source().as_data_url().unwrap_or_default(),
+                image.detail()
+            ),
+            other => format!("{other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shape,
+        [
+            "Python cell completed\nbefore\n".to_owned(),
+            format!("{dot} Some(Low)"),
+            "after\n".to_owned(),
+        ]
+    );
+
+    let (url, _) = largest_image();
+    let chars = url.len() - "data:image/jpeg;base64,".len();
+    let code = format!(
+        "print('x' * 100000)\nimage('data:image/jpeg;base64,' + 'A' * {chars})\nprint('after')"
+    );
+    let outcome = call_raw(
+        &registry,
+        "exec_py",
+        &json!({ "code": code }).to_string(),
+        &outer,
+    )
+    .await?;
+    let text = outcome.joined_text();
+    assert_eq!(
+        outcome.kind(),
+        plakous_tools::ToolOutcomeKind::Success,
+        "{}",
+        &text[..text.len().min(300)]
+    );
+    assert!(
+        text.starts_with("Python cell completed\nxxx"),
+        "{}",
+        &text[..300]
+    );
+    assert!(
+        text.contains("[output truncated at "),
+        "{}",
+        &text[text.len() - 300..]
+    );
+    let images = outcome
+        .parts()
+        .iter()
+        .filter_map(|part| match part {
+            ToolResultPart::Image(image) => image.source().as_data_url(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(images, [url.as_str()]);
+    plakous_tools::internal::enforce_outcome_limits(
+        outcome,
+        plakous_tools::ToolOutcomeLimits::default(),
+    )?;
+    Ok(())
+}
+
 /// `exec_py` calls the Pi tools with keywords through the presentation's
 /// bootstrap, yields, and `wait_py` on a fresh session finishes it; a
 /// later cell sees the globals the first one left.

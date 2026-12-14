@@ -9,6 +9,9 @@
 //!   `asyncio.gather(...)`): each call is a host future, and the cell waits
 //!   only once every task waits.
 //!
+//! The `image(...)` builtin adds an image to the cell's output by the
+//! JavaScript helper's rules and bounds.
+//!
 //! Either stop can be suspended to bytes and restored elsewhere. The session
 //! reads no clock, randomness or deadline of its own, so it runs the same on
 //! `wasm32-unknown-unknown`.
@@ -43,6 +46,16 @@ const MAX_OUTSTANDING_CALLS: usize = 16;
 const MAX_BINDINGS: usize = 64;
 const MAX_BOOTSTRAP_BYTES: usize = 65_536;
 const CALL_TOOL: &str = "call_tool";
+/// The builtin that shows the model an image, as JavaScript's `image(...)`.
+const IMAGE: &str = "image";
+const IMAGE_DOC: &str = "image(value, detail=None)\n\nAppends a data URL image to the cell's output: a data URL string, a dict with image_url and optional detail, or an MCP image block. detail is auto, low, high (the default) or original.";
+const IMAGE_DETAILS: [&str; 4] = ["auto", "low", "high", "original"];
+const IMAGE_HELPER_EXPECTS: &str = "image expects a non-empty image URL string, an object with image_url and optional detail, or a raw MCP image block";
+const INVALID_IMAGE_OUTPUT: &str =
+    "Tool call failed: invalid image output. Pass a base64 data URI instead";
+const REMOTE_IMAGE_OUTPUT: &str = "Tool call failed: remote image URLs are not supported in tool outputs. Pass a base64 data URI instead";
+const IMAGE_DETAIL_TYPE: &str = "image detail must be a string when provided";
+const IMAGE_DETAIL_VALUE: &str = "image detail must be one of: auto, low, high, original";
 const REFUSED_HOST_CALLS: &[(&str, &str)] = &[
     (
         "Path.scan",
@@ -96,6 +109,9 @@ struct OutputBuffer {
     cap: usize,
     notice: String,
     truncated: Arc<AtomicBool>,
+    /// The images the cell showed, taken or not, and what they cost.
+    images: u64,
+    image_bytes: u64,
 }
 
 impl OutputBuffer {
@@ -111,6 +127,8 @@ impl OutputBuffer {
                 byte_size(limits.output_bytes)
             ),
             truncated: Arc::new(AtomicBool::new(false)),
+            images: 0,
+            image_bytes: 0,
         }
     }
 
@@ -118,7 +136,27 @@ impl OutputBuffer {
     fn restart(&mut self) {
         self.items.clear();
         self.bytes = 0;
+        self.images = 0;
+        self.image_bytes = 0;
         self.truncated.store(false, Ordering::Release);
+    }
+
+    /// Buffers an `image(...)`, or refuses it once the cell's images pass
+    /// their own bound, apart from the printed-output bound.
+    fn image(&mut self, url: String, detail: String) -> Result<(), Completion> {
+        self.images += 1;
+        self.image_bytes = self
+            .image_bytes
+            .saturating_add(u64::try_from(url.len()).unwrap_or(u64::MAX))
+            .saturating_add(super::IMAGE_PART_ENVELOPE);
+        if self.images > super::MAX_CELL_IMAGES || self.image_bytes > super::MAX_CELL_IMAGE_BYTES {
+            return Err(Completion::image_limit(self.images));
+        }
+        self.items.push(OutputItem::Image {
+            url,
+            detail: Some(detail),
+        });
+        Ok(())
     }
 
     fn truncated(&self) -> bool {
@@ -183,6 +221,7 @@ pub struct PythonSession {
     /// Host function id to binding, once the bootstrap ran.
     bindings: Option<BTreeMap<u32, PythonBinding>>,
     call_tool: Option<u32>,
+    image: Option<u32>,
     next: Next,
     open: BTreeMap<u64, OpenCall>,
     answers: BTreeMap<u64, Result<HostValue, HostError>>,
@@ -261,6 +300,7 @@ impl PythonSession {
             bootstrap,
             bindings: None,
             call_tool: None,
+            image: None,
             next: Next::Idle(None),
             open: BTreeMap::new(),
             answers: BTreeMap::new(),
@@ -298,6 +338,7 @@ impl PythonSession {
         self.bootstrap = bootstrap;
         self.bindings = None;
         self.call_tool = None;
+        self.image = None;
         Ok(())
     }
 
@@ -339,6 +380,10 @@ impl PythonSession {
             .map(|binding| HostSignature::any(&binding.function))
             .collect();
         functions.push(HostSignature::any(CALL_TOOL));
+        functions.push(HostSignature {
+            doc: IMAGE_DOC.into(),
+            ..HostSignature::any(IMAGE)
+        });
         functions.extend(
             REFUSED_HOST_CALLS
                 .iter()
@@ -373,6 +418,7 @@ impl PythonSession {
         }
         self.session.setup_done();
         self.call_tool = self.session.host_function_id(CALL_TOOL);
+        self.image = self.session.host_function_id(IMAGE);
         self.bindings = Some(
             ids.iter()
                 .zip(bindings)
@@ -500,7 +546,15 @@ impl PythonSession {
                     args,
                     kwargs,
                 } => {
-                    let Some(resume) = self.host_call(call, function, &name, args, kwargs) else {
+                    let resume = if Some(function) == self.image {
+                        match self.show_image(args, kwargs) {
+                            Ok(resume) => resume,
+                            Err(completion) => return self.finish(completion),
+                        }
+                    } else if let Some(resume) = self.host_call(call, function, &name, args, kwargs)
+                    {
+                        resume
+                    } else {
                         self.next = Next::Sync(call);
                         self.idle = true;
                         return Status::Waiting;
@@ -553,6 +607,25 @@ impl PythonSession {
                     return self.finish(Completion::failed("unexpected interpreter stop"));
                 }
             };
+        }
+    }
+
+    /// Adds an `image(...)` to the cell's output: `None` to the cell, an
+    /// exception it can catch, or the end of a cell past its image bound.
+    fn show_image(
+        &self,
+        args: Vec<HostValue>,
+        kwargs: Vec<(String, HostValue)>,
+    ) -> Result<Resume, Completion> {
+        let mut output = lock(&self.output);
+        match image(args, kwargs) {
+            Ok((url, detail)) => output
+                .image(url, detail)
+                .map(|()| Resume::Value(HostValue::None)),
+            Err(ImageRefusal::Error(error)) => Ok(Resume::Error(error)),
+            Err(ImageRefusal::TooLarge) => {
+                Err(Completion::image_limit(output.images.saturating_add(1)))
+            }
         }
     }
 
@@ -724,11 +797,13 @@ impl PythonSession {
                 )
             })
             .collect();
-        let (output, output_bytes) = {
+        let (output, output_bytes, images, image_bytes) = {
             let buffer = lock(&self.output);
             (
                 buffer.items.clone(),
                 u64::try_from(buffer.bytes).unwrap_or(u64::MAX),
+                buffer.images,
+                buffer.image_bytes,
             )
         };
         Ok(SuspendedCell {
@@ -749,8 +824,8 @@ impl PythonSession {
                 next_call: self.ordinal,
                 fuel_used: self.fuel_used,
                 output_bytes,
-                images: 0,
-                image_bytes: 0,
+                images,
+                image_bytes,
                 bindings,
                 prepared: self.bindings.is_some(),
             },
@@ -772,6 +847,8 @@ impl PythonSession {
             let mut buffer = lock(&output);
             buffer.items.clone_from(&suspended.header.output);
             buffer.bytes = usize::try_from(suspended.header.output_bytes).unwrap_or(usize::MAX);
+            buffer.images = suspended.header.images;
+            buffer.image_bytes = suspended.header.image_bytes;
         }
         let engine = engine_of(settings);
         let mut session = engine
@@ -812,6 +889,7 @@ impl PythonSession {
             })
             .transpose()?;
         let call_tool = session.host_function_id(CALL_TOOL);
+        let image = session.host_function_id(IMAGE);
         let open = suspended
             .header
             .requests
@@ -835,6 +913,7 @@ impl PythonSession {
             bootstrap: None,
             bindings,
             call_tool,
+            image,
             next,
             open,
             answers: BTreeMap::new(),
@@ -851,6 +930,166 @@ impl PythonSession {
     pub const fn engine(&self) -> &Engine {
         &self.engine
     }
+}
+
+/// Why `image(...)` refused its arguments.
+enum ImageRefusal {
+    /// An exception the cell can catch.
+    Error(HostError),
+    /// The arguments passed the host-call byte bound, so no image they
+    /// carry fits the cell's image bound either.
+    TooLarge,
+}
+
+fn image_error(kind: HostErrorKind, message: impl Into<String>) -> ImageRefusal {
+    ImageRefusal::Error(HostError::new(kind, message))
+}
+
+fn oversized(value: &HostValue) -> bool {
+    match value {
+        HostValue::Unconverted(Unconverted::TooLarge { .. }) => true,
+        HostValue::List(items) | HostValue::Tuple(items) => items.iter().any(oversized),
+        HostValue::Dict(fields) => fields.iter().any(|(_, item)| oversized(item)),
+        _ => false,
+    }
+}
+
+fn field(fields: &[(String, HostValue)], name: &str) -> Option<HostValue> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
+/// The data URL and detail of one `image(value, detail=None)` call, by the
+/// JavaScript helper's rules: a data URL string, a dict with `image_url`
+/// and optional `detail`, or an MCP image block.
+fn image(
+    args: Vec<HostValue>,
+    kwargs: Vec<(String, HostValue)>,
+) -> Result<(String, String), ImageRefusal> {
+    if args
+        .iter()
+        .chain(kwargs.iter().map(|(_, value)| value))
+        .any(oversized)
+    {
+        return Err(ImageRefusal::TooLarge);
+    }
+    let mut args = args.into_iter();
+    let mut value = args.next();
+    let mut detail = args.next();
+    if args.next().is_some() {
+        return Err(image_error(
+            HostErrorKind::TypeError,
+            "image takes at most 2 arguments",
+        ));
+    }
+    for (key, item) in kwargs {
+        let slot = match key.as_str() {
+            "value" => &mut value,
+            "detail" => &mut detail,
+            _ => {
+                return Err(image_error(
+                    HostErrorKind::TypeError,
+                    format!("image got an unexpected keyword argument '{key}'"),
+                ));
+            }
+        };
+        if slot.is_some() {
+            return Err(image_error(
+                HostErrorKind::TypeError,
+                format!("image got multiple values for argument '{key}'"),
+            ));
+        }
+        *slot = Some(item);
+    }
+    let expects = || image_error(HostErrorKind::TypeError, IMAGE_HELPER_EXPECTS);
+    let (url, embedded) = match value {
+        Some(HostValue::Str(url)) => (url, None),
+        Some(HostValue::Dict(fields)) if fields.iter().any(|(key, _)| key == "image_url") => {
+            match field(&fields, "image_url") {
+                Some(HostValue::Str(url)) => (url, field(&fields, "detail")),
+                _ => return Err(expects()),
+            }
+        }
+        Some(HostValue::Dict(fields)) => {
+            let Some(HostValue::Str(kind)) = field(&fields, "type") else {
+                return Err(expects());
+            };
+            if kind != "image" {
+                return Err(image_error(
+                    HostErrorKind::TypeError,
+                    format!(
+                        "image only accepts MCP image blocks, got {}",
+                        Value::String(kind)
+                    ),
+                ));
+            }
+            let data = match field(&fields, "data") {
+                Some(HostValue::Str(data)) if !data.is_empty() => data,
+                _ => {
+                    return Err(image_error(
+                        HostErrorKind::TypeError,
+                        "image expected MCP image data",
+                    ));
+                }
+            };
+            let mime = ["mimeType", "mime_type"]
+                .into_iter()
+                .find_map(|name| match field(&fields, name) {
+                    Some(HostValue::Str(mime)) if !mime.is_empty() => Some(mime),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "application/octet-stream".to_owned());
+            let url = if data
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+            {
+                data
+            } else {
+                format!("data:{mime};base64,{data}")
+            };
+            let embedded = match field(&fields, "_meta") {
+                Some(HostValue::Dict(meta)) => match field(&meta, "codex/imageDetail") {
+                    Some(HostValue::Str(detail)) if IMAGE_DETAILS.contains(&detail.as_str()) => {
+                        Some(HostValue::Str(detail))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            (url, embedded)
+        }
+        _ => return Err(expects()),
+    };
+    if url.is_empty() {
+        return Err(expects());
+    }
+    let Some((scheme, _)) = url.split_once(':') else {
+        return Err(image_error(HostErrorKind::ValueError, INVALID_IMAGE_OUTPUT));
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme == "http" || scheme == "https" {
+        return Err(image_error(HostErrorKind::ValueError, REMOTE_IMAGE_OUTPUT));
+    }
+    if scheme != "data" {
+        return Err(image_error(HostErrorKind::ValueError, INVALID_IMAGE_OUTPUT));
+    }
+    let text = |value: Option<HostValue>| match value {
+        None | Some(HostValue::None) => Ok(None),
+        Some(HostValue::Str(text)) => Ok(Some(text)),
+        Some(_) => Err(image_error(HostErrorKind::TypeError, IMAGE_DETAIL_TYPE)),
+    };
+    let detail = text(detail)?;
+    let embedded = text(embedded)?;
+    let selected = detail
+        .or(embedded)
+        .unwrap_or_else(|| "high".to_owned())
+        .to_lowercase();
+    if !IMAGE_DETAILS.contains(&selected.as_str()) {
+        return Err(image_error(HostErrorKind::ValueError, IMAGE_DETAIL_VALUE));
+    }
+    Ok((url, selected))
 }
 
 fn answer(outcome: Result<CellValue, String>) -> Result<HostValue, HostError> {
