@@ -4,6 +4,7 @@ import { KeysUnavailable, accessIssuer, verifyAccess } from "./access.mjs";
 const adminRunner = /^\/admin\/runners\/([a-z][a-z0-9-]{0,31})\/(pair|unpair)$/;
 // Preview only: Home refuses it unless HOME_TEST_HOOKS is enabled.
 const adminTestPin = /^\/admin\/test\/runner-pins\/([a-z][a-z0-9-]{0,31})$/;
+const adminExport = /^\/admin\/sessions\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/export$/;
 const revisionTag = /^"(0|[1-9][0-9]{0,19})"$/;
 const ticketId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const serviceWorkerPath = "/service-worker.js";
@@ -152,6 +153,10 @@ function adminOperation(path, method) {
         if (method === "POST") return { kind: "refreshGatewayStatus" };
         return { allow: "GET, POST" };
     }
+    if (path === "/admin/diagnostics") return method === "GET" ? { kind: "diagnostics" } : { allow: "GET" };
+    if (path === "/admin/import") return method === "POST" ? { kind: "importSession" } : { allow: "POST" };
+    const exported = adminExport.exec(path);
+    if (exported) return method === "GET" ? { kind: "exportSession", session: exported[1] } : { allow: "GET" };
     const runner = adminRunner.exec(path);
     if (runner?.[2] === "unpair") {
         return method === "POST" || method === "DELETE" ? { kind: "unpair", runner: runner[1] } : { allow: "POST, DELETE" };

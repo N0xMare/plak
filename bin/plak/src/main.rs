@@ -10,6 +10,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 use plak_client::{Config, Connection, Error, Host};
 
+mod admin;
 mod catalog;
 mod control;
 mod directory;
@@ -124,6 +125,28 @@ enum Command {
     /// Show the host's protocol, build, gateway and machines.
     #[command(after_help = "Example: plak status")]
     Status,
+    /// Show the owner's diagnostics: build, protocols, gateway, machines
+    /// and every session's state. Needs the host's owner credential.
+    #[command(after_help = "Example: plak diagnostics --json")]
+    Diagnostics,
+    /// Write an idle session's backup to a new file. Needs the host's
+    /// owner credential.
+    #[command(
+        after_help = "The backup keeps the root conversation, the session's binding, \
+                            machine, workspace and transcript. Subagents and their \
+                            conversations are not kept.\n\
+                            Example: plak export 9f2c -o 9f2c.json"
+    )]
+    Export(admin::ExportArgs),
+    /// Restore a backup as a new session and print its ID. Needs the
+    /// host's owner credential.
+    #[command(
+        after_help = "Only the home that wrote the backup restores it, on the same \
+                            machine, while it still admits the workspace. The new session \
+                            has the root conversation only: subagents are not restored.\n\
+                            Example: plak import 9f2c.json"
+    )]
+    Import(admin::ImportArgs),
     /// Manage configured hosts.
     #[command(subcommand)]
     Host(directory::HostCommand),
@@ -415,6 +438,9 @@ fn main() -> ExitCode {
             Command::Accounts { command } => catalog::accounts(&out, host, command).await,
             Command::Settings(command) => catalog::settings(&out, host, command).await,
             Command::Status => directory::status(&out, host).await,
+            Command::Diagnostics => admin::diagnostics(&out, host).await,
+            Command::Export(args) => admin::export(&out, host, args).await,
+            Command::Import(args) => admin::import(&out, host, args).await,
             Command::Host(command) => directory::host_command(&out, command),
             Command::Wire(catalog::WireCommand::Schema) => Ok(catalog::schema(&out)),
             Command::Skill => Ok(catalog::skill(&out)),

@@ -638,7 +638,12 @@ export class Line extends DurableObject {
                 if (typeof reply !== "string") throw new Error("invalid history reply");
                 return reply;
             },
-            exportHistory: async (line, head) => {
+            // A restored session's seed is staged in Home; any other is the
+            // source line's export.
+            exportHistory: async (line, head, digest) => {
+                // A Home that fails leaves the seed transient, never refused.
+                const staged = env.HOME ? await objectStub(env.HOME, "home").stagedExport(line, head, digest) : null;
+                if (typeof staged === "string") return staged;
                 const reply = await objectStub(env.LINE, "line:" + line).exportHistory(head);
                 if (typeof reply !== "string") throw new Error("source line did not export");
                 return reply;

@@ -202,7 +202,8 @@ await setUp();
 
 // Configuration: a default host with a default machine and workspace.
 expectExit(cli(["host", "add", "local", origin, "--bearer-file", `${work}/browser-token`,
-    "--machine", "fake", "--workspace", "/work", "--profile", "main"]), 0, "host add");
+    "--admin-file", `${work}/owner-token`, "--machine", "fake", "--workspace", "/work", "--profile", "main"]), 0,
+    "host add");
 check((statSync(process.env.PLAK_CONFIG).mode & 0o777) === 0o600, "the config file is private");
 const hosts = cli(["host", "ls"]);
 expectExit(hosts, 0, "host ls");
@@ -537,6 +538,56 @@ check(fork.type === "forked" && fork.session === runningId
 // A fresh fork has nothing new to compact; the session with turns has.
 expectExit(cli(["compact", runningId]), 0, "compact");
 
+// A backup: export an idle session, delete it, restore it and keep going.
+const backup = cli(["run", "--json", "backed up prompt"]).lines();
+const backedUp = backup[0].session;
+const exported = cli(["export", backedUp, "-o", `${work}/backup.json`, "--json"]);
+expectExit(exported, 0, "export");
+check((statSync(`${work}/backup.json`).mode & 0o777) === 0o600, "the backup file is private");
+const backupDocument = JSON.parse(readFileSync(`${work}/backup.json`, "utf8"));
+check(backupDocument.format === "plak-session-export" && backupDocument.version === 15
+    && backupDocument.kind === "portable_session" && backupDocument.session === backedUp
+    && backupDocument.source.runner.name === "fake" && backupDocument.export.history.segments.length > 0,
+"the backup is a version 15 document of the session's root", Object.keys(backupDocument));
+const again = cli(["export", backedUp, "-o", `${work}/backup.json`]);
+expectExit(again, 2, "export over an existing file");
+check(readFileSync(`${work}/backup.json`, "utf8") === JSON.stringify(backupDocument), "the backup was not replaced");
+expectExit(cli(["rm", backedUp]), 0, "rm the backed-up session");
+const restored = cli(["import", `${work}/backup.json`]);
+expectExit(restored, 0, "import");
+const restoredId = restored.stdout.trim();
+check(/^[0-9a-f-]{36}$/.test(restoredId) && restoredId !== backedUp, "import prints the new session", restored);
+// The restored root answers from its seeded history after its source is gone.
+expectExit(cli(["send", restoredId, "after restore"]), 0, "send to the restored session");
+const restoredLog = await logShows(restoredId, "> after restore\necho after restore\n");
+check(restoredLog.includes("> backed up prompt\n"), "the restored transcript keeps the earlier turn", restoredLog);
+for (const [label, edit] of [
+    ["another home's backup", document => { document.home_id = "other-home"; }],
+    ["a workspace the runner no longer admits", document => { document.source.runner.workspace_root = "/gone"; }],
+]) {
+    const changed = JSON.parse(JSON.stringify(backupDocument));
+    edit(changed);
+    writeFileSync(`${work}/changed.json`, JSON.stringify(changed), { mode: 0o600 });
+    const refusedImport = cli(["import", `${work}/changed.json`]);
+    expectExit(refusedImport, 3, "import of " + label);
+    oneLine(refusedImport, label);
+}
+writeFileSync(`${work}/changed.json`, JSON.stringify({ ...backupDocument, version: 13 }), { mode: 0o600 });
+expectExit(cli(["import", `${work}/changed.json`]), 2, "import of an unreadable version");
+
+// The owner's diagnostics.
+const diagnosed = cli(["diagnostics", "--json"]);
+expectExit(diagnosed, 0, "diagnostics");
+const diagnosis = diagnosed.lines()[0].report;
+check(diagnosis.home.wire_proto === 14 && diagnosis.home.export_version === 15 && typeof diagnosis.binary_id === "string"
+    && diagnosis.runners.some(row => row.name === "fake" && row.online === true)
+    && diagnosis.sessions.some(row => row.session === restoredId && row.undelivered === false)
+    && !diagnosis.sessions.some(row => row.session === backedUp), "diagnostics", diagnosis);
+const diagnosedText = cli(["diagnostics"]).stdout;
+check(/^protocols: wire 14 runner \d+ export 15; settings revision \d+$/m.test(diagnosedText)
+    && /^machine fake online /m.test(diagnosedText) && new RegExp(`^session ${restoredId} idle fake /work rev \\d+$`, "m").test(diagnosedText),
+"diagnostics prints the report", diagnosedText);
+
 // What the host offers.
 const machines = cli(["machines", "--json"]).lines();
 check(machines.length === 1 && machines[0].name === "fake" && machines[0].online === true, "machines", machines);
@@ -600,6 +651,9 @@ const denied = cli(["--host", "wrong", "status"]);
 expectExit(denied, 6, "a wrong credential");
 check(denied.stderr.includes("refused the credentials"), "the auth failure says so", denied.stderr);
 expectExit(cli(["host", "rm", "down"]), 0, "host rm");
+const noOwner = cli(["--host", "wrong", "diagnostics"]);
+expectExit(noOwner, 2, "diagnostics without an admin_file");
+check(noOwner.stderr.includes("--admin-file"), "the missing owner credential says how to add it", noOwner.stderr);
 
 console.log("PASS cli: every command, a refusal, a timeout and connect failures");
 console.log("TRANSCRIPT plak run --json " + JSON.stringify(bash("echo cli-one")));

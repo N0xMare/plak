@@ -1,5 +1,7 @@
 //! Durable state and admission for the hosted home.
 
+mod diagnostics;
+mod export;
 mod history;
 mod lifecycle;
 mod sessions;
@@ -17,6 +19,8 @@ use super::sql::{Database, SchemaStep, Sql, admit_in};
 use super::tree::TreeProjection;
 use super::{Error, Object, ObjectTransaction, Result, RevisionCodec, Stream};
 
+pub use diagnostics::{HomeDiagnostics, RunnerDiagnostics, SessionDiagnostics};
+pub use export::{DocumentRefusal, SessionExport, stage_key};
 pub use history::{
     ALLOWED_RELATIONS, HistoryBatch, HistoryEntry, HistoryRole, HistoryToolCall, HistoryToolReply,
     MAX_OUTPUT_BYTES, MAX_QUERY_BYTES, MAX_QUERY_ROWS, admit_query,

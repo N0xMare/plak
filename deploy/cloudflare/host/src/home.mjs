@@ -1,9 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-    HomeActivation, HomeTreeRequest, initSync, list_runner_directories, prove_runner_pairing,
+    HomeActivation, HomeTreeRequest, SessionImport, initSync, list_runner_directories, prove_runner_pairing,
     read_session_workspace, validate_runner_workspace,
 } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
+import { binaryId } from "../binary-id.mjs";
 import { RedeliveryFailures, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
 import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "../gateway.mjs";
 import { WireSockets, validMark } from "./wire.mjs";
@@ -19,6 +20,16 @@ const SESSION_READ_BYTES = 64 * 1024;
 const SESSION_LINE_LIMIT = 257;
 // Home's own key-value entry per runner: the roots its last listing named.
 const ROOTS_KEY = "plak:runner-roots:";
+// A restored session's staged root history: `{chunks, trees}` under the
+// stage key, its UTF-8 bytes in `<key>:<n>` chunks, and each restored tree's
+// stage key under IMPORT_TREE_KEY, so deleting the last such session drops it.
+const IMPORT_KEY = "plak:import:";
+const IMPORT_TREE_KEY = "plak:import-tree:";
+const IMPORT_CHUNK = 128 * 1024;
+// The largest document an import reads: an object RPC carries the history.
+const IMPORT_BYTES = 32 * 1024 * 1024;
+// Keys one storage get, put or delete may name.
+const STORAGE_KEYS = 128;
 const LIVE_BATCH_BYTES = 64 * 1024;
 const LIVE_STREAM_LIMIT = 64;
 const LINE_OWNER_LIMIT = 256;
@@ -250,6 +261,12 @@ export class Home extends DurableObject {
             }
             case "testRunnerPin":
                 return this.#stageRunnerPin(operation.runner, body);
+            case "diagnostics":
+                return this.#diagnostics();
+            case "exportSession":
+                return this.#exportSession(operation.session);
+            case "importSession":
+                return this.#importSession(identity, body, owner);
             default:
                 return response(404);
         }
@@ -322,6 +339,184 @@ export class Home extends DurableObject {
             runner, value.machine, JSON.stringify(value),
         ));
         return response(204);
+    }
+
+    /**
+     * The owner's diagnostics: this build and Home's identity, the gateway's
+     * reachability and accounts, each paired runner's presence and last
+     * known roots, and each listed session's directory state, undelivered
+     * tree requests and consecutive redelivery failures. Reads Home's own
+     * state and the same bounded gateway and relay reads as the browser's;
+     * no tree or line is woken.
+     */
+    async #diagnostics() {
+        const own = JSON.parse(this.#activation.diagnostics());
+        const pins = this.#runnerPins();
+        const keys = pins.slice(0, STORAGE_KEYS).map(({ name }) => ROOTS_KEY + name);
+        const [runners, gateway, failures, known] = await Promise.all([
+            runnerPresence(this.env, pins),
+            readGatewayAccounts(this.env.GATEWAY, this.env.GATEWAY_KEY)
+                .catch(() => ({ ok: false, body: { gateway: "unreachable" } })),
+            this.#failures.counts(),
+            keys.length ? this.ctx.storage.get(keys) : new Map(),
+        ]);
+        const { sessions, ...home } = own;
+        return Response.json({
+            checked_at: Date.now(),
+            binary_id: binaryId,
+            home,
+            gateway: { reachable: gateway.ok, ...gateway.body },
+            runners: runners.map(row => {
+                const seen = known.get(ROOTS_KEY + row.name);
+                return { ...row, roots: seen?.machine === row.runner_id ? seen.roots : null };
+            }),
+            sessions: sessions.map(row => ({ ...row, redelivery_failures: failures.get("tree:" + row.tree_id) ?? 0 })),
+        });
+    }
+
+    /**
+     * The session export document of `session`: its root line's history at
+     * the committed head, with the binding, placement and transcript rows a
+     * fork copies. Answers 404 for a session this home does not list and 409
+     * while a turn or background process holds the root's head.
+     */
+    async #exportSession(session) {
+        const refuse = (error, status, message) => Response.json({ error, message }, { status });
+        const found = this.#sessionRow(session);
+        if (!found) return refuse("unknown_session", 404, "no such session");
+        const source = await objectStub(this.env.TREE, "tree:" + found.tree).forkSource();
+        if (!source) return refuse("session_busy", 409, "the session is running; export it once it is idle");
+        const reply = await objectStub(this.env.LINE, "line:" + source.source_line).exportHistory(source.source_head);
+        if (typeof reply !== "string") return refuse("export_failed", 503, "the root line did not export");
+        const exported = this.#activation.export_document(
+            session, found.row.title ?? undefined, JSON.stringify(source), reply);
+        try {
+            const document = exported.document();
+            if (document === undefined) {
+                return refuse(exported.processes ? "session_processes" : "session_busy", 409, exported.refusal);
+            }
+            return new Response(document, { headers: { "content-type": "application/json" } });
+        } finally {
+            exported.free();
+        }
+    }
+
+    /**
+     * Restores a session export document as a new session of this home: its
+     * runner must still be paired with the same machine and still admit its
+     * workspace, and its settings revision must still be here. The new
+     * session's root line seeds from the document's history, staged in Home
+     * until that session is deleted. Answers 200 `{kind: "created",
+     * session}`, 202 `{kind: "pending", tree_id}` while the tree has not
+     * acknowledged its genesis, 409 with the refusal, 413 for an empty or
+     * oversized body and 422 for a document this home cannot restore.
+     */
+    async #importSession(identity, body, owner) {
+        const refuse = (error, status, message) => Response.json({ error, message }, { status });
+        const text = await readBody(body, IMPORT_BYTES);
+        if (text === null) {
+            return refuse("invalid_document", 413, `the document is empty or larger than ${IMPORT_BYTES} bytes`);
+        }
+        let document;
+        try {
+            document = SessionImport.read(text);
+        } catch (error) {
+            return refuse("invalid_document", 422, String(error?.message ?? error));
+        }
+        try {
+            const workspace = await this.#placementVerdict(document.runner, document.machine, document.workspace);
+            const tree = crypto.randomUUID();
+            const request = crypto.randomUUID();
+            await this.#stageImport(document.stage_key, document.staged_reply(), tree);
+            const result = await this.#sendTreeRequest(identity, {}, verified =>
+                HomeTreeRequest.import(verified, request, document, workspace, tree, crypto.randomUUID()),
+                false, () => HomeActivation.is_owner(JSON.stringify(identity), owner, now()));
+            if (result.kind === "created") {
+                return Response.json({ kind: "created", session: result.session_id, tree_id: result.tree_id });
+            }
+            if (result.kind === "pending" || result.kind === "reserved") {
+                return Response.json({ kind: "pending", tree_id: result.tree_id ?? tree }, { status: 202 });
+            }
+            await this.releaseImport(tree);
+            return refuse("import_refused", 409, result.message ?? "this home refused the import");
+        } finally {
+            document.free();
+        }
+    }
+
+    /** Stages `reply` under `key` for `tree`, once per key. */
+    async #stageImport(key, reply, tree) {
+        await this.ctx.blockConcurrencyWhile(async () => {
+            const meta = await this.ctx.storage.get(IMPORT_KEY + key) ?? { chunks: 0, trees: [] };
+            if (!meta.chunks) {
+                const bytes = ENCODER.encode(reply);
+                const chunks = {};
+                for (let at = 0; at < bytes.length; at += IMPORT_CHUNK) {
+                    chunks[IMPORT_KEY + key + ":" + meta.chunks++] = bytes.slice(at, at + IMPORT_CHUNK);
+                    if (Object.keys(chunks).length === STORAGE_KEYS) {
+                        await this.ctx.storage.put(chunks);
+                        for (const name of Object.keys(chunks)) delete chunks[name];
+                    }
+                }
+                if (Object.keys(chunks).length) await this.ctx.storage.put(chunks);
+            }
+            meta.trees = [...new Set([...meta.trees, tree])];
+            await this.ctx.storage.put({ [IMPORT_KEY + key]: meta, [IMPORT_TREE_KEY + tree]: key });
+        });
+    }
+
+    /**
+     * Internal Line RPC: a restored session's staged root history for the
+     * seed `(line, head, digest)`, as the source line's export reply, or
+     * null when nothing is staged for it.
+     */
+    async stagedExport(line, head, digest) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (![line, head, digest].every(part => typeof part === "string")) return null;
+        const key = HomeActivation.import_stage_key(line, head, digest);
+        const meta = await this.ctx.storage.get(IMPORT_KEY + key);
+        if (!meta?.chunks) return null;
+        const parts = [];
+        for (let first = 0; first < meta.chunks; first += STORAGE_KEYS) {
+            const names = [];
+            for (let index = first; index < Math.min(meta.chunks, first + STORAGE_KEYS); index++) {
+                names.push(IMPORT_KEY + key + ":" + index);
+            }
+            const read = await this.ctx.storage.get(names);
+            for (const name of names) {
+                const chunk = read.get(name);
+                if (!(chunk instanceof Uint8Array)) return null;
+                parts.push(chunk);
+            }
+        }
+        const bytes = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
+        let offset = 0;
+        for (const part of parts) {
+            bytes.set(part, offset);
+            offset += part.byteLength;
+        }
+        return DECODER.decode(bytes);
+    }
+
+    /** Drops `tree`'s hold on its staged history, and the history with its last hold. */
+    async releaseImport(tree) {
+        await this.ctx.blockConcurrencyWhile(async () => {
+            const key = await this.ctx.storage.get(IMPORT_TREE_KEY + tree);
+            if (typeof key !== "string") return;
+            const meta = await this.ctx.storage.get(IMPORT_KEY + key) ?? { chunks: 0, trees: [] };
+            const trees = meta.trees.filter(held => held !== tree);
+            await this.ctx.storage.delete(IMPORT_TREE_KEY + tree);
+            if (trees.length) {
+                await this.ctx.storage.put(IMPORT_KEY + key, { ...meta, trees });
+                return;
+            }
+            const names = [IMPORT_KEY + key];
+            for (let index = 0; index < meta.chunks; index++) names.push(IMPORT_KEY + key + ":" + index);
+            for (let first = 0; first < names.length; first += STORAGE_KEYS) {
+                await this.ctx.storage.delete(names.slice(first, first + STORAGE_KEYS));
+            }
+        });
     }
 
     async projectDirectory(frame, closedLines = []) {
@@ -728,18 +923,23 @@ export class Home extends DurableObject {
      * caller Home would refuse, an unpaired runner or no answer.
      */
     async #workspaceVerdict(identity, request) {
-        const unchecked = JSON.stringify({ kind: "unchecked" });
         const admission = await this.#ready;
-        if (admission.kind !== "admitted") return unchecked;
+        if (admission.kind !== "admitted" || !this.#allows(identity)) return JSON.stringify({ kind: "unchecked" });
+        return this.#placementVerdict(request?.runner?.name, request?.runner?.runner_id, request?.workspace);
+    }
+
+    /**
+     * Runner `name`'s `workspace.validate` verdict on `workspace`; `unchecked`
+     * when `name` is not paired with `machine` or the runner did not answer.
+     */
+    async #placementVerdict(name, machine, workspace) {
+        const unchecked = JSON.stringify({ kind: "unchecked" });
         try {
-            if (!this.#allows(identity)) return unchecked;
-            const name = request?.runner?.name;
             const pin = typeof name === "string" ? JSON.parse(this.#activation.runner_pin(name)) : null;
-            if (pin === null || pin.machine !== request.runner.runner_id
-                || typeof request.workspace !== "string") return unchecked;
+            if (pin === null || pin.machine !== machine || typeof workspace !== "string") return unchecked;
             return await validate_runner_workspace(
                 this.#runnerOpener(), this.env.HOME_ID ?? "", this.env.RUNNER_EDGE_KEY ?? "",
-                this.#pairedRoute(name, pin), name, "home:" + crypto.randomUUID(), request.workspace,
+                this.#pairedRoute(name, pin), name, "home:" + crypto.randomUUID(), workspace,
             );
         } catch {
             return unchecked;
@@ -967,12 +1167,12 @@ export class Home extends DurableObject {
             HomeTreeRequest.stop_all(verified, input));
     }
 
-    async #sendTreeRequest(identity, request, parse, draft = false) {
+    async #sendTreeRequest(identity, request, parse, draft = false, admits = () => this.#allows(identity)) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         let input;
         try {
-            if (!this.#allows(identity)) return { kind: "refused" };
+            if (!admits()) return { kind: "refused" };
             input = parse(JSON.stringify(identity), JSON.stringify(request));
         } catch {
             return { kind: "refused" };

@@ -561,6 +561,9 @@ export async function testIngress() {
         ["/admin/runners/local-runner/pair", "POST", { kind: "pair", runner: "local-runner" }],
         ["/admin/runners/local-runner/unpair", "POST", { kind: "unpair", runner: "local-runner" }],
         ["/admin/runners/local-runner/unpair", "DELETE", { kind: "unpair", runner: "local-runner" }],
+        ["/admin/diagnostics", "GET", { kind: "diagnostics" }],
+        ["/admin/sessions/9f2c-a.b_c/export", "GET", { kind: "exportSession", session: "9f2c-a.b_c" }],
+        ["/admin/import", "POST", { kind: "importSession" }],
     ]) {
         const body = method === "GET" ? null : "{}";
         await expect(route(path, admin, { method, body, headers: { "if-match": '"' + revision + '"' } }), 501, method + " " + path);
@@ -571,7 +574,19 @@ export async function testIngress() {
     const unpairGet = await expect(route("/admin/runners/local-runner/unpair", admin), 405, "unpair method");
     check(unpairGet.headers.get("allow") === "POST, DELETE", "unpair allows POST and DELETE");
     await expect(route("/admin/runners/local-runner/pair", admin, { method: "DELETE" }), 405, "pair is POST only");
-    await expect(route("/admin/import", admin, { method: "POST", body: "{}" }), 403, "no import route");
+    for (const [path, method, allow] of [
+        ["/admin/import", "GET", "POST"],
+        ["/admin/diagnostics", "POST", "GET"],
+        ["/admin/sessions/9f2c/export", "POST", "GET"],
+    ]) {
+        const refused = await expect(route(path, admin, { method, body: method === "GET" ? null : "{}" }), 405,
+            method + " " + path);
+        check(refused.headers.get("allow") === allow, path + " allows " + allow);
+    }
+    for (const path of ["/admin/sessions/../export", "/admin/sessions/-x/export", "/admin/sessions/x/import",
+        "/admin/sessions/" + "x".repeat(129) + "/export"]) {
+        await expect(route(path, admin), 403, "unrouted " + path);
+    }
     check(calls.length === 0, "unrouted admin requests never reached Home");
     await expect(send("/admin/settings", admin, {}, {
         HOME: { getByName: () => ({ admin: () => ({ kind: "retry_later" }) }) },

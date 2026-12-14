@@ -1,0 +1,210 @@
+//! The owner's routes: session export and import, and the host's
+//! diagnostics. They authenticate with the host's `admin_file`.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use clap::Args;
+use plak_client::routes;
+use plakd_wire_types::session_export::{Envelope, PREVIOUS_VERSION, VERSION};
+use serde_json::{Value, json};
+
+use crate::{Exit, Failure, Out, Target};
+
+#[derive(Args)]
+pub struct ExportArgs {
+    #[command(flatten)]
+    pub target: Target,
+    /// The file to write; it must not exist yet.
+    #[arg(long, short, value_name = "FILE")]
+    pub output: PathBuf,
+}
+
+#[derive(Args)]
+pub struct ImportArgs {
+    /// A document plak export wrote.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+}
+
+/// The documents this build admits, for messages.
+fn versions() -> String {
+    format!("version {VERSION} or {PREVIOUS_VERSION}")
+}
+
+pub async fn export(out: &Out, host: Option<&str>, args: ExportArgs) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    let mut connection = crate::connect(&host).await?;
+    let row = crate::turn::resolve(&mut connection, &args.target).await?;
+    let document = routes::export(&host, &row.session).await.map_err(|error| {
+        let failure = Failure::from_error("export the session", &error);
+        match &error {
+            plak_client::Error::Http { status: 409, .. } => {
+                failure.hint(format!("plak wait {}, then export again", row.session))
+            }
+            _ => failure,
+        }
+    })?;
+    let admitted = Envelope::read(&document).is_ok_and(|envelope| envelope.admitted());
+    if !admitted {
+        return Err(Failure::new(
+            Exit::TurnError,
+            format!(
+                "the host wrote a document this build cannot read; it reads {}",
+                versions()
+            ),
+        ));
+    }
+    write_new(&args.output, &document).map_err(|error| {
+        Failure::new(
+            Exit::Usage,
+            format!("write {}: {error}", args.output.display()),
+        )
+    })?;
+    if out.json {
+        out.object(&json!({"type": "exported", "session": row.session,
+            "file": args.output, "bytes": document.len()}));
+    } else {
+        out.line(&format!(
+            "exported {} to {} ({} bytes)",
+            row.session,
+            args.output.display(),
+            document.len()
+        ));
+    }
+    Ok(Exit::Completed)
+}
+
+/// Writes `bytes` to a new file only its owner can read, never replacing
+/// one that exists.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<Exit, Failure> {
+    let document = std::fs::read(&args.file)
+        .map_err(|error| Failure::usage(format!("read {}: {error}", args.file.display())))?;
+    if !Envelope::read(&document).is_ok_and(|envelope| envelope.admitted()) {
+        return Err(Failure::usage(format!(
+            "{} is not a session export of {}",
+            args.file.display(),
+            versions()
+        )));
+    }
+    let host = crate::host(host)?;
+    let reply = routes::import(&host, document)
+        .await
+        .map_err(|error| Failure::from_error("import the session", &error))?;
+    let tree = reply["tree_id"].as_str().unwrap_or_default();
+    match reply["session"].as_str() {
+        Some(session) if out.json => {
+            out.object(&json!({"type": "imported", "session": session, "tree_id": tree}));
+        }
+        Some(session) => out.answer(session),
+        None => {
+            if out.json {
+                out.object(&json!({"type": "pending", "tree_id": tree}));
+            } else {
+                out.warn(&format!(
+                    "the host reserved the session (tree {tree}) but has not created it yet; \
+                     it appears in plak ls once it has"
+                ));
+            }
+        }
+    }
+    Ok(Exit::Completed)
+}
+
+pub async fn diagnostics(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    let report = routes::diagnostics(&host)
+        .await
+        .map_err(|error| Failure::from_error("read the diagnostics", &error))?;
+    if out.json {
+        out.object(&json!({"type": "diagnostics", "host": host.name, "report": report}));
+        return Ok(Exit::Completed);
+    }
+    let text = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "-".to_owned(),
+        other => other.to_string(),
+    };
+    let home = &report["home"];
+    out.line(&format!(
+        "host {} build {} home {} generation {} store revision {}",
+        host.name,
+        text(&report["binary_id"]),
+        text(&home["home_id"]),
+        text(&home["generation"]),
+        text(&home["schema_revision"])
+    ));
+    out.line(&format!(
+        "protocols: wire {} runner {} export {}; settings revision {}",
+        text(&home["wire_proto"]),
+        text(&home["runner_protocol"]),
+        text(&home["export_version"]),
+        text(&home["settings_revision"])
+    ));
+    let gateway = &report["gateway"];
+    let accounts = gateway["accounts"].as_array().map_or(0, Vec::len);
+    out.line(&format!(
+        "gateway {}: {accounts} accounts",
+        text(&gateway["gateway"])
+    ));
+    for runner in report["runners"].as_array().into_iter().flatten() {
+        let presence = match runner["online"].as_bool() {
+            Some(true) => "online",
+            Some(false) => "offline",
+            None => "unknown",
+        };
+        let roots = runner["roots"]
+            .as_array()
+            .map(|roots| roots.iter().map(text).collect::<Vec<_>>().join(","));
+        out.line(&format!(
+            "machine {} {presence} ({}) channels {} roots {}",
+            text(&runner["name"]),
+            text(&runner["runner_id"]),
+            text(&runner["channels"]),
+            roots.as_deref().unwrap_or("-")
+        ));
+    }
+    for session in report["sessions"].as_array().into_iter().flatten() {
+        let row = &session["row"];
+        let mut flags = Vec::new();
+        if row["archived"] == true {
+            flags.push("archived".to_owned());
+        }
+        if session["undelivered"] == true {
+            flags.push("undelivered".to_owned());
+        }
+        if let Some(failures) = session["redelivery_failures"].as_u64().filter(|n| *n > 0) {
+            flags.push(format!("{failures} redelivery failures"));
+        }
+        // As the directory reads it: an idle root's status stays `running`.
+        let running = row["status"] == "running";
+        let activity = match (row["busy"].as_bool().unwrap_or(running), &row["status"]) {
+            (true, _) => "busy",
+            (false, status) if status == "interrupted" => "stopped",
+            (false, _) => "idle",
+        };
+        out.line(
+            format!(
+                "session {} {activity} {} {} rev {} {}",
+                text(&session["session"]),
+                text(&row["runner"]["name"]),
+                text(&row["workspace"]),
+                text(&session["revision"]),
+                flags.join(" ")
+            )
+            .trim_end(),
+        );
+    }
+    Ok(Exit::Completed)
+}

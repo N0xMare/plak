@@ -91,8 +91,15 @@ extern "C" {
     pub type LinePlatform;
     #[wasm_bindgen(method, catch)]
     fn deliver(this: &LinePlatform, dst: &str, batch: &str, ack: f64) -> Result<Promise, JsValue>;
+    /// The seed's history: Home's staged copy of a restored session's,
+    /// else the source line's export of `head`.
     #[wasm_bindgen(method, catch, js_name = exportHistory)]
-    fn export_history(this: &LinePlatform, line: &str, head: &str) -> Result<Promise, JsValue>;
+    fn export_history(
+        this: &LinePlatform,
+        line: &str,
+        head: &str,
+        digest: &str,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method)]
     fn live(this: &LinePlatform, tree: &str, batch: &str);
     #[wasm_bindgen(method)]
@@ -265,7 +272,11 @@ impl LineHost for Host {
         Box::pin(async move {
             let promise = self
                 .platform
-                .export_history(seed.source_line.as_str(), &seed.source_head)
+                .export_history(
+                    seed.source_line.as_str(),
+                    &seed.source_head,
+                    &seed.history_digest,
+                )
                 .map_err(|_| SeedFailure::Transient(host_error("source export refused")))?;
             let reply = JsFuture::from(promise)
                 .await

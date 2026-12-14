@@ -63,3 +63,46 @@ pub async fn put_settings(host: &Host, revision: &str, document: &Value) -> Resu
         }),
     }
 }
+
+/// The owner's diagnostics read, `GET /admin/diagnostics`.
+pub async fn diagnostics(host: &Host) -> Result<Value> {
+    let path = "/admin/diagnostics";
+    let reply = transport::admin(host, "GET", path, None).await?;
+    json(path, &reply, &[200])
+}
+
+/// The export document of `session` as the host wrote it, byte for byte.
+pub async fn export(host: &Host, session: &str) -> Result<Vec<u8>> {
+    let path = format!("/admin/sessions/{session}/export");
+    let reply = transport::admin(host, "GET", &path, None).await?;
+    if reply.status != 200 {
+        return Err(refusal(&path, &reply));
+    }
+    Ok(reply.body)
+}
+
+/// Restores `document` as a new session: `{"kind": "created", "session",
+/// "tree_id"}`, or `{"kind": "pending", "tree_id"}` while the new tree has
+/// not acknowledged its genesis.
+pub async fn import(host: &Host, document: Vec<u8>) -> Result<Value> {
+    let path = "/admin/import";
+    let reply = transport::admin(host, "POST", path, Some(document)).await?;
+    if !matches!(reply.status, 200 | 202) {
+        return Err(refusal(path, &reply));
+    }
+    json(path, &reply, &[200, 202])
+}
+
+/// An admin route's refusal: its `{error, message}` body says why.
+fn refusal(path: &str, reply: &Reply) -> Error {
+    let text = String::from_utf8_lossy(&reply.body);
+    let body = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|value| value["message"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| text.chars().take(200).collect());
+    Error::Http {
+        status: reply.status,
+        path: path.to_owned(),
+        body,
+    }
+}

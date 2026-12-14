@@ -65,6 +65,10 @@ pub struct HostAdd {
     /// `PLAK_ACCESS_CLIENT_SECRET`.
     #[arg(long, conflicts_with = "bearer_file")]
     pub access_env: bool,
+    /// The owner's credential file for export, import and diagnostics: the
+    /// owner token, or the owner's Access service token ID and secret.
+    #[arg(long, value_parser = crate::absolute)]
+    pub admin_file: Option<PathBuf>,
     /// The default machine for new sessions.
     #[arg(long)]
     pub machine: Option<String>,
@@ -273,6 +277,7 @@ pub fn host_command(out: &Out, command: HostCommand) -> Result<Exit, Failure> {
                 bearer_file: add.bearer_file,
                 access_file: add.access_file,
                 access_env: add.access_env,
+                admin_file: add.admin_file,
                 machine: add.machine,
                 workspace: add.workspace,
                 profile: add.profile,

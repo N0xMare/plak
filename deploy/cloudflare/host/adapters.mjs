@@ -121,6 +121,11 @@ export class RedeliveryFailures {
         return failures;
     }
 
+    /** Each destination's consecutive failures so far. */
+    async counts() {
+        return new Map(await this.#load());
+    }
+
     /** Clears `dst` after a settled delivery. */
     async settled(dst) {
         const counts = await this.#load();

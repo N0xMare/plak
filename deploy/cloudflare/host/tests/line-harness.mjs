@@ -223,6 +223,11 @@ export class SettingsHome extends DurableObject {
 
     deleteCommandImages() {}
 
+    // No restored session's history is staged here: seeds read their source line.
+    stagedExport() {
+        return null;
+    }
+
     recordUsage() {
         return { kind: "applied", inserted: false };
     }

@@ -2,12 +2,14 @@ use base64::Engine as _;
 use js_sys::Function;
 use plakd_core::hosted::cloud::home::wire;
 use plakd_core::hosted::cloud::home::{
-    CloseNode, DirectoryProjection, ForkSession, HistoryBatch, HistoryToolCall, Home,
-    HomeTransaction, IngressIdentity, NewSession, PairingChange, PairingProof, RunnerPin,
-    SettingsUpdate, StagedImageInput, StopSession, SubmitMode, SubmitSession, UsageEvent,
+    CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch, HistoryToolCall,
+    Home, HomeTransaction, IngressIdentity, NewSession, PairingChange, PairingProof, RunnerPin,
+    SessionExport, SettingsUpdate, StagedImageInput, StopSession, SubmitMode, SubmitSession,
+    UsageEvent,
 };
 use plakd_core::hosted::cloud::runner::workspace::WorkspaceVerdict;
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
+use plakd_core::hosted::cloud::tree::ForkSource;
 use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
 use plakd_core::hosted::sessions::digest_parts;
 use plakd_wire_types::HostedSettings;
@@ -20,6 +22,7 @@ use crate::database::{DoDatabase, DoTransaction};
 enum Request {
     New(NewSession, WorkspaceVerdict, String, String),
     Fork(ForkSession, String, String),
+    Import(String, Box<SessionExport>, WorkspaceVerdict, String, String),
     Stop(StopSession),
     Submit(SubmitSession, Vec<StagedImageInput>),
     Close(CloseNode),
@@ -68,6 +71,28 @@ impl HomeTreeRequest {
         Ok(Self {
             identity: serde_json::from_str(identity)?,
             request: Request::Fork(request, tree, session),
+        })
+    }
+
+    /// An owner's restore of `import` under the fresh `request_id`;
+    /// `workspace` is the runner's verdict on its workspace.
+    pub fn import(
+        identity: &str,
+        request_id: String,
+        import: &SessionImport,
+        workspace: &str,
+        tree: String,
+        session: String,
+    ) -> std::result::Result<Self, JsError> {
+        Ok(Self {
+            identity: serde_json::from_str(identity)?,
+            request: Request::Import(
+                request_id,
+                Box::new(import.document.clone()),
+                serde_json::from_str(workspace)?,
+                tree,
+                session,
+            ),
         })
     }
 
@@ -480,6 +505,62 @@ impl HomeActivation {
         Ok(self.run(|home| home.sweep(now))?)
     }
 
+    /// The owner's diagnostics from Home's own store, with this
+    /// activation's identity and the protocols this build speaks.
+    pub fn diagnostics(&self) -> std::result::Result<String, JsError> {
+        let home = self
+            .home
+            .as_ref()
+            .map_err(|_| JsError::new("home is not admitted"))?;
+        let own = self.run(|home| home.diagnostics())?;
+        encode(&json!({
+            "home_id": home.id(),
+            "generation": home.generation().to_string(),
+            "schema_revision": home.schema_revision(),
+            "wire_proto": plakd_wire_types::v14::WIRE_VERSION,
+            "runner_protocol": plakous::runner::protocol::PROTOCOL_VERSION,
+            "export_version": plakd_wire_types::session_export::VERSION,
+            "settings_revision": own.settings_revision.to_string(),
+            "sessions": own.sessions,
+        }))
+    }
+
+    /// The session export document of `session` from its root's fork
+    /// source (JSON) and its root line's export reply (JSON).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm_bindgen passes exported arguments by value"
+    )]
+    pub fn export_document(
+        &self,
+        session: &str,
+        title: Option<String>,
+        source: &str,
+        reply: &str,
+    ) -> std::result::Result<ExportedSession, JsError> {
+        let home = self
+            .home
+            .as_ref()
+            .map_err(|_| JsError::new("home is not admitted"))?;
+        let source: ForkSource = serde_json::from_str(source)?;
+        Ok(
+            match SessionExport::assemble(home.id(), session, title, source, reply)? {
+                Ok(document) => ExportedSession {
+                    document: Some(document),
+                    refusal: None,
+                    processes: false,
+                },
+                Err(refusal) => refused_export(refusal),
+            },
+        )
+    }
+
+    /// The storage key of the history staged for the seed
+    /// `(line, head, digest)`.
+    pub fn import_stage_key(line: &str, head: &str, digest: &str) -> String {
+        plakd_core::hosted::cloud::home::stage_key(line, head, digest)
+    }
+
     pub fn find_session_tree(&self, session: &str) -> std::result::Result<Option<String>, JsError> {
         Ok(self.run(|home| Ok(home.find_session(session)?.map(|(_, tree_id, _)| tree_id)))?)
     }
@@ -563,6 +644,19 @@ impl HomeActivation {
             Request::Fork(request, tree, session) => {
                 encode(&self.run(|home| home.fork(&input.identity, request, tree, session, now))?)
             }
+            Request::Import(request_id, document, workspace, tree, session) => {
+                encode(&self.run(|home| {
+                    home.import_session(
+                        &input.identity,
+                        request_id,
+                        document,
+                        workspace,
+                        tree,
+                        session,
+                        now,
+                    )
+                })?)
+            }
             Request::Stop(request) => {
                 encode(&self.run(|home| home.stop_session(&input.identity, request, now))?)
             }
@@ -626,6 +720,97 @@ impl HomeActivation {
         deadline: Option<i64>,
     ) -> std::result::Result<Option<i64>, JsError> {
         Ok(self.run(|home| home.schedule_socket_expiry(deadline))?)
+    }
+}
+
+/// An export: the document, or why there is none.
+#[wasm_bindgen]
+pub struct ExportedSession {
+    document: Option<String>,
+    refusal: Option<String>,
+    processes: bool,
+}
+
+#[wasm_bindgen]
+impl ExportedSession {
+    /// The document's JSON text.
+    pub fn document(&mut self) -> Option<String> {
+        self.document.take()
+    }
+
+    /// Why the session cannot be exported now.
+    #[wasm_bindgen(getter)]
+    pub fn refusal(&self) -> Option<String> {
+        self.refusal.clone()
+    }
+
+    /// Background processes hold the root's head; a later head may export.
+    #[wasm_bindgen(getter)]
+    pub fn processes(&self) -> bool {
+        self.processes
+    }
+}
+
+fn refused_export(refusal: DocumentRefusal) -> ExportedSession {
+    let (refusal, processes) = match refusal {
+        DocumentRefusal::Invalid(message) => (message, false),
+        DocumentRefusal::Unexportable { reason, processes } => (reason, processes),
+    };
+    ExportedSession {
+        document: None,
+        refusal: Some(refusal),
+        processes,
+    }
+}
+
+/// A document the owner asked to restore, read once.
+#[wasm_bindgen]
+pub struct SessionImport {
+    document: SessionExport,
+}
+
+#[wasm_bindgen]
+impl SessionImport {
+    /// Reads `text`.
+    ///
+    /// # Errors
+    /// Throws the refusal's message for a document this Home cannot restore.
+    pub fn read(text: &str) -> std::result::Result<Self, JsError> {
+        match SessionExport::read(text) {
+            Ok(document) => Ok(Self { document }),
+            Err(DocumentRefusal::Invalid(message)) => Err(JsError::new(&message)),
+            Err(DocumentRefusal::Unexportable { reason, .. }) => Err(JsError::new(&reason)),
+        }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn runner(&self) -> String {
+        self.document.source.runner.name.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn machine(&self) -> String {
+        self.document.source.runner.runner_id.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn workspace(&self) -> String {
+        self.document
+            .source
+            .runner
+            .workspace_root
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn stage_key(&self) -> String {
+        self.document.stage_key()
+    }
+
+    /// The root line's export reply its restored line seeds from.
+    pub fn staged_reply(&self) -> std::result::Result<String, JsError> {
+        Ok(self.document.staged_reply()?)
     }
 }
 

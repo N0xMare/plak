@@ -41,6 +41,10 @@ service token as a browser principal only when the deployment names it in
 (see [Configuration](configuration.md#deployment-variables)). The principal is
 then `service:<client id>`, and the settings document must list it.
 
+The owner's commands, `plak export`, `plak import` and `plak diagnostics`,
+use the owner's credential from `--admin-file`: the self-hosted host's
+`owner-token`, or the owner's Access service token ID and secret on two lines.
+
 `plak` refuses a credential file that others can read, a host URL with a
 user name or password, and plain `http` to anything but a loopback address. `plak host ls`,
 `plak host use NAME` and `plak host rm NAME` manage the list; `--host NAME`
@@ -113,9 +117,18 @@ Row keys come from `--json` output.
 | `plak accounts [refresh [ACCOUNT]]` | Gateway account readiness and allowance |
 | `plak settings get`, `plak settings put FILE` | The settings document; `put` takes what `get` prints and is refused if the revision moved |
 | `plak status` | Host protocol and build, gateway readiness and machine presence |
+| `plak diagnostics` | Owner: build, protocols, gateway, machines with roots, and every session's state and undelivered requests |
+| `plak export SESSION -o FILE` | Owner: write an idle session's backup to a new `0600` file |
+| `plak import FILE` | Owner: restore a backup as a new session and print its ID |
 | `plak wire schema` | The protocol 14 JSON Schema of this build |
 | `plak skill` | The agent skill that matches this build |
 | `plak mcp` | Serve sessions to an agent as MCP tools on stdio; see below |
+
+A backup keeps the root conversation, the session's binding, machine,
+workspace and transcript. **Subagents and their conversations are not kept.**
+Only the home that wrote a backup restores it, while the machine is still
+paired under the same name and still admits the workspace; it works after the
+original session was deleted. A restore does not keep the title.
 
 The host sends a session's queue, empty or not, when a client attaches, so
 `plak queue` answers at once. It delivers operator mail only to the root, and

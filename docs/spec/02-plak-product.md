@@ -335,9 +335,39 @@ Seeding never runs historical tools, children or workflows. The destination
 starts with no provider continuation. The carrier is never excerpted to fit
 a window; capacity for the seeded history follows chapter 01 section 10.
 
-No session export document, import surface or cross-home carry ships. The
-export document versions in chapter 00 describe no surface the hosted host
-serves, and sessions of a retired hosted home are not moved into a fresh one.
+The owner backs up and restores a session with the session export document
+(section 3.1). Home writes version 15: the format, version and kind envelope
+(`crates/hosting/plakd-wire-types/src/session_export.rs`), the exporting
+home's id, the session id, its title, the root's fork source (committed head,
+settings revision, frozen profile epoch and composition, runner placement and
+workspace, projected root transcript rows) and the root line's export of that
+head with its seed commitment (`crates/hosting/plakd-core/src/hosted/cloud/home/export.rs`).
+A session exports only while its tree has no active turn or unresolved
+command and its root line's head has no unsettled background process.
+
+The document keeps only the root conversation. Subagents, their lines and
+histories, the tree's attempts, mail and waits are not exported or restored:
+seeded creation builds a tree with only a root node, and no carrier restores
+a child's history together with the tree state it belongs to.
+
+Import restores a document as a new session of the home that wrote it,
+through the seeded creation a fork makes. Home refuses a document of another
+home, since its binding names that home's settings revision; a runner name no
+longer paired with the document's machine; a settings revision the home no
+longer keeps; and a workspace the runner's `workspace.validate` refuses. A
+runner that does not answer leaves the check to open, as for creation
+(section 4.4). Home stages the document's root export in its own storage
+under the seed `(line, head, digest)`. A seeded line reads the history from
+Home's stage before asking the source line, so a restore works after the
+source session was deleted, and still admits it only if its commitment
+equals the recorded digest; a tampered history settles `seed_refused`. The
+stage is dropped when the last session restored from it is deleted.
+Importing the same document twice creates two sessions.
+
+Readers admit version 15 and the previous version 14, native `plakd`'s, by
+envelope only. Home restores only version 15; a version 14 document is
+refused with that reason. Sessions of a retired hosted home are not moved into
+a fresh one.
 
 #### 2.5.2 Session lifecycle: rename, archive, delete
 
@@ -584,6 +614,23 @@ change that read a request body. The routes are owned by
   the reason; a concurrent pin change answers `409`.
   `POST` or `DELETE /admin/runners/<name>/unpair` removes a pin, answering
   `404` for an unknown runner and `409` when the pin cannot be removed.
+- `GET /admin/diagnostics` reports this build's id, Home's id, generation
+  and store revision, the wire, runner and export versions it speaks, the
+  settings revision, the gateway's reachability and accounts, each paired
+  runner's presence and last known roots, and each listed session's
+  directory state, whether Home holds an undelivered request for its tree,
+  and that tree's consecutive redelivery failures. It reads Home's own state
+  and the bounded gateway and relay reads of sections 4.7 and 4.8; it wakes
+  no tree or line.
+- `GET /admin/sessions/<session>/export` answers the session's export
+  document (section 2.5.1). An unknown session answers `404`; a session whose
+  turn, command or background process holds its root's head answers `409`.
+  Refusals carry `{error, message}`.
+- `POST /admin/import` restores an export document as a new session
+  (section 2.5.1). It answers `200 {kind: "created", session, tree_id}`, `202
+  {kind: "pending", tree_id}` while the new tree has not acknowledged its
+  genesis, `409` with the refusal, `413` for an empty or oversized body and
+  `422` for a document this home cannot read.
 - `PUT /admin/test/runner-pins/<name>` stages a runner pin without pairing
   proof. It exists only when the deployment enables `HOME_TEST_HOOKS`;
   `check-config.py` refuses that variable outside the `preview` environment.

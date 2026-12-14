@@ -130,6 +130,30 @@ pub(crate) async fn http(
     extra: &[(&str, String)],
     body: Option<Vec<u8>>,
 ) -> Result<Reply> {
+    let mut headers = vec![("origin", host.origin())];
+    headers.extend(host.credentials()?);
+    send(host, method, path, headers, extra, body).await
+}
+
+/// Sends one request to an `/admin` `path` with the owner's credentials and
+/// no `Origin`, which the admin surface refuses.
+pub(crate) async fn admin(
+    host: &Host,
+    method: &str,
+    path: &str,
+    body: Option<Vec<u8>>,
+) -> Result<Reply> {
+    send(host, method, path, host.admin_credentials()?, &[], body).await
+}
+
+async fn send(
+    host: &Host,
+    method: &str,
+    path: &str,
+    credentials: Vec<(&'static str, String)>,
+    extra: &[(&str, String)],
+    body: Option<Vec<u8>>,
+) -> Result<Reply> {
     let failed = |source: crate::Source| failed(host, source);
     let stream = dial(host).await?;
     let (mut sender, connection) =
@@ -141,9 +165,8 @@ pub(crate) async fn http(
     let mut request = hyper::Request::builder()
         .method(method)
         .uri(path)
-        .header("host", authority)
-        .header("origin", host.origin());
-    for (name, value) in host.credentials()? {
+        .header("host", authority);
+    for (name, value) in credentials {
         request = request.header(name, header(&value)?);
     }
     for (name, value) in extra {

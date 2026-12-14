@@ -16,6 +16,10 @@
 //! to take them from `PLAK_ACCESS_CLIENT_ID` and `PLAK_ACCESS_CLIENT_SECRET`.
 //! A self-hosted `workerd` host names `bearer_file`, its browser token.
 //! Plain `http` is accepted only for a loopback host.
+//!
+//! The owner's admin routes (export, import, diagnostics) take the owner's
+//! credential from `admin_file`: one line is a self-hosted host's owner
+//! token, two lines the owner's Access service token ID and secret.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -53,6 +57,10 @@ pub struct HostConfig {
     /// `PLAK_ACCESS_CLIENT_SECRET`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub access_env: bool,
+    /// A private file holding the owner's credential for `/admin`: the owner
+    /// token, or the owner's Access service token ID and secret on two lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_file: Option<PathBuf>,
     /// The default machine (paired runner name) for new sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
@@ -230,6 +238,31 @@ impl Host {
     }
 }
 
+impl Host {
+    /// The request headers that authenticate the owner on `/admin`.
+    pub(crate) fn admin_credentials(&self) -> Result<Vec<(&'static str, String)>> {
+        let Some(path) = &self.config.admin_file else {
+            return Err(Error::Config(format!(
+                "host {}: the owner's routes need admin_file; try: plak host add {} {} --admin-file FILE",
+                self.name, self.name, self.config.url
+            )));
+        };
+        let text = read_private(path)?;
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        match lines.as_slice() {
+            [token] => Ok(vec![("authorization", format!("Bearer {}", token.trim()))]),
+            [id, secret] => Ok(access(id, secret)),
+            _ => Err(Error::Config(format!(
+                "{}: expected the owner token, or the client ID and secret on two lines",
+                path.display()
+            ))),
+        }
+    }
+}
+
 fn access(id: &str, secret: &str) -> Vec<(&'static str, String)> {
     vec![
         ("cf-access-client-id", id.trim().to_owned()),
@@ -305,6 +338,27 @@ mod tests {
                 ("cf-access-client-secret", "secret".to_owned()),
             ]
         );
+
+        let owner = file(dir.path(), "owner", "owner-token\n", 0o600);
+        let both = file(dir.path(), "both", "id.access\nsecret\n", 0o600);
+        let three = file(dir.path(), "three", "a\nb\nc\n", 0o600);
+        let admin = |admin_file| {
+            host(HostConfig {
+                url: url.clone(),
+                admin_file,
+                ..HostConfig::default()
+            })
+            .admin_credentials()
+        };
+        assert_eq!(
+            admin(Some(owner)).expect("an owner token"),
+            [("authorization", "Bearer owner-token".to_owned())]
+        );
+        assert_eq!(admin(Some(both)).expect("an owner service token").len(), 2);
+        assert!(
+            matches!(admin(Some(three)), Err(Error::Config(text)) if text.contains("two lines"))
+        );
+        assert!(matches!(admin(None), Err(Error::Config(text)) if text.contains("--admin-file")));
 
         let half = file(dir.path(), "half", "id.access\n", 0o600);
         let refused = host(HostConfig {

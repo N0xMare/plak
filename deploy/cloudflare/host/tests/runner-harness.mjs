@@ -339,6 +339,12 @@ export class FakeRunner extends DurableObject {
                 deadline: request.deadline_ms, verb: operation.verb, payload: operation.payload });
             return this.#send(conn, workspaceAnswer(id, operation));
         }
+        // Home's placement check: only the fixture workspace exists.
+        if (klass.class === "build_read" && operation.verb === "workspace.validate") {
+            const path = operation.payload?.path;
+            return this.#send(conn, { kind: "result", request_id: id,
+                payload: path === "/work" ? { Ok: path } : { Err: { kind: "not_found" } } });
+        }
         // The Line's prompt sources: unkeyed, ownerless, never journaled.
         if (klass.class === "build_read" && operation.verb === "instructions.read") {
             state.sources.push({ instance, owner, op: operation.payload.op });

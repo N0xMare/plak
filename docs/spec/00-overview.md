@@ -191,7 +191,7 @@ offline using export and import (chapter 02 §2.5.1).
 | Runtime checkpoint graph and feed records (inside `runtime.sqlite3`) | Plakous | writes **39** until first locator publication, then admits **40**; reads **40** and **39**, state key component **e39**, context codec **4** |
 | Product store (`product.sqlite3`): session and tree intents, views and effect records | plakd | generation **40**, revision **40** |
 | Telemetry store (`telemetry/telemetry-v<schema>.sqlite3`) | plakd | schema **22**, disposable, never recovery authority |
-| Session export document | plakd | writes **14**, imports **14** and **13**, refuses **12** and older |
+| Session export document | hosted Home and `plak` | writes **15**; admits **15** and **14** by envelope; Home restores **15** only |
 | Hosted home and tree stores, object protocol (preview) | plakd | admission row per object; two-phase revisions |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
@@ -221,15 +221,17 @@ attachment suffix in the execution environment, an interpreter observation,
 a Code Cell obligation or an unfinalized composition operation each refuse
 the reopen. Direct sessions reopen unchanged.
 
-The first exception is the session export document. A build MUST import
-export documents of its own version and of the immediately previous version;
-the previous importer is kept for one bump only. Older builds need not import
-newer documents. Changes to the document, including history or binding
-encodings, bump the version. The carrier preserves conversation history and
-exact account/model replay scope, CarryBinding, named state, runner and
-profile, not tree seal outcomes. Version 13 distinguishes `portable_session` from
-the reserved `host_upgrade` kind; ordinary import accepts only portable
-sessions (chapter 02 §2.5.1).
+The first exception is the session export document. A reader MUST admit
+export documents of its own version and of the immediately previous version
+by their envelope (format, version and `portable_session` kind); the previous
+version is kept for one bump only. Older builds need not admit newer
+documents. Changes to the document, including history or binding encodings,
+bump the version. Version 15 is the hosted Home's: it carries the root line's
+history and named state with its seed commitment, the frozen binding,
+runner placement and root transcript rows, not subagents or tree seal
+outcomes. Version 14 was native `plakd`'s; its body needs the retired native
+carrier, so Home refuses to restore it with that reason (chapter 02
+§2.5.1).
 
 The second exception is the runner job-retention endpoint: a runner daemon MUST
 serve, and the next build's daemon MUST speak, the retention endpoint of its own

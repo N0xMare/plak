@@ -1750,3 +1750,245 @@ fn default_settings_freeze_the_same_epoch_as_before_the_orchestration_table() {
         Ok(())
     });
 }
+
+/// A session's export carries its root's head and binding; Home restores
+/// it only in this home, on the pinned machine and a workspace the runner
+/// still admits, through the same seeded creation a fork makes.
+#[test]
+fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fits() {
+    use super::super::line::{ExportReply, LineExport, LineHistory, seed_fixture};
+    use super::super::tree::{ForkSource, HistorySeed, TreeRequest};
+    use crate::orchestration::tree::hosted::line_for_node;
+    use plakd_wire_types::wire::WorkspaceRefusalKind;
+
+    const IMPORT: &str = "00000000-0000-4000-8000-000000000031";
+    const IMPORT_TREE: &str = "00000000-0000-4000-8000-000000000032";
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let browser = identity("browser");
+    let owner = identity("owner");
+    let created = NewSession {
+        request_id: REQUEST.into(),
+        runner: RunnerLabel {
+            name: "remote".into(),
+            runner_id: pin().machine,
+        },
+        workspace: "/work".into(),
+        profile: None,
+        template: None,
+        model: None,
+        accounts: Vec::new(),
+    };
+    let (history, _, _) = seed_fixture().unwrap();
+    let line = line_for_node(TREE, TREE).unwrap();
+    let export = LineExport {
+        line: line.clone(),
+        head: "fixture-head".into(),
+        history: LineHistory::from_portable(&history).unwrap(),
+        history_digest: "cd".repeat(32),
+    };
+    let reply = |export: &LineExport| {
+        serde_json::to_string(&ExportReply::Export(Box::new(export.clone()))).unwrap()
+    };
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        tx.new_session(
+            &browser,
+            &created,
+            &WorkspaceVerdict::Unchecked,
+            TREE,
+            SESSION,
+            0,
+        )?;
+        let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+        let TreeRequest::CreateTree(source_create) = serde_json::from_value(frame.body.clone())?
+        else {
+            panic!("expected a create");
+        };
+        let source = ForkSource {
+            source_line: line.clone(),
+            source_head: "fixture-head".into(),
+            settings_revision: source_create.settings_revision,
+            profile: source_create.profile.clone(),
+            runner: source_create.runner.clone(),
+            imported_rows: Vec::new(),
+        };
+
+        // Assembly: the line's export of exactly the head the binding names.
+        let assemble = |source: &ForkSource, reply: &str| {
+            SessionExport::assemble("home-id", SESSION, Some("t".into()), source.clone(), reply)
+                .unwrap()
+        };
+        let text = assemble(&source, &reply(&export)).unwrap();
+        let moved = LineExport {
+            head: "later-head".into(),
+            ..export.clone()
+        };
+        assert!(matches!(
+            assemble(&source, &reply(&moved)),
+            Err(DocumentRefusal::Invalid(_))
+        ));
+        let busy = serde_json::to_string(&ExportReply::Refused {
+            reason: "unsettled".into(),
+            processes: true,
+        })?;
+        assert_eq!(
+            assemble(&source, &busy),
+            Err(DocumentRefusal::Unexportable {
+                reason: "unsettled".into(),
+                processes: true
+            })
+        );
+
+        // Reading: version 15 round-trips; 14 is native's; a mismatched
+        // history or a malformed commitment is refused.
+        let document = SessionExport::read(&text).unwrap();
+        assert_eq!(
+            (&document.source, &document.export, document.version),
+            (&source, &export, 15)
+        );
+        let edited = |edit: &dyn Fn(&mut Value)| {
+            let mut value: Value = serde_json::from_str(&text).unwrap();
+            edit(&mut value);
+            SessionExport::read(&value.to_string())
+        };
+        assert!(matches!(
+            edited(&|value| value["version"] = json!(14)),
+            Err(DocumentRefusal::Invalid(message)) if message.contains("native plakd")
+        ));
+        for edit in [
+            &(|value: &mut Value| value["export"]["head"] = json!("other")) as &dyn Fn(&mut Value),
+            &|value| value["export"]["history_digest"] = json!("AB".repeat(32)),
+            &|value| value["kind"] = json!("host_upgrade"),
+            &|value| value["extra"] = json!(1),
+        ] {
+            assert!(edited(edit).is_err());
+        }
+
+        // Import refusals reserve nothing.
+        let import = |document: &SessionExport, verdict: &WorkspaceVerdict| {
+            tx.import_session(
+                &owner,
+                IMPORT,
+                document,
+                verdict,
+                IMPORT_TREE,
+                IMPORT_TREE,
+                2,
+            )
+        };
+        let refusal = |outcome: SessionCreation| match outcome {
+            SessionCreation::Refused {
+                code: None,
+                message: Some(message),
+            } => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        let mut elsewhere = document.clone();
+        elsewhere.home_id = "other-home".into();
+        assert!(refusal(import(&elsewhere, &WorkspaceVerdict::Valid)?).contains("`other-home`"));
+        let mut repinned = document.clone();
+        repinned.source.runner.runner_id = "other-machine".into();
+        assert!(refusal(import(&repinned, &WorkspaceVerdict::Valid)?).contains("no longer paired"));
+        let mut unknown = document.clone();
+        unknown.source.settings_revision = 9;
+        assert!(refusal(import(&unknown, &WorkspaceVerdict::Valid)?).contains("revision 9"));
+        let gone = WorkspaceVerdict::Refused {
+            refusal: WorkspaceRefusalKind::NotFound,
+            canonical: None,
+        };
+        assert!(
+            refusal(import(&document, &gone)?).contains("refused workspace `/work`: not_found")
+        );
+        assert_eq!(
+            tx.protocol().pending(&format!("tree:{IMPORT_TREE}"), 1)?,
+            Vec::<Envelope>::new()
+        );
+
+        // An admitted import enqueues the fork's seeded create.
+        assert_eq!(
+            import(&document, &WorkspaceVerdict::Unchecked)?,
+            SessionCreation::Pending {
+                tree_id: IMPORT_TREE.into()
+            }
+        );
+        let frame = tx
+            .protocol()
+            .pending(&format!("tree:{IMPORT_TREE}"), 1)?
+            .remove(0);
+        let TreeRequest::CreateTree(create) = serde_json::from_value(frame.body)? else {
+            panic!("expected a create");
+        };
+        assert_eq!(
+            (
+                &create.profile,
+                &create.runner,
+                create.settings_revision,
+                &create.seed
+            ),
+            (
+                &source_create.profile,
+                &source_create.runner,
+                source_create.settings_revision,
+                &Some(HistorySeed {
+                    source_line: line.clone(),
+                    source_head: "fixture-head".into(),
+                    history_digest: "cd".repeat(32),
+                })
+            )
+        );
+        assert_eq!(document.staged_reply()?, reply(&export));
+        assert_eq!(
+            document.stage_key(),
+            stage_key(line.as_str(), "fixture-head", &"cd".repeat(32))
+        );
+        // A replay answers the reservation it made.
+        assert_eq!(
+            tx.import_session(&owner, IMPORT, &document, &gone, TREE, TREE, 3)?,
+            SessionCreation::Pending {
+                tree_id: IMPORT_TREE.into()
+            }
+        );
+
+        // Diagnostics list the source session with its undelivered create.
+        tx.project_directory(&DirectoryProjection {
+            proto: 1,
+            stream: Stream {
+                src: format!("tree:{TREE}"),
+                dst: "home".into(),
+            },
+            revision: 4,
+            body: Some(
+                json!({"session": SESSION, "status": "running", "busy": false,
+                "archived": false, "runner": {"name": "remote"}, "workspace": "/work",
+                "node": "hidden"}),
+            ),
+        })?;
+        let diagnostics = tx.diagnostics()?;
+        assert_eq!(diagnostics.settings_revision, 1);
+        assert_eq!(
+            diagnostics.runners,
+            vec![RunnerDiagnostics {
+                name: "remote".into(),
+                machine: "machine".into()
+            }]
+        );
+        assert_eq!(
+            diagnostics.sessions,
+            vec![SessionDiagnostics {
+                session: SESSION.into(),
+                tree_id: TREE.into(),
+                revision: 4,
+                row: json!({"status": "running", "busy": false, "archived": false,
+                    "runner": {"name": "remote"}, "workspace": "/work"}),
+                undelivered: true,
+            }]
+        );
+        Ok(())
+    });
+}

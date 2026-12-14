@@ -528,7 +528,13 @@ runner pins. It requires an Access service token issued only to the home
 owner, with its own audience, distinct from browser, runner and uplink
 credentials; browser sessions cannot reach it. It serves `GET` and `PUT`
 of the hosted settings document, where `PUT` is compare-and-set on the
-settings revision, and `POST` of an explicit runner pair or unpair.
+settings revision, `POST` of an explicit runner pair or unpair, `GET` of the
+home's diagnostics, `GET` of a session's export document and `POST` of an
+import. An export document holds the session's whole root conversation and
+named state; it is as sensitive as the session, and `plak export` writes it
+`0600` and never over an existing file. Import grants nothing a creation
+would not: the runner, machine pin and workspace check of a new session
+apply, and the history is admitted only by the seed commitment.
 
 **Secrets.** The gateway caller key, hosted endpoint private keys and
 Access credentials are per-deployment Worker secrets, distinct per role.

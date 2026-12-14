@@ -309,8 +309,32 @@ enum InterruptReply {
     Topology(TopologyReply),
 }
 
-fn request_uuid(request_id: &str) -> bool {
+pub(super) fn request_uuid(request_id: &str) -> bool {
     uuid::Uuid::parse_str(request_id).is_ok_and(|id| !id.is_nil() && id.to_string() == request_id)
+}
+
+/// The creation refusal for a runner's verdict on `workspace`, or `None`
+/// when the runner admitted it or was not asked.
+pub(super) fn workspace_refusal(
+    runner: &str,
+    workspace: &str,
+    verdict: &WorkspaceVerdict,
+) -> Result<Option<SessionCreation>> {
+    let WorkspaceVerdict::Refused { refusal, canonical } = verdict else {
+        return Ok(None);
+    };
+    let kind = serde_json::to_value(refusal)?;
+    let resubmit = canonical
+        .as_deref()
+        .map(|canonical| format!("; resubmit it as `{canonical}`"))
+        .unwrap_or_default();
+    Ok(Some(SessionCreation::Refused {
+        code: None,
+        message: Some(format!(
+            "runner `{runner}` refused workspace `{workspace}`: {}{resubmit}",
+            kind.as_str().unwrap_or("refused")
+        )),
+    }))
 }
 
 impl<S: Sql> HomeTransaction<'_, S> {
@@ -345,21 +369,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
         {
             return Ok(SessionCreation::REFUSED);
         }
-        if let WorkspaceVerdict::Refused { refusal, canonical } = workspace {
-            let kind = serde_json::to_value(refusal)?;
-            let resubmit = canonical
-                .as_deref()
-                .map(|canonical| format!("; resubmit it as `{canonical}`"))
-                .unwrap_or_default();
-            return Ok(SessionCreation::Refused {
-                code: None,
-                message: Some(format!(
-                    "runner `{}` refused workspace `{}`: {}{resubmit}",
-                    runner.name,
-                    request.workspace,
-                    kind.as_str().unwrap_or("refused")
-                )),
-            });
+        if let Some(refused) = workspace_refusal(&runner.name, &request.workspace, workspace)? {
+            return Ok(refused);
         }
         let Some(document) = settings.document else {
             return Ok(SessionCreation::REFUSED);
@@ -415,7 +426,11 @@ impl<S: Sql> HomeTransaction<'_, S> {
     /// The settled or pending result of an earlier creation under
     /// `request_id`, a refusal when that id binds other input or a control
     /// request, or `None` for a fresh id.
-    fn recorded_creation(&self, request_id: &str, input: &str) -> Result<Option<SessionCreation>> {
+    pub(super) fn recorded_creation(
+        &self,
+        request_id: &str,
+        input: &str,
+    ) -> Result<Option<SessionCreation>> {
         let tx = self.object.sql();
         let recorded = tx.optional(
             "SELECT request,tree_id,result FROM home_new_session WHERE request_id=?1",
@@ -497,19 +512,43 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 message: Some("a fork keeps its source's account".to_owned()),
             });
         }
+        self.reserve_seeded(
+            &request.request_id,
+            &input,
+            source,
+            &request.history_digest,
+            candidate_tree_id,
+            candidate_session_id,
+            now,
+        )
+    }
+
+    /// Reserve `request_id` and enqueue a tree on `source`'s runner,
+    /// workspace and frozen binding whose root line starts from the history
+    /// `source` names, admitted only under `history_digest`.
+    pub(super) fn reserve_seeded(
+        &self,
+        request_id: &str,
+        input: &str,
+        source: &ForkSource,
+        history_digest: &str,
+        candidate_tree_id: &str,
+        candidate_session_id: &str,
+        now: i64,
+    ) -> Result<SessionCreation> {
         let tree_id = candidate_tree_id.to_owned();
         self.object.sql().run(
             "INSERT INTO home_new_session(request_id,request,tree_id,settings_revision) VALUES(?1,?2,?3,?4)",
             &[
-                Text(&request.request_id),
-                Text(&input),
+                Text(request_id),
+                Text(input),
                 Text(&tree_id),
                 U64(source.settings_revision),
             ],
         )?;
         self.object.enqueue(
             &format!("tree:{tree_id}"),
-            &request.request_id,
+            request_id,
             Expectations::default(),
             now,
             |_| {
@@ -524,7 +563,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                         seed: Some(HistorySeed {
                             source_line: source.source_line.clone(),
                             source_head: source.source_head.clone(),
-                            history_digest: request.history_digest.clone(),
+                            history_digest: history_digest.to_owned(),
                         }),
                         imported_rows: source.imported_rows.clone(),
                     },

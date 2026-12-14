@@ -42,6 +42,8 @@ pub mod refusal;
 #[deny(missing_docs)]
 pub mod selection;
 #[deny(missing_docs)]
+pub mod session_export;
+#[deny(missing_docs)]
 pub mod status;
 #[deny(missing_docs)]
 pub mod topology;
