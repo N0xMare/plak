@@ -2582,6 +2582,23 @@ fn a_view_state_reads_the_cell_fields_and_a_state_without_them_writes_none() {
 }
 
 #[test]
+fn a_view_state_reads_its_usage_and_a_state_without_usage_writes_none() {
+    // A build that records each session's usage writes this field; this one
+    // reads it and keeps it, and an empty ledger is not written.
+    let mut stored = serde_json::to_value(SessionViewState::default()).unwrap();
+    assert!(stored.get("usage").is_none());
+    stored["usage"] = serde_json::json!({
+        "turns": 2, "model_calls": 5, "input_tokens": 1200, "cached_input_tokens": 300,
+        "output_tokens": 90, "reasoning_tokens": 40, "cache_write_tokens": 7,
+        "cost_micros": 4100, "costed_turns": 1,
+    });
+    let read: SessionViewState = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(read.usage.input_tokens, 1200);
+    assert_eq!(read.usage.cost_micros, Some(4100));
+    assert_eq!(serde_json::to_value(&read).unwrap(), stored);
+}
+
+#[test]
 fn records_of_another_runtime_session_are_refused() {
     let feed = feed_of(&[]);
     let applied = project_all(&feed).views;

@@ -290,6 +290,42 @@ pub struct SessionViewState {
     /// The composition the line presents, as it reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_presentation: Option<String>,
+    /// What the terminals of this session's own turns reported.
+    #[serde(default, skip_serializing_if = "SessionUsage::is_empty")]
+    pub usage: SessionUsage,
+}
+
+/// Recorded model usage of one session's own turns, summed from the usage
+/// each turn's terminal reported. Presentation only, never admission or
+/// billing authority; a rebuild behind retention counts the retained window.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionUsage {
+    /// Turns whose terminal was applied.
+    pub turns: u64,
+    /// Model operations those turns observed.
+    pub model_calls: u64,
+    /// Provider-reported input tokens.
+    pub input_tokens: u64,
+    /// Provider-reported cached input tokens.
+    pub cached_input_tokens: u64,
+    /// Provider-reported output tokens.
+    pub output_tokens: u64,
+    /// Provider-reported reasoning tokens.
+    pub reasoning_tokens: u64,
+    /// Provider-reported cache-write tokens.
+    pub cache_write_tokens: u64,
+    /// Reported cost in micro-USD, summed over `costed_turns`; `None` until
+    /// a turn reported one, never zero for an unknown cost.
+    pub cost_micros: Option<u64>,
+    /// Turns that reported a cost.
+    pub costed_turns: u64,
+}
+
+impl SessionUsage {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[allow(

@@ -41,8 +41,8 @@ pub use reads::{
 };
 pub use views::{
     Anchored, CallView, Counters, Delivery, DirectoryAttention, Lane, LastRootOutcome,
-    LastRootTurn, LineageStep, OpenTurn, PauseCause, ProcessTrack, RowKey, SessionViewState,
-    SessionViews, WorkflowCompletion, WorkflowSettlement,
+    LastRootTurn, LineageStep, OpenTurn, PauseCause, ProcessTrack, RowKey, SessionUsage,
+    SessionViewState, SessionViews, WorkflowCompletion, WorkflowSettlement,
 };
 
 use plakous::sessions::AgentSessions;
