@@ -804,6 +804,15 @@ impl Driver {
                     self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent).await?;
                     continue;
                 }
+                // A stream whose head is still pending can park too.
+                () = &mut first_park, if !queued_published => {
+                    queued_published = true;
+                    let _ = command.shared.events.publish(
+                        EventContext::turn(command.turn_id),
+                        AgentEventKind::ModelRequestQueued { slots: String::new() },
+                    );
+                    continue;
+                }
                 control = self.control_receiver.recv() => {
                     let Some(control) = control else {
                         command.cancellation.cancel();

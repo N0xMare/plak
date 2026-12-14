@@ -14,11 +14,14 @@ use std::time::Duration;
 const ASK: Duration = Duration::from_secs(20);
 
 /// Wraps `inner`: each start parks `parked` in [`ASK`] steps on the call's
-/// meter, then starts the inner call, or never answers when `hang`.
+/// meter, then starts the inner call, or never answers when `hang`. With
+/// `in_stream`, the start returns its stream at once and the stream parks
+/// before its head, as a relayed exchange does.
 struct ParkingModel {
     inner: Arc<dyn LanguageModel>,
     parked: Duration,
     hang: bool,
+    in_stream: AtomicBool,
     metered: AtomicBool,
 }
 
@@ -28,6 +31,7 @@ impl ParkingModel {
             inner,
             parked,
             hang,
+            in_stream: AtomicBool::new(false),
             metered: AtomicBool::new(false),
         })
     }
@@ -81,15 +85,19 @@ impl LanguageModel for ParkingModel {
             Box::pin(async move {
                 let parking = context.dispatch_parking().cloned();
                 model.metered.store(parking.is_some(), Ordering::Release);
-                let mut left = model.parked;
-                while !left.is_zero() {
-                    let step = left.min(ASK);
-                    tokio::time::sleep(step).await;
-                    if let Some(parking) = &parking {
-                        parking.park(step);
-                    }
-                    left = left.saturating_sub(step);
+                if model.in_stream.load(Ordering::Acquire) {
+                    let head = async move {
+                        park(model.parked, parking.as_ref()).await;
+                        match inner.start_with_control(context).await {
+                            Ok(stream) => stream,
+                            Err(error) => Box::pin(futures_util::stream::iter([Err(error)]))
+                                as plakous_model::ModelControlStream,
+                        }
+                    };
+                    return Ok(Box::pin(futures_util::stream::once(head).flatten())
+                        as plakous_model::ModelControlStream);
                 }
+                park(model.parked, parking.as_ref()).await;
                 if model.hang {
                     // Admitted and never answered; the caller's cancel ends it.
                     context.cancellation().cancelled().await;
@@ -102,6 +110,19 @@ impl LanguageModel for ParkingModel {
             })
         })
         .with_deferred_dispatch(deferred))
+    }
+}
+
+/// Parks `parked` in [`ASK`] steps on `parking`.
+async fn park(parked: Duration, parking: Option<&plakous_model::ModelDispatchParking>) {
+    let mut left = parked;
+    while !left.is_zero() {
+        let step = left.min(ASK);
+        tokio::time::sleep(step).await;
+        if let Some(parking) = parking {
+            parking.park(step);
+        }
+        left = left.saturating_sub(step);
     }
 }
 
@@ -149,6 +170,30 @@ async fn a_dispatch_parked_past_the_start_bound_still_runs_and_reports_the_wait(
     assert!(model.metered.load(Ordering::Acquire), "no meter installed");
     assert!(started.elapsed() >= Duration::from_secs(400));
     assert_eq!(inner.calls.load(Ordering::Acquire), 1);
+    let mut queued = 0;
+    while let Ok(Ok(event)) = tokio::time::timeout(Duration::from_secs(1), events.recv()).await {
+        if matches!(event.kind(), AgentEventKind::ModelRequestQueued { .. }) {
+            queued += 1;
+        }
+    }
+    assert_eq!(queued, 1, "one queued notice per parked dispatch");
+    agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_parks_before_its_head_reports_the_wait_once() -> TestResult {
+    let (agent, _inner, model, _directory) =
+        parked_agent(Duration::from_secs(40), false, "parked-in-stream").await?;
+    model.in_stream.store(true, Ordering::Release);
+    let mut turn = agent.prompt("wait for the gateway").await?;
+    let mut events = turn.take_events()?;
+    let result = turn.result().await?;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
     let mut queued = 0;
     while let Ok(Ok(event)) = tokio::time::timeout(Duration::from_secs(1), events.recv()).await {
         if matches!(event.kind(), AgentEventKind::ModelRequestQueued { .. }) {
