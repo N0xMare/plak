@@ -403,9 +403,11 @@ pub async fn uplink(runner: &Machine) -> Result<()> {
     }
 }
 
-/// Hosted channels one uplink serves at once by default; further requests
-/// are dropped and the hosted object retries.
-const DEFAULT_CHANNELS: usize = 32;
+/// Hosted channels one uplink serves at once by default. The primary leg
+/// declares the cap, and the relay refuses hosted legs past it at once. A
+/// held channel costs the uplink about 45 KiB beside its relay socket and
+/// two file descriptors, so the most this flag allows is also the default.
+const DEFAULT_CHANNELS: usize = 128;
 /// The most channels `PLAK_RUNNER_EDGE_CHANNELS` may allow.
 const MAX_CHANNELS: usize = 128;
 
@@ -417,6 +419,21 @@ fn channel_cap(value: Option<&std::ffi::OsStr>) -> usize {
         .and_then(|value| value.parse().ok())
         .filter(|cap| (1..=MAX_CHANNELS).contains(cap))
         .unwrap_or(DEFAULT_CHANNELS)
+}
+
+/// Raises the soft open-file limit, up to the hard one, so `cap` channels
+/// fit: each holds a relay socket and a daemon connection here, and a daemon
+/// this process starts inherits the limit. macOS starts agents at 256.
+fn fit_open_files(cap: usize) {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let wanted = u64::try_from(cap.saturating_mul(4).saturating_add(256)).unwrap_or(u64::MAX);
+    let limit = getrlimit(Resource::Nofile);
+    if limit.current.is_some_and(|current| current < wanted) {
+        let current = Some(limit.maximum.map_or(wanted, |maximum| maximum.min(wanted)));
+        if setrlimit(Resource::Nofile, Rlimit { current, ..limit }).is_err() {
+            eprintln!("runner edge: could not raise the open-file limit for {cap} channels");
+        }
+    }
 }
 
 async fn runner_link(
@@ -431,6 +448,7 @@ async fn runner_link(
     let peer = public_key(&ep.peer)?;
     let allowed = consent_guard(home, &ep, public);
     let cap = channel_cap(crate::environment::runner_edge_channels().as_deref());
+    fit_open_files(cap);
     let (requests, mut opened) = tokio::sync::mpsc::channel(cap);
     let primary = async {
         let wire = relay::open_leg(

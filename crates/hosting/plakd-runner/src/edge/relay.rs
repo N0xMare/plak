@@ -101,7 +101,10 @@ pub(super) async fn open_leg(
 ) -> io::Result<DuplexStream> {
     let token = keys::read(token_path)?;
     let fingerprint = Sha256::digest(&*token);
-    let mut socket = timeout(IO_WAIT, dial(url, role, &token, no_replace, channel))
+    // A primary leg declares its uplink's channel cap, the capacity of its
+    // request queue, so the relay refuses hosted legs past it at once.
+    let cap = channels.as_ref().map(mpsc::Sender::max_capacity);
+    let mut socket = timeout(IO_WAIT, dial(url, role, &token, no_replace, channel, cap))
         .await
         .map_err(|_| failed())??;
     drop(token);
@@ -130,7 +133,9 @@ pub(super) async fn open_leg(
                 Some(Ok(Message::Text(text))) if channels.is_some() && channel_id(&text).is_some() => {
                     heard = Instant::now();
                     if let (Some(channels), Some(id)) = (&channels, channel_id(&text)) {
-                        // A full queue drops the request; the hosted side times out.
+                        // A relay that knows the declared cap never fills the
+                        // queue; behind an older one a full queue drops the
+                        // request and the hosted side times out.
                         let _ = channels.try_send(id);
                     }
                 }
@@ -171,6 +176,7 @@ async fn dial(
     token: &[u8],
     no_replace: bool,
     channel: Option<&str>,
+    cap: Option<usize>,
 ) -> io::Result<Socket> {
     let host = relay
         .url
@@ -237,6 +243,11 @@ async fn dial(
             "plak-runner-channel",
             HeaderValue::from_str(channel).map_err(|_| failed())?,
         );
+    }
+    if let Some(cap) = cap {
+        request
+            .headers_mut()
+            .insert("plak-runner-channels", HeaderValue::from(cap));
     }
     let (socket, _) = tokio_tungstenite::client_async_with_config(request, tls, Some(config))
         .await

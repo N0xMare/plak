@@ -255,6 +255,6 @@ refused.
 | `XDG_STATE_HOME` | gateway, `run.sh` | The state home, default `~/.local/state`. Holds subscription logins and the local host's state. |
 | `XDG_RUNTIME_DIR` | gateway | Where the default socket goes. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `AMP_PAT` | gateway | Override the default account's stored key. |
-| `PLAK_RUNNER_EDGE_CHANNELS` | runner uplink | Channels one uplink serves at once, 1 to 128, default 32. |
+| `PLAK_RUNNER_EDGE_CHANNELS` | runner uplink | Channels one uplink serves at once, 1 to 128, default 128. The uplink declares it to the relay. |
 | `PLAK_WASM_WORKERD` | `run.sh` | The `workerd` executable, default `workerd` on `PATH`. |
 | `PLAK_VERSION`, `PLAK_RELEASE_BASE`, `PLAK_SKIP_ATTESTATION` | `install.sh` | The release to install, a mirror base URL, and skipping the attestation check. |

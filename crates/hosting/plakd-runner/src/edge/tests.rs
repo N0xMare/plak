@@ -87,10 +87,10 @@ fn uplink_channel_cap_accepts_only_whole_numbers_in_range() {
         "lots",
         "18446744073709551616",
     ] {
-        assert_eq!(channel_cap(Some(OsStr::new(value))), 32, "{value:?}");
+        assert_eq!(channel_cap(Some(OsStr::new(value))), 128, "{value:?}");
     }
-    assert_eq!(channel_cap(Some(OsStr::from_bytes(b"\xff8"))), 32);
-    assert_eq!(channel_cap(None), 32);
+    assert_eq!(channel_cap(Some(OsStr::from_bytes(b"\xff8"))), 128);
+    assert_eq!(channel_cap(None), 128);
 }
 
 #[tokio::test]
