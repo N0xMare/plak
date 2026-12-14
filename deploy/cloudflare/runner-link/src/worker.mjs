@@ -10,10 +10,13 @@ const CREDIT = "edge-credit-v1";
 const OPEN = "edge-open-v2:";
 const CHANNEL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 // Hosted host channels per machine: `MAX_CHANNELS` when it is a positive
-// integer, clamped to 256, else 64. And how long one leg may live before the
-// hosted object binds anew.
-const DEFAULT_CHANNELS = 64;
+// integer, clamped to 256, else 128. A runner's primary leg also declares
+// how many channels its uplink serves (`plak-runner-channels`); a runner
+// that declares none serves 32, as uplinks before the declaration did.
+// And how long one leg may live before the hosted object binds anew.
+const DEFAULT_CHANNELS = 128;
 const CHANNEL_LIMIT = 256;
+const UNDECLARED_RUNNER_CHANNELS = 32;
 const HOSTED_TTL = 15 * 60 * 1000;
 const WINDOW = 8;
 const CHUNK = 32 * 1024;
@@ -53,6 +56,8 @@ export default {
             admission = {
                 role, route: url.pathname, generation: rule.generation, reset, channel,
                 expires, noReplace: role === "host" && request.headers.get("plak-runner-no-replace") === "1",
+                channels: role === "runner" && channel === null
+                    ? declaredChannels(request.headers.get("plak-runner-channels")) : undefined,
             };
         } catch {
             return new Response(null, { status: 403 });
@@ -78,6 +83,20 @@ function hostedTtl(env) {
 function maxChannels(env) {
     const channels = Number(env.MAX_CHANNELS);
     return Number.isSafeInteger(channels) && channels > 0 ? Math.min(channels, CHANNEL_LIMIT) : DEFAULT_CHANNELS;
+}
+
+// The channels a runner's primary leg says its uplink serves: a whole
+// number from 1 to the relay's limit, else none.
+function declaredChannels(value) {
+    if (value === null || !/^[1-9][0-9]{0,2}$/u.test(value)) return undefined;
+    const channels = Number(value);
+    return channels <= CHANNEL_LIMIT ? channels : undefined;
+}
+
+// Hosted channels a runner leg admits: the lower of the deployment's cap
+// and the runner's declared one.
+function channelCap(env, runnerTag) {
+    return Math.min(maxChannels(env), runnerTag.channels ?? UNDECLARED_RUNNER_CHANNELS);
 }
 
 function hostedAdmission(request, env) {
@@ -141,7 +160,8 @@ export class RunnerLink {
             const [client, server] = Object.values(new WebSocketPair());
             const peer = current[0];
             const peerTag = peer?.deserializeAttachment();
-            const tag = { role, channel: null, generation, leg: crypto.randomUUID(), peer: peerTag?.leg ?? null, expires, pending: [] };
+            const tag = { role, channel: null, generation, leg: crypto.randomUUID(), peer: peerTag?.leg ?? null, expires,
+                pending: [], ...(admission.channels === undefined ? {} : { channels: admission.channels }) };
             this.ctx.acceptWebSocket(server, [tag.leg]);
             server.serializeAttachment(tag);
             if (peer) {
@@ -185,15 +205,20 @@ export class RunnerLink {
                 .map(socket => socket.deserializeAttachment())
                 .filter(tag => tag.generation === admission.generation && tag.expires > now)
             : [];
+        const runner = tags.find(tag => tag.role === "runner" && tag.channel == null);
         return Response.json({
-            online: tags.some(tag => tag.role === "runner" && tag.channel == null),
+            online: runner !== undefined,
             channels: new Set(tags.filter(tag => tag.channel != null).map(tag => tag.channel)).size,
+            cap: runner === undefined ? null : channelCap(this.env, runner),
             checked_at: now,
         });
     }
 
     // A hosted host leg waits for the runner to dial its channel; a runner
-    // channel leg pairs with exactly that waiting leg.
+    // channel leg pairs with exactly that waiting leg. A host leg past the
+    // channel cap is refused at once with `429` and `{used, cap}`, so the
+    // hosted object retries shortly instead of waiting for a dial that the
+    // runner would never make.
     channel(admission) {
         const { role, generation, expires, channel } = admission;
         const live = this.ctx.getWebSockets().filter(socket => this.live(socket));
@@ -204,9 +229,9 @@ export class RunnerLink {
             const runner = tags.find(([, tag]) => tag.role === "runner" && tag.channel == null
                 && tag.expires > Date.now());
             if (!runner) return new Response(null, { status: 503 });
-            if (tags.filter(([, tag]) => tag.channel != null && tag.role === "host").length >= maxChannels(this.env)) {
-                return new Response(null, { status: 429 });
-            }
+            const used = tags.filter(([, tag]) => tag.channel != null && tag.role === "host").length;
+            const cap = channelCap(this.env, runner[1]);
+            if (used >= cap) return Response.json({ used, cap }, { status: 429 });
             peer = runner;
         } else {
             peer = tags.find(([, tag]) => tag.role === "host" && tag.channel === channel && tag.peer === null);

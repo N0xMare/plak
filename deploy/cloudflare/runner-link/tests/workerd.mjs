@@ -46,9 +46,10 @@ function event(source, name) {
 
 async function run(port) {
     const base = "127.0.0.1:" + port;
-    const connect = (role, generation = 1, auth = assertion(role), path = route, channel = undefined) => {
-        const socket = new WebSocket("ws://" + base + path + "?" +
-            new URLSearchParams({ role, generation, assertion: auth, ...(channel ? { channel } : {}) }));
+    const connect = (role, generation = 1, auth = assertion(role), path = route, channel = undefined,
+        channels = undefined) => {
+        const socket = new WebSocket("ws://" + base + path + "?" + new URLSearchParams({ role, generation,
+            assertion: auth, ...(channel ? { channel } : {}), ...(channels ? { channels } : {}) }));
         socket.binaryType = "arraybuffer";
         sockets.push(socket);
         return socket;
@@ -60,8 +61,9 @@ async function run(port) {
         const reply = await hostedStatus();
         assert.equal(reply.status, 200);
         const body = await reply.json();
-        assert.deepEqual(Object.keys(body).sort(), ["channels", "checked_at", "online"]);
+        assert.deepEqual(Object.keys(body).sort(), ["cap", "channels", "checked_at", "online"]);
         assert.ok(Number.isSafeInteger(body.checked_at) && Math.abs(body.checked_at - Date.now()) < 60_000);
+        assert.equal(body.cap === null, body.online !== true, "a cap is reported exactly for a live runner");
         return { online: body.online, channels: body.channels };
     };
     const settle = async (expected, what) => {
@@ -75,8 +77,8 @@ async function run(port) {
     };
     const reset = async (generation, auth = assertion("host")) => fetch("http://" + base + route + "?" +
         new URLSearchParams({ role: "host", generation, assertion: auth }), { method: "POST" });
-    const pair = async (generation = 1, runnerAuth) => {
-        const runner = connect("runner", generation, runnerAuth);
+    const pair = async (generation = 1, runnerAuth, channels) => {
+        const runner = connect("runner", generation, runnerAuth, route, undefined, channels);
         await event(runner, "open");
         const waiting = event(runner, "message");
         const host = connect("host", generation);
@@ -235,6 +237,8 @@ async function run(port) {
     const capped = [await hostedChannel(), await hostedChannel()];
     // A host leg and its runner leg are one channel.
     assert.deepEqual(await presence(), { online: true, channels: 2 }, "live hosted channels are counted");
+    // A runner that declares no cap is held to the deployment's 2 here.
+    assert.equal((await (await hostedStatus()).json()).cap, 2, "the cap is the deployment's");
     const refused = new WebSocket("ws://" + base + route + "?hosted=1");
     sockets.push(refused);
     await event(refused, "error");
@@ -269,6 +273,22 @@ async function run(port) {
     host.close();
     await lost.catch(error => { throw new Error("peer did not close on link loss", { cause: error }); });
     await settle({ online: false, channels: 0 }, "a lost runner leg is offline");
+
+    // A runner that declares one channel gets one: the next hosted leg is
+    // refused at once with the use and the cap, not left waiting for a dial
+    // the runner would never make.
+    [host, runner] = await pair(2, assertion("runner"), 1);
+    assert.equal((await (await hostedStatus()).json()).cap, 1, "the runner's declared cap is lower");
+    const [only] = [await hostedChannel()];
+    const asked = Date.now();
+    const overCap = await (await fetch("http://" + base + route + "?hosted-try")).json();
+    assert.deepEqual(overCap, { status: 429, body: { used: 1, cap: 1 } }, "a leg past the runner's cap is refused");
+    assert.ok(Date.now() - asked < 2_000, "the refusal is immediate");
+    only[0].close();
+    const declaredLost = event(runner, "close");
+    host.close();
+    await declaredLost;
+    await settle({ online: false, channels: 0 }, "the declaring runner's leg is gone");
     const expires = Math.floor(Date.now() / 1000) + 8;
     await pair(2, assertion("runner", { exp: expires }));
     // The alarm must retire both attachments even without application traffic.

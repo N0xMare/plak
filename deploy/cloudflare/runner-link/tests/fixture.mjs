@@ -23,7 +23,7 @@ export class RunnerLink extends Link {
 }
 
 export default {
-    fetch(request, env) {
+    async fetch(request, env) {
         const url = new URL(request.url);
         const [,, deployment, machine] = url.pathname.split("/");
         if (url.searchParams.has("inspect")) {
@@ -38,6 +38,18 @@ export default {
             return env.RUNNER_LINK.get(env.RUNNER_LINK.idFromName(deployment + "/" + machine))
                 .fetch("https://runner-link.invalid/hosted-status", { method: request.method, headers });
         }
+        if (url.searchParams.has("hosted-try")) {
+            // One hosted leg through the binding: its status, and the body of a refusal.
+            const reply = await env.RUNNER_LINK.get(env.RUNNER_LINK.idFromName(deployment + "/" + machine))
+                .fetch("https://runner-link.invalid/hosted", { headers: {
+                    upgrade: "websocket", "plak-link-hosted": JSON.stringify({ route: url.pathname }) } });
+            if (reply.webSocket) {
+                reply.webSocket.accept();
+                reply.webSocket.close(1000);
+                return Response.json({ status: reply.status });
+            }
+            return Response.json({ status: reply.status, body: await reply.json().catch(() => null) });
+        }
         if (url.searchParams.has("hosted")) {
             // The hosted Worker's cross-script binding path, which never
             // passes through Access ingress.
@@ -47,6 +59,7 @@ export default {
         }
         const headers = new Headers(request.headers);
         if (url.searchParams.has("channel")) headers.set("plak-runner-channel", url.searchParams.get("channel"));
+        if (url.searchParams.has("channels")) headers.set("plak-runner-channels", url.searchParams.get("channels"));
         headers.set("plak-runner-role", url.searchParams.get("role") ?? "");
         headers.set("cf-access-jwt-assertion", url.searchParams.get("assertion") ?? "");
         if (request.method === "POST") headers.set("plak-runner-reset", "1");

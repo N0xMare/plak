@@ -32,13 +32,18 @@ it. Bind the namespace to no other script: any script with the binding is
 relay ingress for hosted channels. Each hosted object gets its own channel:
 the relay sends `edge-open-v2:<channel>` on the runner's primary leg, and
 the uplink dials a runner leg with `Plak-Runner-Channel: <channel>` that is
-paired with exactly that hosted leg. The relay admits at most 64 hosted
+paired with exactly that hosted leg. The relay admits at most 128 hosted
 legs per machine; a positive integer `MAX_CHANNELS` var sets that cap,
-values above 256 are clamped to 256, and any other value keeps 64. Each
-runner uplink serves at most 32 channels at once; `PLAK_RUNNER_EDGE_CHANNELS`
-sets 1 to 128, and any other value, including one above 128, keeps 32.
-Further channels wait unpaired and their objects time out and retry. Raise
-both together for a machine that serves large agent trees.
+values above 256 are clamped to 256, and any other value keeps 128. Each
+runner uplink serves at most 128 channels at once; `PLAK_RUNNER_EDGE_CHANNELS`
+sets 1 to 128, and any other value, including one above 128, keeps 128. The
+primary leg declares that number in a `plak-runner-channels` header (1 to
+256); a primary leg without it counts as 32, the cap of uplinks before the
+header. A machine admits the lower of the two caps. A hosted leg past it is
+refused at once with `429` and a JSON body `{used, cap}`, and the hosted
+object retries shortly instead of waiting for a dial that would not come.
+`/hosted-status` reports `{online, channels, cap, checked_at}`, where `cap`
+is `null` while the runner is offline.
 Channel pairs have the same chunk and credit bounds as the primary pair and
 fail alone, as does an expired leg; a new generation or reset closes every
 leg. Hosted legs live at most 15 minutes (`HOSTED_TTL_MS` may shorten it),
