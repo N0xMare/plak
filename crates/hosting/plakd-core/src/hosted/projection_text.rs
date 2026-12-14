@@ -154,7 +154,9 @@ pub(crate) fn compact_terminal_subject(
 }
 
 /// A completed call's state label: `failed` when the call failed, and for a
-/// process call that succeeded, how the command it ran ended (C8).
+/// process call that succeeded, how the command it ran ended (C8), or
+/// `done:backgrounded` while it runs on. Every client reads a `done:` label
+/// as a finished call, neither running nor failed.
 pub(crate) fn completed_tool_state(name: &str, result: Option<(bool, &str)>) -> String {
     match result {
         Some((false, _)) => "failed".to_owned(),
@@ -162,8 +164,13 @@ pub(crate) fn completed_tool_state(name: &str, result: Option<(bool, &str)>) -> 
             if crate::hosted::activity::tool_activity_kind(name)
                 == plakd_wire_types::views::presentation::ActivityKind::Process =>
         {
-            crate::hosted::activity::process_failure(preview)
-                .map_or_else(|| "succeeded".to_owned(), |how| format!("failed:{how}"))
+            if let Some(how) = crate::hosted::activity::process_failure(preview) {
+                format!("failed:{how}")
+            } else if crate::hosted::activity::process_left_running(preview) {
+                "done:backgrounded".to_owned()
+            } else {
+                "succeeded".to_owned()
+            }
         }
         _ => "succeeded".to_owned(),
     }

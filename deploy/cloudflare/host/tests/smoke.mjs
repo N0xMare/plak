@@ -225,6 +225,17 @@ export class Line extends DurableObject {
     }
 
     facts() { return this.ctx.storage.sql.exec("SELECT * FROM fake_line").one(); }
+    stopProcesses(request) {
+        const sql = this.ctx.storage.sql;
+        sql.exec("CREATE TABLE IF NOT EXISTS fake_stops(body TEXT NOT NULL)");
+        sql.exec("INSERT INTO fake_stops VALUES(?)", JSON.stringify(request));
+        return { kind: "accepted" };
+    }
+    stops() {
+        const sql = this.ctx.storage.sql;
+        sql.exec("CREATE TABLE IF NOT EXISTS fake_stops(body TEXT NOT NULL)");
+        return [...sql.exec("SELECT body FROM fake_stops")].map(row => JSON.parse(row.body));
+    }
     commands() {
         return [...this.ctx.storage.sql.exec("SELECT body FROM fake_receipts")]
             .map(row => JSON.parse(row.body).body.msg_id);
@@ -913,6 +924,9 @@ export const wire = {
 
         client.req(23, { op: "stop_session", session: id });
         check((await client.read(frame => frame.id === 23)).outcome.ok?.answer === "stopped", "idle session stop");
+        // A stop, unlike an interrupt, also stops the session's processes.
+        check(JSON.stringify(await line.stops()) === JSON.stringify([{ id: null, interrupt: false }]),
+            "a session stop stops every process", await line.stops());
 
         // Pass 1 + Pass 2: verify rename, archive, unarchive, follow-up, image blob staging, usage rollup, and delete.
         client.req(25, { op: "rename_session", session: id, title: "Renamed in workerd" });

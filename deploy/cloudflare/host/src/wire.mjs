@@ -902,8 +902,10 @@ export class WireSockets {
                     reply(turn === null ? "released" : "resident");
                 } else {
                     const turn = await this.#tree(row.node.tree_id).rootTurn();
-                    if (turn === null) reply("stopped");
-                    else await this.#stop(state, op.id, row.node.tree_id, turn, true, reply);
+                    if (turn === null) {
+                        await this.#stopProcesses(state, row.node.tree_id);
+                        reply("stopped");
+                    } else await this.#stop(state, op.id, row.node.tree_id, turn, true, reply);
                 }
                 return;
             }
@@ -1219,6 +1221,7 @@ export class WireSockets {
     async #stop(state, id, tree_id, turn, stop, reply) {
         const request_id = await operationId(state.conn, id);
         const result = await this.home.stopSession(identity(state), { request_id, tree_id, turn });
+        if (stop) await this.#stopProcesses(state, tree_id);
         if (stop && result.kind === "settled" && result.outcome === "accepted") {
             // A Tree receipt proves that it queued the exact interrupt,
             // not that the Line's turn already ended.
@@ -1236,6 +1239,17 @@ export class WireSockets {
             return;
         }
         reply("control", { result, stop, client_id: null });
+    }
+
+    // A session stop also stops every process of the session, its
+    // subagents' too, running turn or not; an interrupt leaves them. A
+    // session placed on no runner has none, and its lines refuse.
+    async #stopProcesses(state, tree_id) {
+        try {
+            await this.home.stopProcesses(identity(state), { tree_id, agent: null, id: null, interrupt: false });
+        } catch {
+            // The turn's stop stands; a process left running stays listed.
+        }
     }
 
     #detach(socket, state) {

@@ -211,6 +211,22 @@ fn detail_text(arguments: Option<String>, result: Option<&str>) -> Option<String
     }
 }
 
+/// Whether a process call's result left its command running: the call
+/// returned while the command went on, or its leader exited with children
+/// still running. Read, as [`process_failure`] reads it, from a process
+/// `status` beside an `output`.
+#[must_use]
+pub fn process_left_running(preview: &str) -> bool {
+    let value = serde_json::from_str::<serde_json::Value>(preview.trim()).ok();
+    value
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .filter(|fields| fields.contains_key("output"))
+        .and_then(|fields| fields.get("status"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|status| matches!(status, "running" | "leftover"))
+}
+
 /// How a command a tool ran ended, when its result says it did not succeed:
 /// `exit 2`, `timed out`, `output limit`, `terminated`.
 ///

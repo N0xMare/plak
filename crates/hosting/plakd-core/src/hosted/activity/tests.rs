@@ -81,6 +81,38 @@ fn a_process_that_ran_and_failed_is_named_by_how_it_ended() {
     assert_eq!(process_failure("plain text"), None);
 }
 
+/// A process call that returned with its command still running does not
+/// read `succeeded`, yet reads as finished, not as running or failed.
+#[test]
+fn a_call_that_left_its_process_running_is_not_a_success() {
+    use crate::hosted::projection_text::completed_tool_state;
+    use plakd_wire_types::views::presentation::ActivityState;
+
+    let yielded = r#"{"cursor":0,"exit_code":null,"output":"","session_id":3,"status":"running"}"#;
+    let state = completed_tool_state("exec_command", Some((true, yielded)));
+    assert_eq!(state, "done:backgrounded");
+    let row: plakd_wire_types::views::transcript::ToolItem =
+        serde_json::from_value(serde_json::json!({"call_id": "c", "name": "exec_command",
+            "activity_kind": "process", "state": state}))
+        .expect("tool row");
+    assert_eq!(row.activity_state(), ActivityState::Succeeded);
+    let leftover = r#"{"exit_code":0,"output":"","session_id":3,"status":"leftover"}"#;
+    assert_eq!(
+        completed_tool_state("exec_command", Some((true, leftover))),
+        "done:backgrounded"
+    );
+    let exited = r#"{"exit_code":0,"output":"late","session_id":null,"status":"exited"}"#;
+    assert_eq!(
+        completed_tool_state("exec_command", Some((true, exited))),
+        "succeeded"
+    );
+    // A plan snapshot's `status` is not a process status.
+    assert_eq!(
+        completed_tool_state("exec_command", Some((true, r#"{"status":"running"}"#))),
+        "succeeded"
+    );
+}
+
 #[test]
 fn successful_shell_results_omit_the_exit_line() {
     let detail = tool_detail_text(
