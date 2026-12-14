@@ -103,7 +103,16 @@ pub async fn machines(
                 format!("roots {}", roots.join(", "))
             },
         );
-        out.line(&format!("{}  {presence}  {roots}", text(runner, "name")));
+        // Hosted channels in use, of those the runner admits, while online.
+        let channels = match (runner["channels"].as_u64(), runner["channel_cap"].as_u64()) {
+            (Some(used), Some(cap)) if presence == "online" => format!("  channels {used}/{cap}"),
+            (Some(used), None) if presence == "online" => format!("  channels {used}"),
+            _ => String::new(),
+        };
+        out.line(&format!(
+            "{}  {presence}{channels}  {roots}",
+            text(runner, "name")
+        ));
     }
     Ok(Exit::Completed)
 }

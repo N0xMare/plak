@@ -144,9 +144,10 @@ function check(condition, message, detail) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// Settings with one root template on `route`, a paired fake runner, and
+// Settings with one root template on `route`, a paired fake runner that
+// serves `channels` channels at once (as many as it likes when omitted), and
 // wire helpers whose shell prompts call `tool`.
-async function host(env, route, tool) {
+async function host(env, route, tool, channels) {
     const home = env.HOME.getByName("home");
     const fake = env.FAKE_RUNNER.getByName("machine");
     const exp = Math.floor(Date.now() / 1000) + 600;
@@ -163,7 +164,7 @@ async function host(env, route, tool) {
     const body = value => new Response(JSON.stringify(value)).body;
     check((await home.admin(owner, { kind: "putSettings", expectedRevision: "0" }, body(settings))).status === 204,
         "settings pushed");
-    await fake.start();
+    await fake.start(channels);
     check((await home.admin(owner, { kind: "pair", runner: "fake" },
         body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }))).status === 200, "paired");
 
@@ -345,5 +346,61 @@ export const fork = {
         check(forked.ok?.answer === "moved", "the session forks once its job ended", forked);
         client.socket.close(1000);
         console.log("fork passed: a running job held the fork with its own refusal, then the session forked");
+    },
+};
+
+// More lines than their runner serves channels start at once. Each line the
+// runner has no room for is refused a channel at once, waits for one at a
+// short pace and says why, and starts once a finished line gives its channel
+// back, which a line does as its turn settles, not a third of a lease later.
+// No channel request is left for the runner to drop and the line to time
+// out after the 16 s Hello window.
+export const channels = {
+    async test(_ctrl, env) {
+        const CAP = 2;
+        const LINES = 6;
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const { connect, ask, start } = await host(env, { account: "openrouter", model: "vendor/model-wide" },
+            "bash", CAP);
+        // Leases long enough that only an idle release frees a channel in time.
+        await fake.lease(300_000);
+        const began = Date.now();
+        const sessions = await Promise.all(Array.from({ length: LINES }, async (_, n) => {
+            const client = await connect();
+            return { client, session: await start(client), prompt: "channel burst " + n };
+        }));
+        console.log("channels: " + LINES + " sessions created in " + (Date.now() - began) + " ms");
+        await Promise.all(sessions.map(async line => {
+            const reply = await ask(line.client, { op: "intent", attachment: line.session.attachment,
+                client_id: crypto.randomUUID(), blobs: [],
+                intent: { kind: "prompt", body: { text: line.prompt, images: [] } } }, "prompt receipt");
+            check(reply.ok?.answer === "accepted", "prompt accepted", reply);
+            line.accepted = Date.now();
+        }));
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        let first;
+        for (const end = Date.now() + 60_000; ; await sleep(100)) {
+            first = new Map();
+            for (const { at, prompt } of (await counts()).dispatchedAt) {
+                const line = sessions.find(line => prompt.includes(line.prompt));
+                if (line && !first.has(line.prompt)) first.set(line.prompt, at);
+            }
+            if (sessions.every(line => first.has(line.prompt))) break;
+            check(Date.now() < end, "every line started", Object.fromEntries(first));
+        }
+        const starts = sessions.map(line => first.get(line.prompt) - line.accepted);
+        console.log("channels: " + LINES + " lines on " + CAP + " channels started after " + JSON.stringify(starts) + " ms");
+        check((await fake.report()).dropped === 0, "no channel request reached a full runner");
+        check(Math.max(...starts) < 15_000, "every line started before a Hello window could lapse", starts);
+        check(sessions.some(line => line.client.all.some(frame =>
+            JSON.stringify(frame).includes("waiting for a free channel on the line's runner"))),
+        "a waiting line shows why it waits");
+        for (const line of sessions) {
+            await line.client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+                "the turn settled", 30_000);
+            line.client.socket.close(1000);
+        }
+        console.log("channels passed: lines past the runner's channels waited for one and all started");
     },
 };

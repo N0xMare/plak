@@ -118,11 +118,27 @@ pub struct Expected {
     pub pin: Option<RunnerPin>,
 }
 
+/// A channel the runner has no room for: every channel its uplink serves,
+/// or the relay admits, is in use. [`RunnerHost::open`] fails with it at
+/// once, and the caller opens again shortly.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RunnerBusy(pub String);
+
+impl fmt::Display for RunnerBusy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RunnerBusy {}
+
 /// Why a runner channel failed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LinkError {
     /// The platform could not open or authenticate a channel.
     Unavailable(String),
+    /// The runner has no free channel; nothing was sent.
+    Busy(RunnerBusy),
     /// The runner's identity or version does not match the pairing.
     Refused(&'static str),
     /// The channel closed.
@@ -135,6 +151,7 @@ impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unavailable(detail) => write!(f, "runner channel unavailable: {detail}"),
+            Self::Busy(busy) => write!(f, "runner busy: {busy}"),
             Self::Refused(reason) => write!(f, "runner refused: {reason}"),
             Self::Closed => f.write_str("runner channel closed"),
             Self::TimedOut => f.write_str("runner answer timed out"),
@@ -309,10 +326,12 @@ impl Link {
     /// Returns the failed step; the channel is closed. A caller that drops
     /// this future before it binds closes the channel too.
     pub async fn connect(host: &dyn RunnerHost, expected: Expected) -> Result<Rc<Self>, LinkError> {
-        let channel = host
-            .open()
-            .await
-            .map_err(|error| LinkError::Unavailable(error.to_string()))?;
+        let channel = host.open().await.map_err(|error| {
+            error.downcast_ref::<RunnerBusy>().map_or_else(
+                || LinkError::Unavailable(error.to_string()),
+                |busy| LinkError::Busy(busy.clone()),
+            )
+        })?;
         let mut unbound = Unbound(Some(Rc::clone(&channel)));
         let prefix = format!("{}.{}", expected.instance, host.nonce());
         let mut session = HostSession::new(expected);

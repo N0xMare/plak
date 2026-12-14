@@ -609,9 +609,10 @@ fn encode(value: &impl Serialize) -> Result<Value, Failure> {
 fn unreachable(error: LinkError) -> Failure {
     match error {
         LinkError::TimedOut => Failure::Deadline,
-        LinkError::Unavailable(_) | LinkError::Refused(_) | LinkError::Closed => {
-            Failure::RunnerUnavailable
-        }
+        LinkError::Unavailable(_)
+        | LinkError::Busy(_)
+        | LinkError::Refused(_)
+        | LinkError::Closed => Failure::RunnerUnavailable,
     }
 }
 

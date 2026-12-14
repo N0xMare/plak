@@ -1561,26 +1561,60 @@ pub fn defer_configure<S: Sql>(
         &[I64(attempts), I64(at)],
     )?;
     defer_drive(protocol, at)?;
-    if let Some(turn) = state.turn.filter(waiting_to_start) {
-        let request = TreeRequest::LineDeferred {
-            line: state.line.clone(),
-            command: turn.command.clone(),
-            reason: reason.to_owned(),
-        };
-        // One notice per command: a later retry finds the message pending
-        // or recently settled.
-        match protocol.enqueue(
-            &state.tree,
-            &format!("line-deferred:{}", turn.command),
-            Expectations::default(),
-            now + FIRST_RETRY_MS,
-            |_| Ok(serde_json::to_value(&request)?),
-        ) {
-            Ok(_) | Err(Error::MessageIdInUse) => {}
-            Err(error) => return Err(error),
-        }
-    }
+    notify_deferred(protocol, state, reason, now)?;
     Ok(at)
+}
+
+/// How soon a line configures again after its runner had no free channel.
+pub const RUNNER_BUSY_RETRY_MS: i64 = 1_000;
+
+/// Paces the next configure after the line's runner refused a channel
+/// because every one is in use: the drive tries again after
+/// `RUNNER_BUSY_RETRY_MS`. The refusal is no configure failure: it counts no
+/// attempt and leaves the configure backoff as it was. An unstarted turn
+/// that waits on it is reported to the tree once, with `reason`.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn defer_busy<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    reason: &str,
+    now: i64,
+) -> Result<i64> {
+    let state = require_state(protocol)?;
+    let at = now.saturating_add(RUNNER_BUSY_RETRY_MS);
+    defer_drive(protocol, at)?;
+    notify_deferred(protocol, state, reason, now)?;
+    Ok(at)
+}
+
+/// Tells the tree once that the unstarted turn waits, with `reason`.
+fn notify_deferred<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    state: LineState,
+    reason: &str,
+    now: i64,
+) -> Result<()> {
+    let Some(turn) = state.turn.filter(waiting_to_start) else {
+        return Ok(());
+    };
+    let request = TreeRequest::LineDeferred {
+        line: state.line.clone(),
+        command: turn.command.clone(),
+        reason: reason.to_owned(),
+    };
+    // One notice per command: a later retry finds the message pending or
+    // recently settled.
+    match protocol.enqueue(
+        &state.tree,
+        &format!("line-deferred:{}", turn.command),
+        Expectations::default(),
+        now + FIRST_RETRY_MS,
+        |_| Ok(serde_json::to_value(&request)?),
+    ) {
+        Ok(_) | Err(Error::MessageIdInUse) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether the runtime has not started `turn` as far as the line knows: no

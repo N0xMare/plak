@@ -48,6 +48,11 @@ export class FakeRunner extends DurableObject {
         files: new Map(Object.entries(LINE_FILES).map(([path, text]) => [path, encoder.encode(text)])) };
     #primary;
     #key;
+    // The channels this runner serves at once, as its primary leg declares
+    // them, and those it serves and has queued; none when it declares none.
+    #cap;
+    #active = 0;
+    #queued = [];
     /** Ends each waiting poll early, by request id. */
     #yields = new Map();
 
@@ -106,7 +111,7 @@ export class FakeRunner extends DurableObject {
         this.#key = this.env.FAKE_RUNNER_KEY_2;
     }
 
-    #admit(channel) {
+    #admit(channel, channels) {
         const namespace = this.env.RUNNER_LINK;
         const route = new URL(this.env.RELAY_URL).pathname;
         const [, , deployment, machine] = route.split("/");
@@ -115,24 +120,49 @@ export class FakeRunner extends DurableObject {
             headers: {
                 upgrade: "websocket",
                 "plak-link-admission": JSON.stringify({ role: "runner", route, generation: 1, reset: false,
-                    channel, expires: Date.now() + 3_600_000, noReplace: false }),
+                    channel, expires: Date.now() + 3_600_000, noReplace: false,
+                    ...(channels === undefined ? {} : { channels }) }),
             },
         });
     }
 
-    async start() {
+    /**
+     * Opens the primary leg. With `channels`, it declares that many and
+     * serves them as the real uplink does: past them it queues as many
+     * requests again and drops any further one, which then times out.
+     */
+    async start(channels) {
         if (this.#primary) return true;
-        const response = await this.#admit(null);
+        this.#cap = channels;
+        const response = await this.#admit(null, channels);
         const socket = response.webSocket;
         socket.accept();
         socket.binaryType = "arraybuffer";
         socket.addEventListener("message", event => {
             if (typeof event.data === "string" && event.data.startsWith("edge-open-v2:")) {
-                this.#dial(event.data.slice("edge-open-v2:".length)).catch(error => console.error("fake runner dial", error));
+                const channel = event.data.slice("edge-open-v2:".length);
+                if (this.#cap === undefined || this.#active < this.#cap) this.#serve(channel);
+                else if (this.#queued.length < this.#cap) this.#queued.push(channel);
+                else this.#state.dropped = (this.#state.dropped ?? 0) + 1;
             }
         });
         this.#primary = socket;
         return true;
+    }
+
+    #serve(channel) {
+        this.#active++;
+        this.#dial(channel).catch(error => {
+            console.error("fake runner dial", error);
+            this.#ended();
+        });
+    }
+
+    // One served channel ended: the next queued request takes its place.
+    #ended() {
+        this.#active--;
+        const next = this.#queued.shift();
+        if (next !== undefined) this.#serve(next);
     }
 
     async #dial(channel) {
@@ -159,6 +189,7 @@ export class FakeRunner extends DurableObject {
         if (conn.dead) return;
         conn.dead = true;
         this.#state.closed++;
+        this.#ended();
         try { conn.socket.close(1000, "fake runner closed"); } catch { /* Closed. */ }
     }
 
@@ -580,6 +611,7 @@ export class FakeRunner extends DurableObject {
         const state = this.#state;
         return { reads: state.reads, executions: state.executions, binds: state.binds, transfers: state.transfers,
             renewals: state.renewals, closed: state.closed, notSeen: state.notSeen, lines: this.lines(),
+            dropped: state.dropped ?? 0,
             directories: state.directories, sources: state.sources, fenced: state.fenced, controls: state.controls,
             acks: state.acks, terminals: state.terminals,
             // A large file is reported by its size; `file` reads it.
@@ -1366,7 +1398,7 @@ export const dirs = {
             body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }));
         check(pair.status === 200, "paired", pair.status);
         const status = async () => (await (await home.runnersStatus(member)).json()).runners;
-        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, roots: null }]),
+        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, roots: null }]),
             "an unlisted runner's roots are unknown", await status());
 
         // A runner without the capability is bound, asked nothing, and degrades.
@@ -1382,7 +1414,7 @@ export const dirs = {
         const refusing = await list();
         check(same(refusing.body, { ...empty, unsupported: true }) && (await fake.report()).directories.length === 1,
             "a runner that refuses the verb", refusing);
-        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, roots: null }]),
+        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, roots: null }]),
             "an unsupported listing records no roots");
 
         const entries = [
@@ -1409,7 +1441,7 @@ export const dirs = {
             && asked((await fake.report()).directories.at(-1).payload) === "[null,null,[]]",
         "an empty body lists every root");
         check(same(await status(),
-            [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, roots: ["/work", "/srv"] }]),
+            [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, roots: ["/work", "/srv"] }]),
         "runner status carries the roots the listing named", await status());
 
         await fake.script({ Err: { kind: "not_canonical", canonical: "/work/real" } });

@@ -202,12 +202,17 @@ impl<H: LineHost> LineActor<H> {
                 }),
             });
         }
-        if record.descriptor.is_none() {
-            let runner = self
-                .owned_link(None)
-                .await
-                .map_err(|error| failure(format!("the line's runner: {error:?}")))?;
-            record.descriptor = Some(runner.hello().descriptor.clone());
+        // Discovery reads through the link too, so a line with either yet
+        // to freeze opens it here, where a runner without a free channel is
+        // told apart from a failure.
+        if record.descriptor.is_none() || record.sources.is_none() {
+            let (_, runner) = self.gated_link().await.map_err(|error| match error {
+                LinkError::Busy(busy) => Error::Operation(Box::new(busy)),
+                error => failure(format!("the line's runner: {error}")),
+            })?;
+            if record.descriptor.is_none() {
+                record.descriptor = Some(runner.hello().descriptor.clone());
+            }
         }
         let sources = if let Some(frozen) = &record.sources {
             serde_json::from_value(frozen.clone())?

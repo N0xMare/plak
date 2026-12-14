@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use js_sys::{Promise, Uint8Array};
 use plakd_core::hosted::cloud::line::actor::{HostError, LocalFuture};
-use plakd_core::hosted::cloud::runner::{RunnerChannel, RunnerHost, RunnerPin, RunnerRoute};
+use plakd_core::hosted::cloud::runner::{
+    RunnerBusy, RunnerChannel, RunnerHost, RunnerPin, RunnerRoute,
+};
 use plakous::runner::protocol::VersionTriple;
 use rustls::sign::CertifiedKey;
 use serde::Deserialize;
@@ -227,11 +229,14 @@ impl RunnerHost for RelayHost {
                 .map_err(|_| "runner relay refused the leg")?;
             let socket: RelaySocket = JsFuture::from(promise)
                 .await
-                .map_err(|error| {
-                    let detail = error
-                        .dyn_ref::<js_sys::Error>()
-                        .map_or_else(String::new, |error| String::from(error.message()));
-                    format!("runner relay is unavailable: {detail}")
+                .map_err(|error| -> HostError {
+                    let error = error.dyn_ref::<js_sys::Error>();
+                    let detail =
+                        error.map_or_else(String::new, |error| String::from(error.message()));
+                    if error.is_some_and(|error| error.name() == "RunnerBusy") {
+                        return Box::new(RunnerBusy(detail));
+                    }
+                    format!("runner relay is unavailable: {detail}").into()
                 })?
                 .unchecked_into();
             Ok(Channel::attach(socket, carrier) as Rc<dyn RunnerChannel>)

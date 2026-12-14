@@ -603,7 +603,10 @@ check(/^protocols: wire 14 runner \d+ export 15; settings revision \d+$/m.test(d
 
 // What the host offers.
 const machines = cli(["machines", "--json"]).lines();
-check(machines.length === 1 && machines[0].name === "fake" && machines[0].online === true, "machines", machines);
+check(machines.length === 1 && machines[0].name === "fake" && machines[0].online === true
+    && machines[0].channels >= 0 && machines[0].channel_cap === 32, "machines", machines);
+const machineLine = cli(["machines"]).stdout;
+check(/^fake  online  channels \d+\/32  /mu.test(machineLine), "machines shows channels used of the cap", machineLine);
 expectExit(cli(["machines", "dirs", "fake"]), 0, "machines dirs");
 expectExit(cli(["machines", "dirs", "nosuch"]), 3, "machines dirs of an unpaired machine");
 const profiles = cli(["profiles"]);

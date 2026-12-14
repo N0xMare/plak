@@ -16,7 +16,7 @@ const model = "vendor/model-v1";
 const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], histories: [], toolResults: [],
-    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [], messagesToolResults: [],
+    notices: [], routes: [], models: [], dispatchedAt: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [], messagesToolResults: [],
     searches: [], catalogReads: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
@@ -606,6 +606,7 @@ export default {
             }
             counts.dispatches++;
             counts.prompts.push(text);
+            counts.dispatchedAt.push({ at: Date.now(), prompt: text });
             // Every user message the request carries, earliest first.
             counts.histories.push((selected.messages ?? selected.input ?? []).filter(item => item.role === "user")
                 .map(item => typeof item.content === "string" ? item.content
@@ -687,6 +688,7 @@ export default {
         }
         counts.dispatches++;
         counts.prompts.push(text);
+        counts.dispatchedAt.push({ at: Date.now(), prompt: text });
         counts.tools.push({ account: envelope.account, prompt: text, names: toolNames(selected) });
         // Each request's process notices, wherever the history carries them.
         counts.notices.push(selected.messages.map(message => typeof message.content === "string" ? message.content

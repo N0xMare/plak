@@ -40,7 +40,7 @@ use super::{
     ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
 };
 use crate::hosted::binding::CompositionSelection;
-use crate::hosted::cloud::runner::{Link, RunnerHost, RunnerRoute};
+use crate::hosted::cloud::runner::{Link, RunnerBusy, RunnerHost, RunnerRoute};
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::tree::NestedCallFact;
 use crate::hosted::cloud::tree::{HistorySeed, LineDeltas, TreeProjection};
@@ -253,6 +253,9 @@ const LIVE_BATCH_MS: i64 = 100;
 const OUTBOX_BATCH: u32 = 32;
 /// Feed records read per page, one facts message each.
 const FEED_PAGE: usize = super::FACTS_RECORDS;
+/// How long after a turn settles a line without a next turn releases its
+/// runner channel.
+const IDLE_RELEASE_MS: i64 = 2_000;
 /// Bounds for the backoff after a transient seed failure.
 const SEED_RETRY_MS: (i64, i64) = (2_000, 300_000);
 /// Bounds for the backoff after consecutive failed outbox deliveries.
@@ -1307,6 +1310,15 @@ impl<H: LineHost> LineActor<H> {
         }
         let configured = match Box::pin(self.tools(state)).await {
             Ok(tools) => self.host.configure(binding, tools).await,
+            // A runner whose channels are all in use is waited for on a
+            // short pace, apart from the configure backoff.
+            Err(Error::Operation(error)) if error.downcast_ref::<RunnerBusy>().is_some() => {
+                let reason = format!("waiting for a free channel on the line's runner: {error}");
+                self.host.report(&format!("line configure: {reason}"));
+                let now = self.host.now_ms();
+                self.transaction(|protocol| super::defer_busy(protocol, &reason, now))?;
+                return Ok(Err(Step::Deferred));
+            }
             Err(error) => Err(ConfigureFailure::Transient(
                 format!("runner tools: {error}").into(),
             )),
@@ -1379,7 +1391,20 @@ impl<H: LineHost> LineActor<H> {
 
     async fn settle(&self, command: &str, turn: Option<&str>) -> Result<Step> {
         self.publish_feed().await?;
-        self.transaction(|protocol| super::settle_turn(protocol, command, turn))?;
+        // A line that runs no next turn soon gives its runner channel back
+        // at this renewal, not a third of a lease later: the runner serves a
+        // bounded number of channels, and a held one keeps this object in
+        // memory. A turn that starts first renews the lease instead.
+        let release = self
+            .runner_owner()
+            .map(|_| self.host.now_ms() + IDLE_RELEASE_MS);
+        self.transaction(|protocol| {
+            super::settle_turn(protocol, command, turn)?;
+            match release {
+                Some(at) => super::runner::arm_renewal(protocol, at),
+                None => Ok(()),
+            }
+        })?;
         self.host.delete_command_images(command);
         self.reclaim().await;
         Ok(Step::Progress)

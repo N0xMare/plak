@@ -244,6 +244,15 @@ export async function openRunnerLeg(namespace, deployment, machine, route) {
         headers: { upgrade: "websocket", "plak-link-hosted": JSON.stringify({ route }) },
     });
     const socket = response.webSocket;
+    if (response.status === 429) {
+        // The runner's channels are all in use: a refusal the line retries
+        // shortly, apart from its failures.
+        const { used, cap } = await response.json().catch(() => ({}));
+        const busy = new Error(Number.isSafeInteger(used) && Number.isSafeInteger(cap)
+            ? `the runner has no free channel (${used} of ${cap} in use)` : "the runner has no free channel");
+        busy.name = "RunnerBusy";
+        throw busy;
+    }
     if (!socket) throw new Error("runner relay refused the leg: " + response.status);
     socket.accept();
     // Binary chunks must arrive synchronously and in order, not as Blobs.

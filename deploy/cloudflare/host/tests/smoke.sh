@@ -127,6 +127,11 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:
 # as Cloudflare does: no call goes deeper than its limit of 16.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:depth"
+# More lines than the runner serves channels start at once: each waits for
+# a free channel at a short pace and starts as channels free, with no request
+# left to time out.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:channels"
 # Home refuses the Tree's publication of an ended turn for a while; the
 # Tree's alarm publishes it again and the socket shows the end.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

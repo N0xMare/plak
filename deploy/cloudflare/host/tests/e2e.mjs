@@ -670,12 +670,16 @@ async function presence() {
             RUNNERS: runners ?? JSON.stringify({ mac: { relay } }), ...env }, pins, timeout);
         return { result, seen };
     };
-    const offline = [{ name: "mac", runner_id: machine, online: false, channels: 0 }];
-    const unknown = [{ name: "mac", runner_id: machine, online: null, channels: 0 }];
+    const offline = [{ name: "mac", runner_id: machine, online: false, channels: 0, channel_cap: null }];
+    const unknown = [{ name: "mac", runner_id: machine, online: null, channels: 0, channel_cap: null }];
     const same = (actual, expected, what) => check(JSON.stringify(actual) === JSON.stringify(expected), what, actual);
 
-    const live = await probe(() => Response.json({ online: true, channels: 2, checked_at: 1 }));
-    same(live.result, [{ name: "mac", runner_id: machine, online: true, channels: 2 }], "a live runner is online");
+    const live = await probe(() => Response.json({ online: true, channels: 2, cap: 128, checked_at: 1 }));
+    same(live.result, [{ name: "mac", runner_id: machine, online: true, channels: 2, channel_cap: 128 }],
+        "a live runner is online with its channel use and cap");
+    same((await probe(() => Response.json({ online: true, channels: 2, checked_at: 1 }))).result,
+        [{ name: "mac", runner_id: machine, online: true, channels: 2, channel_cap: null }],
+        "a relay that reports no cap leaves it unknown");
     check(live.seen.length === 1 && live.seen[0].id === "id:test/" + hashed
         && live.seen[0].url === "https://runner-link.invalid/hosted-status" && live.seen[0].method === undefined
         && JSON.stringify(live.seen[0].headers) === JSON.stringify({ "plak-link-hosted": JSON.stringify({ route: route() }) }),
@@ -707,7 +711,8 @@ async function presence() {
     check(Date.now() - started < 5_000, "the default probe deadline is short");
     for (const env of [{ RUNNER_LINK: undefined }, { HOME_ID: undefined }]) {
         same((await probe(() => Response.json({ online: true, channels: 0 }), { env })).result,
-            [{ name: "mac", runner_id: machine, online: null, channels: 0 }], "no relay binding is unknown");
+            [{ name: "mac", runner_id: machine, online: null, channels: 0, channel_cap: null }],
+            "no relay binding is unknown");
     }
     console.log("e2e: runner presence");
 }
@@ -849,7 +854,7 @@ export const e2e = {
         const runnersBody = await runners.json();
         check(runners.status === 200 && Number.isSafeInteger(runnersBody.checked_at)
             && JSON.stringify(runnersBody.runners) === JSON.stringify(
-                [{ name: "remote", runner_id: pin.machine, online: null, channels: 0, roots: null }]),
+                [{ name: "remote", runner_id: pin.machine, online: null, channels: 0, channel_cap: null, roots: null }]),
         "runner status without a relay binding is unknown", runnersBody);
         // Without a relay binding or a deployment route the listing degrades and sends nothing.
         const noRelay = await home.runnerDirectories(browser(), "remote", new Response("{}").body);

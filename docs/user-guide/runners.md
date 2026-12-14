@@ -173,8 +173,10 @@ the pairing to it, keyed by the runner name, using the reply's `relay`,
 ```
 
 `GET /api/runners/status` reports each paired runner's relay presence as
-`{name, runner_id, online, channels, roots}`; `online` is `null` when the host
-cannot tell. `roots` is the list of roots the runner named in its last
+`{name, runner_id, online, channels, channel_cap, roots}`; `online` is `null`
+when the host cannot tell. `channels` counts hosted channels in use and
+`channel_cap` is how many the relay admits for that runner, `null` unless it
+is online. `roots` is the list of roots the runner named in its last
 directory listing, or `null` if the host has not listed it since pairing.
 
 ### List directories
@@ -231,11 +233,18 @@ still compares the exact triple: until every such runner is upgraded, build
 the host with `PLAK_SOURCE_REVISION` and `PLAK_HOSTED_FLAVOR` set to those
 runners' values. `plak-runner status` prints the runner's triple.
 
-Each hosted line opens its own relay channel. One uplink serves at most 32
-channels at once; `PLAK_RUNNER_EDGE_CHANNELS` sets 1 to 128. The relay admits
-64 hosted legs per machine unless its `MAX_CHANNELS` variable says otherwise.
-Raise both together for a runner that serves large agent trees. Further
-channels wait, and their lines retry.
+Each hosted line opens its own relay channel. One uplink serves at most 128
+channels at once; `PLAK_RUNNER_EDGE_CHANNELS` sets 1 to 128, and the uplink
+declares its number to the relay. The relay admits 128 hosted legs per
+machine unless its `MAX_CHANNELS` variable says otherwise (up to 256), and
+never more than the runner declared; it counts a runner that declares
+nothing, one built before the declaration, as 32. A line that finds every
+channel in use is refused at once, logs `line configure: waiting for a free
+channel on the line's runner`, tells its session once that it waits, and
+tries again every second. A line gives its channel back 2 seconds after its
+turn ends unless a next turn or a runner call is still unsettled; the runner
+keeps its background commands.
+[Limits and scaling](limits-and-scaling.md) covers how this paces bursts.
 
 ## How lines use the runner
 
