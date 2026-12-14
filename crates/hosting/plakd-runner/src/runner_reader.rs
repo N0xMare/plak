@@ -103,6 +103,9 @@ impl RunnerExtension for NodeRunnerExtension {
     fn reclamation_path(&self, verb: RunnerVerb, payload: &Value) -> Option<PathBuf> {
         self.vcs.reclamation_path(verb, payload)
     }
+    fn quiet_workspace(&self, verb: RunnerVerb, payload: &Value) -> Option<(PathBuf, Value)> {
+        self.vcs.quiet_workspace(verb, payload)
+    }
     fn serve(&self, verb: RunnerVerb, payload: Value) -> ServeFuture {
         if verb == RunnerVerb::ReadInstructions {
             let home = self.login_home.clone();

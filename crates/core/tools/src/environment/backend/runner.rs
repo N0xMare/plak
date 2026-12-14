@@ -674,6 +674,17 @@ pub trait RunnerExtension: Send + Sync + 'static {
     fn reclamation_path(&self, _verb: RunnerVerb, _payload: &Value) -> Option<std::path::PathBuf> {
         None
     }
+    /// A workspace the call must find quiet, and what the call answers
+    /// instead when it is not: when a line whose workspace root is at or
+    /// under that path has a process running, the runner answers with the
+    /// value and does not serve the call.
+    fn quiet_workspace(
+        &self,
+        _verb: RunnerVerb,
+        _payload: &Value,
+    ) -> Option<(std::path::PathBuf, Value)> {
+        None
+    }
     /// Answers one call of `verb`.
     fn serve(&self, verb: RunnerVerb, payload: Value) -> ServeFuture;
 }

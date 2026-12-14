@@ -47,6 +47,8 @@ mod native_job_ack_tests;
 mod operator;
 mod owner_floors;
 pub(crate) mod qualification;
+#[cfg(test)]
+mod quiet_workspace_tests;
 mod retention;
 #[cfg(test)]
 mod workspace_restart_tests;
@@ -809,6 +811,23 @@ impl RunnerService {
         !running
             && !self.inner.foreground.pending()
             && !lock(&self.inner.tables).holds_unacknowledged(now)
+    }
+
+    /// Whether a line whose workspace root is at or under `workspace` has a
+    /// process running: a job, or a process session still in flight. A line
+    /// rooted above it, as a parent's checkout is above its child's copy,
+    /// does not count.
+    pub(crate) fn processes_running_under(&self, workspace: &Path) -> bool {
+        let workspace = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_owned());
+        lock(&self.inner.lines)
+            .values()
+            .filter(|(_, environment)| environment.root().starts_with(&workspace))
+            .any(|(sessions, _)| {
+                sessions
+                    .active_session_ids()
+                    .into_iter()
+                    .any(|id| sessions.joined_terminal_status(id).is_none())
+            })
     }
 
     fn active_stream(&self, connection: u64) -> bool {

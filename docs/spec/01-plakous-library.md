@@ -3448,8 +3448,12 @@ The connection-scoped lease accepts only Close; bad traffic, drop and
 disconnect release it. It prevents idle exit while held. VCS removal,
 reclamations and disposable trims use `reclamation_path`, which refuses
 any workspace or descendant pinned by a live or unknown terminal; local
-removals take the same guard. `workspace_pinned` is residency/delete/
-handoff evidence, not authority to close another principal's shell.
+removals take the same guard. A call whose `quiet_workspace` names a
+workspace is not served while a job or process session runs on a line
+rooted at or under it; the runner answers the extension's busy value
+instead (refresh preparation, chapter 03 Section 14.4).
+`workspace_pinned` is residency/delete/handoff evidence, not authority to
+close another principal's shell.
 When operator PTYs are disabled inventory is empty and reclaim needs
 no stream. State remains process-local; product protocol residency
 and client streams belong to chapter 02 Section 4.4. The operator

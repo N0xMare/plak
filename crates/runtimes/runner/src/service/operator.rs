@@ -45,6 +45,11 @@ impl RunnerService {
         let Some(extension) = &self.inner.extension else {
             return Box::pin(std::future::ready(Err(ServeFailure::Unsupported)));
         };
+        if let Some((workspace, busy)) = extension.quiet_workspace(verb, &payload)
+            && self.processes_running_under(&workspace)
+        {
+            return Box::pin(std::future::ready(Ok(busy)));
+        }
         let admission = match (
             &self.inner.operator,
             extension.reclamation_path(verb, &payload),

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::workspace::occupancy_vcs::{AdoptFailure, AdoptLanding, SystemVcs, VcsError, VcsOps};
-use plakd_wire_types::vcs::VcsCall;
+use plakd_wire_types::vcs::{RefreshPreparation, VcsCall};
 use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture};
 use serde::Serialize;
 use serde_json::Value;
@@ -59,7 +59,30 @@ struct VcsExtension {
     copies_root: Option<PathBuf>,
 }
 
+/// Why a refresh is skipped while its child's copy has a process running.
+const JOBS_RUNNING: &str = "child has running background jobs";
+
 impl RunnerExtension for VcsExtension {
+    /// A refresh is prepared only in a quiet copy: merging into a copy while
+    /// the child's background build or test runs in it could break that run.
+    fn quiet_workspace(&self, verb: RunnerVerb, payload: &Value) -> Option<(PathBuf, Value)> {
+        if verb != RunnerVerb::VcsRead {
+            return None;
+        }
+        let VcsCall::PrepareRefresh { request } =
+            serde_json::from_value::<VcsCall>(payload.clone()).ok()?
+        else {
+            return None;
+        };
+        if !(request.child.is_absolute() && (self.admits)(&request.child)) {
+            return None;
+        }
+        let skipped =
+            answer::<RefreshPreparation>(Ok(RefreshPreparation::Skipped(JOBS_RUNNING.to_owned())))
+                .ok()?;
+        Some((request.child, skipped))
+    }
+
     fn reclamation_path(&self, verb: RunnerVerb, payload: &Value) -> Option<PathBuf> {
         if !matches!(verb, RunnerVerb::VcsRead | RunnerVerb::VcsEffect) {
             return None;

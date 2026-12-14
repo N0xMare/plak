@@ -65,6 +65,10 @@ impl RunnerExtension for Counted {
         self.inner.reclamation_path(verb, payload)
     }
 
+    fn quiet_workspace(&self, verb: RunnerVerb, payload: &Value) -> Option<(PathBuf, Value)> {
+        self.inner.quiet_workspace(verb, payload)
+    }
+
     fn serve(&self, verb: RunnerVerb, payload: Value) -> ServeFuture {
         if matches!(verb, RunnerVerb::VcsEffect) {
             let op = payload["op"].as_str().unwrap_or_default().to_owned();

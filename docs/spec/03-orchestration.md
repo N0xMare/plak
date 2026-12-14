@@ -2202,8 +2202,10 @@ again and sent, its report after the message in the child's Start and in
 the parent's receipt as `refresh`. An apply that ends `recovery_required`,
 or fails without proving it wrote nothing, refuses the followup
 `workspace_recovery_required`, sends nothing and keeps the copy from
-reclamation; a later followup prepares again. The tree sees no child jobs,
-so it does not skip a child with running jobs.
+reclamation; a later followup prepares again. While a background job or
+process session runs on a line rooted at or under the copy, the runner
+answers `prepare_refresh` skipped with `child has running background jobs`
+without reading the copy, and the followup is sent unrefreshed.
 
 A copy idle for the epoch's `workspace_idle_seconds`
 since its last attempt ended or seal was taken is sealed if needed,
