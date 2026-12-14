@@ -691,6 +691,23 @@ pub fn live(
         .collect()
 }
 
+/// Whether the attachment's turn waits for a slot in its account's request
+/// budget: `model_request_queued` with the budget's label (empty when the
+/// host names none), or `model_request_started` once the request goes on.
+pub fn request_wait(
+    attachment: AttachmentId,
+    seq: u64,
+    slots: Option<String>,
+) -> Result<String, WireError> {
+    event(
+        attachment,
+        seq,
+        slots.map_or(SessionObservation::ModelRequestStarted, |slots| {
+            SessionObservation::ModelRequestQueued { slots }
+        }),
+    )
+}
+
 /// Frame a contiguous Line chunk at the provisional row's delivered offset.
 pub fn live_text(
     attachment: AttachmentId,

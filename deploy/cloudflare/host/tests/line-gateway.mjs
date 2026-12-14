@@ -434,6 +434,14 @@ function amp(envelope, body, transmission) {
     return invalid("amp request " + envelope.method + " " + path);
 }
 
+// A relay the per-account limit holds: refused busy, as the gateway does.
+function busy() {
+    counts.busy = (counts.busy ?? 0) + 1;
+    return new Response(JSON.stringify({ gateway_error: { code: "busy", retry_after_ms: 0 } }),
+        { status: 503, headers: { "content-type": "application/json", "plak-gateway-error": "busy" } });
+}
+const refusedBusy = new Set();
+
 function invalid(reason) {
     counts.invalid++;
     console.error("line gateway fixture declined: " + reason);
@@ -672,6 +680,11 @@ export default {
             return invalid("chat lowering");
         }
         if (!envelope.headers.some(([name]) => name === "http-referer")) return invalid("openrouter attribution");
+        // A `wait:` prompt's first relay is refused busy.
+        if (text?.startsWith("wait:") && !refusedBusy.has(text)) {
+            refusedBusy.add(text);
+            return busy();
+        }
         counts.dispatches++;
         counts.prompts.push(text);
         counts.tools.push({ account: envelope.account, prompt: text, names: toolNames(selected) });

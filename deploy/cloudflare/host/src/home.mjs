@@ -134,6 +134,7 @@ export class Home extends DurableObject {
     #activation;
     #wire;
     #liveDeltas = new Map();
+    #liveWaits = new Map();
     #lineOwners = new Map();
     #failures;
 
@@ -529,8 +530,10 @@ export class Home extends DurableObject {
         const kind = JSON.parse(this.#activation.project_directory(encoded));
         if (kind === "applied") {
             if (frame.body === null || frame.body?.status === "closed") {
-                for (const [key, batch] of this.#liveDeltas) {
-                    if (batch.tree === frame.stream.src) this.#liveDeltas.delete(key);
+                for (const live of [this.#liveDeltas, this.#liveWaits]) {
+                    for (const [key, held] of live) {
+                        if (held.tree === frame.stream.src) live.delete(key);
+                    }
                 }
                 for (const key of this.#lineOwners.keys()) {
                     if (JSON.parse(key)[0] === frame.stream.src) this.#lineOwners.delete(key);
@@ -584,6 +587,10 @@ export class Home extends DurableObject {
         const owned = this.#owns(key, tree, line);
         // A closure while the check was pending also refuses.
         if (!await owned || this.#lineOwners.get(key) !== owned) return { kind: "refused" };
+        const [chunk] = deltas;
+        if (deltas.length === 1 && (chunk?.kind === "queued" || chunk?.kind === "started")) {
+            return { kind: this.#requestWait(tree, key, revision, chunk) };
+        }
         const previous = this.#liveDeltas.get(key);
         if (previous && revision <= previous.revision) return { kind: "unchanged" };
         this.#liveDeltas.delete(key);
@@ -591,7 +598,6 @@ export class Home extends DurableObject {
             this.#liveDeltas.delete(this.#liveDeltas.keys().next().value);
         }
         const oversized = ENCODER.encode(JSON.stringify(deltas)).byteLength > LIVE_BATCH_BYTES;
-        const [chunk] = deltas;
         let prefix;
         if (!oversized && deltas.length === 1 && chunk?.kind === "text"
             && typeof chunk.text === "string" && typeof chunk.turn === "string" && chunk.turn.length <= 128) {
@@ -616,6 +622,31 @@ export class Home extends DurableObject {
     }
 
     /**
+     * Whether a Line's turn waits for a slot in its account's request
+     * budget (`queued`, with the budget's label) or went on (`started`).
+     * Latest-wins per line, in a revision sequence apart from its text.
+     */
+    #requestWait(tree, key, revision, { kind, turn, slots }) {
+        if (typeof turn !== "string" || turn.length > 128
+            || (kind === "queued" && (typeof slots !== "string" || slots.length > 128))) return "refused";
+        const previous = this.#liveWaits.get(key);
+        if (previous && revision <= previous.revision) return "unchanged";
+        this.#liveWaits.delete(key);
+        if (this.#liveWaits.size >= LIVE_STREAM_LIMIT) {
+            this.#liveWaits.delete(this.#liveWaits.keys().next().value);
+        }
+        this.#liveWaits.set(key, { tree, revision, turn, slots: kind === "queued" ? slots : null });
+        this.#wire.refresh(tree.slice(5), false, true);
+        return "applied";
+    }
+
+    /** The turn and budget label `line`'s model request waits on, or null. */
+    liveWait(tree, line) {
+        const wait = this.#liveWaits.get(liveKey(tree, line));
+        return wait && wait.slots !== null ? { turn: wait.turn, slots: wait.slots } : null;
+    }
+
+    /**
      * A root line's queue view, sent by the line whenever it changes. A
      * later view already held is kept.
      */
@@ -632,6 +663,7 @@ export class Home extends DurableObject {
     /** Internal hook for a closed line; a later attachment needs a fresh baseline. */
     closeLiveStream(tree, line) {
         this.#liveDeltas.delete(liveKey(tree, line));
+        this.#liveWaits.delete(liveKey(tree, line));
         this.#lineOwners.delete(liveKey(tree, line));
         this.#wire.forgetQueues(tree, line);
     }

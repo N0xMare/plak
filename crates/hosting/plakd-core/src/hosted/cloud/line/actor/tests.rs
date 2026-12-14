@@ -591,3 +591,112 @@ async fn a_running_turn_publishes_each_round_before_it_ends() {
         "{live:?}"
     );
 }
+
+/// A turn whose model request waits for a slot in a shared request budget
+/// is sent to Home as waiting, with the budget's label, and as going on
+/// once the slot frees, before any of its text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_waiting_for_a_slot_is_sent_as_queued_until_it_goes_on() {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    use plakous::agent::RequestSlots;
+    use plakous_offline_crash_harness::gate::GateHandle;
+    use plakous_offline_crash_harness::protocol::CrashBoundary;
+    use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
+    use plakous_offline_crash_harness::{BoundaryController, scripted_agent_builder};
+
+    use crate::hosted::cloud::line::tests::{expect, submit};
+
+    let slots = RequestSlots::new("fixture", NonZeroUsize::MIN);
+    let line = |directory: &std::path::Path, step: serde_json::Value| {
+        let workspace = directory.to_path_buf();
+        let controller = BoundaryController::quiet_from_evidence_path(
+            CrashBoundary::None,
+            workspace.join("evidence.jsonl"),
+        )
+        .unwrap();
+        let plan: Arc<ScriptPlan> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "version": SCRIPT_VERSION, "steps": [step],
+            }))
+            .unwrap(),
+        );
+        let cursor = Arc::new(AtomicU64::new(1));
+        let slots = slots.clone();
+        let build = move || {
+            scripted_agent_builder(
+                &workspace,
+                controller.clone(),
+                Arc::clone(&plan),
+                Arc::clone(&cursor),
+            )
+            .unwrap()
+            .request_slots(slots.clone())
+        };
+        let (open, delivery_gate) = oneshot::channel();
+        drop(open);
+        let sessions = SessionBackend::sqlite(directory.join("runtime.sqlite"))
+            .and_then(AgentSessions::new)
+            .unwrap();
+        let actor = actor_with(delivery_gate, sessions, Some(Box::new(build)));
+        let start = Envelope {
+            proto: LINE_REVISION,
+            stream: Stream {
+                src: TREE.to_owned(),
+                dst: line_object(&line_id()),
+            },
+            seq: 2,
+            msg_id: "s1".to_owned(),
+            expect: expect("c1-a1", None),
+            body: submit("cmd-1", "go"),
+        };
+        actor.receive(&start, 0).unwrap();
+        actor
+    };
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let gate = GateHandle::new();
+    let holder = line(
+        first.path(),
+        serde_json::json!({"gate": gate.script(), "output": {"text": "First."}}),
+    );
+    let waiter = line(
+        second.path(),
+        serde_json::json!({"output": {"text": "Second."}}),
+    );
+    let kinds = |actor: &LineActor<FakeHost>| -> Vec<String> {
+        actor
+            .host()
+            .live
+            .borrow()
+            .iter()
+            .map(|delta| delta["kind"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let waiting = async {
+        tokio::time::timeout(std::time::Duration::from_secs(20), gate.entered())
+            .await
+            .expect("the first line holds the only slot");
+        let watch = async {
+            for _ in 0..500 {
+                if kinds(&waiter).iter().any(|kind| kind == "queued") {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(kinds(&waiter), ["queued"]);
+            gate.release();
+        };
+        futures_util::future::join(waiter.drive(), watch).await;
+    };
+    futures_util::future::join(holder.drive(), waiting).await;
+
+    let sent = waiter.host().live.borrow();
+    assert_eq!(sent[0]["slots"], "fixture", "{sent:?}");
+    let kinds = kinds(&waiter);
+    assert_eq!(kinds[..2], ["queued", "started"], "{sent:?}");
+    assert!(kinds[2..].iter().all(|kind| kind == "text"), "{sent:?}");
+    assert_eq!(sent[0]["turn"], sent[1]["turn"]);
+}

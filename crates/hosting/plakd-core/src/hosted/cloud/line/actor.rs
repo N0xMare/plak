@@ -276,6 +276,9 @@ pub struct LineActor<H: LineHost> {
     flush_again: Cell<bool>,
     opens: Cell<u32>,
     live_revision: Cell<u64>,
+    /// Revisions of the turn's account-slot waits, a sequence apart from
+    /// live text so a wait never breaks a text segment's run.
+    wait_revision: Cell<u64>,
     live_pending: RefCell<Vec<u8>>,
     /// The running turn's model response that live text belongs to.
     live_segment: Cell<u32>,
@@ -378,6 +381,7 @@ impl<H: LineHost> LineActor<H> {
             flush_again: Cell::new(false),
             opens: Cell::new(0),
             live_revision: Cell::new(0),
+            wait_revision: Cell::new(0),
             live_pending: RefCell::new(Vec::new()),
             live_segment: Cell::new(0),
             seed_failures: Cell::new(0),
@@ -1480,7 +1484,9 @@ impl<H: LineHost> LineActor<H> {
     /// extends an earlier round's committed prose. The first text of a
     /// segment goes at once; later text is batched by size and age. A
     /// settled response sends its remainder marked settled, before the
-    /// runtime commits it.
+    /// runtime commits it. A model request that waits for a slot in its
+    /// account's request budget is sent as waiting, and as going on once
+    /// its dispatch or response starts.
     async fn forward_live(&self, events: Option<TurnEvents>, tree: &str, turn: TurnId) {
         let Some(mut events) = events else {
             return std::future::pending().await;
@@ -1488,7 +1494,26 @@ impl<H: LineHost> LineActor<H> {
         let turn = turn.to_string();
         let mut streamed = false;
         let mut sent_at = None;
+        let mut waiting = false;
         while let Ok(event) = events.recv().await {
+            match event.kind() {
+                AgentEventKind::ModelRequestQueued { slots } => {
+                    self.send_wait(tree, &turn, Some(slots));
+                    waiting = true;
+                    continue;
+                }
+                // A parked dispatch started before it waited, so only what
+                // follows the wait ends it.
+                AgentEventKind::ModelDispatchStarted
+                | AgentEventKind::Model { .. }
+                | AgentEventKind::ResponseSettled { .. }
+                    if waiting =>
+                {
+                    self.send_wait(tree, &turn, None);
+                    waiting = false;
+                }
+                _ => {}
+            }
             let delta = match event.kind() {
                 AgentEventKind::Model {
                     event: Some(event), ..
@@ -1522,7 +1547,32 @@ impl<H: LineHost> LineActor<H> {
             }
         }
         self.send_live(tree, &turn, false);
+        if waiting {
+            self.send_wait(tree, &turn, None);
+        }
         std::future::pending::<()>().await;
+    }
+
+    /// Tells Home whether the turn's model request waits for an account
+    /// slot: `Some` with the budget's label when it starts waiting, `None`
+    /// once it goes on.
+    fn send_wait(&self, tree: &str, turn: &str, slots: Option<&str>) {
+        let counter = self.wait_revision.get() + 1;
+        self.wait_revision.set(counter);
+        let revision = (self.object.generation() << 24) | (counter & 0xff_ffff);
+        let delta = match slots {
+            Some(slots) => json!({"kind": "queued", "turn": turn, "slots": slots}),
+            None => json!({"kind": "started", "turn": turn}),
+        };
+        self.host.live(&TreeProjection {
+            proto: LINE_REVISION,
+            stream: Stream {
+                src: self.object.id().to_owned(),
+                dst: tree.to_owned(),
+            },
+            revision,
+            body: vec![delta],
+        });
     }
 
     /// Sends the pending live text of the current segment. A settled send

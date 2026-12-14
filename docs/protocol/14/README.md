@@ -182,6 +182,12 @@ provider-reported subtotals. `cost_micros` is USD micro-units summed over
 `costed_turns`: null when no turn reported a cost, and a lower bound when
 fewer turns than `turns` did.
 
+While the attached turn's model request waits for a slot in its account's
+request budget, the host sends `model_request_queued`, with an empty `slots`
+when the gateway names no budget, and `model_request_started` once the
+request goes on. Show the turn as waiting, not thinking, until then or
+until the turn ends.
+
 The root attachment snapshot includes the current `session_profile` state.
 The host publishes it again after a profile switch lands, without a
 `list_profiles` request.

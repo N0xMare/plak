@@ -267,7 +267,7 @@ check(sent.stdout === "echo second prompt\n", "send prints the answer", sent.std
 const used = cli(["show", first, "--json"]).lines()[0];
 check(used.usage?.turns === 3 && used.usage.model_calls === 4 && used.usage.input_tokens === 32
     && used.usage.output_tokens === 16 && used.usage.cost_micros === null
-    && JSON.stringify(used.agents[0].usage) === JSON.stringify(used.usage),
+    && JSON.stringify(used.agents[0].usage) === JSON.stringify(used.usage) && used.waiting_for_slot === false,
 "show sums the session's recorded usage", used);
 check(/^usage 3 turns, 32 in \/ 16 out tokens, cost not reported$/m.test(cli(["show", first]).stdout),
     "show prints the recorded usage");
@@ -302,6 +302,11 @@ check(waited.stdout === "echo second prompt\n", "wait prints the last answer", w
 // The most recently active session is the `-v` run's.
 const newest = cli(["wait", "--last"]);
 check(newest.code === 0 && newest.stdout === "tool done\n", "wait --last is the most recently active", newest);
+// A relay the gateway's per-account limit refuses busy waits for a slot.
+const parked = cli(["run", "-v", "wait: for a slot"]);
+expectExit(parked, 0, "run past a busy gateway");
+check(parked.stdout === "echo wait: for a slot\n" && /^· waiting for an account slot$/m.test(parked.stderr),
+    "-v shows a request waiting for an account slot", parked);
 
 // A turn that outlasts --timeout: exit 5, and the session keeps running.
 // The fake runner runs `sleep 30` for 30 seconds.

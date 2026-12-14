@@ -500,7 +500,10 @@ export class WireSockets {
 
     #applyView(socket, state, attached, view) {
         if (!view || !this.#send(socket, state, view.frames)) return false;
-        if (attached.turn !== view.turn) Object.assign(attached, { liveBytes: null, liveStart: null, liveOffset: 0 });
+        // A client forgets a wait when its turn ends.
+        if (attached.turn !== view.turn) {
+            Object.assign(attached, { liveBytes: null, liveStart: null, liveOffset: 0, waiting: null });
+        }
         else if (view.baseline) attached.liveBytes = null;
         if (Number.isSafeInteger(view.live_bytes)) attached.liveBytes = view.live_bytes;
         Object.assign(attached, { cursor: view.cursor, seq: view.seq,
@@ -538,6 +541,7 @@ export class WireSockets {
             }
             await this.#publishAgent(socket, state, attached, false);
         }
+        this.#publishWait(socket, state, attached);
         if (!live && !(woke && attached.live > 0)) return unread;
         const observed = attached.line && await this.home.liveDeltas(
             identity(state), "tree:" + attached.tree_id, attached.line, woke ? 0 : attached.live);
@@ -549,6 +553,18 @@ export class WireSockets {
         }
         attached.live = observed?.revision ?? 0;
         return unread;
+    }
+
+    // Whether the attached turn's model request waits for an account slot,
+    // sent when that changes. Home holds the line's latest wait.
+    #publishWait(socket, state, attached) {
+        if (!attached.line) return;
+        const wait = this.home.liveWait("tree:" + attached.tree_id, attached.line);
+        const slots = wait && wait.turn === attached.turn ? wait.slots : null;
+        if ((attached.waiting ?? null) === slots) return;
+        const seq = attached.seq + 1;
+        const frame = this.Binding.wire_request_wait(BigInt(attached.attachment), BigInt(seq), slots ?? undefined);
+        if (this.#send(socket, state, [frame])) Object.assign(attached, { seq, waiting: slots });
     }
 
     // The root line's queued follow-ups, sent when they changed or with a
@@ -880,6 +896,7 @@ export class WireSockets {
                 // from the line when Home holds none; the attachment is saved
                 // first, as without the read.
                 if (state.node) {
+                    this.#publishWait(socket, state, node);
                     socket.serializeAttachment(state);
                     await this.#publishQueue(socket, state, node, true, !this.#queues.has(node.line));
                 }

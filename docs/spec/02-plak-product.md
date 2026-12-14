@@ -1306,7 +1306,11 @@ actors and is not a second runtime.
   Committed feed records go back to the tree as `TreeRequest::Facts` with
   the projector reads they need, bounded per message. Live text goes
   straight to Home as latest-wins batches, coalesced in time and bytes, with
-  the rest when the turn settles.
+  the rest when the turn settles. So does a model request's wait for a slot
+  in its account's request budget, in its own revision sequence: Home keeps
+  each line's latest wait and sends an attachment of that turn
+  `model_request_queued`, then `model_request_started` once the dispatch or
+  response starts, so a waiting turn never reads as thinking.
 - **Revisions.** The object protocol and each hosted store change revision
   in two phases. Code that introduces revision N+1 reads N and N+1 but
   writes N; a later deploy raises the write revision to N+1. A receiver

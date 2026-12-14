@@ -396,6 +396,14 @@ impl HomeActivation {
         )?)
     }
 
+    pub fn wire_request_wait(
+        attachment: u64,
+        seq: u64,
+        slots: Option<String>,
+    ) -> std::result::Result<String, JsError> {
+        Ok(wire::request_wait(attachment, seq, slots)?)
+    }
+
     pub fn wire_moved(
         attachment: u64,
         tree: String,

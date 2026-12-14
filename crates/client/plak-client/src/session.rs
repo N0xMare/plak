@@ -149,6 +149,9 @@ pub struct View {
     pub usage: Option<Usage>,
     /// The recorded usage of the attached agent and those below it.
     pub session_usage: Option<v14::SessionUsageView>,
+    /// While the turn's model request waits for a slot in its account's
+    /// request budget: the budget's label, empty when the host names none.
+    pub queued: Option<String>,
 }
 
 impl View {
@@ -167,6 +170,7 @@ impl View {
             queue: None,
             usage: None,
             session_usage: None,
+            queued: None,
         }
     }
 
@@ -226,14 +230,27 @@ impl View {
                     );
                 }
             }
-            Seen::Stream(stream) => self.append(stream),
+            Seen::Stream(stream) => {
+                self.queued = None;
+                self.append(stream);
+            }
             Seen::Usage(usage) => self.session_usage = Some(usage.clone()),
-            Seen::Session(SessionObservation::SetBusy(busy)) => self.busy = Some(*busy),
+            Seen::Session(SessionObservation::SetBusy(busy)) => {
+                self.busy = Some(*busy);
+                if !busy {
+                    self.queued = None;
+                }
+            }
+            Seen::Session(SessionObservation::ModelRequestQueued { slots }) => {
+                self.queued = Some(slots.clone());
+            }
+            Seen::Session(SessionObservation::ModelRequestStarted) => self.queued = None,
             Seen::Session(SessionObservation::TurnLifecycle(lifecycle)) => {
                 if lifecycle.phase == TurnPhase::Admitted {
                     self.turn = Some(lifecycle.turn_id.clone());
                 } else if self.turn.as_ref() == Some(&lifecycle.turn_id) {
                     self.turn = None;
+                    self.queued = None;
                 }
             }
             Seen::Session(SessionObservation::QueueSnapshot { items, drain }) => {

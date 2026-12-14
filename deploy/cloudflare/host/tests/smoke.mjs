@@ -447,6 +447,16 @@ export const reopen = {
         check(await treeObject.hasLineCalls() === checks + 1, "Home asked the Tree once for a streaming line");
         check((await live(4, ["stray"], "line:" + crypto.randomUUID())).kind === "refused"
             && await treeObject.hasLineCalls() === checks + 2, "Home refused a line its tree does not hold");
+        // A turn's wait for an account slot is latest-wins in its own sequence.
+        const wait = (revision, chunk) => live(revision, [{ turn: "turn-1", ...chunk }]);
+        check((await wait(1, { kind: "queued", slots: "" })).kind === "applied"
+            && JSON.stringify(await stub.liveWait(tree, line)) === JSON.stringify({ turn: "turn-1", slots: "" })
+            && (await stub.liveDeltas(browser(), tree, line, 2)).revision === 3,
+        "a wait is held apart from the line's text");
+        check((await wait(1, { kind: "started" })).kind === "unchanged"
+            && (await wait(2, { kind: "started" })).kind === "applied"
+            && await stub.liveWait(tree, line) === null,
+        "a request that went on no longer waits");
 
         const cacheTree = "tree:lru";
         const cacheFrame = (id, revision) => ({

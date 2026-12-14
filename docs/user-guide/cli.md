@@ -76,11 +76,12 @@ refuses before its turn starts exits 3 with the host's notice.
 it: an interruption exits 4 and an error notice 1. An outcome the rows do not
 show, such as a turn that needs recovery, exits 0.
 
-Progress (each tool call and subagent event) goes to stderr only on a
-terminal or with `-v`. If the connection drops while `plak` waits, it
-attaches again and reports what the transcript shows. It never sends a
-prompt twice: when the connection fails after the prompt may have reached
-the host and cannot be restored, `plak` exits 7 and names `plak log`.
+Progress (each tool call, each subagent event, and a model request waiting
+for an account slot) goes to stderr only on a terminal or with `-v`. If the
+connection drops while `plak` waits, it attaches again and reports what the
+transcript shows. It never sends a prompt twice: when the connection fails
+after the prompt may have reached the host and cannot be restored, `plak`
+exits 7 and names `plak log`.
 
 `--last` names the most recently active unarchived session. The directory
 orders sessions by their last change, to the second.
@@ -143,7 +144,9 @@ says whether it holds a turn.
 Both print the tokens and cost each agent's finished turns reported, and
 `plak show` their sum for the session. A cost no turn reported is printed as
 not reported and is null in `--json`, never `$0`; a cost only some turns
-reported is a lower bound.
+reported is a lower bound. `plak show` says `waiting for an account slot`
+while the root turn's model request waits for the gateway's per-account
+limit, and `--json` has `waiting_for_slot`.
 
 ## Serve an agent over MCP
 

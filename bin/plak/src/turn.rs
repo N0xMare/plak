@@ -651,6 +651,7 @@ async fn finish(
     for row in view.rows() {
         progress_line(&row.row, &mut shown);
     }
+    let mut waiting = false;
     let mut progress = |view: &View| {
         if out.progress && !out.json {
             for row in view.rows() {
@@ -658,6 +659,10 @@ async fn finish(
                     out.note(&line);
                 }
             }
+            if view.queued.is_some() && !waiting {
+                out.note("· waiting for an account slot");
+            }
+            waiting = view.queued.is_some();
         }
     };
     let sent = sent.map(|sent| (sent, Until::Ended));

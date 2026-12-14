@@ -176,6 +176,7 @@ pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
         let mut object = crate::directory::row_object(&row);
         object["type"] = "session".into();
         object["busy"] = view.busy.into();
+        object["waiting_for_slot"] = view.queued.is_some().into();
         object["usage"] = json!(view.session_usage.as_ref().map(|usage| usage.total));
         object["queue"] =
             json!(queue.map(|items| items.iter().map(queue_object).collect::<Vec<_>>()));
@@ -187,10 +188,10 @@ pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit,
         out.object(&object);
         return Ok(Exit::Completed);
     }
-    let state = if view.busy == Some(true) {
-        "busy"
-    } else {
-        "idle"
+    let state = match (view.busy, &view.queued) {
+        (Some(true), Some(_)) => "busy, waiting for an account slot",
+        (Some(true), None) => "busy",
+        _ => "idle",
     };
     out.line(&format!(
         "session {}  {state}{}",
