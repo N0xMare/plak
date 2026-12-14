@@ -355,13 +355,18 @@ export const fork = {
 // back, which a line does as its turn settles, not a third of a lease later.
 // No channel request is left for the runner to drop and the line to time
 // out after the 16 s Hello window.
+//
+// It is also the hosted host's offline benchmark: it reports the burst's
+// start-up times, then times a no-tool turn and a one-tool turn on every
+// line. It fails only past bounds several times the usual numbers, so noise
+// passes and a stall does not.
 export const channels = {
     async test(_ctrl, env) {
         const CAP = 2;
         const LINES = 6;
         const fake = env.FAKE_RUNNER.getByName("machine");
-        const { connect, ask, start } = await host(env, { account: "openrouter", model: "vendor/model-wide" },
-            "bash", CAP);
+        const { home, member, connect, ask, start } = await host(env,
+            { account: "openrouter", model: "vendor/model-wide" }, "bash", CAP);
         // Leases long enough that only an idle release frees a channel in time.
         await fake.lease(300_000);
         const began = Date.now();
@@ -382,9 +387,13 @@ export const channels = {
         let first;
         for (const end = Date.now() + 60_000; ; await sleep(100)) {
             first = new Map();
-            for (const { at, prompt } of (await counts()).dispatchedAt) {
+            for (const { at, prompt, label } of (await counts()).dispatchedAt) {
                 const line = sessions.find(line => prompt.includes(line.prompt));
-                if (line && !first.has(line.prompt)) first.set(line.prompt, at);
+                if (line && !first.has(line.prompt)) {
+                    first.set(line.prompt, at);
+                    check(label === "tree:" + line.session.node.tree_id + "/agent:" + line.session.node.agent_id,
+                        "the gateway sees which session and agent each relay is for", label);
+                }
             }
             if (sessions.every(line => first.has(line.prompt))) break;
             check(Date.now() < end, "every line started", Object.fromEntries(first));
@@ -396,11 +405,47 @@ export const channels = {
         check(sessions.some(line => line.client.all.some(frame =>
             JSON.stringify(frame).includes("waiting for a free channel on the line's runner"))),
         "a waiting line shows why it waits");
-        for (const line of sessions) {
-            await line.client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
-                "the turn settled", 30_000);
-            line.client.socket.close(1000);
-        }
+        const settled = frame => frame.observation?.kind === "set_busy" && frame.observation.body === false;
+        await Promise.all(sessions.map(line => line.client.read(settled, "the turn settled", 30_000)));
+        // Turns run in waves of as many lines as the runner has channels,
+        // each once the runner reports none in use, as `plak machines` reads
+        // it: every turn reopens a released line. Each is timed from its
+        // prompt's acceptance to its settled busy state.
+        const inUse = async () => (await (await home.runnersStatus(member)).json()).runners[0].channels;
+        const burst = async text => {
+            const times = [];
+            for (let wave = 0; wave < LINES; wave += CAP) {
+                for (const end = Date.now() + 30_000; await inUse() > 0; await sleep(100)) {
+                    check(Date.now() < end, "the runner's channels were given back");
+                }
+                times.push(...await Promise.all(sessions.slice(wave, wave + CAP).map(async (line, n) => {
+                    line.client.frames.length = 0;
+                    const reply = await ask(line.client, { op: "intent", attachment: line.session.attachment,
+                        client_id: crypto.randomUUID(), blobs: [],
+                        intent: { kind: "prompt", body: { text: text(wave + n), images: [] } } }, "prompt receipt");
+                    check(reply.ok?.answer === "accepted", "prompt accepted", reply);
+                    const accepted = Date.now();
+                    await line.client.read(settled, "the turn settled", 30_000);
+                    return Date.now() - accepted;
+                })));
+            }
+            return times;
+        };
+        const plain = await burst(n => "bench plain " + n);
+        const tool = await burst(n => "call:bash " + JSON.stringify({ command: "echo bench " + n }));
+        const ran = (await fake.report()).executions;
+        const asked = (await counts()).dispatchedAt.map(({ prompt }) => prompt);
+        check(sessions.every((_, n) => asked.some(prompt => prompt.includes("bench plain " + n))
+            && ran.includes("echo bench " + n)), "every timed turn reached the model and ran its tool", { asked, ran });
+        const spread = times => {
+            const sorted = [...times].sort((a, b) => a - b);
+            return "p50 " + sorted[(sorted.length - 1) >> 1] + " ms, max " + sorted.at(-1) + " ms";
+        };
+        console.log("bench: " + LINES + " lines on " + CAP + " channels: start-up " + spread(starts)
+            + "; no-tool turn " + spread(plain) + "; one-tool turn " + spread(tool));
+        check(Math.max(...plain) < 10_000, "no-tool turns settle well within their usual time", plain);
+        check(Math.max(...tool) < 10_000, "one-tool turns settle well within their usual time", tool);
+        for (const line of sessions) line.client.socket.close(1000);
         console.log("channels passed: lines past the runner's channels waited for one and all started");
     },
 };
