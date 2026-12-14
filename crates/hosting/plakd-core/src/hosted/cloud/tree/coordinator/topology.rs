@@ -432,11 +432,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 if tree.hosted_command_capacity() {
                     return Ok(Err(TopologyError::new(TopologyErrorCode::Capacity, "tree command capacity reached")));
                 }
-                match tree.hosted_send(caller, request, now.max(0).unsigned_abs()) {
-                    Ok((mail, delivery)) => {
-                        self.deliver_mail(tx, tree, &mail, delivery, now)?;
-                        Ok(Some(json!({"message_id": mail.message_id, "disposition": mail.disposition})))
+                // A followup to a child in its own live fork parks on the
+                // copy's refresh and is sent once it settles.
+                let refresh = match Self::runner_name(tx, tree)? {
+                    Some(runner) => tree.hosted_refresh_stage(caller, request, &runner),
+                    None => Ok(None),
+                };
+                match refresh {
+                    Ok(Some(intent)) => {
+                        self.park_stage(tx, tree, line, call, record, intent, now)?;
+                        Ok(None)
                     }
+                    Ok(None) => match tree.hosted_send(caller, request, None, now.max(0).unsigned_abs()) {
+                        Ok((mail, delivery)) => {
+                            self.deliver_mail(tx, tree, &mail, delivery, now)?;
+                            Ok(Some(json!({"message_id": mail.message_id, "disposition": mail.disposition})))
+                        }
+                        Err(error) => Err(error),
+                    },
                     Err(error) => Err(error),
                 }
             }
@@ -473,7 +486,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// Stages what a child's delivery needs: a steer of its running turn,
     /// or its followup attempt's first Start, which carries the message.
-    fn deliver_mail(
+    pub(super) fn deliver_mail(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,

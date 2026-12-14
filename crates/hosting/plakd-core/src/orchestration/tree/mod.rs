@@ -9,6 +9,7 @@ mod candidates;
 pub(crate) mod hosted;
 pub mod intents;
 mod records;
+pub mod refresh;
 mod stages;
 mod workspaces;
 

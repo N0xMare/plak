@@ -22,7 +22,10 @@
 use std::pin::pin;
 
 use futures_util::future::{Either, select};
-use plakd_wire_types::vcs::{AdoptFailure, AdoptLanding, MintedCopy, VcsError, VcsSnapshot};
+use plakd_wire_types::vcs::{
+    AdoptFailure, AdoptLanding, MintedCopy, RefreshApplied, RefreshPreparation, VcsCall, VcsError,
+    VcsErrorKind, VcsSnapshot,
+};
 use plakous::runner::protocol::{
     HostFrame, Operation, Request, RequestClass, RunnerFrame, capabilities,
 };
@@ -32,6 +35,7 @@ use serde_json::{Value, json};
 use crate::hosted::cloud::LocalTimerKind;
 use crate::hosted::cloud::runner::{EFFECT_WINDOW_MS, Link, LinkError, RunnerRoute, digest};
 use crate::orchestration::tree::intents::{ParkedCall, VcsDispatch, VcsStageIntent, VcsStageKind};
+use crate::orchestration::tree::refresh::{RefreshReport, RefreshSettled};
 use crate::orchestration::tree::{
     AttemptFailure, MintSettled, OperationRecord, StageOutcome, TopologyError, stage_outcome,
 };
@@ -362,12 +366,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return Ok(false);
         }
         // A probe is asked once, before the stage's first send: its answer
-        // may settle the stage with nothing sent.
+        // may settle the stage with nothing sent, or name the effect.
+        let mut planned = None;
         if let (Some(probe), None, 0) = (&intent.probe, &intent.dispatched, intent.step) {
-            let refusal = match self.read(link, runner, probe).await {
-                Ok(RunnerFrame::Result { payload, .. }) => probe_refusal(intent.stage, payload),
+            let probed = match self.read(link, runner, probe).await {
+                Ok(RunnerFrame::Result { payload, .. }) => probed(intent, payload),
                 // Nothing ran, and asking again is refused again.
-                Ok(RunnerFrame::Refused { refusal, .. }) => Some(Ran::Refused(format!(
+                Ok(RunnerFrame::Refused { refusal, .. }) => Probed::Settle(Ran::Refused(format!(
                     "the runner refused the probe: {refusal:?}"
                 ))),
                 _ => {
@@ -375,9 +380,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     return Ok(false);
                 }
             };
-            if let Some(refusal) = refusal {
-                self.settle(id, intent, refusal, host)?;
-                return Ok(false);
+            match probed {
+                Probed::Proceed => {}
+                Probed::Settle(ran) => {
+                    self.settle(id, intent, ran, host)?;
+                    return Ok(false);
+                }
+                Probed::Effect(call) => planned = Some(call),
             }
         }
         let now = host.now_ms();
@@ -388,6 +397,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(None);
             };
             let replay = current.dispatched.clone();
+            // A planned effect is recorded with its dispatch, before it runs.
+            if let Some(call) = planned.take() {
+                current.call = call;
+            }
             if replay.is_none() {
                 current.dispatched = Some(VcsDispatch {
                     instance: hello.clone(),
@@ -467,6 +480,23 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
             // An adopt the runner did not prove inert may have landed in
             // part.
+            // A refresh the runner did not prove inert may have written
+            // part of the copy.
+            RunnerFrame::Error { error, .. }
+                if intent.stage == VcsStageKind::Refresh && !error.proven_no_effect =>
+            {
+                let unknown: std::result::Result<(), VcsError> = Err(VcsError::new(
+                    VcsErrorKind::RecoveryRequired,
+                    format!("the refresh failed: {}", error.error),
+                ));
+                let ran = serde_json::to_value(unknown).map_or_else(
+                    |_| Ran::Refused("the refresh failed".to_owned()),
+                    Ran::Payload,
+                );
+                self.settle(id, &intent, ran, host)?;
+                let _ = link.send(&HostFrame::Ack { request_id });
+                Ok(false)
+            }
             RunnerFrame::Error { error, .. }
                 if intent.stage == VcsStageKind::Adopt && !error.proven_no_effect =>
             {
@@ -498,12 +528,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 Ok(false)
             }
             // The same instance proves the key never ran, and tombstoned it.
-            RunnerFrame::NotSeen { .. } if same => self.next_step(id, host),
-            RunnerFrame::StaleRequest { .. } => self.next_step(id, host),
+            RunnerFrame::NotSeen { .. } if same => self.next_step(id, host, false),
+            RunnerFrame::StaleRequest { .. } => self.next_step(id, host, false),
             RunnerFrame::NotSeen { .. }
             | RunnerFrame::Spent { .. }
             | RunnerFrame::Expired { .. } => match stage_outcome(&intent) {
-                StageOutcome::Rerun => self.next_step(id, host),
+                StageOutcome::Rerun => self.next_step(id, host, true),
                 StageOutcome::Fault => {
                     let reason = "the runner can no longer tell whether it ran";
                     self.fault(id, &intent, reason, host)?;
@@ -541,8 +571,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .await
     }
 
-    /// Moves stage `id` to its next step key, undispatched.
-    fn next_step(&self, id: &str, host: &dyn VcsHost) -> Result<bool> {
+    /// Moves stage `id` to its next step key, undispatched. A refresh
+    /// whose earlier step may have run (`unknown`) reruns as a recovery,
+    /// which finishes or abandons it from the copy's exact state.
+    fn next_step(&self, id: &str, host: &dyn VcsHost, unknown: bool) -> Result<bool> {
         let now = host.now_ms();
         self.store.update_with(|tx, tree| {
             let Some(mut intent) = tree.vcs_stage(id) else {
@@ -550,6 +582,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             };
             intent.step = intent.step.saturating_add(1);
             intent.dispatched = None;
+            if unknown
+                && intent.stage == VcsStageKind::Refresh
+                && let Some(call) = intent.call.as_object_mut()
+            {
+                call.insert("recover".to_owned(), Value::Bool(true));
+            }
             tree.put_vcs_stage(id, &intent).map_err(topology_error)?;
             self.arm(tx, id, now)?;
             Ok(true)
@@ -732,6 +770,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 };
                 self.answer_parked(tx, tree, intent.parked.as_ref(), reply, now)?;
             }
+            VcsStageKind::Refresh => {
+                let settled = match serde_json::from_value::<VcsCall>(intent.call.clone()) {
+                    Ok(VcsCall::ApplyRefresh { plan, .. }) => {
+                        tree.hosted_finish_apply(&workspace, &plan, decode::<RefreshApplied>(ran))
+                    }
+                    _ => ProductAgentTree::hosted_finish_prepare(decode::<RefreshPreparation>(ran)),
+                };
+                self.send_followup(tx, tree, intent, settled, now)?;
+            }
             VcsStageKind::Unpin => tree.hosted_finish_unpin(intent),
             VcsStageKind::Reclaim => {
                 tree.hosted_finish_reclaim(&workspace, decode::<()>(ran));
@@ -810,17 +857,107 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             Ok(admitted) => admitted,
             Err(error) => return Ok(Err(error)),
         };
-        let Some(mut intent) = intent else {
+        let Some(intent) = intent else {
             return Ok(Ok(Some(reply)));
         };
+        self.park_stage(tx, tree, line, call, record, intent, now)?;
+        Ok(Ok(None))
+    }
+
+    /// Records `intent` with `call` parked on it until it settles.
+    pub(super) fn park_stage(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        line: &NodeLineId,
+        call: &TopologyCall,
+        record: &OperationRecord,
+        mut intent: VcsStageIntent,
+        now: i64,
+    ) -> Result<()> {
         intent.parked = Some(ParkedCall {
             receipt: record.operation_id.clone(),
             line: line.as_str().to_owned(),
             call: call.call.clone(),
             attempt: call.attempt.clone(),
         });
-        self.begin_stage(tx, tree, &intent, now)?;
-        Ok(Ok(None))
+        self.begin_stage(tx, tree, &intent, now).map(drop)
+    }
+
+    /// Sends the followup a settled refresh held, its report riding the
+    /// child's Start, and answers the parent's parked call with its
+    /// receipt. The send is admitted again: what changed while the refresh
+    /// ran refuses it as it would refuse any send.
+    fn send_followup(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        intent: &VcsStageIntent,
+        settled: RefreshSettled,
+        now: i64,
+    ) -> Result<()> {
+        let Some(request) = &intent.mail else {
+            return Ok(());
+        };
+        let refused = |code: TopologyErrorCode, message: &str, report: Option<&RefreshReport>| {
+            let mut reply = json!({ "error": { "code": code, "message": message } });
+            if let Some(report) = report {
+                reply["refresh"] = json!(report);
+            }
+            reply
+        };
+        let reply = match settled {
+            RefreshSettled::Fault(reason) => refused(
+                TopologyErrorCode::WorkspaceRecoveryRequired,
+                &format!(
+                    "the child's copy was left in an unknown state by its refresh and nothing                      was sent; inspect it before following up again: {reason}"
+                ),
+                None,
+            ),
+            RefreshSettled::Send(report) => {
+                let caller = tree
+                    .nodes()
+                    .get(&intent.agent_id)
+                    .and_then(|node| node.parent_agent_id.clone())
+                    .unwrap_or_default();
+                tree.hosted_prune_commands();
+                if tree.teardown_since().is_some() {
+                    refused(
+                        TopologyErrorCode::RecipientClosed,
+                        "the session was deleted; nothing was sent",
+                        report.as_ref(),
+                    )
+                } else if tree.hosted_command_capacity() {
+                    refused(
+                        TopologyErrorCode::Capacity,
+                        "tree command capacity reached",
+                        report.as_ref(),
+                    )
+                } else {
+                    let line = report.as_ref().map(RefreshReport::start_line);
+                    match tree.hosted_send(
+                        &caller,
+                        request,
+                        line.as_deref(),
+                        now.max(0).unsigned_abs(),
+                    ) {
+                        Ok((mail, delivery)) => {
+                            self.deliver_mail(tx, tree, &mail, delivery, now)?;
+                            let mut reply = json!({
+                                "message_id": mail.message_id,
+                                "disposition": mail.disposition,
+                            });
+                            if let Some(report) = &report {
+                                reply["refresh"] = json!(report);
+                            }
+                            reply
+                        }
+                        Err(error) => refused(error.code, &error.message, report.as_ref()),
+                    }
+                }
+            }
+        };
+        self.answer_parked(tx, tree, intent.parked.as_ref(), reply, now)
     }
 
     /// Opens a freshly reserved forked child's mint. Without a runner to
@@ -855,6 +992,44 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
         }
     }
+}
+
+/// What a probe's answer does to its stage.
+enum Probed {
+    /// The stage's effect runs.
+    Proceed,
+    /// The stage settles with this answer, nothing sent.
+    Settle(Ran),
+    /// The stage's effect is this call, recorded before it is sent.
+    Effect(Value),
+}
+
+fn probed(intent: &VcsStageIntent, payload: Value) -> Probed {
+    if intent.stage != VcsStageKind::Refresh {
+        return probe_refusal(intent.stage, payload).map_or(Probed::Proceed, Probed::Settle);
+    }
+    let Ok(Ok(RefreshPreparation::Ready(plan))) = serde_json::from_value::<
+        std::result::Result<RefreshPreparation, VcsError>,
+    >(payload.clone()) else {
+        return Probed::Settle(Ran::Payload(payload));
+    };
+    let asked = intent
+        .probe
+        .clone()
+        .and_then(|probe| serde_json::from_value::<VcsCall>(probe).ok());
+    if !matches!(asked, Some(VcsCall::PrepareRefresh { request }) if request == plan.request) {
+        return Probed::Settle(Ran::Refused(
+            "the runner planned a refresh of another copy".to_owned(),
+        ));
+    }
+    serde_json::to_value(VcsCall::ApplyRefresh {
+        plan: *plan,
+        recover: false,
+    })
+    .map_or_else(
+        |_| Probed::Settle(Ran::Refused("the refresh plan is not encodable".to_owned())),
+        Probed::Effect,
+    )
 }
 
 /// The refusal a probe's answer settles its stage with, if it does.

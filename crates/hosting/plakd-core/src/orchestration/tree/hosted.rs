@@ -31,6 +31,15 @@ pub(crate) enum HostedDelivery {
     Followup,
 }
 
+/// An admitted hosted send, before anything is recorded.
+pub(crate) struct HostedSend {
+    purpose: MessagePurpose,
+    priority: MessagePriority,
+    delivery: HostedDelivery,
+    /// The followup attempt's schema and digest.
+    followup: Option<(String, String)>,
+}
+
 impl ProductAgentTree {
     pub(crate) fn reopen_coordinator(&mut self) {
         if matches!(
@@ -472,13 +481,51 @@ impl ProductAgentTree {
 
     /// Admits one message. A parent's urgent mail steers its running child;
     /// `followup` re-tasks an idle finished child on a new attempt; anything
-    /// else waits in the recipient's inbox for its next command or wait.
+    /// else waits in the recipient's inbox for its next command or wait. A
+    /// followup's refresh report rides its Start as `start_line`.
     pub(crate) fn hosted_send(
         &mut self,
         caller: &str,
         request: &SendAgentMessageRequest,
+        start_line: Option<&str>,
         now: u64,
     ) -> Result<(MailRecord, HostedDelivery)> {
+        let body = match start_line {
+            Some(line) => format!("{}\n\n{line}", request.message),
+            None => request.message.clone(),
+        };
+        let admitted = self.hosted_admit_send(caller, request, body.len())?;
+        let message_id = self.hosted_message_id()?;
+        if let Some((schema, digest)) = admitted.followup {
+            self.open_hosted_followup(&request.agent_id, schema, digest, now);
+        }
+        let mail = MailRecord {
+            message_id,
+            from: caller.to_owned(),
+            to: request.agent_id.clone(),
+            body,
+            purpose: admitted.purpose,
+            priority: admitted.priority,
+            in_reply_to: request.in_reply_to.clone(),
+            disposition: match admitted.delivery {
+                HostedDelivery::Inbox => MailDisposition::Queued,
+                HostedDelivery::Steer => MailDisposition::Steered,
+                HostedDelivery::Followup => MailDisposition::Started,
+            },
+            durable: MailDurableState::Accepted,
+        };
+        self.insert_hosted_mail(mail.clone());
+        Ok((mail, admitted.delivery))
+    }
+
+    /// Every refusal of [`Self::hosted_send`] for a body of `body_bytes`,
+    /// changing nothing.
+    pub(crate) fn hosted_admit_send(
+        &self,
+        caller: &str,
+        request: &SendAgentMessageRequest,
+        body_bytes: usize,
+    ) -> Result<HostedSend> {
         self.require_live()?;
         request
             .validate(caller)
@@ -534,7 +581,7 @@ impl ProductAgentTree {
                 "reply must reverse the referenced direction",
             ));
         }
-        self.check_mailbox_budget(&request.agent_id, request.message.len())?;
+        self.check_mailbox_budget(&request.agent_id, body_bytes)?;
         // Urgent by default only from a parent to its running child.
         let priority = request.priority.unwrap_or(
             if active
@@ -553,27 +600,12 @@ impl ProductAgentTree {
         } else {
             HostedDelivery::Inbox
         };
-        let message_id = self.hosted_message_id()?;
-        if let Some((schema, digest)) = followup {
-            self.open_hosted_followup(&target.agent_id, schema, digest, now);
-        }
-        let mail = MailRecord {
-            message_id,
-            from: caller.to_owned(),
-            to: request.agent_id.clone(),
-            body: request.message.clone(),
+        Ok(HostedSend {
             purpose,
             priority,
-            in_reply_to: request.in_reply_to.clone(),
-            disposition: match delivery {
-                HostedDelivery::Inbox => MailDisposition::Queued,
-                HostedDelivery::Steer => MailDisposition::Steered,
-                HostedDelivery::Followup => MailDisposition::Started,
-            },
-            durable: MailDurableState::Accepted,
-        };
-        self.insert_hosted_mail(mail.clone());
-        Ok((mail, delivery))
+            delivery,
+            followup,
+        })
     }
 
     /// Native `admit_followup` for a hosted child, which shares its parent's

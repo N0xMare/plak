@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{AttemptId, CandidateId, OperationRecord, TopologyError, TopologyErrorCode};
-use crate::orchestration::protocol::WorkspaceStatus;
+use crate::orchestration::protocol::{SendAgentMessageRequest, WorkspaceStatus};
 
 /// One VCS stage the tree asks its runner to run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -28,6 +28,9 @@ pub enum VcsStageKind {
     Unpin,
     /// Removing an idle copy once its coverage is proved.
     Reclaim,
+    /// Merging a parent's current state into its child's copy before a
+    /// followup.
+    Refresh,
 }
 
 /// How recovery treats a stage whose step outcome it cannot learn.
@@ -87,8 +90,12 @@ pub struct VcsStageIntent {
     pub evidence: Vec<String>,
     /// A seal taken for an idle reclamation reclaims again once recorded.
     pub reclaim: bool,
-    /// The parked topology call an adopt or discard answers once settled.
+    /// The parked topology call an adopt, discard or refresh answers once
+    /// settled.
     pub parked: Option<ParkedCall>,
+    /// The followup a refresh sends once it settles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<SendAgentMessageRequest>,
 }
 
 /// A model's topology call held open until its stage settles.
@@ -133,6 +140,7 @@ impl VcsStageIntent {
             evidence: Vec::new(),
             reclaim: false,
             parked: None,
+            mail: None,
         }
     }
 

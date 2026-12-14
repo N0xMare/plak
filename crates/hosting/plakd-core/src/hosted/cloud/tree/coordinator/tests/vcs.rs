@@ -288,8 +288,12 @@ struct Fixture {
 impl Fixture {
     /// A tree over a fresh git repository, its root line created.
     fn new() -> (Self, TreeCoordinator<NativeDatabase>) {
+        Self::over(git_repo())
+    }
+
+    /// A tree over `repo`, its root line created.
+    fn over(repo: tempfile::TempDir) -> (Self, TreeCoordinator<NativeDatabase>) {
         let dir = tempfile::tempdir().unwrap();
-        let repo = git_repo();
         let path = repo.path().canonicalize().unwrap();
         let effects = Arc::new(Mutex::new(Vec::new()));
         let script = Script::default();
@@ -1129,5 +1133,388 @@ fn deleting_a_session_whose_runner_is_gone_still_finishes() {
             "the runner was never reached"
         );
         assert_eq!(fixture.runner.effects(), ["mint", "seal"]);
+    });
+}
+
+fn followup(agent: &str, refresh: Option<bool>) -> TopologyTool {
+    let mut request = mail_to(agent, "carry on");
+    request.purpose = Some(crate::orchestration::protocol::MessagePurpose::Followup);
+    request.refresh = refresh;
+    TopologyTool::SendAgentMessage(request)
+}
+
+/// The text of `agent`'s followup Start.
+fn followup_start(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> String {
+    rows(tree, |rows| {
+        rows.commands()
+            .values()
+            .find(|command| {
+                command.recipient == agent && command.kind == AgentCommandKind::Followup
+            })
+            .expect("the followup was started")
+            .text
+            .clone()
+    })
+}
+
+fn base(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> String {
+    rows(tree, |rows| {
+        rows.workspaces()[&format!("ws-{agent}")]
+            .base_commit
+            .clone()
+            .unwrap()
+    })
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// A forked child that ended in its copy, sealed and idle. The child left
+/// `CHILD.txt` beside an unchanged `SEED.txt`, or `seed` as `SEED.txt`.
+async fn idle_child(
+    fixture: &Fixture,
+    tree: &TreeCoordinator<NativeDatabase>,
+    host: &Host,
+    name: &str,
+    seed: Option<&str>,
+) -> (String, PathBuf) {
+    let child = fixture.fork(tree, name);
+    settle_stages(tree, host).await;
+    let (path, _) = copy(tree, &child);
+    std::fs::write(path.join("CHILD.txt"), "child\n").unwrap();
+    run_child(fixture, tree, &child, 1, seed.unwrap_or("seed\n"), 100);
+    settle_stages(tree, host).await;
+    (child, path)
+}
+
+/// A followup to an idle child in its own live fork first merges the
+/// parent's current, uncommitted state into the copy: the parent's file
+/// arrives, the child's own work stays uncommitted beside it, the copy's
+/// base moves to the parent's state, and the report rides both the
+/// parent's receipt and the child's Start.
+#[test]
+fn a_followup_refreshes_a_live_fork_onto_its_parents_state() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let (child, path) = idle_child(&fixture, &tree, &host, "one", None).await;
+        let before = base(&tree, &child);
+        std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+
+        let parked = fixture.call(&tree, "followup", followup(&child, None));
+        assert_eq!(parked, json!({"kind": "pending"}));
+        settle_stages(&tree, &host).await;
+        let receipt = fixture.call(&tree, "followup", followup(&child, None));
+        let result = &receipt["result"];
+        assert_eq!(result["disposition"], "started", "{receipt}");
+        assert_eq!(result["refresh"]["status"], "refreshed", "{receipt}");
+        let after = base(&tree, &child);
+        assert_ne!(after, before);
+        assert_eq!(result["refresh"]["base"], after.as_str(), "{receipt}");
+
+        assert_eq!(read(&path.join("SEED.txt")), "parent\n");
+        assert_eq!(read(&path.join("CHILD.txt")), "child\n");
+        let status = std::process::Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(status.stdout).unwrap(),
+            "?? CHILD.txt\n",
+            "the parent's state is the new base; the child's work stays uncommitted"
+        );
+        assert_eq!(read(&fixture.repo.join("SEED.txt")), "parent\n");
+        let start = followup_start(&tree, &child);
+        assert!(start.contains("carry on"), "{start}");
+        assert!(
+            start.contains(&format!(
+                "Your workspace was refreshed onto the parent's current state (base {}).",
+                &after[..12]
+            )),
+            "{start}"
+        );
+        assert_eq!(
+            fixture
+                .runner
+                .effects()
+                .iter()
+                .filter(|effect| *effect == "apply_refresh")
+                .count(),
+            1
+        );
+        assert_eq!(open_stages(&tree), Vec::<String>::new());
+    });
+}
+
+/// A parent whose state conflicts with its child's changes nothing in the
+/// copy; the followup still starts, naming the conflicting paths.
+#[test]
+fn a_conflicting_refresh_leaves_the_copy_and_reports_its_paths() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let (child, path) = idle_child(&fixture, &tree, &host, "one", Some("child\n")).await;
+        let before = base(&tree, &child);
+        std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+
+        fixture.call(&tree, "followup", followup(&child, None));
+        settle_stages(&tree, &host).await;
+        let receipt = fixture.call(&tree, "followup", followup(&child, None));
+        let refresh = &receipt["result"]["refresh"];
+        assert_eq!(receipt["result"]["disposition"], "started", "{receipt}");
+        assert_eq!(refresh["status"], "conflict", "{receipt}");
+        assert_eq!(refresh["paths_total"], 1, "{receipt}");
+        assert_eq!(refresh["paths"][0]["path"], "SEED.txt", "{receipt}");
+        assert_eq!(read(&path.join("SEED.txt")), "child\n");
+        assert_eq!(base(&tree, &child), before);
+        let start = followup_start(&tree, &child);
+        assert!(
+            start.contains("merging the parent's current state conflicts in 1 path(s): SEED.txt"),
+            "{start}"
+        );
+        assert!(
+            !fixture
+                .runner
+                .effects()
+                .contains(&"apply_refresh".to_owned())
+        );
+    });
+}
+
+/// `refresh=false` sends at once and leaves the copy; an unchanged parent
+/// refreshes nothing and reports nothing; `refresh=true` to a child that
+/// shares its parent's checkout is refused.
+#[test]
+fn a_refresh_is_opted_out_unchanged_or_refused_where_it_cannot_apply() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let (one, _) = idle_child(&fixture, &tree, &host, "one", None).await;
+        let (two, two_path) = idle_child(&fixture, &tree, &host, "two", None).await;
+
+        let unchanged = fixture.call(&tree, "unchanged", followup(&one, Some(true)));
+        assert_eq!(unchanged, json!({"kind": "pending"}));
+        settle_stages(&tree, &host).await;
+        let unchanged = fixture.call(&tree, "unchanged", followup(&one, Some(true)));
+        assert_eq!(unchanged["result"]["disposition"], "started", "{unchanged}");
+        assert!(unchanged["result"].get("refresh").is_none(), "{unchanged}");
+        assert!(!followup_start(&tree, &one).contains("Your workspace"));
+
+        std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+        let opted = fixture.call(&tree, "opted", followup(&two, Some(false)));
+        assert_eq!(opted["result"]["disposition"], "started", "{opted}");
+        assert!(opted["result"].get("refresh").is_none(), "{opted}");
+        assert_eq!(open_stages(&tree), Vec::<String>::new());
+        assert_eq!(read(&two_path.join("SEED.txt")), "seed\n");
+
+        let shared = fixture.call(
+            &tree,
+            "shared",
+            TopologyTool::SpawnAgent(SpawnAgentRequest::test_named(
+                "implement",
+                Tier::Mutate,
+                "three",
+                "share the checkout",
+            )),
+        );
+        let inherited = shared["result"]["agent_id"].as_str().unwrap().to_owned();
+        let refused = fixture.call(&tree, "refused", followup(&inherited, Some(true)));
+        assert_eq!(refused["code"], "schema_mismatch", "{refused}");
+        assert!(
+            !fixture
+                .runner
+                .effects()
+                .contains(&"apply_refresh".to_owned())
+        );
+    });
+}
+
+/// A tree reset at each point of the apply step: the successor learns the
+/// step by replaying its key, and the runner applies the plan once.
+#[test]
+fn every_crash_point_of_a_refresh_applies_it_once() {
+    for cut in [VcsCut::Recorded, VcsCut::Sent, VcsCut::Answered] {
+        local(async move {
+            let (fixture, tree) = Fixture::new();
+            let host = fixture.host(&tree, 100);
+            let (child, path) = idle_child(&fixture, &tree, &host, "one", None).await;
+            let before = base(&tree, &child);
+            std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+            fixture.call(&tree, "followup", followup(&child, None));
+            host.cut.set(Some(cut));
+            tree.run_vcs(&host).await.unwrap();
+            assert_eq!(host.cut.get(), None, "{cut:?} was reached");
+            assert_eq!(open_stages(&tree).len(), 1, "{cut:?}");
+            drop(tree);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let (tree, host) = fixture.reopen(200);
+            settle_stages(&tree, &host).await;
+            let receipt = fixture.call(&tree, "followup", followup(&child, None));
+            assert_eq!(
+                receipt["result"]["disposition"], "started",
+                "{cut:?}: {receipt}"
+            );
+            let refresh = &receipt["result"]["refresh"];
+            assert_eq!(refresh["status"], "refreshed", "{cut:?}: {receipt}");
+            assert_eq!(read(&path.join("SEED.txt")), "parent\n", "{cut:?}");
+            assert_ne!(base(&tree, &child), before, "{cut:?}");
+            assert_eq!(refresh["base"], base(&tree, &child).as_str(), "{cut:?}");
+            let applied = fixture
+                .runner
+                .effects()
+                .iter()
+                .filter(|effect| *effect == "apply_refresh")
+                .count();
+            assert_eq!(applied, 1, "{cut:?}");
+        });
+    }
+}
+
+/// A runner restarted after a refresh step was recorded can no longer tell
+/// the tree whether it ran, so the step reruns as a recovery from the
+/// copy's exact state. A copy the runner merged before it restarted is
+/// finished, not merged twice; a copy it never touched abandons the plan
+/// and keeps its old base. The followup starts either way.
+#[test]
+fn a_restarted_runner_recovers_a_refresh_from_the_copys_state() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let (child, path) = idle_child(&fixture, &tree, &host, "one", None).await;
+        let before = base(&tree, &child);
+        std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+        fixture.call(&tree, "followup", followup(&child, None));
+        host.cut.set(Some(VcsCut::Recorded));
+        tree.run_vcs(&host).await.unwrap();
+        drop(tree);
+        fixture.runner.restart();
+        let (tree, host) = fixture.reopen(200);
+        settle_stages(&tree, &host).await;
+        let receipt = fixture.call(&tree, "followup", followup(&child, None));
+        let refresh = &receipt["result"]["refresh"];
+        assert_eq!(receipt["result"]["disposition"], "started", "{receipt}");
+        assert_eq!(refresh["status"], "skipped", "{receipt}");
+        assert_eq!(
+            refresh["reason"], "refresh stopped before applying; base unchanged",
+            "{receipt}"
+        );
+        assert_eq!(read(&path.join("SEED.txt")), "seed\n");
+        assert_eq!(base(&tree, &child), before);
+        assert_eq!(
+            fixture
+                .runner
+                .effects()
+                .iter()
+                .filter(|e| *e == "apply_refresh")
+                .count(),
+            1,
+            "only the recovery ran"
+        );
+    });
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let (child, path) = idle_child(&fixture, &tree, &host, "one", None).await;
+        std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+        fixture.call(&tree, "followup", followup(&child, None));
+        host.cut.set(Some(VcsCut::Answered));
+        tree.run_vcs(&host).await.unwrap();
+        drop(tree);
+        fixture.runner.restart();
+        let (tree, host) = fixture.reopen(200);
+        settle_stages(&tree, &host).await;
+        let receipt = fixture.call(&tree, "followup", followup(&child, None));
+        assert_eq!(
+            receipt["result"]["refresh"]["status"], "refreshed",
+            "{receipt}"
+        );
+        assert_eq!(read(&path.join("SEED.txt")), "parent\n");
+        assert_eq!(read(&path.join("CHILD.txt")), "child\n");
+        assert_eq!(
+            fixture
+                .runner
+                .effects()
+                .iter()
+                .filter(|effect| *effect == "apply_refresh")
+                .count(),
+            2,
+            "the apply, then its recovery"
+        );
+    });
+}
+
+/// A jj copy is not refreshed: the followup reports it skipped and starts
+/// on the copy's old base.
+#[test]
+fn a_jj_copy_reports_its_refresh_skipped() {
+    use plakd_runner::workspace::vcs_fixtures::{jj_available, jj_repo};
+    assert!(
+        jj_available(),
+        "workspace tests need jj (PLAK_TEST_JJ or PATH)"
+    );
+    local(async {
+        let (fixture, tree) = Fixture::over(jj_repo());
+        let host = fixture.host(&tree, 100);
+        let (child, path) = idle_child(&fixture, &tree, &host, "one", None).await;
+        let before = base(&tree, &child);
+        std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+        fixture.call(&tree, "followup", followup(&child, None));
+        settle_stages(&tree, &host).await;
+        let receipt = fixture.call(&tree, "followup", followup(&child, None));
+        let refresh = &receipt["result"]["refresh"];
+        assert_eq!(receipt["result"]["disposition"], "started", "{receipt}");
+        assert_eq!(refresh["status"], "skipped", "{receipt}");
+        assert_eq!(
+            refresh["reason"], "refresh is not yet available for jj copies",
+            "{receipt}"
+        );
+        assert_eq!(read(&path.join("SEED.txt")), "seed\n");
+        assert_eq!(base(&tree, &child), before);
+        assert!(
+            followup_start(&tree, &child)
+                .contains("Your workspace was not refreshed: refresh is not yet available for jj copies; your base is unchanged."),
+        );
+    });
+}
+
+/// An apply that failed without proving it wrote nothing leaves the copy
+/// in an unknown state: the followup is refused, nothing is sent, and the
+/// copy is kept from reclamation. A later followup prepares again.
+#[test]
+fn an_unproven_refresh_failure_refuses_the_followup_and_keeps_the_copy() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let (child, path) = idle_child(&fixture, &tree, &host, "one", None).await;
+        std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+        fixture.runner.script("apply_refresh", Scripted::Fail);
+        fixture.call(&tree, "followup", followup(&child, None));
+        settle_stages(&tree, &host).await;
+        let refused = fixture.call(&tree, "followup", followup(&child, None));
+        assert_eq!(
+            refused["result"]["error"]["code"], "workspace_recovery_required",
+            "{refused}"
+        );
+        assert!(refused["result"].get("message_id").is_none(), "{refused}");
+        assert_eq!(
+            status(&tree, &child),
+            NodeStatus::Failed,
+            "nothing was sent"
+        );
+        assert!(rows(&tree, |rows| rows
+            .reclaim_due(&format!("ws-{child}"))
+            .is_none()));
+        assert!(path.is_dir());
+
+        fixture.call(&tree, "again", followup(&child, None));
+        settle_stages(&tree, &host).await;
+        let receipt = fixture.call(&tree, "again", followup(&child, None));
+        assert_eq!(
+            receipt["result"]["refresh"]["status"], "refreshed",
+            "{receipt}"
+        );
+        assert_eq!(read(&path.join("SEED.txt")), "parent\n");
     });
 }

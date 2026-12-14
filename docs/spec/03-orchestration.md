@@ -2139,7 +2139,7 @@ when every create field is equal. A refused seed or a head the source
 cannot export settles the line as `seed_refused`, reported to the tree;
 a transient export failure is retried with backoff.
 
-Workspace effects (mint, seal, adopt, unmint, pin) are runner tree
+Workspace effects (mint, seal, adopt, refresh, unmint, pin) are runner tree
 operations keyed by tree and recorded operation id and issued by the tree
 object's host instance (chapter 01 §8.4). Reopen and recovery follow
 sections 14.1 and 14.2 on every object wake, rebuilt from storage; an
@@ -2149,8 +2149,7 @@ its stable identity, never by repeating the effect.
 A hosted tree runs its workspace effects on the session's paired runner,
 the one its root runs on. `workspace=fork` mints the child's copy there;
 another `runner`, candidate `inputs` and a template's `requires_native_mint`
-stay refused `mint_unavailable` until copies cross runners. Refresh is not
-offered.
+stay refused `mint_unavailable` until copies cross runners.
 
 Each effect is one stage: an `agent_operations` row of kind `vcs_stage`,
 named `plak:vcs_stage:<id>`, whose request is the exact `vcs.effect`
@@ -2186,7 +2185,27 @@ status. `adopt_candidate` refuses `revert` and `accept_conflicts`
 `adopt_not_applicable`. `discard_workspace` removes the copy, then drops
 the pin of each unadopted candidate and its record. An adopt or discard
 parks its call until the stage settles, and the tree answers it as a
-parked wait's result. A copy idle for the epoch's `workspace_idle_seconds`
+parked wait's result.
+
+A followup to an idle child in its own fork refreshes its copy first
+(section 6.8) unless `refresh=false`; `refresh=true` to a child sharing
+its parent's checkout refuses `schema_mismatch`. The followup is admitted
+with room for the report line, then parks on a refresh stage carrying the
+followup: its probe is `prepare_refresh` against the parent's checkout,
+and a `Ready` plan is recorded as the stage's `apply_refresh` with its
+dispatch, before the copy is written. Unchanged, skipped and conflicted
+preparations settle the stage with nothing applied. A step the runner can
+no longer tell reruns with `recover`, which finishes or abandons the plan
+from the copy's exact state; a prepare interrupted before its plan was
+recorded is asked again. Once the stage settles the followup is admitted
+again and sent, its report after the message in the child's Start and in
+the parent's receipt as `refresh`. An apply that ends `recovery_required`,
+or fails without proving it wrote nothing, refuses the followup
+`workspace_recovery_required`, sends nothing and keeps the copy from
+reclamation; a later followup prepares again. The tree sees no child jobs,
+so it does not skip a child with running jobs.
+
+A copy idle for the epoch's `workspace_idle_seconds`
 since its last attempt ended or seal was taken is sealed if needed,
 proved covered by `CheckReclaimable` and removed (`clean_removed`); a copy
 whose coverage cannot be proved is retained and never reclaimed again.
