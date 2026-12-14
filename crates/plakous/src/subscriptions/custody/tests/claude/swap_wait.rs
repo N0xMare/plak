@@ -208,10 +208,11 @@ async fn a_turn_crosses_a_gateway_swap_with_one_dispatch() -> TestResult {
 async fn final_authority_releases_the_slot_then_dispatches_once() -> TestResult {
     let swap = Swap::new().await?;
     std::fs::remove_file(&swap.socket_path)?;
-    // Preparation uses Facts then Refresh; the second connection can still
-    // answer, but the final check's new dial has no listener.
+    // Preparation reads Facts only (the token is not due, so no Refresh);
+    // that connection still answers, but the final check's new dial has no
+    // listener.
     let incumbent =
-        Socket::bind_with_gap(&swap.socket_path, swap.destination.clone(), true, Some(2))?;
+        Socket::bind_with_gap(&swap.socket_path, swap.destination.clone(), true, Some(1))?;
     let mut turn = swap.agent.prompt("fixture prompt").await?;
     timeout(
         Duration::from_secs(5),
@@ -220,7 +221,7 @@ async fn final_authority_releases_the_slot_then_dispatches_once() -> TestResult 
         }),
     )
     .await??;
-    assert_eq!(incumbent.connections.load(Ordering::Relaxed), 2);
+    assert_eq!(incumbent.connections.load(Ordering::Relaxed), 1);
     tokio::time::pause();
     let mut result = Box::pin(turn.result());
     tokio::select! {

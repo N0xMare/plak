@@ -115,7 +115,6 @@ fn user_agent() -> &'static str {
 }
 #[cfg(not(target_arch = "wasm32"))]
 const STORED_VERSION: u32 = 3;
-#[cfg(not(target_arch = "wasm32"))]
 const REFRESH_SKEW_SECONDS: u64 = 120;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_TOKEN_BYTES: usize = 128 * 1024;

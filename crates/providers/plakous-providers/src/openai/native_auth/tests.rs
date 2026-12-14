@@ -4403,12 +4403,12 @@ impl crate::transport::ExchangeObservation for InferenceObserver {
 
 #[tokio::test]
 async fn inference_observer_excludes_refresh_and_catalog_without_changing_identity() -> TestResult {
-    assert_inference_observation(false).await
+    Box::pin(assert_inference_observation(false)).await
 }
 
 #[tokio::test]
 async fn resolver_preserves_caller_client_observer_without_inference_override() -> TestResult {
-    assert_inference_observation(true).await
+    Box::pin(assert_inference_observation(true)).await
 }
 
 async fn assert_inference_observation(inherited: bool) -> TestResult {

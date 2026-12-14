@@ -231,3 +231,72 @@ async fn a_custodied_login_binds_and_sends_exactly_what_the_local_login_does() -
     assert!(custodied.logout_local().is_err());
     Ok(())
 }
+
+/// A custodied login asks its custodian for `IfDue` only when its facts are
+/// due: Ready outside the refresh skew sends nothing, inside it or while a
+/// claimed refresh is in flight sends `IfDue`, and a 401 always sends
+/// `AfterRejection`.
+#[tokio::test]
+async fn a_custodied_login_refreshes_only_when_due_or_rejected() -> TestResult {
+    use crate::auth::custody::RefreshRequest;
+    use crate::native_auth_fixture::custody::ScriptedCustodian;
+    let slot = CustodySlot::new("claude")?;
+    let device = "ab".repeat(32);
+    let custodian = ScriptedCustodian::ready(
+        &slot,
+        Duration::from_secs(60 * 60),
+        &[
+            (
+                crate::anthropic::CLAUDE_ACCOUNT_UUID_IDENTITY,
+                tests::TEST_GRANT_BINDING,
+            ),
+            (crate::anthropic::CLAUDE_DEVICE_ID_IDENTITY, &device),
+        ],
+        &["authorization"],
+    )
+    .map_err(|error| error.to_string())?;
+    let acceptance = crate::anthropic::ClaudeCompatibilityAcceptance::accept_exact(
+        CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
+        CLAUDE_OAUTH_SOURCE_REVISION,
+        crate::anthropic::oauth::CLAUDE_OAUTH_NOTICE_REVISION,
+        crate::anthropic::oauth::CLAUDE_OAUTH_KILL_SWITCH_REVISION,
+        Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0)?,
+    )?;
+    let manager = ClaudeNativeAuthManager::custodied(
+        custodian.clone(),
+        slot,
+        Client::new_http1(crate::transport::Limits::default())?,
+        acceptance,
+    )
+    .await?;
+
+    manager.refresh_if_needed().await?;
+    assert_eq!(custodian.take_refreshes(), []);
+
+    // Inside the two-minute skew.
+    let due = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?
+        + Duration::from_secs(60);
+    custodian.set(|facts| facts.access_expires_at_unix_ms = u64::try_from(due.as_millis()).ok());
+    manager.refresh_if_needed().await?;
+    assert!(matches!(
+        custodian.take_refreshes()[..],
+        [RefreshRequest::IfDue { .. }]
+    ));
+
+    // A claimed refresh in flight: one `IfDue` waits on it, and the settled
+    // Ready facts need no other.
+    custodian.set(|facts| facts.status = CustodyStatus::Refreshing);
+    manager.refresh_if_needed().await?;
+    assert!(matches!(
+        custodian.take_refreshes()[..],
+        [RefreshRequest::IfDue { .. }]
+    ));
+
+    // A 401 refreshes even a token far from expiry.
+    manager.refresh_after_rejection().await?;
+    assert!(matches!(
+        custodian.take_refreshes()[..],
+        [RefreshRequest::AfterRejection { .. }]
+    ));
+    Ok(())
+}

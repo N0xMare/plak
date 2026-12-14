@@ -50,7 +50,12 @@ impl CodexCatalogSource {
         login: &CustodiedLogin,
         renewal: Option<&CatalogRenewal<'_>>,
     ) -> Result<(CredentialFence, Digest), NativeCodexAuthError> {
-        let ready = login.ready().await?;
+        // A fetch's own IfDue refresh settled the facts under the same
+        // lifecycle lock; a renewal's ran apart, so it reads them again.
+        let ready = match renewal {
+            Some(_) => login.ready().await?,
+            None => login.settled_ready()?,
+        };
         if ready.fence.account_binding() != &self.manager.selected_account()?
             || ready.access_expires_at
                 <= self

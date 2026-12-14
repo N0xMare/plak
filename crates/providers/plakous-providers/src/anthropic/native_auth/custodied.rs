@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::auth::custody::login::{
     CustodiedAccount, CustodiedError, CustodiedField, CustodiedView, access_expires_at,
-    credential_status, opaque_binding, take_field,
+    credential_status, opaque_binding, ready_and_not_due, take_field,
 };
 use crate::auth::custody::{
     AccountFacts, CredentialFields, CustodyError, CustodyStatus, RefreshRequest,
@@ -88,12 +88,20 @@ impl CustodiedError for ClaudeNativeAuthError {
 pub(super) type ClaudeCustodiedLogin = CustodiedAccount<ClaudeNativeAuthError, ClaudeAuthorization>;
 
 impl ClaudeCustodiedLogin {
-    /// The custodian's `IfDue` refresh for the current generation.
-    pub(super) async fn refresh_if_due(&self) -> Result<AccountFacts, ClaudeNativeAuthError> {
+    /// The custodian's `IfDue` refresh for the current generation, asked
+    /// only when the facts read at `now` (Unix seconds) are not Ready with an
+    /// access token outside the refresh skew.
+    pub(super) async fn refresh_if_due(
+        &self,
+        now: u64,
+    ) -> Result<AccountFacts, ClaudeNativeAuthError> {
         let facts = self.read().await?;
         let Some(expected) = facts.expected_fence() else {
             return Ok(facts);
         };
+        if ready_and_not_due(&facts, now, super::REFRESH_SKEW_SECONDS) {
+            return Ok(facts);
+        }
         self.refresh(RefreshRequest::IfDue { expected }).await
     }
 

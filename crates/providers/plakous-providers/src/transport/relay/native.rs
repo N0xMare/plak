@@ -172,6 +172,10 @@ impl crate::transport::native::hooks::Relay for RelayClient {
 impl RelayExchange for test_hop::HopFaults {
     type Response = Response;
 
+    fn status(response: &Response) -> crate::transport::StatusCode {
+        response.status()
+    }
+
     async fn send(&self, attempt: RelayAttempt<'_>) -> Result<Answer<Response>, Failure> {
         let fault = test_hop::select(
             self,

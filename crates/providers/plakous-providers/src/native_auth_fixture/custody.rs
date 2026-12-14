@@ -372,3 +372,118 @@ pub(crate) fn advance_ready_unchanged(store: &PrivateCredentialStore) {
         .replace(fence.generation(), &record)
         .expect("the refresh commits");
 }
+
+/// A custodian answering fixed facts, recording each refresh it is asked
+/// for and answering it with the same facts, except that a claimed refresh
+/// in flight settles first, as a gateway's `IfDue` waits for it: Ready, a
+/// new generation and an hour's access. Its fields are fixture bytes.
+pub(crate) struct ScriptedCustodian {
+    facts: Mutex<crate::auth::custody::AccountFacts>,
+    refreshes: Mutex<Vec<crate::auth::custody::RefreshRequest>>,
+    fields: &'static [&'static str],
+}
+
+impl ScriptedCustodian {
+    /// Ready facts for `slot` whose access token expires `expires_in` from
+    /// now, with `wire_identity`; `fields` names the injected headers.
+    pub(crate) fn ready(
+        slot: &CustodySlot,
+        expires_in: Duration,
+        wire_identity: &[(&str, &str)],
+        fields: &'static [&'static str],
+    ) -> TestResult<Arc<Self>> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        let facts = crate::auth::custody::AccountFacts {
+            status: CustodyStatus::Ready,
+            generation: Some(crate::auth::CredentialGeneration::new(1)?),
+            access_expires_at_unix_ms: Some(u64::try_from((now + expires_in).as_millis())?),
+            selection_epoch_digest: Some(IdentityDigest::from_bytes([3; 32])),
+            account_binding: Some(IdentityDigest::from_bytes([1; 32])),
+            credential_authority: Some(IdentityDigest::from_bytes([2; 32])),
+            wire_identity: wire_identity
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            ..crate::auth::custody::AccountFacts::signed_out(slot.clone())
+        };
+        Ok(Arc::new(Self {
+            facts: Mutex::new(facts),
+            refreshes: Mutex::new(Vec::new()),
+            fields,
+        }))
+    }
+
+    /// Changes the facts every later call answers.
+    pub(crate) fn set(&self, change: impl FnOnce(&mut crate::auth::custody::AccountFacts)) {
+        change(&mut self.facts.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// The refreshes asked for since the last take.
+    pub(crate) fn take_refreshes(&self) -> Vec<crate::auth::custody::RefreshRequest> {
+        std::mem::take(
+            &mut *self
+                .refreshes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    fn current(&self) -> crate::auth::custody::AccountFacts {
+        self.facts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl crate::auth::custody::CredentialCustodian for ScriptedCustodian {
+    fn facts<'a>(
+        &'a self,
+        _slot: &'a CustodySlot,
+    ) -> crate::auth::custody::CustodyFuture<'a, crate::auth::custody::AccountFacts> {
+        Box::pin(async move { Ok(self.current()) })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        _slot: &'a CustodySlot,
+        request: crate::auth::custody::RefreshRequest,
+    ) -> crate::auth::custody::CustodyFuture<'a, crate::auth::custody::AccountFacts> {
+        self.refreshes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(request);
+        self.set(|facts| {
+            if facts.status == CustodyStatus::Refreshing {
+                facts.status = CustodyStatus::Ready;
+                facts.generation = facts.generation.and_then(|generation| {
+                    crate::auth::CredentialGeneration::new(generation.get() + 1).ok()
+                });
+                let hour = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|now| now + Duration::from_secs(60 * 60));
+                facts.access_expires_at_unix_ms =
+                    hour.ok().and_then(|at| u64::try_from(at.as_millis()).ok());
+            }
+        });
+        Box::pin(async move { Ok(self.current()) })
+    }
+
+    fn fields<'a>(
+        &'a self,
+        _slot: &'a CustodySlot,
+        expected: &'a ExpectedFence,
+    ) -> crate::auth::custody::CustodyFuture<'a, crate::auth::custody::CredentialFields> {
+        Box::pin(async move {
+            self.current().check_fence(expected)?;
+            let mut fields = crate::auth::custody::CredentialFields::new();
+            for name in self.fields {
+                fields.push(
+                    name,
+                    crate::auth::custody::CredentialField::exact(b"fixture".to_vec()),
+                );
+            }
+            Ok(fields)
+        })
+    }
+}

@@ -24,6 +24,7 @@ use super::{
     pull_claimed_body_cancellable, run_blocking, run_claimed_refresh, run_claimed_revoke,
     stored_record, validate_exact_scopes, validate_profile_at,
 };
+use crate::auth::custody::login::ready_and_not_due;
 use crate::auth::custody::{CustodyStatus, IdentityDigest, RefreshRequest as CustodyRefresh};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::select_refresh_fence;
@@ -672,6 +673,19 @@ impl CodexSubscriptionCredentialManager {
                 ) {
                     return Err(NativeCodexAuthError::Unavailable);
                 }
+                // Ready outside the skew: the custodian's IfDue would answer
+                // these facts again, so none is sent.
+                if ready_and_not_due(&facts, self.clock.now().seconds(), ACCESS_REFRESH_SKEW) {
+                    if let Some(selection) = expected
+                        && selection.account != &self.selected_account()?
+                    {
+                        return Err(NativeCodexAuthError::AccountChanged);
+                    }
+                    return login.after_refresh(
+                        &facts,
+                        expected.map(|selection| selection.selection_epoch),
+                    );
+                }
                 CustodyRefresh::IfDue {
                     expected: facts
                         .expected_fence()
@@ -1107,7 +1121,9 @@ impl CodexSubscriptionCredentialManager {
         expected: &CredentialFence,
         selection_epoch: Digest,
     ) -> Result<AuthorizationMaterial, NativeCodexAuthError> {
-        let ready = login.ready().await?;
+        // The preflight's IfDue refresh settled these facts under the same
+        // lifecycle lock.
+        let ready = login.settled_ready()?;
         if ready.fence != *expected
             || ready.selection_epoch != selection_epoch
             || ready.access_expires_at

@@ -624,7 +624,11 @@ impl ClaudeNativeAuthManager {
     ) -> Result<(), ClaudeNativeAuthError> {
         if let Some(login) = &self.custodied {
             match force {
-                RefreshForce::IfDue => login.refresh_if_due().await?,
+                RefreshForce::IfDue => {
+                    login
+                        .refresh_if_due(self.core.clock.now().seconds())
+                        .await?
+                }
                 RefreshForce::Always => login.refresh_after_rejection(None).await?,
                 RefreshForce::WhileCurrent(generation) => {
                     login.refresh_after_rejection(Some(generation)).await?
@@ -761,8 +765,11 @@ impl ClaudeNativeAuthManager {
         &self,
     ) -> Result<(), ClaudeNativeAuthError> {
         if let Some(login) = &self.custodied {
-            // The custodian hydrates the identity before it reports it.
-            login.read().await?;
+            // The custodian hydrates the identity before it reports it, so
+            // Ready kept facts that carry it need no second read.
+            if !(login.is_ready() && login.has_account_identity()) {
+                login.read().await?;
+            }
             return if login.has_account_identity() {
                 Ok(())
             } else {

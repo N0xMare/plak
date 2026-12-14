@@ -260,6 +260,16 @@ pub(crate) fn access_expires_at(facts: &AccountFacts) -> Option<u64> {
     facts.access_expires_at_unix_ms.map(|ms| ms / 1000)
 }
 
+/// Whether `facts` are Ready with an access token that expires after
+/// `lead_seconds` from `now` (Unix seconds): an `IfDue` refresh would only
+/// answer them again, so a caller sends none.
+pub(crate) fn ready_and_not_due(facts: &AccountFacts, now: u64, lead_seconds: u64) -> bool {
+    facts.status == CustodyStatus::Ready
+        && facts.expected_fence().is_some()
+        && access_expires_at(facts)
+            .is_some_and(|expires| expires > now.saturating_add(lead_seconds))
+}
+
 /// The opaque binding a custodied identity digest stands for: its hex, which
 /// no wire or persisted value carries.
 pub(crate) fn opaque_binding(digest: IdentityDigest) -> Option<AccountBinding> {

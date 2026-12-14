@@ -215,9 +215,172 @@ async fn revalidate(provider: &ResolvedProvider) -> TestResult {
     Ok(())
 }
 
+/// Custody through `server` over a bound HTTP carrier, as a hosted line
+/// reaches its gateway: each exchange is one HTTP request to a loopback
+/// listener that serves it as the in-process peer.
+async fn bound_http(
+    server: crate::gateway::server::RelayServer<InProcessGateway>,
+    credential_headers: fn(&str) -> Option<&'static [&'static str]>,
+) -> TestResult<GatewayCustody> {
+    use plakous_providers::transport::relay_server::Peer;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        while let Ok((io, _)) = listener.accept().await {
+            let server = server.clone();
+            tokio::spawn(async move {
+                let _ = server.serve(io, Peer::InProcess).await;
+            });
+        }
+    });
+    Ok(GatewayCustody::with_http_transport(
+        Arc::new(Loopback {
+            origin: plakous_providers::transport::Origin::loopback_http(
+                address.ip(),
+                address.port(),
+            )?,
+            client: plakous_providers::transport::Client::new_http1(
+                plakous_providers::transport::Limits::default(),
+            )?,
+        }),
+        plakous_providers::transport::SensitiveBytes::new(b"fixture-key".to_vec()),
+        credential_headers,
+    )?)
+}
+
+/// A bound HTTP port whose fixed gateway origin is one loopback listener.
+struct Loopback {
+    origin: plakous_providers::transport::Origin,
+    client: plakous_providers::transport::Client,
+}
+
+impl plakous_model::HttpTransport for Loopback {
+    fn send(&self, request: plakous_model::HttpRequest) -> plakous_model::HttpResponseFuture {
+        use plakous_model::{HttpResponse, HttpTransportError, HttpTransportErrorKind};
+        use plakous_providers::transport::{
+            Bytes, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Method, Request,
+        };
+        let origin = self.origin.clone();
+        let client = self.client.clone();
+        Box::pin(async move {
+            let failed = |kind| HttpTransportError::new(kind, "loopback gateway exchange failed");
+            let invalid = || failed(HttpTransportErrorKind::InvalidRequest);
+            let path = request
+                .url()
+                .strip_prefix("http://gateway.invalid")
+                .ok_or_else(invalid)?;
+            let method = Method::from_bytes(request.method().as_bytes()).map_err(|_| invalid())?;
+            let mut headers = HeaderMap::new();
+            for (name, value) in request.headers() {
+                headers.append(
+                    HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?,
+                    HeaderValue::from_bytes(value).map_err(|_| invalid())?,
+                );
+            }
+            let request = Request::new(
+                origin,
+                method,
+                path,
+                headers,
+                Bytes::copy_from_slice(request.body_bytes()),
+                client.limits(),
+            )
+            .map_err(|_| invalid())?;
+            let control = ExchangeControl::streaming(
+                std::time::Instant::now() + Duration::from_secs(60),
+                plakous_providers::transport::CancellationToken::new(),
+            );
+            let response = client
+                .execute(request, control)
+                .await
+                .map_err(|_| failed(HttpTransportErrorKind::Exchange))?;
+            let status = response.status().as_u16();
+            let headers = response
+                .headers()
+                .iter()
+                .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+                .collect();
+            let body = futures_util::stream::unfold(response.into_body(), |mut body| async move {
+                let chunk = body.next_chunk().await?;
+                let chunk = chunk.map(|bytes| bytes.to_vec()).map_err(|_| {
+                    HttpTransportError::new(
+                        HttpTransportErrorKind::Body,
+                        "loopback gateway body failed",
+                    )
+                });
+                Some((chunk, body))
+            });
+            Ok(HttpResponse::new(status, headers, Box::pin(body)))
+        })
+    }
+}
+
+/// A gateway's custodian that counts the facts and refresh calls reaching
+/// it: each is one `POST /v3/facts` or `/v3/refresh` from the caller.
+struct Counted {
+    inner: SubscriptionCustodian,
+    facts: std::sync::atomic::AtomicUsize,
+    refreshes: std::sync::atomic::AtomicUsize,
+}
+
+impl Counted {
+    fn new(inner: SubscriptionCustodian) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            facts: std::sync::atomic::AtomicUsize::new(0),
+            refreshes: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// The `(facts, refresh)` calls since the last take.
+    fn take(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.facts.swap(0, Relaxed), self.refreshes.swap(0, Relaxed))
+    }
+}
+
+impl plakous_providers::auth::custody::CredentialCustodian for Counted {
+    fn facts<'a>(
+        &'a self,
+        slot: &'a plakous_providers::auth::custody::CustodySlot,
+    ) -> plakous_providers::auth::custody::CustodyFuture<
+        'a,
+        plakous_providers::auth::custody::AccountFacts,
+    > {
+        self.facts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.facts(slot)
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        slot: &'a plakous_providers::auth::custody::CustodySlot,
+        request: plakous_providers::auth::custody::RefreshRequest,
+    ) -> plakous_providers::auth::custody::CustodyFuture<
+        'a,
+        plakous_providers::auth::custody::AccountFacts,
+    > {
+        self.refreshes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.refresh(slot, request)
+    }
+
+    fn fields<'a>(
+        &'a self,
+        slot: &'a plakous_providers::auth::custody::CustodySlot,
+        expected: &'a plakous_providers::auth::custody::ExpectedFence,
+    ) -> plakous_providers::auth::custody::CustodyFuture<
+        'a,
+        plakous_providers::auth::custody::CredentialFields,
+    > {
+        self.inner.fields(slot, expected)
+    }
+}
+
 #[cfg(feature = "anthropic")]
 mod anthropic_api;
 mod catalog_cache;
+mod catalog_share;
 #[cfg(feature = "claude")]
 mod claude;
 #[cfg(feature = "claude")]
@@ -632,5 +795,56 @@ async fn a_quarantined_login_reports_its_status_and_refuses_fields_not_ready() -
             status: CredentialStatus::Quarantined
         }
     );
+    Ok(())
+}
+
+/// Gateway calls of one Codex session: its configure, then two tool rounds
+/// (the model's runtime revalidation and one Responses dispatch, then the
+/// next round's revalidation).
+#[tokio::test]
+async fn a_codex_session_asks_the_gateway_once_per_setup_and_not_again_per_round() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
+    seed(&paths, super::super::unix_now()?)?;
+    let upstream = upstream().await?;
+    let counted = Counted::new(SubscriptionCustodian::new(
+        NativeSubscriptions::new(paths.clone()),
+        NativeProvider::Codex,
+    ));
+    let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(
+        "codex",
+        counted.clone(),
+        CODEX_UPSTREAM_PINS,
+    );
+    let server = InProcessGateway::server(custody, upstream.client.clone())
+        .with_dial_override("https://chatgpt.com", upstream.origin.clone());
+    let gateway = bound_http(server, |kind| {
+        (kind == "codex").then_some(CODEX_CREDENTIAL_HEADERS)
+    })
+    .await?;
+    let subscriptions = NativeSubscriptions::new(paths.clone()).with_custody(&gateway.custody());
+    let provider = subscriptions
+        .resolve_turn_scoped_provider(selection()?, limits()?, SessionLineage::Root)
+        .await?;
+    let configure = counted.take();
+    let observed = provider.initial_authority().observed_at();
+    // The fixture dispatches one turn; the second round's entry is its
+    // revalidation.
+    let mut rounds = Vec::new();
+    for dispatch in [true, false] {
+        provider
+            .model()
+            .revalidate_runtime_authority(observed)
+            .await?;
+        if dispatch {
+            dispatch_once(&provider).await?;
+        }
+        rounds.push(counted.take());
+    }
+    eprintln!("codex gateway calls (facts, refresh): configure {configure:?}, rounds {rounds:?}");
+    // Before the facts cache and due check: configure (6, 1), the round
+    // (4, 1) and the next round's entry (2, 0).
+    assert_eq!(configure, (1, 0));
+    assert_eq!(rounds, [(0, 0), (0, 0)]);
     Ok(())
 }

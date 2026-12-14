@@ -300,3 +300,236 @@ async fn bound_preparation_waits_only_for_marked_read_only_busy() -> TestResult 
     assert!(peer.0.lock().expect("HTTP script lock").is_empty());
     Ok(())
 }
+
+/// A gateway over HTTP that answers `facts` and `refresh` with its current
+/// facts, or once with a scripted refusal, and counts both.
+struct FactsGateway {
+    facts: Mutex<AccountFacts>,
+    refuse: Mutex<Option<GatewayRefusal>>,
+    facts_calls: AtomicUsize,
+    refresh_calls: AtomicUsize,
+}
+
+impl FactsGateway {
+    fn new(facts: AccountFacts) -> Arc<Self> {
+        Arc::new(Self {
+            facts: Mutex::new(facts),
+            refuse: Mutex::new(None),
+            facts_calls: AtomicUsize::new(0),
+            refresh_calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn custodian(self: &Arc<Self>) -> TestResult<GatewayCustodian> {
+        use crate::transport::SensitiveBytes;
+        Ok(GatewayCustodian::new(
+            Arc::new(RelayClient::with_http_transport(
+                self.clone(),
+                SensitiveBytes::new(b"fixture-key".to_vec()),
+            )?),
+            |_| None,
+        ))
+    }
+
+    fn set(&self, change: impl FnOnce(&mut AccountFacts)) {
+        change(&mut self.facts.lock().expect("facts lock"));
+    }
+
+    fn calls(&self) -> (usize, usize) {
+        (
+            self.facts_calls.load(Ordering::Relaxed),
+            self.refresh_calls.load(Ordering::Relaxed),
+        )
+    }
+}
+
+impl HttpTransport for FactsGateway {
+    fn send(&self, request: HttpRequest) -> HttpResponseFuture {
+        let instance = protocol::UuidText::new("00000000-0000-0000-0000-000000000001")
+            .expect("fixture instance");
+        let url = request.url().to_owned();
+        let wire = |facts: &AccountFacts| wire_facts(facts, &instance, 0).expect("wire facts");
+        let current = wire(&self.facts.lock().expect("facts lock"));
+        let (status, headers, body) = if url.ends_with(protocol::VERSIONS_PATH) {
+            let reply = protocol::VersionsReply {
+                versions: vec![protocol::PROTOCOL_VERSION],
+                instance: instance.clone(),
+            };
+            (
+                200,
+                vec![],
+                protocol::call::encode(&reply).expect("versions"),
+            )
+        } else {
+            if url.ends_with("/facts") {
+                self.facts_calls.fetch_add(1, Ordering::Relaxed);
+            } else {
+                assert!(url.ends_with("/refresh"), "unexpected call {url}");
+                self.refresh_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            match self.refuse.lock().expect("refusal lock").take() {
+                Some(refusal) => (
+                    409,
+                    vec![(
+                        protocol::ERROR_HEADER.to_owned(),
+                        refusal.code().as_bytes().to_vec(),
+                    )],
+                    protocol::call::encode(&protocol::refusal::RefusalBody {
+                        gateway_error: refusal,
+                    })
+                    .expect("refusal"),
+                ),
+                None if url.ends_with("/facts") => (
+                    200,
+                    vec![],
+                    protocol::call::encode(&protocol::facts::FactsReply {
+                        facts: vec![current],
+                    })
+                    .expect("facts"),
+                ),
+                None => (
+                    200,
+                    vec![],
+                    protocol::call::encode(&protocol::facts::RefreshReply { facts: current })
+                        .expect("refresh"),
+                ),
+            }
+        };
+        Box::pin(async move {
+            Ok(HttpResponse::new(
+                status,
+                headers,
+                Box::pin(futures_util::stream::iter([Ok(body)])),
+            ))
+        })
+    }
+}
+
+fn unix_ms_in(from_now: Duration) -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after the epoch");
+    u64::try_from((now + from_now).as_millis()).expect("milliseconds fit")
+}
+
+fn ready(slot: &CustodySlot, generation: u64) -> TestResult<AccountFacts> {
+    Ok(AccountFacts {
+        status: CustodyStatus::Ready,
+        generation: Some(CredentialGeneration::new(generation)?),
+        access_expires_at_unix_ms: Some(unix_ms_in(Duration::from_secs(60 * 60))),
+        selection_epoch_digest: Some(IdentityDigest::from_bytes([3; 32])),
+        account_binding: Some(IdentityDigest::from_bytes([1; 32])),
+        credential_authority: Some(IdentityDigest::from_bytes([2; 32])),
+        profile: Some(ProfileFacts {
+            id: "fixture-profile".to_owned(),
+            contract_revision: "fixture-notice".to_owned(),
+            consent: Consent::Current,
+            review_expires_at_unix_ms: None,
+        }),
+        ..AccountFacts::signed_out(slot.clone())
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn ready_facts_answer_every_clone_until_the_ttl() -> TestResult {
+    let slot = CustodySlot::new("codex")?;
+    let gateway = FactsGateway::new(ready(&slot, 1)?);
+    let custodian = gateway.custodian()?;
+    let clone = custodian.clone();
+    assert_eq!(
+        custodian.facts(&slot).await?.generation,
+        Some(CredentialGeneration::new(1)?)
+    );
+    assert_eq!(clone.facts(&slot).await?.status, CustodyStatus::Ready);
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    custodian.facts(&slot).await?;
+    assert_eq!(gateway.calls(), (1, 0));
+    // Past the TTL the gateway answers again, and the new answer is kept.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    gateway.set(|facts| facts.generation = CredentialGeneration::new(2).ok());
+    assert_eq!(
+        clone.facts(&slot).await?.generation,
+        Some(CredentialGeneration::new(2)?)
+    );
+    custodian.facts(&slot).await?;
+    assert_eq!(gateway.calls(), (2, 0));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn facts_not_ready_or_near_expiry_are_never_kept() -> TestResult {
+    let slot = CustodySlot::new("claude")?;
+    let changes: [fn(&mut AccountFacts); 4] = [
+        |facts| facts.status = CustodyStatus::Refreshing,
+        |facts| facts.status = CustodyStatus::RefreshRequired,
+        // Inside every provider's refresh lead plus the TTL.
+        |facts| facts.access_expires_at_unix_ms = Some(unix_ms_in(Duration::from_secs(4 * 60))),
+        |facts| {
+            if let Some(profile) = &mut facts.profile {
+                profile.consent = Consent::Required;
+            }
+        },
+    ];
+    for change in changes {
+        let mut facts = ready(&slot, 1)?;
+        change(&mut facts);
+        let gateway = FactsGateway::new(facts);
+        let custodian = gateway.custodian()?;
+        custodian.facts(&slot).await?;
+        custodian.facts(&slot).await?;
+        assert_eq!(gateway.calls(), (2, 0));
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn refresh_replaces_kept_facts_and_refusals_drop_them() -> TestResult {
+    let slot = CustodySlot::new("codex")?;
+    let gateway = FactsGateway::new(ready(&slot, 1)?);
+    let custodian = gateway.custodian()?;
+    let first = custodian.facts(&slot).await?;
+    let expected = first.expected_fence().ok_or("fixture fence")?;
+
+    // The refresh answer replaces the entry: the next read is gen 2, unasked.
+    gateway.set(|facts| facts.generation = CredentialGeneration::new(2).ok());
+    custodian
+        .refresh(&slot, RefreshRequest::IfDue { expected })
+        .await?;
+    assert_eq!(
+        custodian.facts(&slot).await?.generation,
+        Some(CredentialGeneration::new(2)?)
+    );
+    assert_eq!(gateway.calls(), (1, 1));
+
+    // A refresh the gateway refuses with fence_moved drops the entry.
+    let moved = wire_facts(
+        &ready(&slot, 3)?,
+        &protocol::UuidText::new("00000000-0000-0000-0000-000000000001")?,
+        0,
+    )?;
+    *gateway.refuse.lock().expect("refusal lock") = Some(GatewayRefusal::FenceMoved {
+        facts: Box::new(moved),
+    });
+    gateway.set(|facts| facts.generation = CredentialGeneration::new(3).ok());
+    let refused = custodian
+        .refresh(&slot, RefreshRequest::IfDue { expected })
+        .await;
+    assert!(matches!(refused, Err(CustodyError::FenceMoved { .. })));
+    assert_eq!(
+        custodian.facts(&slot).await?.generation,
+        Some(CredentialGeneration::new(3)?)
+    );
+    assert_eq!(gateway.calls(), (2, 2));
+
+    // A refused facts read drops it too, and nothing refused is kept.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    *gateway.refuse.lock().expect("refusal lock") = Some(GatewayRefusal::AccountChanged {});
+    assert!(matches!(
+        custodian.facts(&slot).await,
+        Err(CustodyError::AccountChanged)
+    ));
+    custodian.facts(&slot).await?;
+    custodian.facts(&slot).await?;
+    assert_eq!(gateway.calls(), (4, 2));
+    Ok(())
+}

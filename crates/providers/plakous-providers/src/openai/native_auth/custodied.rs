@@ -176,6 +176,13 @@ impl CustodiedLogin {
         Self::ready_of(&self.account_facts.read().await?)
     }
 
+    /// The Ready state of the facts the last read or refresh settled, for a
+    /// check that runs right after an `IfDue` refresh under the same
+    /// lifecycle lock; the custodian checks the fence again at injection.
+    pub(super) fn settled_ready(&self) -> Result<CustodiedReady, NativeCodexAuthError> {
+        Self::ready_of(&self.last())
+    }
+
     /// The custodian's fence for `fence`, a fence of this login's facts.
     pub(super) fn expected(fence: &CredentialFence) -> Result<ExpectedFence, NativeCodexAuthError> {
         Ok(ExpectedFence {

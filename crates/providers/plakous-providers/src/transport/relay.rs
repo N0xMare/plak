@@ -33,9 +33,12 @@ use crate::transport::{
     Request, SensitiveBytes, StatusCode, TransmissionFact,
 };
 
+mod facts_cache;
 mod frames;
 mod resume;
 
+pub(crate) use facts_cache::FactsCache;
+pub use facts_cache::{FACTS_EXPIRY_MARGIN, FACTS_TTL};
 use frames::RelayFrames;
 pub use frames::{RelayBodyFrame, RelayResponse};
 
@@ -226,12 +229,13 @@ pub enum RelayCallError {
     InvalidReply,
 }
 
-/// A client of one credential gateway: its endpoint, the caller key and the
-/// negotiated protocol version.
+/// A client of one credential gateway: its endpoint, the caller key, the
+/// negotiated protocol version and the facts its custodians keep briefly.
 pub struct RelayClient {
     hop: Carrier,
     key: Option<HeaderValue>,
     version: OnceCell<u16>,
+    facts: FactsCache,
 }
 
 impl std::fmt::Debug for RelayClient {
@@ -349,7 +353,17 @@ impl RelayClient {
             hop,
             key,
             version: OnceCell::new(),
+            facts: FactsCache::default(),
         })
+    }
+
+    /// The account facts the custodians over this client keep briefly: only
+    /// over a bound HTTP carrier, the hosted hop whose round trips they
+    /// save. A native socket custody reads facts per call, so its
+    /// preparation wait sees a gateway between holders.
+    #[cfg(feature = "auth-gateway")]
+    pub(crate) fn facts_cache(&self) -> Option<&FactsCache> {
+        self.is_bound_http().then_some(&self.facts)
     }
 
     /// The protocol version both ends speak, negotiated once per client.
@@ -605,7 +619,16 @@ impl RelayClient {
                 #[cfg(not(target_arch = "wasm32"))]
                 upstream_path: path_and_query.as_str(),
             };
-            match exchange.send(exchange_attempt).await? {
+            let answer = exchange.send(exchange_attempt).await?;
+            // The fence the account's kept facts name may be stale: drop
+            // them before anything asks again.
+            if match &answer {
+                Answer::Relayed(response) => E::status(response) == StatusCode::UNAUTHORIZED,
+                Answer::Refused(refusal) => !matches!(refusal, GatewayRefusal::Busy { .. }),
+            } {
+                self.facts.invalidate(prepared.account.as_str());
+            }
+            match answer {
                 Answer::Relayed(response) => return Ok(response),
                 Answer::Refused(GatewayRefusal::Busy { retry_after_ms })
                     if control.dispatch_parking().is_some() =>
@@ -671,6 +694,9 @@ struct RelayAttempt<'a> {
 trait RelayExchange {
     type Response;
 
+    /// The upstream status of a relayed response.
+    fn status(response: &Self::Response) -> StatusCode;
+
     fn send(
         &self,
         attempt: RelayAttempt<'_>,
@@ -683,6 +709,10 @@ struct BoundExchange;
 #[cfg(target_arch = "wasm32")]
 impl RelayExchange for BoundExchange {
     type Response = RelayResponse;
+
+    fn status(response: &Self::Response) -> StatusCode {
+        response.status()
+    }
 
     async fn send(&self, attempt: RelayAttempt<'_>) -> Result<Answer<Self::Response>, Failure> {
         let response = attempt

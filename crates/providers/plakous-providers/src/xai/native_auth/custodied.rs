@@ -12,7 +12,7 @@
 
 pub(super) use crate::auth::custody::login::credential_status;
 use crate::auth::custody::login::{
-    CustodiedAccount, CustodiedError, CustodiedField, CustodiedView, take_field,
+    CustodiedAccount, CustodiedError, CustodiedField, CustodiedView, ready_and_not_due, take_field,
 };
 use crate::auth::custody::{
     AccountFacts, CredentialFields, CustodyError, CustodyStatus, ExpectedFence, IdentityDigest,
@@ -384,13 +384,24 @@ impl ManagerCore {
             RefreshForce::IfDue => {
                 let facts = login.read().await?;
                 match facts.expected_fence() {
+                    // Ready outside the lead: the custodian's IfDue would
+                    // answer these facts again, so none is sent.
+                    Some(_)
+                        if ready_and_not_due(
+                            &facts,
+                            self.unix_now(),
+                            ACCESS_REFRESH_LEAD_SECONDS,
+                        ) =>
+                    {
+                        None
+                    }
                     Some(expected) if facts.status == CustodyStatus::Ready => {
-                        RefreshRequest::IfDue { expected }
+                        Some(RefreshRequest::IfDue { expected })
                     }
                     _ => return Err(lifecycle_error(facts.status)),
                 }
             }
-            RefreshForce::Always => RefreshRequest::Operator,
+            RefreshForce::Always => Some(RefreshRequest::Operator),
             RefreshForce::WhileCurrent(generation) => {
                 let facts = login.facts();
                 let rejected = match (expected_account, expected_authority) {
@@ -410,13 +421,16 @@ impl ManagerCore {
                     )),
                     _ => facts.selection_epoch_digest,
                 };
-                RefreshRequest::AfterRejection {
+                Some(RefreshRequest::AfterRejection {
                     rejected,
                     selection_epoch_digest,
-                }
+                })
             }
         };
-        let facts = login.refresh(request).await?;
+        let facts = match request {
+            Some(request) => login.refresh(request).await?,
+            None => login.facts(),
+        };
         if facts.status != CustodyStatus::Ready {
             return Err(lifecycle_error(facts.status));
         }

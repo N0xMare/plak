@@ -1530,8 +1530,10 @@ export const outage = {
         const sent = async (kind, command) => (await tree.facts())
             .filter(body => body.kind === kind && body.command === command);
         // Gateway calls a released line's turn makes before the outage lands
-        // where named: its configure, its session open, or its turn.
-        const lands = { root: { configure: 0, open: 3, turn: 4 }, codex: { configure: 0, open: 10, turn: 12 } };
+        // where named: its configure, its session open, or its turn. A Codex
+        // line opens its session on the facts its configure just read, so no
+        // call lands at its open.
+        const lands = { root: { configure: 0, open: 3, turn: 4 }, codex: { configure: 0, open: null, turn: 2 } };
         for (const template of ["root", "codex"]) {
             const operation = `tree:t1:outage-${template}:create`;
             const id = line_for_operation(operation);
@@ -1570,6 +1572,7 @@ export const outage = {
             check("completed" in await settled(`${template}-before`), template + " before the outage");
             for (const where of ["configure", "open"]) {
                 const after = lands[template][where];
+                if (after === null) continue;
                 const held = `${template}-${where}-held`;
                 await turn(held, after);
                 await waits(held, after, 10);

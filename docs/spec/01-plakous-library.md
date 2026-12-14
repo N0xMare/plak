@@ -2872,8 +2872,8 @@ downgrades its negotiated version.
 `transport::Client::execute` remains the sole send point. Relay retains its
 limits, policy and behavior identity over Unix, TCP, in-memory or bound HTTP
 carrier.
-Fetch gateway facts and refresh per call; credential placeholders bind the
-account and fence. Direct placeholder or a relay without one refuses unsent.
+Facts come from the gateway or its bounded facts cache below; credential
+placeholders bind the account and fence. Direct placeholder or a relay without one refuses unsent.
 The provider-blind server checks version, then delegates caller
 authentication, authorization and field injection; performs exactly one
 upstream exchange without retry or redirect; strips hop-by-hop response fields
@@ -2972,8 +2972,21 @@ sources never yield keys; they use the exact gateway fingerprint and
 placeholder. Anthropic's provider-key binding is the same digest as direct
 custody, supplied as bounded wire identity. Before synchronous source reads,
 await preparation once per physical attempt, including generation reads for
-construction/listing; gateway facts are not cached across attempts, local
-sources do nothing and there is no blocking bridge. Injection rechecks fence.
+construction/listing; local sources do nothing and there is no blocking
+bridge. Injection rechecks fence.
+
+One gateway client over a bound HTTP carrier keeps a short-lived
+per-account facts cache that every gateway custodian over it shares, bounded in entries and age by
+`crates/providers/plakous-providers/src/transport/relay/facts_cache.rs`. It
+keeps only Ready facts with a fence, current consent and an access token
+whose expiry lies past every provider's refresh lead plus the cache's age; it
+never keeps non-Ready, refreshing or refused answers. A refresh's answer
+replaces the entry. A refused facts or refresh call, any relay refusal but
+`busy` (including FenceMoved) and an upstream 401 drop it at once. Native
+socket carriers, local, direct-file and test custodians keep no facts, so a
+native round's facts read still enters the preparation wait. A check that
+must see a change inside the cache's age reads the gateway directly. The gateway's fence check at
+injection is unchanged.
 
 Remote subscription managers never open, create or lock the local store.
 Facts supply exact consent/profile, account and authority unchanged, so an
@@ -2983,7 +2996,9 @@ Grok subject, raw selection and authority against their digests before use;
 its bearer and subject header come from custody. It fetches before each
 runtime check/renewal and again for dispatch-time refresh. Exact credential
 headers are inserted in the same order as direct for catalog, inference,
-side and usage. Dispatch IfDue also waits on a live claim, 401 requests
+side and usage. A dispatch or catalog refresh point asks IfDue only when
+the facts are not Ready with an access token outside the provider's refresh
+lead; IfDue also waits on a live claim, 401 requests
 AfterRejection for the rejected generation/selection and forced refresh uses
 Operator. Gateway never resends; route policy governs redispatch.
 

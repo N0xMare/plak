@@ -3,8 +3,17 @@
 //!
 //! Its fields are custodied placeholders that a relaying
 //! `crate::transport::Client` sends as `[name, null]`; the gateway fills them at
-//! injection after re-checking the fence. Facts are fetched fresh for every
-//! call: there is no facts cache.
+//! injection after re-checking the fence.
+//!
+//! Over a bound HTTP carrier (the hosted hop), every clone over one relay
+//! client shares a bounded per-account facts cache (`crate::transport::relay::FACTS_TTL`, ten seconds): a facts read
+//! answers kept facts only while they are Ready with current consent and an
+//! access token outside `crate::transport::relay::FACTS_EXPIRY_MARGIN`.
+//! Non-Ready, refreshing and refused answers are never kept. A refresh's
+//! answer replaces the entry; any refused facts or refresh call, any relay
+//! refusal other than `busy` (such as `fence_moved`) and any upstream 401
+//! drop it. The gateway still checks the exact fence at every injection.
+//! Native socket carriers read facts per call.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -205,16 +214,108 @@ impl CallFailure {
     }
 }
 
+impl GatewayCustodian {
+    /// One refresh call; `Operator` is the admin endpoint's forced grant.
+    async fn refresh_call(
+        &self,
+        slot: &CustodySlot,
+        request: RefreshRequest,
+    ) -> Result<protocol::facts::AccountFacts, CustodyError> {
+        let account = gateway_account(slot)?;
+        let mode = match request {
+            RefreshRequest::IfDue { expected } => protocol::facts::RefreshMode::IfDue {
+                expected: wire_fence(&expected),
+            },
+            RefreshRequest::AfterRejection {
+                rejected,
+                selection_epoch_digest,
+            } => protocol::facts::RefreshMode::AfterRejection {
+                rejected: wire_fence(&rejected),
+                selection_epoch_digest: selection_epoch_digest
+                    .map(|digest| protocol::HexDigest::from_bytes(digest.as_bytes())),
+            },
+            RefreshRequest::Operator => {
+                let reply: protocol::admin::AdminResponse = self
+                    .call(
+                        slot,
+                        protocol::Endpoint::Admin,
+                        &protocol::admin::AdminRequest::Refresh { account },
+                    )
+                    .await?;
+                let protocol::admin::AdminResponse::Refreshed { facts } = reply else {
+                    return Err(CustodyError::Internal);
+                };
+                return Ok(*facts);
+            }
+        };
+        let reply: protocol::facts::RefreshReply = self
+            .call(
+                slot,
+                protocol::Endpoint::Refresh,
+                &protocol::facts::RefreshRequest { account, mode },
+            )
+            .await?;
+        Ok(reply.facts)
+    }
+
+    /// Keeps the facts of one successful facts or refresh answer, or drops
+    /// the account's entry after a refusal.
+    fn kept(
+        &self,
+        slot: &CustodySlot,
+        reply: Result<protocol::facts::AccountFacts, CustodyError>,
+    ) -> Result<AccountFacts, CustodyError> {
+        let cache = self.relay.facts_cache();
+        let facts = reply.and_then(|wire| {
+            let facts = account_facts(&wire, slot)?;
+            if let Some(cache) = cache {
+                cache.put(&wire, now());
+            }
+            Ok(facts)
+        });
+        if facts.is_err()
+            && let Some(cache) = cache
+        {
+            cache.invalidate(slot.as_str());
+        }
+        facts
+    }
+
+    /// Current facts for `slot` from the gateway itself, never kept ones,
+    /// for a check that must see a change made within the cache's age.
+    ///
+    /// # Errors
+    /// As [`CredentialCustodian::facts`].
+    pub async fn fresh_facts(&self, slot: &CustodySlot) -> Result<AccountFacts, CustodyError> {
+        if let Some(cache) = self.relay.facts_cache() {
+            cache.invalidate(slot.as_str());
+        }
+        self.facts(slot).await
+    }
+}
+
 impl CredentialCustodian for GatewayCustodian {
     fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
         Box::pin(async move {
-            let request = protocol::facts::FactsRequest {
-                accounts: vec![gateway_account(slot)?],
-            };
-            let reply: protocol::facts::FactsReply =
-                self.call(slot, protocol::Endpoint::Facts, &request).await?;
-            let [facts] = <[_; 1]>::try_from(reply.facts).map_err(|_| CustodyError::Internal)?;
-            account_facts(&facts, slot)
+            if let Some(kept) = self
+                .relay
+                .facts_cache()
+                .and_then(|cache| cache.get(slot.as_str(), now()))
+            {
+                return account_facts(&kept, slot);
+            }
+            let reply = async {
+                let request = protocol::facts::FactsRequest {
+                    accounts: vec![gateway_account(slot)?],
+                };
+                let reply: protocol::facts::FactsReply =
+                    self.call(slot, protocol::Endpoint::Facts, &request).await?;
+                let [facts] =
+                    <[_; 1]>::try_from(reply.facts).map_err(|_| CustodyError::Internal)?;
+                Ok(facts)
+            }
+            .await;
+            self.kept(slot, reply)
         })
     }
 
@@ -224,41 +325,8 @@ impl CredentialCustodian for GatewayCustodian {
         request: RefreshRequest,
     ) -> CustodyFuture<'a, AccountFacts> {
         Box::pin(async move {
-            let account = gateway_account(slot)?;
-            let mode = match request {
-                RefreshRequest::IfDue { expected } => protocol::facts::RefreshMode::IfDue {
-                    expected: wire_fence(&expected),
-                },
-                RefreshRequest::AfterRejection {
-                    rejected,
-                    selection_epoch_digest,
-                } => protocol::facts::RefreshMode::AfterRejection {
-                    rejected: wire_fence(&rejected),
-                    selection_epoch_digest: selection_epoch_digest
-                        .map(|digest| protocol::HexDigest::from_bytes(digest.as_bytes())),
-                },
-                RefreshRequest::Operator => {
-                    let reply: protocol::admin::AdminResponse = self
-                        .call(
-                            slot,
-                            protocol::Endpoint::Admin,
-                            &protocol::admin::AdminRequest::Refresh { account },
-                        )
-                        .await?;
-                    let protocol::admin::AdminResponse::Refreshed { facts } = reply else {
-                        return Err(CustodyError::Internal);
-                    };
-                    return account_facts(&facts, slot);
-                }
-            };
-            let reply: protocol::facts::RefreshReply = self
-                .call(
-                    slot,
-                    protocol::Endpoint::Refresh,
-                    &protocol::facts::RefreshRequest { account, mode },
-                )
-                .await?;
-            account_facts(&reply.facts, slot)
+            let reply = self.refresh_call(slot, request).await;
+            self.kept(slot, reply)
         })
     }
 

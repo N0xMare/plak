@@ -2,7 +2,7 @@
 //! binding, fields under the Ready lease, and the single writer's refresh.
 
 use crate::auth::custody::local;
-use crate::auth::custody::{CustodySlot, CustodyStatus, ExpectedFence};
+use crate::auth::custody::{CustodySlot, CustodyStatus, ExpectedFence, IdentityDigest};
 
 use super::*;
 
@@ -342,4 +342,66 @@ mod relayed {
         );
         Ok(())
     }
+}
+
+/// A custodied login asks its custodian for `IfDue` only when its facts are
+/// due: Ready outside the refresh skew sends nothing, inside it or while a
+/// claimed refresh is in flight sends `IfDue`, and a 401 on the current
+/// generation sends `AfterRejection`.
+#[tokio::test]
+async fn a_custodied_login_refreshes_only_when_due_or_rejected() -> TestResult {
+    use crate::auth::custody::RefreshRequest;
+    use crate::native_auth_fixture::custody::ScriptedCustodian;
+    let slot = slot()?;
+    let custodian = ScriptedCustodian::ready(
+        &slot,
+        Duration::from_secs(60 * 60),
+        &[],
+        &["authorization", "chatgpt-account-id"],
+    )
+    .map_err(|error| error.to_string())?;
+    let manager = CodexSubscriptionCredentialManager::custodied(
+        custodian.clone(),
+        slot,
+        Client::new_http1(Limits::default())?,
+        acceptance()?,
+    )
+    .await?;
+
+    manager.refresh_if_needed().await?;
+    assert_eq!(custodian.take_refreshes(), []);
+
+    // Inside the five-minute skew.
+    let due = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?
+        + Duration::from_secs(4 * 60);
+    custodian.set(|facts| facts.access_expires_at_unix_ms = u64::try_from(due.as_millis()).ok());
+    manager.refresh_if_needed().await?;
+    assert!(matches!(
+        custodian.take_refreshes()[..],
+        [RefreshRequest::IfDue { .. }]
+    ));
+
+    // A claimed refresh in flight: one `IfDue` waits on it, and the settled
+    // Ready facts need no other.
+    custodian.set(|facts| facts.status = CustodyStatus::Refreshing);
+    manager.refresh_if_needed().await?;
+    assert!(matches!(
+        custodian.take_refreshes()[..],
+        [RefreshRequest::IfDue { .. }]
+    ));
+
+    // A 401 refreshes even a token far from expiry.
+    let login = manager.custodied.as_ref().ok_or("custodied login")?;
+    let rejected = login.last_fence()?;
+    let selection =
+        crate::auth::custody::login::binding_digest(IdentityDigest::from_bytes([3; 32]), 2)
+            .ok_or("selection digest")?;
+    manager
+        .refresh_rejected_selection(&rejected, selection)
+        .await?;
+    assert!(matches!(
+        custodian.take_refreshes()[..],
+        [RefreshRequest::AfterRejection { .. }]
+    ));
+    Ok(())
 }

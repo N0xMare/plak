@@ -256,3 +256,49 @@ async fn a_named_claude_session_reopens_through_a_gateway_with_its_scoped_author
     );
     Ok(())
 }
+
+/// Gateway calls of one Claude session: its configure, then two tool rounds
+/// (the model's runtime revalidation and one Messages dispatch, then the
+/// next round's revalidation).
+#[tokio::test]
+async fn a_claude_session_asks_the_gateway_once_per_setup_and_not_again_per_round() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
+    seed_claude(&paths, "access-one", "refresh-one")?;
+    let upstream = upstream().await?;
+    let mut local = at_review(&paths, PROVIDER)?;
+    local.claude_test_transport = Some(dialing(&upstream)?);
+    let counted = super::Counted::new(SubscriptionCustodian::new(local, PROVIDER));
+    let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(
+        "claude",
+        counted.clone(),
+        CLAUDE_UPSTREAM_PINS,
+    );
+    let server = InProcessGateway::server(custody, upstream.client.clone())
+        .with_dial_override(MESSAGES, upstream.origin.clone());
+    let gateway = super::bound_http(server, |kind| {
+        (kind == "claude").then_some(CLAUDE_CREDENTIAL_HEADERS)
+    })
+    .await?;
+    let provider = subscriptions(&paths)?
+        .with_custody(&gateway.custody())
+        .resolve_turn_scoped_provider_for_attach(claude_selection(MODEL)?, limits()?)
+        .await?;
+    let configure = counted.take();
+    // The fixture dispatches one turn; the second round's entry is its
+    // revalidation.
+    let mut rounds = Vec::new();
+    for dispatch in [true, false] {
+        revalidate(&provider).await?;
+        if dispatch {
+            dispatch_once(&provider).await?;
+        }
+        rounds.push(counted.take());
+    }
+    eprintln!("claude gateway calls (facts, refresh): configure {configure:?}, rounds {rounds:?}");
+    // Before the facts cache and due check: configure (4, 1), the round
+    // (2, 2) and the next round's entry (1, 1).
+    assert_eq!(configure, (1, 0));
+    assert_eq!(rounds, [(0, 0), (0, 0)]);
+    Ok(())
+}
