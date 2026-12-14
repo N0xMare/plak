@@ -42,6 +42,8 @@ Start here:
   runner produce, and what to do about them.
 - **[Prompt renders](prompt-renders.md)**: where model-visible text lives and
   how its pins are checked.
+- **[Limits and scaling](limits-and-scaling.md)**: tree, gateway, retry,
+  command and runner channel bounds, and how agents start in a burst.
 - **[Known limits and security model](known-limits-and-security-model.md)**:
   what the product does and does not protect.
 
