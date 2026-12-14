@@ -29,7 +29,7 @@ use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError, Sql as _}
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
 use plakd_core::hosted::line_settings::{Followed, OpenAiCompatRoute, api_row_mode};
-use plakd_core::hosted::tool_plan::OptionalTool;
+use plakd_core::hosted::tool_plan::{OptionalTool, image_gen_takes_size};
 use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentRequestPolicy, ModelReresolver};
 use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
@@ -1023,7 +1023,10 @@ fn register_optional_tools(
         }
     }
     if image_gen {
-        let port = Arc::new(DeferredImage::default());
+        let port = Arc::new(DeferredImage {
+            takes_size: image_gen_takes_size(vertical),
+            port: std::sync::OnceLock::new(),
+        });
         for registration in ImageGenPack::new(port.clone())
             .registrations()
             .map_err(refused)?
@@ -1064,6 +1067,12 @@ impl DeferredPorts {
             let port = route
                 .image_gen
                 .ok_or_else(|| refused("this route has no image generation"))?;
+            // `image_gen`'s schema was shaped before the port existed.
+            if port.takes_size() != deferred.takes_size {
+                return Err(refused(
+                    "this route's image generation does not match the tool it presents",
+                ));
+            }
             let _ = deferred.port.set(port);
         }
         Ok(())
@@ -1101,9 +1110,10 @@ impl RetrievalPort for DeferredRetrieval {
 }
 
 /// The route's image port, set once the route is configured; `image_gen`,
-/// registered before it, reads its limits and calls through it.
-#[derive(Default)]
+/// registered before it, reads its limits and calls through it. Whether it
+/// takes a size is the route's, known before the port.
 struct DeferredImage {
+    takes_size: bool,
     port: std::sync::OnceLock<Arc<dyn ImageGenPort>>,
 }
 
@@ -1113,7 +1123,7 @@ impl ImageGenPort for DeferredImage {
     }
 
     fn takes_size(&self) -> bool {
-        self.port.get().is_some_and(|port| port.takes_size())
+        self.takes_size
     }
 
     fn generate(

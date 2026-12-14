@@ -14,6 +14,7 @@ use plakous::tools::McpServerName;
 mod route;
 #[cfg(test)]
 mod tests;
+pub use route::image_gen_takes_size;
 pub(crate) use route::unsupported_web_search_option;
 
 /// Maximum byte length of the MCP tool part of `mcp:<id>/<tool>`.

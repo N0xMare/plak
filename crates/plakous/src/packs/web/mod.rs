@@ -64,7 +64,8 @@ pub use render::render_outcome;
 pub use text::{
     PLAKOUS_WEB_CLAUDE_FETCH_DESCRIPTION, PLAKOUS_WEB_CLAUDE_SEARCH_DESCRIPTION,
     PLAKOUS_WEB_FETCH_URL_DESCRIPTION, PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION,
-    PLAKOUS_WEB_SEARCH_DESCRIPTION, PLAKOUS_WEB_X_SEARCH_DESCRIPTION,
+    PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION, PLAKOUS_WEB_SEARCH_DESCRIPTION,
+    PLAKOUS_WEB_X_SEARCH_DESCRIPTION,
 };
 
 use std::sync::Arc;
@@ -460,6 +461,11 @@ pub(crate) static WEB_PROMPT_PINS: &[PromptPin] = &[
         "web.image_gen",
         PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION,
         "1cd7959d769c942eb28d0822e85b0fb1fd45d72bd30cba4c7ff4074e8c0ec82d",
+    ),
+    PromptPin::new(
+        "web.image_gen.sizeless",
+        PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION,
+        "003db1133102275584d3f34c785ac84cc50cca2f206e032b19c69239ee242421",
     ),
     PromptPin::new(
         "web.untrusted_line",

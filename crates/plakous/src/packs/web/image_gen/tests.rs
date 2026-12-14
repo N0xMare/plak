@@ -302,19 +302,27 @@ async fn arguments_the_route_cannot_serve_are_refused() -> TestResult {
         requests: Mutex::new(Vec::new()),
     });
     let workspace = workspace(Arc::clone(&port))?;
-    for (arguments, message) in [
-        (
-            json!({"prompt": "fox", "path": "a.png", "size": "1024x1024"}),
-            "size is not available on this route; omit it",
-        ),
-        (
-            json!({"prompt": "fox", "path": "a.png", "edit_from": ["x.png", "y.png"]}),
-            "edit_from names 2 images; this route edits at most 1",
-        ),
-    ] {
-        let error = call(&workspace, arguments).await.err().ok_or("accepted")?;
-        assert!(error.to_string().contains(message), "{error}");
-    }
+    // The schema offers no size here, so the call is refused before it runs.
+    call(
+        &workspace,
+        json!({"prompt": "fox", "path": "a.png", "size": "1024x1024"}),
+    )
+    .await
+    .err()
+    .ok_or("a size was accepted on a route that takes none")?;
+    let error = call(
+        &workspace,
+        json!({"prompt": "fox", "path": "a.png", "edit_from": ["x.png", "y.png"]}),
+    )
+    .await
+    .err()
+    .ok_or("accepted")?;
+    assert!(
+        error
+            .to_string()
+            .contains("edit_from names 2 images; this route edits at most 1"),
+        "{error}"
+    );
     let outcome = call(
         &workspace,
         json!({"prompt": "fox", "path": "a.png", "edit_from": ["missing.png"]}),
@@ -366,6 +374,93 @@ async fn provider_failures_and_non_images_write_nothing() -> TestResult {
         assert_eq!(outcome.kind(), ToolOutcomeKind::Failure);
         assert_eq!(text_of(&outcome), message);
         assert!(!workspace.dir.path().join("fox.png").exists());
+    }
+    Ok(())
+}
+
+/// The schema's properties of the pack's one registration over `port`.
+fn schema_properties(port: Arc<FakePort>) -> TestResult<(Vec<String>, String)> {
+    let [registration] = ImageGenPack::new(port)
+        .registrations()?
+        .try_into()
+        .map_err(|_| "one registration")?;
+    let definition = registration.definition();
+    let ToolInputContract::Structured(schema) = definition.input() else {
+        return Err("image_gen takes structured input".into());
+    };
+    let properties = schema.document().value()["properties"]
+        .as_object()
+        .ok_or("properties")?
+        .keys()
+        .cloned()
+        .collect();
+    Ok((properties, definition.description().to_owned()))
+}
+
+/// A route that takes no size, such as xAI's, is never shown one.
+#[test]
+fn the_schema_offers_size_only_where_the_route_takes_one() -> TestResult {
+    let sized = FakePort::answering(Ok(PNG.to_vec()));
+    let (properties, description) = schema_properties(sized)?;
+    assert!(
+        properties.iter().any(|name| name == "size"),
+        "{properties:?}"
+    );
+    assert_eq!(description, PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION);
+    let sizeless = Arc::new(FakePort {
+        reply: Ok(PNG.to_vec()),
+        max_edit_images: 1,
+        takes_size: false,
+        requests: Mutex::new(Vec::new()),
+    });
+    let (properties, description) = schema_properties(sizeless)?;
+    assert_eq!(properties, ["edit_from", "path", "prompt"]);
+    assert_eq!(description, PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION);
+    assert!(!description.contains("size is"), "{description}");
+    Ok(())
+}
+
+/// A JPEG header with a 4x5 SOF0 frame.
+const JPEG: &[u8] =
+    b"\xff\xd8\xff\xc0\x00\x11\x08\x00\x05\x00\x04\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01";
+
+/// The route chose JPEG for a path named `.png`: the file is written as
+/// `.jpg`, and the result says so. A path whose `.jpg` is taken keeps the
+/// name asked for, and the result still names the real type.
+#[tokio::test]
+async fn a_file_is_named_for_the_type_the_route_returned() -> TestResult {
+    let workspace = workspace(FakePort::answering(Ok(JPEG.to_vec())))?;
+    let outcome = call(
+        &workspace,
+        json!({"prompt": "circle", "path": "art/circle.png"}),
+    )
+    .await?;
+    assert_eq!(outcome.kind(), ToolOutcomeKind::Success);
+    assert_eq!(
+        std::fs::read(workspace.dir.path().join("art/circle.jpg"))?,
+        JPEG
+    );
+    assert!(!workspace.dir.path().join("art/circle.png").exists());
+    assert_eq!(
+        text_of(&outcome),
+        format!(
+            "image_gen wrote art/circle.jpg: media_type=image/jpeg dimensions=4x5 bytes={}\n\
+             The route returned image/jpeg, so the file is art/circle.jpg, not art/circle.png.",
+            JPEG.len()
+        )
+    );
+
+    std::fs::write(workspace.dir.path().join("taken.jpg"), b"other")?;
+    let outcome = call(&workspace, json!({"prompt": "circle", "path": "taken.png"})).await?;
+    assert_eq!(std::fs::read(workspace.dir.path().join("taken.png"))?, JPEG);
+    assert!(text_of(&outcome).contains("media_type=image/jpeg"));
+    assert!(text_of(&outcome).contains("taken.png keeps the extension asked for"));
+
+    // A `.jpeg` name, or one without an image extension, is kept.
+    for path in ["photo.jpeg", "raw.bin"] {
+        let outcome = call(&workspace, json!({"prompt": "circle", "path": path})).await?;
+        assert_eq!(std::fs::read(workspace.dir.path().join(path))?, JPEG);
+        assert!(text_of(&outcome).starts_with(&format!("image_gen wrote {path}:")));
     }
     Ok(())
 }

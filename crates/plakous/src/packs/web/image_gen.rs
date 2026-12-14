@@ -29,7 +29,9 @@ use plakous_tools::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::packs::web::text::PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION;
+use crate::packs::web::text::{
+    PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION, PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION,
+};
 use crate::packs::web::{
     SEMANTIC_VERSION, WEB_PROMPT_PINS, invalid, registration_error, require_text,
 };
@@ -57,12 +59,19 @@ impl ImageGenPack {
         Self { port }
     }
 
+    /// The schema offers `size` only where the route takes one, so a model
+    /// is never shown an argument its route refuses.
     fn registration(&self) -> Result<ToolRegistration, ToolRuntimeError> {
+        let takes_size = self.port.takes_size();
         let definition = ToolDefinition::new(
             ToolName::new(TOOL_NAME).map_err(registration_error("image_gen name is invalid"))?,
             SEMANTIC_VERSION,
-            PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION,
-            ToolInputContract::structured(schema())
+            if takes_size {
+                PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION
+            } else {
+                PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION
+            },
+            ToolInputContract::structured(schema(takes_size))
                 .map_err(registration_error("image_gen schema is invalid"))?,
             ToolOutputContract::portable_model_content(),
             ToolConcurrency::Serial,
@@ -105,20 +114,36 @@ impl ToolPack for ImageGenPack {
     }
 }
 
-fn schema() -> Value {
-    object_schema(
-        json!({
-            "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_IMAGE_PROMPT_BYTES},
-            "path": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_BYTES},
-            "size": {"type": "string", "minLength": 4, "maxLength": 11},
-            "edit_from": {
-                "type": "array",
-                "items": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_BYTES},
-                "maxItems": MAX_IMAGE_EDIT_INPUTS
-            }
-        }),
-        &["prompt", "path"],
-    )
+fn schema(takes_size: bool) -> Value {
+    let mut properties = json!({
+        "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_IMAGE_PROMPT_BYTES},
+        "path": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_BYTES},
+        "edit_from": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_BYTES},
+            "maxItems": MAX_IMAGE_EDIT_INPUTS
+        }
+    });
+    if takes_size {
+        properties["size"] = json!({"type": "string", "minLength": 4, "maxLength": 11});
+    }
+    object_schema(properties, &["prompt", "path"])
+}
+
+/// The extension `path` should carry for `media_type`, when it names an
+/// image extension of another type. A path without an image extension is
+/// left as the model wrote it.
+fn retyped_extension(path: &Path, media_type: &str) -> Option<&'static str> {
+    let named = path.extension()?.to_str()?.to_ascii_lowercase();
+    let (expected, accepted): (&'static str, &[&str]) = match media_type {
+        "image/png" => ("png", &["png"]),
+        "image/jpeg" => ("jpg", &["jpg", "jpeg"]),
+        "image/webp" => ("webp", &["webp"]),
+        "image/gif" => ("gif", &["gif"]),
+        _ => return None,
+    };
+    let image = ["png", "jpg", "jpeg", "webp", "gif"].contains(&named.as_str());
+    (image && !accepted.contains(&named.as_str())).then_some(expected)
 }
 
 #[derive(Deserialize)]
@@ -283,7 +308,41 @@ async fn generate(
             "image_gen failed: the provider returned bytes that are not a supported image",
         );
     };
-    let written = write_new(context, &call.path, bytes.clone()).await;
+    // The route chose the image's type; a file named for another type is
+    // written under the extension of the type it holds. When that name is
+    // taken, the requested one is kept, and the result names the real type.
+    let mut shown = call.shown.clone();
+    let mut note = None;
+    let retyped = retyped_extension(&call.path, header.media_type());
+    let written = match retyped {
+        Some(extension) => {
+            let renamed = Path::new(&call.shown)
+                .with_extension(extension)
+                .display()
+                .to_string();
+            if write_new(context, &call.path.with_extension(extension), bytes.clone())
+                .await
+                .is_ok()
+            {
+                note = Some(format!(
+                    "The route returned {}, so the file is {renamed}, not {}.",
+                    header.media_type(),
+                    call.shown
+                ));
+                shown = renamed;
+                Ok(())
+            } else {
+                note = Some(format!(
+                    "The route returned {}; {} keeps the extension asked for because \
+                     {renamed} cannot be written.",
+                    header.media_type(),
+                    call.shown
+                ));
+                write_new(context, &call.path, bytes.clone()).await
+            }
+        }
+        None => write_new(context, &call.path, bytes.clone()).await,
+    };
     if let Err(message) = written {
         return ToolOutcome::failure_text(format!(
             "image_gen generated an image but could not write {}: {message}",
@@ -295,11 +354,13 @@ async fn generate(
         |(width, height)| format!("{width}x{height}"),
     );
     let mut text = format!(
-        "image_gen wrote {}: media_type={} dimensions={dimensions} bytes={}",
-        call.shown,
+        "image_gen wrote {shown}: media_type={} dimensions={dimensions} bytes={}",
         header.media_type(),
         bytes.len()
     );
+    if let Some(note) = note {
+        let _ = write!(text, "\n{note}");
+    }
     let inline = bytes.len() as u64 <= MAX_STANDARD_IMAGE_BYTES;
     if !inline {
         let _ = write!(

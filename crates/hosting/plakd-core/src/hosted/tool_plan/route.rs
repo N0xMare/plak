@@ -46,6 +46,15 @@ pub(super) fn hosted_retrieval(vertical: Vertical) -> HostedRetrievalTable {
     ))
 }
 
+/// Whether the route's image port takes a requested `size`: the OpenAI
+/// Platform and Codex images endpoints do, xAI's does not. A hosted line
+/// registers `image_gen` before its route's port exists, so its schema is
+/// shaped from this, and the line refuses a connected port that disagrees.
+#[must_use]
+pub const fn image_gen_takes_size(vertical: Vertical) -> bool {
+    matches!(vertical, Vertical::Codex | Vertical::OpenAi)
+}
+
 pub(super) const fn has_image_port(vertical: Vertical) -> bool {
     matches!(
         vertical,
