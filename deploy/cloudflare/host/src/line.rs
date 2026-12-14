@@ -574,7 +574,9 @@ async fn configure(
         | Vertical::OpenAiCompat => None,
     };
     let gateway = GatewayCustody::with_http_transport(
-        Arc::new(GatewayBindingTransport),
+        Arc::new(GatewayBindingTransport {
+            label: binding.label.clone(),
+        }),
         SensitiveBytes::new(gateway_key.as_bytes().to_vec()),
         credential_headers,
     )

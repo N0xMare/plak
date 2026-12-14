@@ -17,8 +17,8 @@ use crate::gateway::protocol::header::{HeaderError, RequestHeader, WireHeader};
 use crate::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
 use crate::gateway::protocol::scope::{CallerId, CallerKey, Capability, ScopeSet, SourceNet};
 use crate::gateway::protocol::{
-    BoundedText, Endpoint, GatewayAccount, HexDigest, SUPPORTED_VERSIONS, SecretText, UuidText,
-    negotiate,
+    BoundedText, Endpoint, GatewayAccount, HexDigest, MAX_LABEL_BYTES, SUPPORTED_VERSIONS,
+    SecretText, UuidText, audit_label, negotiate,
 };
 
 const OPERATION: &str = "0b9e5f4c-7d3a-4e21-9f80-1a2b3c4d5e6f";
@@ -74,6 +74,24 @@ fn refused(mutate: impl FnOnce(&mut RelayEnvelope)) -> EnvelopeError {
     let mut value = envelope(2);
     mutate(&mut value);
     encode_request(&value, b"{}").unwrap_err()
+}
+
+#[test]
+fn an_audit_label_is_bounded_plain_text_or_nothing() {
+    let longest = "a".repeat(MAX_LABEL_BYTES);
+    for kept in ["tree:3f2a/agent:c1-c2", "run_7.v2", longest.as_str()] {
+        assert_eq!(audit_label(kept.as_bytes()).as_deref(), Some(kept));
+    }
+    let longer = longest.clone() + "a";
+    for dropped in [
+        "",
+        "owner@example.com",
+        "a b",
+        "line\nbreak",
+        longer.as_str(),
+    ] {
+        assert_eq!(audit_label(dropped.as_bytes()), None, "{dropped:?}");
+    }
 }
 
 #[test]

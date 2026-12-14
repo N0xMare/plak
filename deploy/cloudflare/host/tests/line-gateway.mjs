@@ -606,7 +606,7 @@ export default {
             }
             counts.dispatches++;
             counts.prompts.push(text);
-            counts.dispatchedAt.push({ at: Date.now(), prompt: text });
+            counts.dispatchedAt.push({ at: Date.now(), prompt: text, label: request.headers.get("plak-gateway-label") });
             // Every user message the request carries, earliest first.
             counts.histories.push((selected.messages ?? selected.input ?? []).filter(item => item.role === "user")
                 .map(item => typeof item.content === "string" ? item.content
@@ -688,7 +688,7 @@ export default {
         }
         counts.dispatches++;
         counts.prompts.push(text);
-        counts.dispatchedAt.push({ at: Date.now(), prompt: text });
+        counts.dispatchedAt.push({ at: Date.now(), prompt: text, label: request.headers.get("plak-gateway-label") });
         counts.tools.push({ account: envelope.account, prompt: text, names: toolNames(selected) });
         // Each request's process notices, wherever the history carries them.
         counts.notices.push(selected.messages.map(message => typeof message.content === "string" ? message.content

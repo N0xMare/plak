@@ -445,6 +445,7 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
                 effort: None,
                 tier: plakd_wire_types::topology::Tier::Mutate,
                 tools: Vec::new(),
+                label: String::new(),
             };
             match resolve(&settings, &binding, account.parse()?, DIRECT_ROW) {
                 Ok(line) => {
@@ -480,6 +481,7 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
         effort: None,
         tier: plakd_wire_types::topology::Tier::Mutate,
         tools: Vec::new(),
+        label: String::new(),
     };
     assert_eq!(
         resolve(&settings, &binding, "grok".parse()?, DIRECT_ROW)?.optional_tools,

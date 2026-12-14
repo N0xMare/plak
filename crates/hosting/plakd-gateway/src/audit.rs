@@ -20,6 +20,9 @@ pub(crate) struct AuditEvent {
     pub method: Option<String>,
     pub operation: Option<String>,
     pub attempt: Option<u32>,
+    /// The caller's untrusted label of who asked for a relay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub upstream_status: Option<u16>,
     pub bytes_up: u64,
     pub bytes_down: u64,

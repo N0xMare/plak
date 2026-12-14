@@ -48,6 +48,23 @@ pub const SUPPORTED_VERSIONS: &[u16] = &[PREVIOUS_VERSION, PROTOCOL_VERSION];
 
 /// The request header carrying the caller key.
 pub const KEY_HEADER: &str = "plak-gateway-key";
+/// The optional relay request header in which a caller names who asked for
+/// the relay, such as a hosted session's tree and agent. It is untrusted: the
+/// gateway authorizes nothing on it and only records it in its audit.
+pub const LABEL_HEADER: &str = "plak-gateway-label";
+
+/// The longest [`LABEL_HEADER`] the audit records.
+pub const MAX_LABEL_BYTES: usize = 128;
+
+/// A [`LABEL_HEADER`] value as the audit records it: at most
+/// [`MAX_LABEL_BYTES`] of ASCII letters, digits and `.:/_-`, else none.
+#[must_use]
+pub fn audit_label(value: &[u8]) -> Option<String> {
+    let allowed = |byte: &u8| byte.is_ascii_alphanumeric() || b".:/_-".contains(byte);
+    (!value.is_empty() && value.len() <= MAX_LABEL_BYTES && value.iter().all(allowed))
+        .then(|| String::from_utf8_lossy(value).into_owned())
+}
+
 /// The response header naming a gateway refusal's code. Its presence is what
 /// marks a non-200 answer as the gateway's own.
 pub const ERROR_HEADER: &str = "plak-gateway-error";

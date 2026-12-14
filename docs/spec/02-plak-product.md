@@ -1190,7 +1190,9 @@ exhaustion as pre-dispatch busy.
 **Callers and audit.** Only the gateway writes its caller registry and
 flags. A caller key is scoped to source networks and to relay and admin
 account sets. Audit records bounded metadata, never headers, bodies,
-queries, keys, tokens or pastes (chapter 04 section 2.11). Local
+queries, keys, tokens or pastes (chapter 04 section 2.11); a hosted
+line's relays carry an untrusted label naming its tree and agent, which
+the relay's audit line records. Local
 upstream-failure details describe connection reuse, wire version, request
 progress and typed network cause (chapter 01 section 13.1), with unknown
 values null. Audit does not change custody, replay or the gateway protocol.

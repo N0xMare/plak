@@ -76,13 +76,23 @@ const FETCH: Port = Port {
 };
 
 /// Uses the deployment binding installed in `gateway.mjs`. No binding handle
-/// crosses into the Send custody client.
-pub struct GatewayBindingTransport;
+/// crosses into the Send custody client. Each relay names the line it serves
+/// as its `label`, which the gateway only records in its audit.
+pub struct GatewayBindingTransport {
+    pub label: String,
+}
 
 impl HttpTransport for GatewayBindingTransport {
     fn send(&self, request: HttpRequest) -> HttpResponseFuture {
+        let label = self.label.clone();
         Box::pin(async move {
             let headers = fields(&request, &GATEWAY)?;
+            if request.url().ends_with("/relay") {
+                headers.push(&Array::of2(
+                    &JsValue::from_str(plakous::gateway::protocol::LABEL_HEADER),
+                    &JsValue::from_str(&label),
+                ));
+            }
             let exchange = prepare_gateway(
                 request.method(),
                 request.url(),

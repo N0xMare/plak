@@ -479,6 +479,10 @@ replacement checks ownership. Verify the private single-link caller file;
 Unix sends a caller key only when configured. Bound connections per
 listener and admit before allocating relay buffers. Audit metadata only,
 including dropped-append counts, not raw diagnostics or replay authority.
+A relay may carry a caller's label (`plak-gateway-label`; the hosted host
+names the line's tree and agent). The gateway records a bounded plain-text
+label in the relay's audit line, drops any other, and authorizes,
+schedules or scopes nothing on it.
 Do not send audit diagnostics to callers.
 
 Global disable blocks relays/facts/refresh and admin except the local

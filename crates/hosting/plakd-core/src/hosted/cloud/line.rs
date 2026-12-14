@@ -119,10 +119,12 @@ pub struct LineBinding {
     pub tier: Tier,
     /// Granted topology tools; the owning tree executes them.
     pub tools: Vec<ToolContract>,
+    /// The line's tree and agent, as the gateway audit records its relays.
+    pub label: String,
 }
 
 impl LineBinding {
-    fn from_create(account: String, model: String, request: &str) -> Result<Self> {
+    fn from_create(tree: &str, account: String, model: String, request: &str) -> Result<Self> {
         let Ok(LineControl::Create {
             node,
             settings_revision,
@@ -144,6 +146,7 @@ impl LineBinding {
             effort: node.effort,
             tier: node.tier,
             tools,
+            label: format!("{tree}/agent:{}", node.agent_id),
         })
     }
 }
@@ -717,12 +720,13 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
     else {
         return Ok(None);
     };
+    let binding = LineBinding::from_create(&tree, account, model, &request)?;
     Ok(Some(LineState {
         tree,
         line: NodeLineId::parse(&line).map_err(|_| Error::Protocol("invalid stored line"))?,
         operation,
         attempt: attempt.map(AttemptId::from_persisted),
-        binding: LineBinding::from_create(account, model, &request)?,
+        binding,
         genesis: locator(&genesis)?,
         seed: seed.map(|seed| serde_json::from_str(&seed)).transpose()?,
         created: created != 0,

@@ -201,6 +201,8 @@ pub struct RelayRecord {
     pub account: Option<GatewayAccount>,
     /// The caller's operation id and physical attempt.
     pub operation: Option<(UuidText, u32)>,
+    /// The caller's untrusted label of who asked for the relay.
+    pub label: Option<String>,
     /// The upstream origin and path, without the query.
     pub upstream: Option<(String, String)>,
     /// The upstream method.
@@ -657,6 +659,10 @@ impl<S: GatewayService> ServerInner<S> {
             .get(crate::gateway::protocol::KEY_HEADER)
             .cloned();
         let key_digest = resume::key_digest(key.as_ref());
+        let label = request
+            .headers()
+            .get(crate::gateway::protocol::LABEL_HEADER)
+            .and_then(|value| crate::gateway::protocol::audit_label(value.as_bytes()));
         let claiming = resume::transmission(request.headers(), version)?
             .map(|id| {
                 let journal = self.journal(&id, &principal, key_digest)?;
@@ -724,6 +730,7 @@ impl<S: GatewayService> ServerInner<S> {
         let mut record = RelayRecord {
             account: Some(envelope.account.clone()),
             operation: Some((envelope.operation.clone(), envelope.attempt)),
+            label,
             upstream: None,
             method: Some(envelope.method.clone()),
             upstream_status: None,

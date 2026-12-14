@@ -105,8 +105,11 @@ process to exit, install the new release, then start `serve` again and run
 
 `audit --since 2026-11-18T00:00:00Z` filters by an RFC 3339 time and
 `--caller` by caller. For relays, `bytes_up` counts request body bytes the
-gateway accepted, not bytes confirmed upstream. Retention is
-`audit_retention_days` (default 30).
+gateway accepted, not bytes confirmed upstream. A hosted session's relays
+carry `label`, such as `tree:<tree id>/agent:c1`: the session's tree and the
+agent that made the model request. `plak diagnostics --json` maps each
+session to its `tree_id`. The label is the caller's word, not checked by the
+gateway. Retention is `audit_retention_days` (default 30).
 
 ## What the gateway relays
 

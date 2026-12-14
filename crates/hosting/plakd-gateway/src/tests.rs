@@ -422,6 +422,7 @@ async fn upstream_failure_audit_appends_only_closed_transport_fields() {
     gateway.audit(RelayRecord {
         account: None,
         operation: None,
+        label: None,
         upstream: None,
         method: None,
         upstream_status: None,
@@ -1151,6 +1152,7 @@ async fn concurrent_identical_operation_and_attempt_relays_preserve_cut_inflight
         RelayRecord {
             account: Some(account.clone()),
             operation: Some((shared_op.clone(), 1)),
+            label: None,
             upstream: None,
             method: Some("POST".to_owned()),
             upstream_status: None,
@@ -1173,6 +1175,7 @@ async fn concurrent_identical_operation_and_attempt_relays_preserve_cut_inflight
         RelayRecord {
             account: Some(account.clone()),
             operation: Some((shared_op.clone(), 1)),
+            label: None,
             upstream: Some((
                 "https://api.openai.com".to_owned(),
                 "/v1/responses".to_owned(),
@@ -1217,6 +1220,7 @@ async fn concurrent_identical_operation_and_attempt_relays_preserve_cut_inflight
         RelayRecord {
             account: Some(account.clone()),
             operation: Some((shared_op, 1)),
+            label: None,
             upstream: Some((
                 "https://api.openai.com".to_owned(),
                 "/v1/responses".to_owned(),

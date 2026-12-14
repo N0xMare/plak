@@ -574,6 +574,7 @@ fn relay_event(state: &GatewayState, caller: &str, record: &RelayRecord) -> Audi
             .as_ref()
             .map(|(operation, _)| operation.as_str().to_owned()),
         attempt: record.operation.as_ref().map(|(_, attempt)| *attempt),
+        label: record.label.clone(),
         upstream_status: record.upstream_status,
         bytes_up: record.bytes_up,
         bytes_down: record.bytes_down,

@@ -216,6 +216,7 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
             ["POST", ORIGIN + "/v3/relay", { [CALLER]: key, prefer: "wait=0" }],
             ["POST", ORIGIN + "/v3/attach", { [CALLER]: key, prefer: "wait=1" }],
             ["POST", ORIGIN + "/v2/facts", { [CALLER]: key, "x-forwarded-for": "127.0.0.1" }],
+            ["POST", ORIGIN + "/v2/facts", { [CALLER]: key, "plak-gateway-label": "tree:t/agent:root" }],
         ]) {
             assert.throws(() => prepare(method, url, fields), /invalid gateway/);
         }
@@ -253,7 +254,9 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
         const [fact] = JSON.parse(await readAll(facts), (name, value, context) =>
             name === "generation" ? JSON.rawJSON(context.source) : value).facts;
         assert.equal(fact.account, "anthropic");
-        const relay = post("/v2/relay", relayBody(fact), key, "application/vnd.plak.relay");
+        const label = "tree:3f2a9c10-0000-4000-8000-000000000000/agent:c1";
+        const relay = prepare("POST", ORIGIN + "/v2/relay", { [CALLER]: key,
+            "content-type": "application/vnd.plak.relay", "plak-gateway-label": label }, relayBody(fact));
         const [status, headers] = await gatewayHead(relay);
         assert.equal(status, 200, new Headers(headers).get(ERROR) ?? "relay status");
         assert.match(new Headers(headers).get("content-type"), /relay/u);
@@ -287,6 +290,8 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
             .map(([, payload]) => payload.subarray(16))).toString(), "data: first\n\ndata: last\n\n");
         assert.equal(upstreamCalls, 1);
         assert.deepEqual(await exited, [0, null]);
+        const audited = (await cli("gateway", "audit")).trim().split("\n").map(line => JSON.parse(line));
+        assert.equal(audited.find(record => record.verb === "relay")?.label, label);
         const stopped = submissions;
         const offline = post("/v2/facts", factsBody);
         await assert.rejects(gatewayHead(offline));
