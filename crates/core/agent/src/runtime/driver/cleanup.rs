@@ -774,10 +774,12 @@ mod tests {
 
         assert_eq!(terminate_unpromoted_awaited(&sessions).await, None);
 
-        assert_eq!(
+        // The turn's cancellation may end the foreground process before the
+        // cleanup's stop reaches it; either way it has ended.
+        assert!(matches!(
             sessions.joined_terminal_status(foreground),
-            Some(JoinedProcessStatus::Terminated)
-        );
+            Some(JoinedProcessStatus::Terminated | JoinedProcessStatus::Cancelled)
+        ));
         assert_eq!(sessions.active_session_ids(), vec![job]);
         assert_eq!(runner.elsewhere.load(Ordering::SeqCst), 0);
         plakous_tools::internal::terminate_process_awaited(&sessions, job).await?;
