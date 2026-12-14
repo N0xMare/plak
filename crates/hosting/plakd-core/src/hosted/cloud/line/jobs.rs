@@ -8,9 +8,10 @@
 //! admits one host wake turn; the session reopens for it, so its jobs are
 //! read from the runner, the driver renders their notice into the turn and
 //! acknowledges them (`jobs.ack`) once that commits. No terminal backs the
-//! watch off, from 5 seconds doubling to a minute. A watch whose runner
-//! cannot be read for 20 alarms in a row, or that outlives the longest a
-//! job may run, stops.
+//! watch off, from 5 seconds doubling to a minute; the user's stop brings
+//! the next read forward to now. A watch whose runner cannot be read for 20
+//! alarms in a row, or that outlives the longest a job may run, stops, as
+//! does the watch of a line that closes.
 
 use std::str::FromStr as _;
 
@@ -286,7 +287,19 @@ impl<H: LineHost> LineActor<H> {
             None => None,
         };
         match self.stop_on_runner(&owner, number).await {
-            Ok(()) => Ok(Stopped::Accepted),
+            Ok(()) => {
+                // The runner answers once the process ended: the watch reads
+                // its end now, not after its backoff, so a line whose jobs
+                // all stopped lets its channel go as soon as it settles.
+                let now = self.host().now_ms();
+                self.transaction(|protocol| {
+                    if journal::host(protocol)?.watched.is_empty() {
+                        return Ok(());
+                    }
+                    journal::arm_job_watch(protocol, now)
+                })?;
+                Ok(Stopped::Accepted)
+            }
             Err(error) => {
                 self.host().report(&format!("line stop processes: {error}"));
                 Ok(Stopped::Refused)

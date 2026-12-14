@@ -1413,8 +1413,11 @@ fn a_line_holds_its_runner_owner_while_a_job_runs() {
             "{jobs:?}"
         );
 
-        // The next settled turn finds no job running and lets go.
-        actor.watch_jobs(Vec::new()).unwrap();
+        // The stop makes the watch due now, not after its 5-second first
+        // delay or a later backoff. Its read finds the stopped job's end, no
+        // job is left to watch, and the next renewal lets go.
+        assert!(actor.take_alarm().unwrap().job_watch);
+        actor.job_watch().await.unwrap();
         actor.renew().await;
         assert_eq!(actor.runner_owner(), None);
         assert!(actor.link.borrow().is_none());
