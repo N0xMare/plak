@@ -483,13 +483,15 @@ impl<H: LineHost> LineActor<H> {
         owner: Option<&LineOwner>,
     ) -> std::result::Result<Rc<Link>, RunnerFailure> {
         let _gate = self.link_gate.lock().await;
-        let link = self
-            .runner_link()
-            .await
-            .map_err(|error| unsent(error.to_string()))?;
+        let link = self.runner_link().await.map_err(|error| {
+            let failure = unsent(error.to_string());
+            self.link_failure.replace(Some(error));
+            failure
+        })?;
         if let Some(owner) = owner
             && let Err(error) = self.adopt(&link, owner).await
         {
+            self.link_failure.replace(Some(error.clone()));
             self.drop_link(&link);
             return Err(match error {
                 LinkError::Refused(_) => RunnerFailure::StaleOwner,
@@ -570,7 +572,9 @@ impl<H: LineHost> LineActor<H> {
             Ok(answer) => answer_value(&answer),
             Err(error) => {
                 self.drop_link(&link);
-                Err(RunnerFailure::ReadInterrupted(error.to_string()))
+                let failure = RunnerFailure::ReadInterrupted(error.to_string());
+                self.link_failure.replace(Some(error));
+                Err(failure)
             }
         }
     }

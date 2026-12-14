@@ -40,7 +40,7 @@ use super::{
     ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
 };
 use crate::hosted::binding::CompositionSelection;
-use crate::hosted::cloud::runner::{Link, RunnerBusy, RunnerHost, RunnerRoute};
+use crate::hosted::cloud::runner::{Link, LinkError, RunnerBusy, RunnerHost, RunnerRoute};
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::tree::NestedCallFact;
 use crate::hosted::cloud::tree::{HistorySeed, LineDeltas, TreeProjection};
@@ -323,6 +323,9 @@ pub struct LineActor<H: LineHost> {
     link: RefCell<Option<HeldLink>>,
     owner: RefCell<Option<LineOwner>>,
     accepted: RefCell<Option<LineOwner>>,
+    /// The last failure of a runner call's link, which a failed reopen
+    /// takes to tell its runner's failure from its own.
+    link_failure: RefCell<Option<LinkError>>,
     lease_ms: Cell<u64>,
     steer_pending: Cell<bool>,
     steer_waker: RefCell<Option<std::task::Waker>>,
@@ -405,6 +408,7 @@ impl<H: LineHost> LineActor<H> {
             link: RefCell::new(None),
             owner: RefCell::new(None),
             accepted: RefCell::new(None),
+            link_failure: RefCell::new(None),
             lease_ms: Cell::new(0),
             steer_pending: Cell::new(false),
             steer_waker: RefCell::new(None),
@@ -913,6 +917,7 @@ impl<H: LineHost> LineActor<H> {
                     Err(step) => return Ok(Opened::Step(step)),
                 },
             };
+            self.link_failure.take();
             let attempt = self.opens.get() + 1;
             self.opens.set(attempt);
             let operation = SessionOperationId::new(format!(
@@ -931,7 +936,10 @@ impl<H: LineHost> LineActor<H> {
                 .await
             {
                 Ok(outcome) => outcome,
-                Err(error) => return self.open_failed(&error).map(Opened::Step),
+                Err(error) => {
+                    let runner = self.link_failure.take();
+                    return self.open_failed(&error, runner).map(Opened::Step);
+                }
             };
             match outcome {
                 // A quiescent session ran its last turn to the end, so no
@@ -1313,11 +1321,7 @@ impl<H: LineHost> LineActor<H> {
             // A runner whose channels are all in use is waited for on a
             // short pace, apart from the configure backoff.
             Err(Error::Operation(error)) if error.downcast_ref::<RunnerBusy>().is_some() => {
-                let reason = format!("waiting for a free channel on the line's runner: {error}");
-                self.host.report(&format!("line configure: {reason}"));
-                let now = self.host.now_ms();
-                self.transaction(|protocol| super::defer_busy(protocol, &reason, now))?;
-                return Ok(Err(Step::Deferred));
+                return self.wait_for_channel("configure", &error).map(Err);
             }
             Err(error) => Err(ConfigureFailure::Transient(
                 format!("runner tools: {error}").into(),
@@ -1342,11 +1346,30 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
-    /// Retries with exponential backoff, or at the bound records a typed
-    /// refusal for the tree and stops driving. The count is durable.
+    /// Waits for a free channel on the line's runner, which had none for
+    /// its `stage`: the drive tries again on a short pace, apart from the
+    /// line's backoffs, and the tree hears once why the turn waits.
+    fn wait_for_channel(&self, stage: &str, busy: &dyn std::fmt::Display) -> Result<Step> {
+        let reason = format!("waiting for a free channel on the line's runner: {busy}");
+        self.host.report(&format!("line {stage}: {reason}"));
+        let now = self.host.now_ms();
+        self.transaction(|protocol| super::defer_busy(protocol, &reason, now))?;
+        Ok(Step::Deferred)
+    }
+
     /// A refused open. One no retry can change refuses the line now, with
     /// its reason; any other backs off within the line's failure bound.
-    fn open_failed(&self, error: &AgentSessionsError) -> Result<Step> {
+    ///
+    /// A reopen reads the line's jobs on its runner. When that read fails,
+    /// the open fails as an internal error, which says nothing final about
+    /// the line: `runner`, the link failure the open met, tells it apart. A
+    /// runner without a free channel is waited for as configure waits for
+    /// it; any other runner failure backs off.
+    fn open_failed(&self, error: &AgentSessionsError, runner: Option<LinkError>) -> Result<Step> {
+        let runner = runner.filter(|_| error.kind() == AgentSessionsErrorKind::Internal);
+        if let Some(LinkError::Busy(busy)) = &runner {
+            return self.wait_for_channel("open", busy);
+        }
         let reason = match error.binding_change() {
             Some(change) => format!(
                 "the session cannot be reopened: its {change} changed since it was recorded"
@@ -1361,7 +1384,7 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| super::defer_configure(protocol, &reason, now))?;
             return Ok(Step::Deferred);
         }
-        if !open_is_final(error) {
+        if runner.is_some() || !open_is_final(error) {
             return self.back_off(&reason);
         }
         let now = self.host.now_ms();
@@ -1369,6 +1392,8 @@ impl<H: LineHost> LineActor<H> {
         Ok(Step::Progress)
     }
 
+    /// Retries with exponential backoff, or at the bound records a typed
+    /// refusal for the tree and stops driving. The count is durable.
     fn back_off(&self, reason: &str) -> Result<Step> {
         let now = self.host.now_ms();
         Ok(

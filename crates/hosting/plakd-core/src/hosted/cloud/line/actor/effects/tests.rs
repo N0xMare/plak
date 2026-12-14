@@ -49,7 +49,9 @@ use super::super::{
 };
 use crate::hosted::cloud::line::link::{LineRunnerLink, RunnerTools, wire_owner};
 use crate::hosted::cloud::line::{self, LineBinding, runner as journal, sources};
-use crate::hosted::cloud::runner::{RunnerChannel, RunnerHost, RunnerPin, RunnerRoute, hex};
+use crate::hosted::cloud::runner::{
+    RunnerBusy, RunnerChannel, RunnerHost, RunnerPin, RunnerRoute, hex,
+};
 use crate::hosted::cloud::sql::{Database as _, NativeDatabase, Sql as _};
 use crate::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use crate::hosted::cloud::{Delivery, Envelope};
@@ -179,6 +181,10 @@ fn instruction_answer(question: &serde_json::Value) -> Option<serde_json::Value>
 /// runner restart, with a switch that loses frames before the runner.
 struct Runner {
     service: RefCell<RunnerService>,
+    /// Refuses every channel, as a runner whose channels are all in use.
+    busy: Cell<bool>,
+    /// Fails every channel, as a relay that cannot reach the runner.
+    down: Cell<bool>,
     blackhole: Cell<bool>,
     sever: Cell<bool>,
     nonce: Cell<u64>,
@@ -241,6 +247,14 @@ struct Opener(Rc<Runner>);
 impl RunnerHost for Opener {
     fn open(&self) -> LocalFuture<'_, Result<Rc<dyn RunnerChannel>, HostError>> {
         Box::pin(async move {
+            if self.0.busy.get() {
+                return Err(Box::new(RunnerBusy(
+                    "the runner has no free channel (1 of 1 in use)".into(),
+                )) as HostError);
+            }
+            if self.0.down.get() {
+                return Err("the relay cannot reach the runner".into());
+            }
             let (host, runner) = tokio::io::duplex(64 * 1024);
             let service = self.0.service.borrow().clone();
             let serving = tokio::task::spawn_local(async move {
@@ -444,6 +458,8 @@ impl Fixture {
             id: id.to_owned(),
             runner: Rc::new(Runner {
                 service: RefCell::new(service(&path)),
+                busy: Cell::new(false),
+                down: Cell::new(false),
                 blackhole: Cell::new(false),
                 sever: Cell::new(false),
                 nonce: Cell::new(0),

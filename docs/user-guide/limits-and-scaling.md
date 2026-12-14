@@ -71,16 +71,17 @@ that number to the relay, which admits the lower of it and its own
 `MAX_CHANNELS` (default 128, up to 256). The relay counts a runner built
 before the declaration as 32. [Runners](runners.md) covers the settings.
 
-When more agents start at once than their runner has free channels, the
-extra lines are refused a channel at once. Each waits on a 1-second pace,
-logs `line configure: waiting for a free channel on the line's runner`, and
-tells its session once that it is waiting. A line gives its channel back 2
-seconds after its turn ends unless a next turn or a runner call is still
-unsettled or a background command it started still runs, which holds the
-channel until the command ends. Waiting lines start as earlier turns finish,
-in roughly one turn's time. The wait happens before the agent's first model
-call, so it does not count against the 300-second start bound. It lasts as
-long as every channel stays in use.
+When more agents start or take their next turn at once than their runner
+has free channels, the extra lines are refused a channel at once. Each
+waits on a 1-second pace, logs `line configure: waiting for a free channel
+on the line's runner` (`line open:` when it reopens its session for a later
+turn), and tells its session once that it is waiting. A line gives its
+channel back 2 seconds after its turn ends unless a next turn or a runner
+call is still unsettled or a background command it started still runs,
+which holds the channel until the command ends. Waiting lines start as
+earlier turns finish, in roughly one turn's time. The wait happens before
+the agent's first model call, so it does not count against the 300-second
+start bound. It lasts as long as every channel stays in use.
 
 `plak machines` prints each online runner's channels in use against its
 cap, such as `channels 12/128`, and `GET /api/runners/status` returns them as

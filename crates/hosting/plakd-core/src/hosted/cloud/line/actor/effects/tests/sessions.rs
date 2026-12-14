@@ -1,6 +1,7 @@
 //! A line with a live session on the real runner: a line the revision-5
 //! build created reopens with its one-command shell and runs a follow-up
-//! turn, and the job watch leaves that session to the drive.
+//! turn, the job watch leaves that session to the drive, and a reopen whose
+//! runner has no free channel waits for one.
 
 use std::sync::atomic::AtomicU64;
 
@@ -430,6 +431,248 @@ fn an_outage_of_credential_authority_defers_the_open_and_never_refuses_the_line(
                 .unwrap(),
             None
         );
+    });
+}
+
+/// Serves the line's runner calls in process. A native create reads the
+/// line's jobs synchronously, which must not wait on the actor's queue.
+struct InProcess {
+    environment: ExecutionEnvironment,
+    sessions: plakous::tools::JoinedProcessSessions,
+}
+
+impl RunnerLink for InProcess {
+    fn call(&self, call: RunnerCall) -> RunnerCallFuture {
+        use plakous::tools::runner::{RunnerVerbFamily, serve, serve_probe, serve_sessions};
+        let control = OperationContext::new(call.cancellation().clone());
+        let verb = call.verb().as_str();
+        let payload = call.payload().clone();
+        let served = match call.verb().family() {
+            RunnerVerbFamily::Probe => serve_probe(payload, &|_| true),
+            RunnerVerbFamily::Environment => serve(&self.environment, verb, payload, control),
+            RunnerVerbFamily::Sessions => serve_sessions(
+                &self.environment,
+                &self.sessions,
+                "instance",
+                verb,
+                payload,
+                control,
+                false,
+            ),
+            _ => return Box::pin(std::future::ready(Err(RunnerFailure::Unsupported))),
+        };
+        Box::pin(async move {
+            served.await.map_err(|failure| match failure {
+                ServeFailure::Backend { error, .. } => RunnerFailure::Backend(error),
+                ServeFailure::Unsupported => RunnerFailure::Unsupported,
+            })
+        })
+    }
+}
+
+/// The line's runner calls through the actor's link, but for workspace
+/// probes, which the native build waits for on the actor's own thread and
+/// a wasm32 host never sends: those are answered in process.
+struct Probed {
+    probes: Arc<InProcess>,
+    line: Arc<dyn RunnerLink>,
+}
+
+impl RunnerLink for Probed {
+    fn call(&self, call: RunnerCall) -> RunnerCallFuture {
+        if call.verb().family() == plakous::tools::runner::RunnerVerbFamily::Probe {
+            self.probes.call(call)
+        } else {
+            self.line.call(call)
+        }
+    }
+}
+
+impl SessionLine {
+    /// The current build of a line on its runner. Its backend sends
+    /// through `direct` on `pool`, or through the actor's link.
+    fn on_runner(&self, direct: &Arc<InProcess>, pool: Option<&tokio::runtime::Runtime>) -> Build {
+        let script = Rc::clone(&self.script);
+        let root = self.fixture.root.clone();
+        let direct = Arc::clone(direct);
+        let pool = pool.map(|pool| pool.handle().clone());
+        Box::new(move |tools: RunnerTools| {
+            let Some(runner) = tools.runner else {
+                return Err(ConfigureFailure::Refused("expected runner tools".into()));
+            };
+            let (link, runtime): (Arc<dyn RunnerLink>, _) = match &pool {
+                Some(pool) => (Arc::clone(&direct) as Arc<dyn RunnerLink>, pool.clone()),
+                None => (
+                    Arc::new(Probed {
+                        probes: Arc::clone(&direct),
+                        line: runner.link,
+                    }),
+                    tokio::runtime::Handle::current(),
+                ),
+            };
+            let backend = RunnerBackend::new(runner.descriptor, link)
+                .map_err(|error| ConfigureFailure::Refused(error.to_string()))?;
+            let services = plakous::tools::runner::RunnerServices::new(Arc::new(backend), runtime);
+            // The runner checks every call against the line's placement.
+            let builder = scripted_agent_builder_with_extensions(
+                &root,
+                script.controller.clone(),
+                Arc::clone(&script.plan),
+                Arc::clone(&script.cursor),
+                Vec::new(),
+            )
+            .unwrap();
+            Ok(plakous::agent::select_runner_services(builder, services)
+                .job_host(Arc::new(plakous::tools::LocalJobHost::new())))
+        })
+    }
+}
+
+/// The line's counted failures, if any.
+fn failures(actor: &LineActor<Host>) -> Option<i64> {
+    actor
+        .transaction(|protocol| {
+            Ok(protocol.sql().optional(
+                concat!("SELECT ", crate::sql_i64!("count"), " FROM line_failure"),
+                &[],
+                |row| row.i64(0),
+            )?)
+        })
+        .unwrap()
+}
+
+/// When the line's drive timer fires next.
+fn drive_at(actor: &LineActor<Host>) -> Option<i64> {
+    actor
+        .transaction(|protocol| {
+            Ok(protocol.sql().optional(
+                concat!(
+                    "SELECT ",
+                    crate::sql_i64!("deadline"),
+                    " FROM object_protocol_timer WHERE kind='line_drive'"
+                ),
+                &[],
+                |row| row.i64(0),
+            )?)
+        })
+        .unwrap()
+}
+
+/// The notices that `command` waits, pending for the tree.
+fn deferred(actor: &LineActor<Host>, command: &str) -> Vec<String> {
+    actor
+        .transaction(|protocol| protocol.pending(TREE, 32))
+        .unwrap()
+        .into_iter()
+        .filter(|frame| frame.msg_id == format!("line-deferred:{command}"))
+        .map(|frame| frame.body.to_string())
+        .collect()
+}
+
+#[test]
+fn a_reopen_waits_for_a_free_runner_channel_and_backs_off_when_the_runner_fails() {
+    local(async {
+        let line = SessionLine::new(json!([
+            {"output": {"text": "hello"}},
+            {"output": {"text": "after the wait"}},
+            {"output": {"text": "after the outage"}}
+        ]));
+        line.fixture.place();
+        let environment = ExecutionEnvironment::host(
+            ExecutionEnvironmentScope::Run(
+                RunId::from_str("00000000-0000-0000-0000-000000000018").unwrap(),
+            ),
+            &line.fixture.root,
+            ".",
+            ExecutionEnvironmentConfig::default(),
+        )
+        .unwrap();
+        let sessions = plakous::tools::runner::line_sessions(
+            &environment,
+            &plakous::tools::runner::job_capacity(8),
+        )
+        .unwrap();
+        let direct = Arc::new(InProcess {
+            environment,
+            sessions,
+        });
+        let pool = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let actor = line.activate(line.on_runner(&direct, Some(&pool)));
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        line.submit(&actor, "cmd-1", "hello");
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.created && state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        actor.drop_session().await;
+        drop(actor);
+
+        // Every channel of the runner is in use when the next turn reopens
+        // the session: the line waits for one on the short pace, counts no
+        // failure, and tells the tree once why the turn waits.
+        line.fixture.runner.busy.set(true);
+        let actor = line.activate(line.on_runner(&direct, None));
+        line.submit(&actor, "cmd-2", "again");
+        for _ in 0..3 {
+            actor.drive().await;
+            let now = actor.host().now.get();
+            let state = actor.state().unwrap().unwrap();
+            assert_eq!(state.phase, line::Phase::Open, "{:?}", actor.host().reports);
+            assert!(state.turn.is_some_and(|turn| turn.fact.is_none()));
+            assert_eq!(failures(&actor), None, "a busy runner counted a failure");
+            assert_eq!(drive_at(&actor), Some(now + line::RUNNER_BUSY_RETRY_MS));
+            actor.host().now.set(now + line::RUNNER_BUSY_RETRY_MS);
+        }
+        let notices = deferred(&actor, "cmd-2");
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains("waiting for a free channel on the line's runner"),
+            "{notices:?}"
+        );
+        // A channel frees: the next paced drive reopens and runs the turn.
+        line.fixture.runner.busy.set(false);
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        actor.drop_session().await;
+        drop(actor);
+
+        // The runner cannot be reached at the next reopen: that failure
+        // backs off on the line's failure bound, and the due retry runs the
+        // turn.
+        line.fixture.runner.down.set(true);
+        let actor = line.activate(line.on_runner(&direct, None));
+        line.submit(&actor, "cmd-3", "once more");
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert_eq!(state.phase, line::Phase::Open, "{:?}", actor.host().reports);
+        assert_eq!(failures(&actor), Some(1));
+        let due = actor.host().now.get() + line::LINE_RETRY_MS.0;
+        assert_eq!(drive_at(&actor), Some(due));
+        line.fixture.runner.down.set(false);
+        actor.host().now.set(due);
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        assert_eq!(failures(&actor), None);
+        drop(actor);
+        pool.shutdown_background();
     });
 }
 
