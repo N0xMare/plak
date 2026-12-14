@@ -294,9 +294,9 @@ pub struct SessionViewState {
     #[serde(default, skip_serializing_if = "SessionUsage::is_empty")]
     pub usage: SessionUsage,
     /// When each phase of this session's last finished turn happened, as
-    /// its line reported it: read here, written by the next build.
+    /// its line reported it. Presentation only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_turn: Option<serde_json::Value>,
+    pub last_turn: Option<plakd_wire_types::v14::TurnTiming>,
 }
 
 /// Recorded model usage of one session's own turns, summed from the usage

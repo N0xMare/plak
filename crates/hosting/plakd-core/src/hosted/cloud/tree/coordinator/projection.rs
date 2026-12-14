@@ -154,6 +154,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .iter()
                 .any(|fact| matches!(fact, FeedFact::TurnTerminal { .. }))
         });
+        if terminal && facts.timing.is_some() {
+            projection.views.state.last_turn.clone_from(&facts.timing);
+        }
         let touched = projector::apply_nested(
             &mut projection.views,
             &intents,

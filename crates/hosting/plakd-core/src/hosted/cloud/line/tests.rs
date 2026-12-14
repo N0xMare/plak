@@ -454,7 +454,7 @@ fn record(line: &Line, seq: u64, facts: Value) -> FeedRecord {
 
 fn publish(line: &Line, seq: u64, facts: Value) {
     let record = record(line, seq, facts);
-    line.tx(|p| publish_feed(p, &[record], &ReadCache::default(), &[], None, 10));
+    line.tx(|p| publish_feed(p, &[record], &ReadCache::default(), &[], None, None, 10));
 }
 
 fn terminal_fact(command: &str) -> Value {
@@ -937,17 +937,56 @@ fn stored_cell_answers_ride_ahead_of_the_next_published_records() {
     publish(&line, 2, serde_json::json!([]));
     let stale = record(&line, 2, serde_json::json!([]));
     assert_eq!(
-        line.tx(|p| publish_feed(p, &[stale], &ReadCache::default(), &answers, None, 10)),
+        line.tx(|p| publish_feed(p, &[stale], &ReadCache::default(), &answers, None, None, 10)),
         (0, 0)
     );
     let fresh = record(&line, 3, terminal_fact("cmd-1"));
     assert_eq!(
-        line.tx(|p| publish_feed(p, &[fresh], &ReadCache::default(), &answers, None, 11)),
+        line.tx(|p| publish_feed(p, &[fresh], &ReadCache::default(), &answers, None, None, 11)),
         (1, 2)
     );
     let page = line.tx(|p| p.pending(TREE, 32)).pop().unwrap();
     assert_eq!(page.body["kind"], "facts");
     assert_eq!(page.body["cell_answers"], serde_json::json!(answers));
+}
+
+#[test]
+fn only_the_page_with_the_active_turns_terminal_carries_its_timing() {
+    use plakd_wire_types::v14::{TimingPhase, TurnMark, TurnTiming};
+    let line = open_with_turn("cmd-1");
+    let mut timing = TurnTiming::default();
+    timing.push(TurnMark {
+        phase: TimingPhase::Admitted,
+        at_ms: 5,
+        detail: None,
+    });
+    let publish = |record: FeedRecord| {
+        line.tx(|p| {
+            publish_feed(
+                p,
+                &[record],
+                &ReadCache::default(),
+                &[],
+                None,
+                Some(&timing),
+                10,
+            )
+        });
+        line.tx(|p| p.pending(TREE, 32)).pop().unwrap().body
+    };
+    assert!(
+        publish(record(&line, 2, serde_json::json!([])))
+            .get("timing")
+            .is_none()
+    );
+    let mut terminal = serde_json::to_value(record(&line, 3, terminal_fact("cmd-1"))).unwrap();
+    terminal["header"]["committed_at_ms"] = 9.into();
+    let page = publish(serde_json::from_value(terminal).unwrap());
+    assert_eq!(
+        page["timing"],
+        serde_json::json!({"marks": [{"phase": "admitted", "at_ms": 5},
+            {"phase": "turn_ended", "at_ms": 9}], "elided": 0})
+    );
 }
 
 #[test]

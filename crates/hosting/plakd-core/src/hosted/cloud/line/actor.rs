@@ -19,6 +19,8 @@ use std::rc::Rc;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
+use plakd_wire_types::v14::{TimingPhase, TurnMark, TurnTiming};
+use plakous::agent::NormalizedModelEventKind;
 use plakous::agent::{
     Agent, AgentBuilder, AgentEventKind, CommandAckDisposition, CommandId, ControlErrorKind,
     TurnCommand, TurnControl, TurnEvents,
@@ -285,6 +287,8 @@ pub struct LineActor<H: LineHost> {
     live_pending: RefCell<Vec<u8>>,
     /// The running turn's model response that live text belongs to.
     live_segment: Cell<u32>,
+    /// The command whose turn is timed and the phases this activation saw.
+    timing: RefCell<(String, TurnTiming)>,
     seed_failures: Cell<u32>,
     reclaimed: Cell<bool>,
     topology: RefCell<Vec<TopologyRequest>>,
@@ -390,6 +394,7 @@ impl<H: LineHost> LineActor<H> {
             wait_revision: Cell::new(0),
             live_pending: RefCell::new(Vec::new()),
             live_segment: Cell::new(0),
+            timing: RefCell::default(),
             seed_failures: Cell::new(0),
             reclaimed: Cell::new(false),
             topology: RefCell::new(Vec::new()),
@@ -459,6 +464,9 @@ impl<H: LineHost> LineActor<H> {
     pub fn receive(&self, envelope: &Envelope, ack: i64) -> Result<Delivery> {
         let now = self.host.now_ms();
         let delivery = self.transaction(|protocol| super::receive(protocol, envelope, ack, now))?;
+        if let Some(turn) = self.state()?.and_then(|state| state.turn) {
+            self.time_turn(&turn.command);
+        }
         // A wait result may complete a parked topology call.
         self.answer_topology();
         // A mid-turn steer may be waiting for the active turn loop.
@@ -788,6 +796,7 @@ impl<H: LineHost> LineActor<H> {
                 match self.ensure_session(&state).await? {
                     Ensured::Step(step) => Ok(step),
                     Ensured::Ready(agent) => {
+                        self.mark(TimingPhase::Configured, None);
                         // A reopened session holds a newer lease: it adopts
                         // the line on the runner and replays the calls a
                         // reset interrupted.
@@ -1023,8 +1032,21 @@ impl<H: LineHost> LineActor<H> {
             .map_err(failure)?;
             let now = self.host.now_ms();
             let answers = self.cell_answers.borrow().clone();
+            let timing = {
+                let timing = self.timing.borrow();
+                let active = state.turn.as_ref().map(|turn| turn.command.as_str());
+                (active == Some(timing.0.as_str())).then(|| timing.1.clone())
+            };
             let (_, published) = self.transaction(|protocol| {
-                super::publish_feed(protocol, &records, &reads, &answers, presentation, now)
+                super::publish_feed(
+                    protocol,
+                    &records,
+                    &reads,
+                    &answers,
+                    presentation,
+                    timing.as_ref(),
+                    now,
+                )
             })?;
             self.cell_answers.borrow_mut().drain(..published);
             // A root's prose is the session's history; a child's is its
@@ -1172,6 +1194,8 @@ impl<H: LineHost> LineActor<H> {
         if turn.fact.is_some() {
             return self.settle(&turn.command, turn.turn.as_deref()).await;
         }
+        // A turn an earlier activation took is timed from here.
+        self.time_turn(&turn.command);
         self.host.cut(LineCut::BeforeStart).await;
         let command_id = CommandId::new(turn.command.as_str()).map_err(failure)?;
         // A host wake or corrective round is the host's instruction, so the
@@ -1338,6 +1362,7 @@ impl<H: LineHost> LineActor<H> {
             }
             Err(ConfigureFailure::Transient(error)) => {
                 self.host.report(&format!("line configure: {error}"));
+                self.mark(TimingPhase::ConfigureRetry, None);
                 let now = self.host.now_ms();
                 let reason = error.to_string();
                 self.transaction(|protocol| super::defer_configure(protocol, &reason, now))?;
@@ -1352,6 +1377,7 @@ impl<H: LineHost> LineActor<H> {
     fn wait_for_channel(&self, stage: &str, busy: &dyn std::fmt::Display) -> Result<Step> {
         let reason = format!("waiting for a free channel on the line's runner: {busy}");
         self.host.report(&format!("line {stage}: {reason}"));
+        self.mark(TimingPhase::RunnerWait, None);
         let now = self.host.now_ms();
         self.transaction(|protocol| super::defer_busy(protocol, &reason, now))?;
         Ok(Step::Deferred)
@@ -1548,10 +1574,53 @@ impl<H: LineHost> LineActor<H> {
         let mut streamed = false;
         let mut sent_at = None;
         let mut waiting = false;
+        let mut first = false;
         while let Ok(event) = events.recv().await {
+            match event.kind() {
+                AgentEventKind::ModelStarted => {
+                    self.mark(TimingPhase::ModelStarted, None);
+                    first = true;
+                }
+                AgentEventKind::Model { kind, .. }
+                    if first
+                        && matches!(
+                            kind,
+                            NormalizedModelEventKind::TextDelta
+                                | NormalizedModelEventKind::ReasoningDelta
+                                | NormalizedModelEventKind::ToolInputDelta
+                        ) =>
+                {
+                    self.mark(TimingPhase::FirstToken, None);
+                    first = false;
+                }
+                AgentEventKind::ResponseSettled { .. } => self.mark(TimingPhase::ModelEnded, None),
+                AgentEventKind::ToolStarted { identity, .. } => self.mark(
+                    TimingPhase::ToolStarted,
+                    Some(
+                        identity
+                            .exposed_name()
+                            .unwrap_or(identity.canonical_name())
+                            .to_string(),
+                    ),
+                ),
+                AgentEventKind::ToolCompleted { identity, .. } => self.mark(
+                    TimingPhase::ToolEnded,
+                    Some(
+                        identity
+                            .exposed_name()
+                            .unwrap_or(identity.canonical_name())
+                            .to_string(),
+                    ),
+                ),
+                _ => {}
+            }
             match event.kind() {
                 AgentEventKind::ModelRequestQueued { slots } => {
                     self.send_wait(tree, &turn, Some(slots));
+                    self.mark(
+                        TimingPhase::ModelQueued,
+                        Some(slots.clone()).filter(|slots| !slots.is_empty()),
+                    );
                     waiting = true;
                     continue;
                 }
@@ -1563,6 +1632,7 @@ impl<H: LineHost> LineActor<H> {
                     if waiting =>
                 {
                     self.send_wait(tree, &turn, None);
+                    self.mark(TimingPhase::ModelDispatched, None);
                     waiting = false;
                 }
                 _ => {}
@@ -1604,6 +1674,24 @@ impl<H: LineHost> LineActor<H> {
             self.send_wait(tree, &turn, None);
         }
         std::future::pending::<()>().await;
+    }
+
+    /// Starts timing `command`'s turn unless it is already timed.
+    fn time_turn(&self, command: &str) {
+        if self.timing.borrow().0 != command {
+            *self.timing.borrow_mut() = (command.to_owned(), TurnTiming::default());
+            self.mark(TimingPhase::Admitted, None);
+        }
+    }
+
+    /// Notes when a phase of the timed turn happened.
+    fn mark(&self, phase: TimingPhase, detail: Option<String>) {
+        let at_ms = u64::try_from(self.host.now_ms()).unwrap_or_default();
+        self.timing.borrow_mut().1.push(TurnMark {
+            phase,
+            at_ms,
+            detail,
+        });
     }
 
     /// Tells Home whether the turn's model request waits for an account

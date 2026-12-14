@@ -1,5 +1,6 @@
 mod carrier;
 mod keys;
+mod load;
 mod policy;
 mod relay;
 
@@ -383,7 +384,7 @@ pub async fn uplink(runner: &Machine) -> Result<()> {
             && ep.relay.matches_machine(&machine)
             && crate::home::existing_host_id(&runner.home).is_ok_and(|local| ep.relay.home != local)
         {
-            match runner_link(&home, &socket, ep, start).await {
+            match runner_link(runner, &home, &socket, ep, start).await {
                 Ok(()) => "link closed".to_owned(),
                 Err(error) => relay::diagnostic(&error),
             }
@@ -437,6 +438,7 @@ fn fit_open_files(cap: usize) {
 }
 
 async fn runner_link(
+    runner: &Machine,
     home: &RunnerHome,
     socket: &Path,
     ep: EdgeEndpoint,
@@ -450,6 +452,14 @@ async fn runner_link(
     let cap = channel_cap(crate::environment::runner_edge_channels().as_deref());
     fit_open_files(cap);
     let (requests, mut opened) = tokio::sync::mpsc::channel(cap);
+    // The machine's load, sampled once a minute for the primary leg.
+    let (latest, load) = tokio::sync::watch::channel(None);
+    let sampler = async {
+        loop {
+            latest.send_replace(Some(load::sample(runner).await));
+            tokio::time::sleep(load::PERIOD).await;
+        }
+    };
     let primary = async {
         let wire = relay::open_leg(
             &ep.relay,
@@ -458,6 +468,7 @@ async fn runner_link(
             false,
             None,
             Some(requests),
+            Some(load),
             allowed.clone(),
         )
         .await?;
@@ -490,6 +501,7 @@ async fn runner_link(
                 false,
                 Some(&id),
                 None,
+                None,
                 allowed.clone(),
             )
             .await?;
@@ -515,6 +527,7 @@ async fn runner_link(
     tokio::select! {
         result = primary => result,
         () = channels => Ok(()),
+        () = sampler => Ok(()),
     }
 }
 

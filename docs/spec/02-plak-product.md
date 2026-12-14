@@ -694,7 +694,9 @@ it dials `<command> connect --stdio`.
   idle (section 2.1).
 - `connect --stdio` bridges standard streams to the daemon, starting it when
   absent; this is what a host's SSH command runs. `connect --edge` runs the
-  outbound edge uplink to the relay. Exactly one of the two is required.
+  outbound edge uplink to the relay; to a relay that asks, it reports the
+  jobs running on its daemon's lines and the machine's load and memory once
+  a minute, for presence only. Exactly one of the two is required.
 - `allow HOST_ID [--edge-key KEY]` adds the host identity to the
   `runner.toml` allowlist, keeping the rest of the file as written. With
   `--edge-key` it also pins that host's edge public key; this requires an
@@ -1026,7 +1028,8 @@ configuration refuses every request with `503`.
   `GET /api/gateway/account/<account>` as its account list and per-account
   forms (section 4.7). `GET /api/runners/status` reports each paired
   runner's live relay presence, unknown when the relay cannot say, with
-  the roots its last directory listing named, and
+  the machine load the runner last reported to the relay and the roots its
+  last directory listing named, and
   `GET /api/settings` returns the settings document and its ETag.
 - **Runner directories.** `POST /api/runners/<name>/dirs` is the workspace
   picker's read. Home binds the paired runner as an instance of its own,
@@ -1937,6 +1940,20 @@ retention counts the retained window. Every attachment baseline carries
 `session_usage`: the ledgers of the attached agent and each agent below it,
 and their sum. A cost summed over fewer turns than the ledger counts is a
 lower bound. The ledger is presentation like the events.
+
+Each agent's entry also has `last_turn`, the timing of that session's last
+finished turn: when its line took the prompt, waited for a runner channel or
+a configure retry and configured, and each model request's start, account
+slot wait, first output and end, each tool call's start and end, and the
+terminal's commit, in Unix milliseconds. The line notes them in memory as its
+runtime publishes the turn's events and sends them on the facts page that
+carries the turn's terminal; the tree keeps the last in the session's view
+state, replaced by each timed terminal and cleared on a fork. A turn keeps at
+most 64 marks, its first 8 and the latest, and counts those it dropped. A
+line that restarts during a turn times it from that activation, and the last
+request's end is missing when the turn's result arrives before its event.
+Timing is presentation: it settles nothing, and a lost page loses only the
+timing.
 
 ### 7.2 Usage and allowances
 

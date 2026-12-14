@@ -53,7 +53,9 @@ function settingsReply(snapshot) {
 /**
  * Live relay presence of each paired runner `{name, machine}`: whether it is
  * online, the hosted channels it carries and, while online, how many it
- * admits (`channel_cap`). The route
+ * admits (`channel_cap`) and the load the runner last reported (`load`:
+ * running jobs, the one-minute load average and memory in use and in total,
+ * or null). The route
  * comes from the deployment's `RUNNERS` relay for that name, which must name
  * this home and the pin's machine; anything else, an error or a slow relay
  * reads as offline. Without a relay binding presence is unknown (`null`).
@@ -62,7 +64,7 @@ export async function runnerPresence(env, pins, timeout = PRESENCE_MS) {
     const namespace = env.RUNNER_LINK;
     if (!namespace || !env.HOME_ID) {
         return pins.map(({ name, machine }) => ({ name, runner_id: machine, online: null, channels: 0,
-            channel_cap: null }));
+            channel_cap: null, load: null }));
     }
     let paired;
     try {
@@ -71,8 +73,8 @@ export async function runnerPresence(env, pins, timeout = PRESENCE_MS) {
         paired = {};
     }
     return Promise.all(pins.map(async ({ name, machine }) => {
-        const unknown = { name, runner_id: machine, online: null, channels: 0, channel_cap: null };
-        const offline = { name, runner_id: machine, online: false, channels: 0, channel_cap: null };
+        const unknown = { name, runner_id: machine, online: null, channels: 0, channel_cap: null, load: null };
+        const offline = { name, runner_id: machine, online: false, channels: 0, channel_cap: null, load: null };
         let timer;
         try {
             const relay = Object.hasOwn(paired, name) ? new URL(paired[name].relay) : null;
@@ -89,11 +91,12 @@ export async function runnerPresence(env, pins, timeout = PRESENCE_MS) {
                 new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), timeout); }),
             ]);
             if (reply.status !== 200) return unknown;
-            const { online, channels, cap } = await reply.json();
+            const { online, channels, cap, load } = await reply.json();
             if (online === true && Number.isSafeInteger(channels) && channels >= 0) {
-                // A relay from before the cap was reported names none.
+                // A relay from before the cap or the load was reported names none.
                 const channel_cap = Number.isSafeInteger(cap) && cap > 0 ? cap : null;
-                return { name, runner_id: machine, online: true, channels, channel_cap };
+                return { name, runner_id: machine, online: true, channels, channel_cap,
+                    load: load !== null && typeof load === "object" ? load : null };
             }
             return online === false ? offline : unknown;
         } catch {

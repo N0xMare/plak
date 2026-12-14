@@ -1,6 +1,7 @@
 //! Commands that read or change one session: its state, its controls, its
 //! queue and its agent tree.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
@@ -9,7 +10,7 @@ use plak_client::session::{Outcome, View};
 use plakd_wire_types::SessionObservation;
 use plakd_wire_types::intent::SessionIntent;
 use plakd_wire_types::observation::QueueItem;
-use plakd_wire_types::v14::{SessionRow, UsageTotals};
+use plakd_wire_types::v14::{SessionRow, TimingPhase, TurnTiming, UsageTotals};
 use plakd_wire_types::views::TreeView;
 use plakd_wire_types::wire;
 use serde_json::{Value, json};
@@ -24,6 +25,15 @@ const QUEUE_WAIT: Duration = Duration::from_secs(10);
 
 /// How long `interrupt` waits for the interrupted root turn to end.
 const INTERRUPT_WAIT: Duration = Duration::from_secs(30);
+
+#[derive(Args)]
+pub struct ShowArgs {
+    #[command(flatten)]
+    pub target: Target,
+    /// Print when each phase of each agent's last finished turn happened.
+    #[arg(long)]
+    pub timing: bool,
+}
 
 #[derive(Args)]
 pub struct RenameArgs {
@@ -159,8 +169,12 @@ pub async fn new(out: &Out, host: Option<&str>, args: NewArgs) -> Result<Exit, F
     Ok(Exit::Completed)
 }
 
-pub async fn show(out: &Out, host: Option<&str>, target: Target) -> Result<Exit, Failure> {
-    let (mut connection, row, mut view) = attached(host, &target).await?;
+pub async fn show(out: &Out, host: Option<&str>, args: ShowArgs) -> Result<Exit, Failure> {
+    let (mut connection, row, mut view) = attached(host, &args.target).await?;
+    if args.timing {
+        timing(out, &row.session, &view);
+        return Ok(Exit::Completed);
+    }
     let tree = connection
         .topology(&mut view)
         .await
@@ -483,6 +497,68 @@ fn agent_usage<'a>(view: &'a View, id: &str) -> Option<&'a UsageTotals> {
         .iter()
         .find(|agent| agent.agent_id == id)
         .map(|agent| &agent.usage)
+}
+
+/// Each agent's last finished turn, as the host sent it with the attach:
+/// every phase's offset from the first, and how long each wait, request
+/// and tool call took. `--json` prints the recorded marks.
+fn timing(out: &Out, session: &str, view: &View) {
+    let agents = view
+        .session_usage
+        .as_ref()
+        .map_or(&[][..], |usage| usage.agents.as_slice());
+    if out.json {
+        out.object(&json!({"type": "timing", "session": session,
+            "agents": agents.iter().map(|agent| json!({"agent": agent.agent_id,
+                "last_turn": agent.last_turn})).collect::<Vec<_>>()}));
+        return;
+    }
+    for agent in agents {
+        let Some(turn) = agent
+            .last_turn
+            .as_ref()
+            .filter(|turn| !turn.marks.is_empty())
+        else {
+            out.line(&format!("agent {}  no timed turn", agent.agent_id));
+            continue;
+        };
+        out.line(&format!("agent {}", agent.agent_id));
+        let start = turn.marks[0].at_ms;
+        for (at, mark) in turn.marks.iter().enumerate() {
+            if at == TurnTiming::KEPT_HEAD && turn.elided > 0 {
+                out.line(&format!("  … {} marks elided", turn.elided));
+            }
+            let mut line = format!(
+                "  +{:>6} ms  {}",
+                mark.at_ms.saturating_sub(start),
+                tag(serde_json::to_value(mark.phase).unwrap_or_default())
+            );
+            if let Some(detail) = &mark.detail {
+                line.push(' ');
+                line.push_str(detail);
+            }
+            // A mark that ends a span names its length: the latest opener
+            // before it, of the same tool for a tool call.
+            let opener = match mark.phase {
+                TimingPhase::Configured | TimingPhase::TurnEnded => Some(TimingPhase::Admitted),
+                TimingPhase::ModelDispatched => Some(TimingPhase::ModelQueued),
+                TimingPhase::FirstToken | TimingPhase::ModelEnded => {
+                    Some(TimingPhase::ModelStarted)
+                }
+                TimingPhase::ToolEnded => Some(TimingPhase::ToolStarted),
+                _ => None,
+            };
+            if let Some(opened) = opener.and_then(|opener| {
+                turn.marks[..at].iter().rfind(|open| {
+                    open.phase == opener
+                        && (opener != TimingPhase::ToolStarted || open.detail == mark.detail)
+                })
+            }) {
+                let _ = write!(line, "  ({} ms)", mark.at_ms.saturating_sub(opened.at_ms));
+            }
+            out.line(&line);
+        }
+    }
 }
 
 /// Tokens and cost of finished turns. A cost some turns did not report is

@@ -173,10 +173,12 @@ the pairing to it, keyed by the runner name, using the reply's `relay`,
 ```
 
 `GET /api/runners/status` reports each paired runner's relay presence as
-`{name, runner_id, online, channels, channel_cap, roots}`; `online` is `null`
-when the host cannot tell. `channels` counts hosted channels in use and
+`{name, runner_id, online, channels, channel_cap, load, roots}`; `online` is
+`null` when the host cannot tell. `channels` counts hosted channels in use and
 `channel_cap` is how many the relay admits for that runner, `null` unless it
-is online. `roots` is the list of roots the runner named in its last
+is online. `load` is what the runner last reported of its machine,
+`{jobs, load1, mem_used, mem_total, sampled_at}` with memory in bytes and each
+figure `null` when the machine reports none, or `null` without a report. `roots` is the list of roots the runner named in its last
 directory listing, or `null` if the host has not listed it since pairing.
 
 ### List directories

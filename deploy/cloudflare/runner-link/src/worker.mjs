@@ -8,6 +8,9 @@ const READY = "edge-ready-v1";
 const READ = "edge-read-v1:";
 const CREDIT = "edge-credit-v1";
 const OPEN = "edge-open-v2:";
+// A runner's primary leg reports its machine's load only after this relay
+// asks with a `plak-runner-load` header on the upgrade.
+const LOAD = "edge-load-v1:";
 const CHANNEL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 // Hosted host channels per machine: `MAX_CHANNELS` when it is a positive
 // integer, clamped to 256, else 128. A runner's primary leg also declares
@@ -99,6 +102,24 @@ function channelCap(env, runnerTag) {
     return Math.min(maxChannels(env), runnerTag.channels ?? UNDECLARED_RUNNER_CHANNELS);
 }
 
+// A primary leg's load report: running jobs, the one-minute load average and
+// memory in use and in total in bytes, each null when the machine reports
+// none. Anything else is not a load report.
+function machineLoad(message) {
+    if (typeof message !== "string" || !message.startsWith(LOAD) || message.length > 512) return undefined;
+    let load;
+    try {
+        load = JSON.parse(message.slice(LOAD.length));
+    } catch {
+        return undefined;
+    }
+    const count = value => value === null || (Number.isSafeInteger(value) && value >= 0);
+    const { jobs, load1, mem_used, mem_total } = load ?? {};
+    if (!count(jobs) || !count(mem_used) || !count(mem_total)
+        || !(load1 === null || (Number.isFinite(load1) && load1 >= 0))) return undefined;
+    return { jobs, load1, mem_used, mem_total, sampled_at: Date.now() };
+}
+
 function hostedAdmission(request, env) {
     const { route } = JSON.parse(request.headers.get("plak-link-hosted"));
     const policy = JSON.parse(env.LINK_POLICY);
@@ -181,13 +202,15 @@ export class RunnerLink {
                 }
             }
             await this.lowerAlarm(Math.min(expires, peerTag?.expires ?? expires));
-            return new Response(null, { status: 101, webSocket: client });
+            const headers = role === "runner" ? { "plak-runner-load": "1" } : {};
+            return new Response(null, { status: 101, webSocket: client, headers });
         });
     }
 
     // Hosted presence, admitted like a hosted leg but without one: whether
-    // the runner's control leg for this route and generation is live, and how
-    // many hosted channels it carries. Another route's legs read as offline.
+    // the runner's control leg for this route and generation is live, how
+    // many hosted channels it carries, and the load it last reported.
+    // Another route's legs read as offline.
     async hostedStatus(request) {
         let admission;
         try {
@@ -210,6 +233,7 @@ export class RunnerLink {
             online: runner !== undefined,
             channels: new Set(tags.filter(tag => tag.channel != null).map(tag => tag.channel)).size,
             cap: runner === undefined ? null : channelCap(this.env, runner),
+            load: runner?.load ?? null,
             checked_at: now,
         });
     }
@@ -287,6 +311,8 @@ export class RunnerLink {
     webSocketMessage(socket, message) {
         if (!this.live(socket)) return this.close(socket);
         const tag = socket.deserializeAttachment();
+        const load = tag.role === "runner" && tag.channel == null ? machineLoad(message) : undefined;
+        if (load) return socket.serializeAttachment({ ...tag, load });
         const peer = this.peer(tag);
         try {
             if (!peer) throw new Error("missing peer");

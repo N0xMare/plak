@@ -110,11 +110,30 @@ pub async fn machines(
             _ => String::new(),
         };
         out.line(&format!(
-            "{}  {presence}{channels}  {roots}",
-            text(runner, "name")
+            "{}  {presence}{channels}{}  {roots}",
+            text(runner, "name"),
+            load_text(&runner["load"])
         ));
     }
     Ok(Exit::Completed)
+}
+
+/// What a runner last reported of its machine: running jobs, the one-minute
+/// load average and memory in use of the total, each left out when unknown.
+fn load_text(load: &Value) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    if let Some(jobs) = load["jobs"].as_u64() {
+        let _ = write!(text, "  jobs {jobs}");
+    }
+    if let Some(load1) = load["load1"].as_f64() {
+        let _ = write!(text, "  load {load1:.2}");
+    }
+    if let (Some(used), Some(total)) = (load["mem_used"].as_f64(), load["mem_total"].as_f64()) {
+        let gib = f64::from(1u32 << 30);
+        let _ = write!(text, "  mem {:.1}/{:.1} GiB", used / gib, total / gib);
+    }
+    text
 }
 
 /// A template's readiness as one word, with the reason a not-ready one gives.

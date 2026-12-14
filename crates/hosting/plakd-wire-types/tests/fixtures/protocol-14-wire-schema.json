@@ -322,6 +322,17 @@
         "agent_id": {
           "type": "string"
         },
+        "last_turn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnTiming"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When each phase of the agent's last finished turn happened."
+        },
         "usage": {
           "$ref": "#/$defs/UsageTotals"
         }
@@ -12986,6 +12997,67 @@
         }
       ]
     },
+    "TimingPhase": {
+      "oneOf": [
+        {
+          "enum": [
+            "tool_started",
+            "tool_ended"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "admitted",
+          "description": "The line took the prompt.",
+          "type": "string"
+        },
+        {
+          "const": "runner_wait",
+          "description": "Configuring waits for a free channel on the line's runner.",
+          "type": "string"
+        },
+        {
+          "const": "configure_retry",
+          "description": "Configuring failed transiently and waits to retry.",
+          "type": "string"
+        },
+        {
+          "const": "configured",
+          "description": "The line's session is open with its tools.",
+          "type": "string"
+        },
+        {
+          "const": "model_started",
+          "description": "A model request began.",
+          "type": "string"
+        },
+        {
+          "const": "model_queued",
+          "description": "The request waits for a slot in its account's request budget.",
+          "type": "string"
+        },
+        {
+          "const": "model_dispatched",
+          "description": "A queued request went on.",
+          "type": "string"
+        },
+        {
+          "const": "first_token",
+          "description": "The response's first output.",
+          "type": "string"
+        },
+        {
+          "const": "model_ended",
+          "description": "The response settled.",
+          "type": "string"
+        },
+        {
+          "const": "turn_ended",
+          "description": "The turn's terminal committed.",
+          "type": "string"
+        }
+      ]
+    },
     "ToolOperation": {
       "description": "Semantic operation derived from the canonical tool name and host activity kind.",
       "oneOf": [
@@ -13886,6 +13958,32 @@
       ],
       "type": "object"
     },
+    "TurnMark": {
+      "additionalProperties": false,
+      "properties": {
+        "at_ms": {
+          "description": "Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "detail": {
+          "description": "The tool, or the account budget a queued request waits on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/TimingPhase"
+        }
+      },
+      "required": [
+        "phase",
+        "at_ms"
+      ],
+      "type": "object"
+    },
     "TurnPhase": {
       "description": "The observational phase marker a [`TurnLifecycle`] carries.\n\nTerminal phases are projected from the canonical `TurnResult` only; busy\nand usage observations are never completion evidence.",
       "oneOf": [
@@ -13925,6 +14023,29 @@
           "type": "string"
         }
       ]
+    },
+    "TurnTiming": {
+      "additionalProperties": false,
+      "description": "When each phase of one turn happened, by its line's clock. Presentation\nonly, bounded to [`TurnTiming::MAX_MARKS`]: the first\n[`TurnTiming::KEPT_HEAD`] and the latest.",
+      "properties": {
+        "elided": {
+          "description": "Marks dropped after the first kept ones.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "marks": {
+          "items": {
+            "$ref": "#/$defs/TurnMark"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "marks",
+        "elided"
+      ],
+      "type": "object"
     },
     "UsageCostView": {
       "description": "Session cost, which is never printed as `$0` when it is unknown.",

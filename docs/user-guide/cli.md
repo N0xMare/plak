@@ -103,7 +103,7 @@ Row keys come from `--json` output.
 | --- | --- |
 | `plak new [--title T]` | Create a session and print its ID |
 | `plak ls [--all] [--watch]` | List sessions and their activity |
-| `plak show SESSION` | State, machine, workspace, profile, queue, agents and recorded usage |
+| `plak show SESSION [--timing]` | State, machine, workspace, profile, queue, agents and recorded usage; `--timing` prints each agent's last turn |
 | `plak interrupt SESSION` | Interrupt the root turn and wait up to 30 s for it to end |
 | `plak stop SESSION` | Stop the turn, its processes and its subagents |
 | `plak compact SESSION` | Compact an idle session's history |
@@ -147,6 +147,33 @@ not reported and is null in `--json`, never `$0`; a cost only some turns
 reported is a lower bound. `plak show` says `waiting for an account slot`
 while the root turn's model request waits for the gateway's per-account
 limit, and `--json` has `waiting_for_slot`.
+
+`plak show --timing SESSION` prints, for each agent, when each phase of its
+last finished turn happened, as milliseconds from the first: the line took
+the prompt (`admitted`), waited for a runner channel (`runner_wait`) or a
+configure retry, `configured`, and for each model request `model_started`,
+`model_queued` and `model_dispatched` around a wait for an account slot,
+`first_token` and `model_ended`, then each tool call's start and end and
+`turn_ended`. A mark that ends a wait, request or tool call also prints how
+long it took. `--json` prints the recorded marks with their Unix
+milliseconds. A turn keeps its first 8 and latest marks, at most 64, and
+says how many it dropped; a line that restarted during the turn times it
+from the restart. The last model request's own end can be missing when the
+turn ended first; `turn_ended` bounds it.
+
+```text
+agent 3b67ab1c-5aad-404a-a97b-c108472a9c4e
+  +     0 ms  admitted
+  +   415 ms  configured  (415 ms)
+  +   520 ms  model_started
+  +   603 ms  first_token  (83 ms)
+  +   657 ms  model_ended  (137 ms)
+  +   657 ms  tool_started bash
+  +   715 ms  tool_ended bash  (58 ms)
+  +   774 ms  model_started
+  +   809 ms  first_token  (35 ms)
+  +   848 ms  turn_ended  (848 ms)
+```
 
 ## Serve an agent over MCP
 

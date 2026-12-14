@@ -78,8 +78,8 @@ enum Command {
     #[command(after_help = "Example: plak new --machine tars1 --workspace /src/app")]
     New(turn::NewArgs),
     /// Show a session's state, queue, agents and usage.
-    #[command(after_help = "Example: plak show 9f2c")]
-    Show(Target),
+    #[command(after_help = "Example: plak show 9f2c --timing")]
+    Show(control::ShowArgs),
     /// Interrupt the root turn and wait for it to end.
     #[command(after_help = "Example: plak interrupt --last")]
     Interrupt(Target),
@@ -424,7 +424,7 @@ fn main() -> ExitCode {
             Command::Ls(args) => directory::ls(&out, host, args).await,
             Command::Rm(args) => directory::rm(&out, host, args).await,
             Command::New(args) => control::new(&out, host, args).await,
-            Command::Show(target) => control::show(&out, host, target).await,
+            Command::Show(args) => control::show(&out, host, args).await,
             Command::Interrupt(target) => control::interrupt(&out, host, target).await,
             Command::Stop(target) => control::stop(&out, host, target).await,
             Command::Compact(target) => control::compact(&out, host, target).await,

@@ -23,6 +23,7 @@ use plakous::sessions::feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome}
 use std::collections::BTreeMap;
 
 use plakd_wire_types::topology::AttemptId;
+use plakd_wire_types::v14::{TimingPhase, TurnMark, TurnTiming};
 use plakous::model::{HistorySegment, ModelId};
 use plakous::sessions::{
     AgentSessions, PortableSessionHistory, SessionLocator, SessionOperationId,
@@ -1933,8 +1934,10 @@ pub fn reads_for(record: &FeedRecord) -> Vec<ReadRequest> {
 /// needs, and moves the published head with each record of the line's
 /// branch. The call identities whose answers the line's cells stored ride
 /// ahead of the records, at most [`MAX_LINE_FACT_ANSWERS`] per message.
-/// Each message names the line's `presentation` once it has one.
-/// Returns how many records and how many of `cell_answers` were queued.
+/// Each message names the line's `presentation` once it has one, and the
+/// one with the active turn's terminal carries `timing` with the terminal's
+/// commit as its end. Returns how many records and how many of
+/// `cell_answers` were queued.
 ///
 /// # Errors
 /// Returns an error if the line is not created or SQL fails.
@@ -1944,6 +1947,7 @@ pub fn publish_feed<S: Sql>(
     reads: &ReadCache,
     cell_answers: &[String],
     presentation: Option<&str>,
+    timing: Option<&TurnTiming>,
     now: i64,
 ) -> Result<(usize, usize)> {
     let state = require_state(protocol)?;
@@ -1960,6 +1964,7 @@ pub fn publish_feed<S: Sql>(
         cell_answers: Vec::new(),
         nested_calls: Vec::new(),
         presentation: presentation.map(str::to_owned),
+        timing: None,
     };
     let mut bytes = 0;
     let mut queued = 0;
@@ -1975,6 +1980,7 @@ pub fn publish_feed<S: Sql>(
         if header.session_id != genesis.session_id() || record_seq <= seq {
             continue;
         }
+        let mut ended = None;
         if header.branch_id == genesis.branch_id() {
             let checkpoint = match header.change {
                 FeedChange::Created { genesis, .. } => Some(genesis),
@@ -2009,6 +2015,14 @@ pub fn publish_feed<S: Sql>(
                 } if Some(command_id.as_str()) == active => {
                     fact = Some(TurnFact::Terminal);
                     incomplete = !matches!(outcome, FeedTurnOutcome::Completed { .. });
+                    ended = timing.cloned().map(|mut timing| {
+                        timing.push(TurnMark {
+                            phase: TimingPhase::TurnEnded,
+                            at_ms: header.committed_at_ms,
+                            detail: None,
+                        });
+                        timing
+                    });
                 }
                 _ => {}
             }
@@ -2039,6 +2053,7 @@ pub fn publish_feed<S: Sql>(
                         cell_answers: Vec::new(),
                         nested_calls: Vec::new(),
                         presentation: presentation.map(str::to_owned),
+                        timing: None,
                     },
                 ),
                 now,
@@ -2046,6 +2061,9 @@ pub fn publish_feed<S: Sql>(
             bytes = 0;
         }
         bytes += size;
+        if ended.is_some() {
+            batch.timing = ended;
+        }
         batch.records.push(record.clone());
         batch.reads.extend(record_reads);
         seq = record_seq;
@@ -2110,6 +2128,7 @@ pub fn publish_cells<S: Sql>(
         cell_answers: cell_answers.to_vec(),
         nested_calls: nested.to_vec(),
         presentation: presentation.map(str::to_owned),
+        timing: None,
     });
     protocol.enqueue(
         &state.tree,

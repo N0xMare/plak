@@ -61,7 +61,7 @@ async function run(port) {
         const reply = await hostedStatus();
         assert.equal(reply.status, 200);
         const body = await reply.json();
-        assert.deepEqual(Object.keys(body).sort(), ["cap", "channels", "checked_at", "online"]);
+        assert.deepEqual(Object.keys(body).sort(), ["cap", "channels", "checked_at", "load", "online"]);
         assert.ok(Number.isSafeInteger(body.checked_at) && Math.abs(body.checked_at - Date.now()) < 60_000);
         assert.equal(body.cap === null, body.online !== true, "a cap is reported exactly for a live runner");
         return { online: body.online, channels: body.channels };
@@ -179,6 +179,16 @@ async function run(port) {
         .catch(error => { throw new Error("generation reset did not close both old legs", { cause: error }); });
     await event(connect("runner", 1), "error");
     assert.deepEqual(await presence(), { online: true, channels: 0 }, "the hosted generation's runner is online");
+    // The runner's primary leg reports its load, which presence returns.
+    assert.equal((await (await hostedStatus()).json()).load, null, "no load before a report");
+    runner.send('edge-load-v1:{"jobs":2,"load1":0.5,"mem_used":3,"mem_total":8}');
+    let load;
+    for (let n = 0; n < 60 && !load; n++) {
+        load = (await (await hostedStatus()).json()).load;
+        if (!load) await delay(50);
+    }
+    assert.ok(Number.isSafeInteger(load?.sampled_at), "the report is stamped", load);
+    assert.deepEqual({ ...load, sampled_at: 0 }, { jobs: 2, load1: 0.5, mem_used: 3, mem_total: 8, sampled_at: 0 });
     // Reconciliation is initiated by fresh endpoint traffic, not by replay
     // from the relay. The fake runner still holds its application evidence.
     const retained = Buffer.from("retained-job-fixture");

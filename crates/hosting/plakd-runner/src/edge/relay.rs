@@ -8,7 +8,7 @@ use rustls::pki_types::ServerName;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::WebSocketStream;
@@ -22,6 +22,10 @@ use super::{Relay, Role, failed, keys};
 
 const PROBE: &str = "edge-probe-v1";
 const OPEN: &str = "edge-open-v2:";
+/// A primary leg's machine load, sent only to a relay that asks for it with
+/// a `plak-runner-load` header on the upgrade: an older relay closes a leg
+/// on text it does not know.
+const LOAD: &str = "edge-load-v1:";
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const DEAD: Duration = Duration::from_secs(45);
 const IO_WAIT: Duration = Duration::from_secs(10);
@@ -85,11 +89,17 @@ pub(super) async fn open(
     no_replace: bool,
     allowed: impl Fn() -> bool + Send + 'static,
 ) -> io::Result<DuplexStream> {
-    open_leg(url, role, token_path, no_replace, None, None, allowed).await
+    open_leg(url, role, token_path, no_replace, None, None, None, allowed).await
 }
 
 /// Opens a leg. A runner's primary leg forwards hosted channel requests to
-/// `channels`; a runner channel leg names the `channel` it answers.
+/// `channels` and, while it waits for them, sends each new `load` sample to a
+/// relay that asks for it; a runner channel leg names the `channel` it
+/// answers.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one leg's settings, passed through once"
+)]
 pub(super) async fn open_leg(
     url: &Relay,
     role: Role,
@@ -97,6 +107,7 @@ pub(super) async fn open_leg(
     no_replace: bool,
     channel: Option<&str>,
     channels: Option<ChannelRequests>,
+    load: Option<watch::Receiver<Option<String>>>,
     allowed: impl Fn() -> bool + Send + 'static,
 ) -> io::Result<DuplexStream> {
     let token = keys::read(token_path)?;
@@ -104,9 +115,11 @@ pub(super) async fn open_leg(
     // A primary leg declares its uplink's channel cap, the capacity of its
     // request queue, so the relay refuses hosted legs past it at once.
     let cap = channels.as_ref().map(mpsc::Sender::max_capacity);
-    let mut socket = timeout(IO_WAIT, dial(url, role, &token, no_replace, channel, cap))
-        .await
-        .map_err(|_| failed())??;
+    let (mut socket, wants_load) =
+        timeout(IO_WAIT, dial(url, role, &token, no_replace, channel, cap))
+            .await
+            .map_err(|_| failed())??;
+    let mut load = load.filter(|_| wants_load);
     drop(token);
     let path = token_path.to_path_buf();
     let allowed = move || {
@@ -125,6 +138,10 @@ pub(super) async fn open_leg(
             }
             _ = probe.tick() => {
                 timeout(IO_WAIT, socket.send(Message::Text(PROBE.into())))
+                    .await.map_err(|_| failed())?.map_err(|_| failed())?;
+            }
+            sample = next_sample(&mut load) => {
+                timeout(IO_WAIT, socket.send(Message::Text(format!("{LOAD}{sample}").into())))
                     .await.map_err(|_| failed())?.map_err(|_| failed())?;
             }
             message = socket.next() => match message {
@@ -157,6 +174,21 @@ pub(super) async fn open_leg(
     Ok(local)
 }
 
+/// The next load sample, or never without a sampler.
+async fn next_sample(load: &mut Option<watch::Receiver<Option<String>>>) -> String {
+    let Some(receiver) = load else {
+        return std::future::pending().await;
+    };
+    loop {
+        if receiver.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+        if let Some(sample) = receiver.borrow_and_update().clone() {
+            return sample;
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "in-process relay fixtures")]
 mod tests;
@@ -177,7 +209,7 @@ async fn dial(
     no_replace: bool,
     channel: Option<&str>,
     cap: Option<usize>,
-) -> io::Result<Socket> {
+) -> io::Result<(Socket, bool)> {
     let host = relay
         .url
         .host_str()
@@ -249,10 +281,11 @@ async fn dial(
             .headers_mut()
             .insert("plak-runner-channels", HeaderValue::from(cap));
     }
-    let (socket, _) = tokio_tungstenite::client_async_with_config(request, tls, Some(config))
-        .await
-        .map_err(upgrade_error)?;
-    Ok(socket)
+    let (socket, response) =
+        tokio_tungstenite::client_async_with_config(request, tls, Some(config))
+            .await
+            .map_err(upgrade_error)?;
+    Ok((socket, response.headers().contains_key("plak-runner-load")))
 }
 
 enum RelayEvent {

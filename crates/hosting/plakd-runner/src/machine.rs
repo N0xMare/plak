@@ -650,20 +650,29 @@ pub fn allow(
 /// `runner ps`: the lines and jobs this machine's daemon holds, for every
 /// host.
 pub async fn ps(machine: &Machine, stdout: &mut dyn std::io::Write) -> Result<()> {
-    let socket = checked_socket(&machine.runner_home())?;
-    let Ok(stream) = tokio::net::UnixStream::connect(&socket).await else {
+    let Some(lines) = held_lines(machine).await? else {
         writeln!(stdout, "no runner is running").map_err(|_| Failure::new("stdout failed"))?;
         return Ok(());
+    };
+    render_lines(&lines, stdout)
+}
+
+/// The lines this machine's daemon holds for every host, or none when no
+/// daemon runs.
+pub async fn held_lines(machine: &Machine) -> Result<Option<Vec<LineStatus>>> {
+    let socket = checked_socket(&machine.runner_home())?;
+    let Ok(stream) = tokio::net::UnixStream::connect(&socket).await else {
+        return Ok(None);
     };
     let bind = machine.bind(host_id(&machine.home)?, true);
     let (client, _) = RunnerClient::connect(stream, bind, ClientWindows::default())
         .await
         .map_err(|error| Failure::new(format!("the runner: {error}")))?;
-    let lines = client
+    client
         .lines()
         .await
-        .map_err(|error| Failure::new(format!("the runner: {error:?}")))?;
-    render_lines(&lines, stdout)
+        .map(Some)
+        .map_err(|error| Failure::new(format!("the runner: {error:?}")))
 }
 
 /// One line per line a runner holds, with its host and job count.

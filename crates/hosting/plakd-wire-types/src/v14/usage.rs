@@ -27,6 +27,72 @@ pub struct SessionUsageView {
 pub struct AgentUsage {
     pub agent_id: String,
     pub usage: UsageTotals,
+    /// When each phase of the agent's last finished turn happened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<TurnTiming>,
+}
+
+/// When each phase of one turn happened, by its line's clock. Presentation
+/// only, bounded to [`TurnTiming::MAX_MARKS`]: the first
+/// [`TurnTiming::KEPT_HEAD`] and the latest.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TurnTiming {
+    pub marks: Vec<TurnMark>,
+    /// Marks dropped after the first kept ones.
+    pub elided: u32,
+}
+
+impl TurnTiming {
+    pub const MAX_MARKS: usize = 64;
+    pub const KEPT_HEAD: usize = 8;
+
+    /// Appends `mark`, dropping the oldest mark after the kept head when full.
+    pub fn push(&mut self, mark: TurnMark) {
+        if self.marks.len() == Self::MAX_MARKS {
+            self.marks.remove(Self::KEPT_HEAD);
+            self.elided = self.elided.saturating_add(1);
+        }
+        self.marks.push(mark);
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TurnMark {
+    pub phase: TimingPhase,
+    /// Unix milliseconds.
+    pub at_ms: u64,
+    /// The tool, or the account budget a queued request waits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimingPhase {
+    /// The line took the prompt.
+    Admitted,
+    /// Configuring waits for a free channel on the line's runner.
+    RunnerWait,
+    /// Configuring failed transiently and waits to retry.
+    ConfigureRetry,
+    /// The line's session is open with its tools.
+    Configured,
+    /// A model request began.
+    ModelStarted,
+    /// The request waits for a slot in its account's request budget.
+    ModelQueued,
+    /// A queued request went on.
+    ModelDispatched,
+    /// The response's first output.
+    FirstToken,
+    /// The response settled.
+    ModelEnded,
+    ToolStarted,
+    ToolEnded,
+    /// The turn's terminal committed.
+    TurnEnded,
 }
 
 /// What the terminals of finished turns reported. Token counts are

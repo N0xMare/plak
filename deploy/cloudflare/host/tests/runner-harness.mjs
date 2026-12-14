@@ -18,6 +18,8 @@ const ATTEMPT = "c1-a1";
 const LEASE_MS = 2_000;
 const MACHINE = "fixture-machine";
 const INSTANCE = "fake-runner-instance";
+// The machine load the fake runner reports to a relay that asks for it.
+const LOAD = { jobs: 0, load1: 0.42, mem_used: 3 * 2 ** 30, mem_total: 16 * 2 ** 30 };
 const STOPS = new Set(["process.stop", "process.foreground_stop", "jobs.stop"]);
 // The runner's hello descriptor, as `runner_descriptor` encodes a Linux host's.
 const DESCRIPTOR = { containment: { filesystem: "LinuxDescriptorRelativeNoFollow", network: "InheritsHostAuthority",
@@ -138,6 +140,8 @@ export class FakeRunner extends DurableObject {
         const socket = response.webSocket;
         socket.accept();
         socket.binaryType = "arraybuffer";
+        // Sent only to a relay that asks, as the uplink does.
+        if (response.headers.has("plak-runner-load")) socket.send("edge-load-v1:" + JSON.stringify(LOAD));
         socket.addEventListener("message", event => {
             if (typeof event.data === "string" && event.data.startsWith("edge-open-v2:")) {
                 const channel = event.data.slice("edge-open-v2:".length);
@@ -1407,8 +1411,11 @@ export const dirs = {
         const pair = await home.admin(owner, { kind: "pair", runner: "fake" },
             body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }));
         check(pair.status === 200, "paired", pair.status);
-        const status = async () => (await (await home.runnersStatus(member)).json()).runners;
-        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, roots: null }]),
+        // The load's sample time is the relay's clock.
+        const status = async () => (await (await home.runnersStatus(member)).json()).runners
+            .map(row => ({ ...row, load: row.load && { ...row.load, sampled_at: 0 } }));
+        const load = { ...LOAD, sampled_at: 0 };
+        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, load, roots: null }]),
             "an unlisted runner's roots are unknown", await status());
 
         // A runner without the capability is bound, asked nothing, and degrades.
@@ -1424,7 +1431,7 @@ export const dirs = {
         const refusing = await list();
         check(same(refusing.body, { ...empty, unsupported: true }) && (await fake.report()).directories.length === 1,
             "a runner that refuses the verb", refusing);
-        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, roots: null }]),
+        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, load, roots: null }]),
             "an unsupported listing records no roots");
 
         const entries = [
@@ -1451,7 +1458,7 @@ export const dirs = {
             && asked((await fake.report()).directories.at(-1).payload) === "[null,null,[]]",
         "an empty body lists every root");
         check(same(await status(),
-            [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, roots: ["/work", "/srv"] }]),
+            [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, channel_cap: 32, load, roots: ["/work", "/srv"] }]),
         "runner status carries the roots the listing named", await status());
 
         await fake.script({ Err: { kind: "not_canonical", canonical: "/work/real" } });

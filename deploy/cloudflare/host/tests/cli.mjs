@@ -233,6 +233,17 @@ check((await report()).executions.filter(command => command === "echo cli-one").
     "the command ran once on the runner");
 writeFileSync(`${work}/run.jsonl`, run.stdout);
 const first = opened.session;
+// The timeline of that turn: when its line took it and configured, each
+// model request and the tool call between them, and its end. The last
+// request's own end may fall to the turn's.
+const timed = cli(["show", first, "--timing", "--json"]).lines()[0];
+const phases = (timed.agents?.[0]?.last_turn?.marks ?? [])
+    .map(mark => mark.phase + (mark.detail ? " " + mark.detail : "")).join(", ");
+check(timed.type === "timing" && timed.session === first && /^admitted, configured, model_started, first_token, model_ended, tool_started bash, tool_ended bash, model_started, .*turn_ended$/.test(phases),
+"show --timing --json has the turn's phases in order", timed);
+const timing = cli(["show", first, "--timing"]).stdout;
+check(/^agent \S+\n  \+ +0 ms  admitted\n/.test(timing) && /^  \+ +\d+ ms  tool_ended bash  \(\d+ ms\)$/m.test(timing)
+    && /^  \+ +\d+ ms  turn_ended  \(\d+ ms\)$/m.test(timing), "show --timing prints offsets and durations", timing);
 
 // Human output: only the answer on stdout, nothing on stderr off a terminal.
 const plain = cli(["run", "hello plain"]);
@@ -604,9 +615,10 @@ check(/^protocols: wire 14 runner \d+ export 15; settings revision \d+$/m.test(d
 // What the host offers.
 const machines = cli(["machines", "--json"]).lines();
 check(machines.length === 1 && machines[0].name === "fake" && machines[0].online === true
-    && machines[0].channels >= 0 && machines[0].channel_cap === 32, "machines", machines);
+    && machines[0].channels >= 0 && machines[0].channel_cap === 32 && machines[0].load?.load1 === 0.42, "machines", machines);
 const machineLine = cli(["machines"]).stdout;
-check(/^fake  online  channels \d+\/32  /mu.test(machineLine), "machines shows channels used of the cap", machineLine);
+check(/^fake  online  channels \d+\/32  jobs 0  load 0\.42  mem 3\.0\/16\.0 GiB  roots /mu.test(machineLine),
+    "machines shows channels used of the cap and the machine's load", machineLine);
 expectExit(cli(["machines", "dirs", "fake"]), 0, "machines dirs");
 expectExit(cli(["machines", "dirs", "nosuch"]), 3, "machines dirs of an unpaired machine");
 const profiles = cli(["profiles"]);

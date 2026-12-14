@@ -180,7 +180,10 @@ usage of the attached agent and each agent below it, in tree order, and
 their sum, from the terminals of finished turns. Token counts are
 provider-reported subtotals. `cost_micros` is USD micro-units summed over
 `costed_turns`: null when no turn reported a cost, and a lower bound when
-fewer turns than `turns` did.
+fewer turns than `turns` did. An agent's optional `last_turn` has the marks
+of its last finished turn in order, each a `phase`, `at_ms` in Unix
+milliseconds and an optional `detail` (the tool, or the account budget a
+request waited on), and `elided`, the marks dropped after the first 8.
 
 While the attached turn's model request waits for a slot in its account's
 request budget, the host sends `model_request_queued`, with an empty `slots`

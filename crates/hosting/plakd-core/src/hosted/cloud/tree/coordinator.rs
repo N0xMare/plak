@@ -618,7 +618,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 
     /// The recorded usage of `node` and every agent below it: each agent's
-    /// own session ledger, in tree order, and their sum.
+    /// own session ledger and last turn's timing, in tree order, and their
+    /// sum.
     fn session_usage(
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
@@ -639,7 +640,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             if id != node && !below {
                 continue;
             }
-            let recorded = Self::conversation(tx, tree, &id)?
+            let (recorded, last_turn) = Self::conversation(tx, tree, &id)?
                 .map(|session| product.view_usage(&session))
                 .transpose()?
                 .flatten()
@@ -659,6 +660,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             view.agents.push(AgentUsage {
                 agent_id: id.clone(),
                 usage,
+                last_turn,
             });
             within.insert(id);
         }

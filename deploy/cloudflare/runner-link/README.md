@@ -42,8 +42,13 @@ primary leg declares that number in a `plak-runner-channels` header (1 to
 header. A machine admits the lower of the two caps. A hosted leg past it is
 refused at once with `429` and a JSON body `{used, cap}`, and the hosted
 object retries shortly instead of waiting for a dial that would not come.
-`/hosted-status` reports `{online, channels, cap, checked_at}`, where `cap`
-is `null` while the runner is offline.
+`/hosted-status` reports `{online, channels, cap, load, checked_at}`, where
+`cap` is `null` while the runner is offline. The relay answers a runner's
+primary leg upgrade with a `plak-runner-load` header; only then does the
+uplink send `edge-load-v1:{jobs, load1, mem_used, mem_total}` on it, once a
+minute, because an older relay closes a leg on text it does not know. `load`
+is the last such report with its `sampled_at`, or `null`; a malformed one
+closes the leg. Each report wakes the object, which a probe does not.
 Channel pairs have the same chunk and credit bounds as the primary pair and
 fail alone, as does an expired leg; a new generation or reset closes every
 leg. Hosted legs live at most 15 minutes (`HOSTED_TTL_MS` may shorten it),

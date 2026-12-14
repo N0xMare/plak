@@ -7,6 +7,7 @@ use crate::hosted::sessions::projector::{
     SessionViews, Submission, ViewWrites, WorkflowRequest,
 };
 use crate::orchestration::tree::TreeStoreError;
+use plakd_wire_types::v14::TurnTiming;
 
 use crate::hosted::cloud::{
     Acknowledgement, Envelope, Expectations, Object, ObjectTransaction, Receipt, RevisionCodec,
@@ -356,14 +357,15 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
             .map(|(cursor, state)| (cursor.get(), state.nested_revision)))
     }
 
-    /// The recorded usage of `id`'s own turns, without its rows.
+    /// The recorded usage of `id`'s own turns and the timing of its last,
+    /// without its rows.
     pub(crate) fn view_usage(
         &self,
         id: &str,
-    ) -> std::result::Result<Option<SessionUsage>, TreeStoreError> {
+    ) -> std::result::Result<Option<(SessionUsage, Option<TurnTiming>)>, TreeStoreError> {
         Ok(views::view_cursor_and_state(&self.sql, id)
             .map_err(views::ReadError::into_tree_error)?
-            .map(|(_, state)| state.usage))
+            .map(|(_, state)| (state.usage, state.last_turn)))
     }
 
     /// Loads the root's committed intent journal in submission order.

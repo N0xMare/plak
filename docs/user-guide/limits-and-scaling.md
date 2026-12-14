@@ -85,4 +85,8 @@ start bound. It lasts as long as every channel stays in use.
 
 `plak machines` prints each online runner's channels in use against its
 cap, such as `channels 12/128`, and `GET /api/runners/status` returns them as
-`channels` and `channel_cap`.
+`channels` and `channel_cap`. It also prints what the runner last reported
+of its machine, about once a minute: the jobs running on it, its one-minute
+load average and memory in use, such as `jobs 3  load 2.10  mem 11.4/16.0
+GiB`. A busy machine answers slowly whatever the host does. A runner or relay
+older than the report shows none.

@@ -298,6 +298,10 @@ pub struct LineFacts {
     /// `plakous-default` already resolved to what it follows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<String>,
+    /// When each phase of the active turn happened, as this activation saw
+    /// them; on the page with the turn's terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<plakd_wire_types::v14::TurnTiming>,
 }
 
 /// One step of a nested call a line's Code Mode cell made. A step may be

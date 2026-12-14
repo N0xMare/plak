@@ -314,6 +314,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             cell_answers: Vec::new(),
             nested_calls: Vec::new(),
             presentation: None,
+            timing: None,
         }),
         130,
     );
@@ -429,6 +430,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         cell_answers: Vec::new(),
         nested_calls: Vec::new(),
         presentation: None,
+        timing: None,
     });
     let tree = reopen(dir, 150);
     send(&tree, &line_object(&line), 4, terminal.clone(), 150);
@@ -595,6 +597,7 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
                 cell_answers: Vec::new(),
                 nested_calls: Vec::new(),
                 presentation: None,
+                timing: None,
             }),
             100 + seq,
         )
@@ -890,6 +893,7 @@ fn a_seeded_root_stages_commands_only_once_its_genesis_is_committed() {
         cell_answers: Vec::new(),
         nested_calls: Vec::new(),
         presentation: None,
+        timing: None,
     });
     assert_eq!(
         send(&tree, &src, 1, fact.clone(), 21).settlement,
@@ -992,6 +996,7 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
                 cell_answers: Vec::new(),
                 nested_calls: Vec::new(),
                 presentation: None,
+                timing: None,
             }),
             20 + seq,
         )
@@ -1317,6 +1322,7 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
         cell_answers: Vec::new(),
         nested_calls: Vec::new(),
         presentation: None,
+        timing: None,
     });
     assert_eq!(
         send(&tree, &root, 3, accepted, 60).settlement,
@@ -1658,6 +1664,7 @@ fn facts(node: &str, seq: u64, facts: Vec<FeedFact>) -> TreeRequest {
         cell_answers: Vec::new(),
         nested_calls: Vec::new(),
         presentation: None,
+        timing: None,
     })
 }
 
@@ -1750,7 +1757,7 @@ fn mail_to(agent: &str, message: &str) -> SendAgentMessageRequest {
 }
 
 #[test]
-fn an_attachment_carries_each_agents_recorded_usage_and_their_sum() {
+fn an_attachment_carries_each_agents_recorded_usage_their_sum_and_last_turn() {
     use crate::hosted::cloud::home::wire::AttachmentRead;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1790,13 +1797,15 @@ fn an_attachment_carries_each_agents_recorded_usage_and_their_sum() {
         ),
         131,
     );
-    send(
-        &tree,
-        &child,
-        2,
-        facts("c1", 2, vec![used("start", turn(1), 40, 4, None)]),
-        132,
-    );
+    // The child's line timed its turn; the root's did not.
+    let timing = json!({"marks": [{"phase": "admitted", "at_ms": 120},
+        {"phase": "tool_started", "at_ms": 125, "detail": "exec_command"},
+        {"phase": "turn_ended", "at_ms": 131}], "elided": 0});
+    let mut child_facts = facts("c1", 2, vec![used("start", turn(1), 40, 4, None)]);
+    if let TreeRequest::Facts(facts) = &mut child_facts {
+        facts.timing = Some(serde_json::from_value(timing.clone()).unwrap());
+    }
+    send(&tree, &child, 2, child_facts, 132);
     let read: AttachmentRead = serde_json::from_value(json!({
         "attachment": 1, "generation": "2", "seq": 1, "id": "1",
     }))
@@ -1826,6 +1835,8 @@ fn an_attachment_carries_each_agents_recorded_usage_and_their_sum() {
         })
         .collect();
     assert_eq!(agents, [(ID, 100, Some(1_500)), ("c1", 40, None)]);
+    assert!(session["agents"][0].get("last_turn").is_none());
+    assert_eq!(session["agents"][1]["last_turn"], timing);
     assert_eq!(
         session["total"],
         json!({"turns": 2, "model_calls": 4, "input_tokens": 140, "cached_input_tokens": 0,
@@ -2934,6 +2945,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
             cell_answers: Vec::new(),
             nested_calls: Vec::new(),
             presentation: None,
+            timing: None,
         })
     };
     // The text-only last record of a turn closes no tool exchange.
@@ -3392,6 +3404,7 @@ fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
             ),
         ],
         presentation: Some("native-ptc".to_owned()),
+        timing: None,
     });
     let receipt = send(&tree, &root, 2, cells, 101);
     assert_eq!(receipt.settlement, Settlement::Applied(json!(1)));
