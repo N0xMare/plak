@@ -22,7 +22,9 @@ use plakous_model::{
     ProviderProfileRevisionId, ProviderRouteSelection, RouteId, RuntimeModelAuthority,
     SelectedProviderConfiguration, Timestamp,
 };
-use plakous_providers::auth::custody::{Consent, CredentialCustodian, CustodyError, CustodySlot};
+use plakous_providers::auth::custody::{
+    AccountFacts, Consent, CredentialCustodian, CustodyError, CustodySlot,
+};
 
 use super::NativeProvider;
 use crate::gateway::GatewayCustody;
@@ -242,20 +244,21 @@ pub fn gateway_route_selection(
 }
 
 /// The gateway account `account`, once its login accepted the pinned notice
-/// `(profile, notice)`, with the time this line takes that acceptance.
+/// `(profile, notice)`, with the time this line takes that acceptance and
+/// the facts that showed it.
 async fn accepted(
     gateway: &GatewayCustody,
     clock: &dyn Clock,
     account: &str,
     profile: &str,
     notice: &str,
-) -> Result<(CustodySlot, Timestamp)> {
+) -> Result<(CustodySlot, Timestamp, AccountFacts)> {
     let slot = CustodySlot::new(account).map_err(|_| GatewaySubscriptionError::Account)?;
     let facts = gateway.custodian().facts(&slot).await?;
-    match facts.profile {
-        Some(facts) if facts.id == profile && facts.contract_revision == notice => {
-            match facts.consent {
-                Consent::Current => Ok((slot, clock.now())),
+    match &facts.profile {
+        Some(shown) if shown.id == profile && shown.contract_revision == notice => {
+            match shown.consent {
+                Consent::Current => Ok((slot, clock.now(), facts)),
                 Consent::Required => Err(GatewaySubscriptionError::AcceptanceRequired),
                 Consent::Inactive => Err(GatewaySubscriptionError::ProfileInactive),
             }
@@ -317,7 +320,7 @@ pub async fn claude_with_gateway(
         compile_messages_oauth_configuration,
     };
     let profile = ClaudeSubscriptionIntegrationProfile;
-    let (slot, accepted_at) = accepted(
+    let (slot, accepted_at, _) = accepted(
         gateway,
         clock.as_ref(),
         account,
@@ -384,8 +387,8 @@ pub struct GatewayCodexCatalog {
 
 #[cfg(feature = "codex")]
 impl GatewayCodexCatalog {
-    /// Opens the custodied login of `account` and reads its catalog, the
-    /// permit from `request_gate`.
+    /// Opens the custodied login of `account` and reads its catalog live,
+    /// the permit from `request_gate`.
     ///
     /// # Errors
     /// Refuses a login whose gateway consent is not current or that the
@@ -396,12 +399,52 @@ impl GatewayCodexCatalog {
         account: &str,
         request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     ) -> Result<Self> {
+        let (catalog, _, _) = Self::open(gateway, clock, account, request_gate).await?;
+        catalog.resolver.refresh_catalog().await?;
+        Ok(catalog)
+    }
+
+    /// As [`Self::read`], except that a current document another line of
+    /// the login read and `share` keeps is adopted without a catalog
+    /// request, and a live read is offered back to `share` (see
+    /// [`CodexCatalogShare`](super::catalog_share::CodexCatalogShare)).
+    ///
+    /// # Errors
+    /// As [`Self::read`]; a refused adoption reads live instead.
+    pub async fn read_shared(
+        gateway: &GatewayCustody,
+        clock: Arc<dyn Clock>,
+        account: &str,
+        request_gate: Arc<TurnScopedSubscriptionRequestGate>,
+        share: &dyn super::catalog_share::CodexCatalogShare,
+    ) -> Result<Self> {
+        let (catalog, slot, facts) = Self::open(gateway, clock, account, request_gate).await?;
+        super::catalog_share::read_codex_catalog(
+            &catalog.resolver,
+            gateway.custodian().as_ref(),
+            &slot,
+            &facts,
+            Some(share),
+            catalog.clock.now(),
+        )
+        .await?;
+        Ok(catalog)
+    }
+
+    /// The custodied login of `account` and its resolver, no catalog read
+    /// yet, with the slot and the facts that showed current consent.
+    async fn open(
+        gateway: &GatewayCustody,
+        clock: Arc<dyn Clock>,
+        account: &str,
+        request_gate: Arc<TurnScopedSubscriptionRequestGate>,
+    ) -> Result<(Self, CustodySlot, AccountFacts)> {
         use plakous_providers::openai::{
             CodexCompatibilityAcceptance, CodexModelResolver, CodexSubscriptionCredentialManager,
             CodexSubscriptionIntegrationProfile, StandardOpenAiHttpConfig,
         };
         let profile = CodexSubscriptionIntegrationProfile;
-        let (slot, accepted_at) = accepted(
+        let (slot, accepted_at, facts) = accepted(
             gateway,
             clock.as_ref(),
             account,
@@ -418,7 +461,7 @@ impl GatewayCodexCatalog {
         let transport = gateway.transport();
         let manager = CodexSubscriptionCredentialManager::custodied(
             gateway.custodian().clone(),
-            slot,
+            slot.clone(),
             &transport,
             acceptance,
             clock.clone(),
@@ -430,14 +473,14 @@ impl GatewayCodexCatalog {
             &transport,
             StandardOpenAiHttpConfig::default(),
         )?;
-        resolver.refresh_catalog().await?;
-        Ok(Self {
+        let catalog = Self {
             resolver,
             gateway: gateway.clone(),
             account: account.to_owned(),
             clock,
             request_gate,
-        })
+        };
+        Ok((catalog, slot, facts))
     }
 
     /// The tool mode the catalog gives `model`; `None` when its row names
@@ -482,6 +525,7 @@ impl GatewayCodexCatalog {
                 selected.clone(),
             );
             Box::pin(async move {
+                // Past its window a route reads the catalog live.
                 let catalog = Self::read(&gateway, clock, &account, gate)
                     .await
                     .map_err(route_failure)?;
@@ -614,7 +658,7 @@ async fn grok_windowed(
         XaiSubscriptionIntegrationProfile, compile_supergrok_subscription_configuration,
     };
     let profile = XaiSubscriptionIntegrationProfile;
-    let (slot, accepted_at) = accepted(
+    let (slot, accepted_at, _) = accepted(
         gateway,
         clock.as_ref(),
         account,

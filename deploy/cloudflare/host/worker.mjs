@@ -669,6 +669,23 @@ export class Line extends DurableObject {
                     );
                 } catch { /* best-effort: the turns stay unsearchable */ }
             },
+            // Home's shared Codex catalogs: a miss or a failure only means
+            // the line reads its catalog live.
+            codexCatalog: async key => {
+                if (!env.HOME) return null;
+                try {
+                    const reply = await objectStub(env.HOME, "home").codexCatalog(key);
+                    return typeof reply === "string" ? reply : null;
+                } catch {
+                    return null;
+                }
+            },
+            shareCodexCatalog: (key, snapshot) => {
+                if (!env.HOME) return;
+                this.ctx.waitUntil(
+                    objectStub(env.HOME, "home").shareCodexCatalog(key, snapshot).catch(() => {}),
+                );
+            },
             historyTool: async call => {
                 if (!env.HOME) throw new Error("session history is not configured");
                 const reply = await objectStub(env.HOME, "home").historyTool(JSON.parse(call));

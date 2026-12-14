@@ -137,6 +137,53 @@ async function readBody(body, limit) {
     }
 }
 
+/** How many shared Codex catalog documents Home keeps, and how large each may be. */
+const CODEX_CATALOGS = 32;
+const CODEX_CATALOG_BYTES = 1024 * 1024;
+
+/**
+ * The Codex catalog documents Home's lines share (spec 02 §4.7), in memory
+ * only: an evicted Home or a dropped document only means a live read. The
+ * key names the gateway account, account binding, login selection and
+ * catalog revision; each document lasts until its catalog window ends.
+ * The line that reads one admits it again under its own Ready login.
+ */
+export class CodexCatalogs {
+    #entries = new Map();
+
+    /** The document kept under `key` while its window lasts, else null. */
+    get(key) {
+        if (typeof key !== "string") return null;
+        const entry = this.#entries.get(key);
+        if (!entry) return null;
+        if (entry.expiresAtMs <= Date.now()) {
+            this.#entries.delete(key);
+            return null;
+        }
+        return entry.snapshot;
+    }
+
+    /** Keeps `snapshot` under `key`, the oldest giving way past the bound. */
+    put(key, snapshot) {
+        if (typeof key !== "string" || typeof snapshot !== "string") return;
+        if (key.length > 1024 || snapshot.length > CODEX_CATALOG_BYTES) return;
+        let expiresAt;
+        try {
+            expiresAt = JSON.parse(snapshot).expires_at;
+        } catch {
+            return;
+        }
+        if (!Number.isSafeInteger(expiresAt) || expiresAt * 1000 <= Date.now()) return;
+        this.#entries.delete(key);
+        if (this.#entries.size >= CODEX_CATALOGS) this.#entries.delete(this.#entries.keys().next().value);
+        this.#entries.set(key, { snapshot, expiresAtMs: expiresAt * 1000 });
+    }
+
+    clear() {
+        this.#entries.clear();
+    }
+}
+
 export class Home extends DurableObject {
     #ready;
     #activation;
@@ -144,6 +191,7 @@ export class Home extends DurableObject {
     #liveDeltas = new Map();
     #liveWaits = new Map();
     #lineOwners = new Map();
+    #codexCatalogs = new CodexCatalogs();
     #failures;
 
     constructor(ctx, env) {
@@ -746,6 +794,18 @@ export class Home extends DurableObject {
         if (admission.kind !== "admitted") throw new Error("home is not admitted");
         if (typeof call?.tool !== "string") throw new Error("invalid history call");
         return this.#activation.history_tool(JSON.stringify({ tool: call.tool, arguments: call.arguments ?? null }));
+    }
+
+    /** Internal Line RPC: the Codex catalog another line of the same login shared under `key`, or null. */
+    async codexCatalog(key) {
+        const admission = await this.#ready;
+        return admission.kind === "admitted" ? this.#codexCatalogs.get(key) : null;
+    }
+
+    /** Internal Line RPC: keeps one line's live Codex catalog for the other lines of its login. */
+    async shareCodexCatalog(key, snapshot) {
+        const admission = await this.#ready;
+        if (admission.kind === "admitted") this.#codexCatalogs.put(key, snapshot);
     }
 
     /** Internal Line RPC: read staged image attachments for a submitted command. */

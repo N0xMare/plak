@@ -81,7 +81,7 @@ use catalog::{
 };
 pub use catalog::{
     CodexCatalogApiSupport, CodexCatalogCapacityFacts, CodexCatalogEntry, CodexCatalogServiceTier,
-    CodexCatalogToolMode, CodexCatalogVisibility, CodexModelCatalog,
+    CodexCatalogSnapshot, CodexCatalogToolMode, CodexCatalogVisibility, CodexModelCatalog,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use login::{CodexBrowserLogin, CodexDeviceAuthorization, CodexDeviceLogin};

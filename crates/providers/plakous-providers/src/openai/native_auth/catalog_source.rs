@@ -1,5 +1,6 @@
 //! The shared catalog inputs of a resolver and its models.
 
+use super::catalog::CodexCatalogSnapshot;
 use super::catalog::{contract_drift, raw_contract_drift};
 use super::custodied::CustodiedLogin;
 use super::{
@@ -208,22 +209,84 @@ impl CodexCatalogSource {
             NativeCodexAuthError::Validation => NativeCodexAuthError::CatalogMediaType,
             other => other,
         })?;
-        let document: CatalogDocument =
-            parse_catalog_json(&reply.body).map_err(|error| match error {
-                NativeCodexAuthError::Validation => NativeCodexAuthError::CatalogDocument,
-                other => other,
-            })?;
-        if document.models.is_empty() || document.models.len() > MAX_CATALOG_MODELS {
-            return Err(NativeCodexAuthError::Catalog);
-        }
-        // Catalog evidence lasts a fixed window from its observation, as
-        // SuperGrok's does (spec 01 §7.4), independent of the access token:
-        // runtime authority is separately bounded by the access expiry, and a
-        // running model renews its credential receipt inside this window.
         let observed = renewal.map_or_else(
             || Ok(self.clock.now()),
             |renewal| renewal.observed_at(requested_at),
         )?;
+        self.admit_document(&reply.body, observed, fence, selection_epoch)
+    }
+
+    /// Admits a catalog adopted from a host's share: under this login's
+    /// own IfDue refresh and its current Ready fence, only for the account
+    /// and login selection it was read for, with the window it was observed
+    /// in. Nothing is sent upstream.
+    pub(super) async fn adopt(
+        &self,
+        snapshot: &CodexCatalogSnapshot,
+    ) -> Result<ResolvedCatalog, NativeCodexAuthError> {
+        let login = self
+            .manager
+            .custodied
+            .as_ref()
+            .ok_or(NativeCodexAuthError::Unavailable)?;
+        if snapshot.source_revision != CodexCatalogSnapshot::revision() {
+            return Err(NativeCodexAuthError::Catalog);
+        }
+        let _lifecycle = self.manager.lifecycle.lock().await;
+        self.manager
+            .refresh_locked_with_force(
+                Instant::now() + Duration::from_secs(30),
+                None,
+                RefreshForce::IfDue,
+                None,
+            )
+            .await
+            .map_err(|error| match error {
+                NativeCodexAuthError::Validation => NativeCodexAuthError::CatalogRefresh,
+                other => other,
+            })?;
+        let (fence, selection_epoch) = self.custodied_catalog_fence(login, None).await?;
+        if fence.account_binding().as_str() != snapshot.account_binding {
+            return Err(NativeCodexAuthError::AccountChanged);
+        }
+        if selection_epoch.to_string() != snapshot.selection_epoch {
+            return Err(NativeCodexAuthError::SelectionChanged);
+        }
+        let observed =
+            Timestamp::new(snapshot.observed_at, 0).map_err(|_| NativeCodexAuthError::Catalog)?;
+        if observed > self.clock.now()
+            || snapshot.expires_at != snapshot.observed_at.saturating_add(CATALOG_TTL_SECONDS)
+        {
+            return Err(NativeCodexAuthError::Catalog);
+        }
+        self.admit_document(
+            snapshot.document.as_bytes(),
+            observed,
+            fence,
+            selection_epoch,
+        )
+    }
+
+    /// Admits one catalog document observed at `observed`, for a fence and
+    /// login selection already checked. Its evidence lasts a fixed window
+    /// from that observation, as SuperGrok's does (spec 01 §7.4),
+    /// independent of the access token: runtime authority is separately
+    /// bounded by the access expiry, and a running model renews its
+    /// credential receipt inside this window.
+    fn admit_document(
+        &self,
+        body: &[u8],
+        observed: Timestamp,
+        fence: CredentialFence,
+        selection_epoch: Digest,
+    ) -> Result<ResolvedCatalog, NativeCodexAuthError> {
+        let document: CatalogDocument = parse_catalog_json(body).map_err(|error| match error {
+            NativeCodexAuthError::Validation => NativeCodexAuthError::CatalogDocument,
+            other => other,
+        })?;
+        if document.models.is_empty() || document.models.len() > MAX_CATALOG_MODELS {
+            return Err(NativeCodexAuthError::Catalog);
+        }
         let expiry_seconds = observed.seconds().saturating_add(CATALOG_TTL_SECONDS);
         let expires =
             Timestamp::new(expiry_seconds, 0).map_err(|_| NativeCodexAuthError::Catalog)?;
@@ -523,6 +586,9 @@ impl CodexCatalogSource {
             descriptors,
             ambiguous_slugs,
             credential_fence: fence,
+            selection_epoch,
+            document: Arc::from(body),
+            observed_at: observed,
         })
     }
 }

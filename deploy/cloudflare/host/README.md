@@ -145,7 +145,12 @@ Claude, Codex and SuperGrok subscription lines use the login the gateway
 holds for the account: the gateway keeps the tokens, the refresh and the
 compatibility consent, and the line refuses an account whose gateway facts
 do not show current consent to the pinned notice. Claude takes an enrolled
-model; Codex and SuperGrok read their catalogs through the gateway. Every
+model; Codex and SuperGrok read their catalogs through the gateway. A Codex
+line first asks Home's `codexCatalog` for the document another line of the
+same Ready login read, and adopts it within its catalog window without a
+catalog request; a live read goes back through `shareCodexCatalog`
+(best-effort). Home keeps at most 32 such documents in memory and none in
+storage, so an evicted Home only means a live read. Every
 subscription catalog read, refresh and inference dispatch takes a permit
 from the request gate of the line's session construction, and each root
 turn and compaction claims its own inference allowance from it.

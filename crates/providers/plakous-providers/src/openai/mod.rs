@@ -109,9 +109,10 @@ pub use native_auth::{
 #[cfg(feature = "openai-native-auth")]
 pub use native_auth::{
     CodexCatalogApiSupport, CodexCatalogCapacityFacts, CodexCatalogEntry, CodexCatalogServiceTier,
-    CodexCatalogToolMode, CodexCatalogVisibility, CodexCompatibilityAcceptance,
-    CodexCredentialStatus, CodexModelCatalog, CodexModelResolutionEvidence, CodexModelResolver,
-    CodexSubscriptionCredentialManager, CodexSubscriptionIntegrationProfile, NativeCodexAuthError,
+    CodexCatalogSnapshot, CodexCatalogToolMode, CodexCatalogVisibility,
+    CodexCompatibilityAcceptance, CodexCredentialStatus, CodexModelCatalog,
+    CodexModelResolutionEvidence, CodexModelResolver, CodexSubscriptionCredentialManager,
+    CodexSubscriptionIntegrationProfile, NativeCodexAuthError,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_local::OpenAiPlatformLocalModel;

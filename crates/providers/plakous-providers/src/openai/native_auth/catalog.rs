@@ -832,4 +832,47 @@ pub(super) struct ResolvedCatalog {
     pub(super) descriptors: BTreeMap<String, WitnessedDescriptor>,
     pub(super) ambiguous_slugs: BTreeSet<String>,
     pub(super) credential_fence: CredentialFence,
+    /// The login selection the document was admitted under.
+    pub(super) selection_epoch: Digest,
+    /// The document as the backend answered it, for a host's share.
+    pub(super) document: std::sync::Arc<[u8]>,
+    pub(super) observed_at: Timestamp,
+}
+
+/// A Codex catalog document one resolver admitted, which a host may share
+/// with its other lines of the same login (spec 02 §4.7). It is non-secret:
+/// the backend's catalog JSON, the opaque account binding and login
+/// selection digest it was read under, and its observation window.
+///
+/// [`CodexModelResolver::adopt_catalog`](super::CodexModelResolver::adopt_catalog)
+/// admits it again only under the login's current Ready fence with that
+/// account and selection, within that window.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexCatalogSnapshot {
+    /// The opaque account binding of the login it was read for.
+    pub account_binding: String,
+    /// The login selection digest it was read under.
+    pub selection_epoch: String,
+    /// [`Self::revision`] of the build that read it.
+    pub source_revision: String,
+    /// Its observation, in Unix seconds.
+    pub observed_at: u64,
+    /// The end of its catalog window, in Unix seconds.
+    pub expires_at: u64,
+    /// The catalog document.
+    pub document: String,
+}
+
+impl CodexCatalogSnapshot {
+    /// The catalog source revision and reference client version a document
+    /// is read under; a snapshot of another is never adopted.
+    #[must_use]
+    pub fn revision() -> String {
+        format!(
+            "{}/{}",
+            crate::openai::config::OPENAI_CODEX_CATALOG_SOURCE_REVISION,
+            crate::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION
+        )
+    }
 }

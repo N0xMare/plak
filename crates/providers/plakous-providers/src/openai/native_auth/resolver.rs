@@ -1,5 +1,6 @@
 //! The provider-local catalog and model resolver for the native Codex route.
 
+use super::catalog::CodexCatalogSnapshot;
 use super::{
     Arc, CODEX_NATIVE_COMPACTION_NAMESPACE, Capability, Client, Clock, CodexCatalogSource,
     CodexModelCatalog, CodexModelResolutionEvidence, CodexReceiptRenewal, CodexRowSemantics,
@@ -191,6 +192,58 @@ impl CodexModelResolver {
                 .map_err(|_| NativeCodexAuthError::Coordination)? = None;
             return Err(error);
         }
+        self.validate_catalog_fence(&resolved.credential_fence)?;
+        let public = resolved.public.clone();
+        *self
+            .catalog
+            .lock()
+            .map_err(|_| NativeCodexAuthError::Coordination)? = Some(resolved);
+        Ok(public)
+    }
+
+    /// The catalog document this resolver admitted, for a host to share with
+    /// its other lines of the same login; `None` before a catalog is read.
+    #[must_use]
+    pub fn catalog_snapshot(&self) -> Option<CodexCatalogSnapshot> {
+        let catalog = self.catalog.lock().ok()?;
+        let catalog = catalog.as_ref()?;
+        Some(CodexCatalogSnapshot {
+            account_binding: catalog
+                .credential_fence
+                .account_binding()
+                .as_str()
+                .to_owned(),
+            selection_epoch: catalog.selection_epoch.to_string(),
+            source_revision: CodexCatalogSnapshot::revision(),
+            observed_at: catalog.observed_at.seconds(),
+            expires_at: catalog
+                .observed_at
+                .seconds()
+                .saturating_add(super::CATALOG_TTL_SECONDS),
+            document: String::from_utf8(catalog.document.to_vec()).ok()?,
+        })
+    }
+
+    /// Admits `snapshot`, a catalog another resolver of the same custodied
+    /// login read, as [`Self::refresh_catalog`] admits a fetched one, without
+    /// a catalog request. The login's due refresh runs first; its current
+    /// Ready fence must name the snapshot's account and login selection, and
+    /// the snapshot's window must not have ended.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a login under local custody, a login that is not Ready, a
+    /// changed account or selection, a snapshot of another revision or past
+    /// its window, and a document this build does not admit. A refused
+    /// snapshot leaves the resolver's catalog as it was.
+    pub async fn adopt_catalog(
+        &self,
+        snapshot: &CodexCatalogSnapshot,
+    ) -> Result<CodexModelCatalog, NativeCodexAuthError> {
+        self.validate_route_account()?;
+        let resolved = self.catalog_source().adopt(snapshot).await?;
+        self.manager.validate_profile_admission()?;
+        self.validate_route_account()?;
         self.validate_catalog_fence(&resolved.credential_fence)?;
         let public = resolved.public.clone();
         *self

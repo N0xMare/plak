@@ -61,8 +61,9 @@ use plakous::sessions::{
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::subscriptions::{
-    GatewayCodexCatalog, GatewaySubscriptionError, GatewaySubscriptionRoute, NativeProvider,
-    NativeToolMode, TurnScopedSubscriptionRequestGate, gateway_route_selection,
+    CodexCatalogKey, CodexCatalogShare, CodexCatalogSnapshot, GatewayCodexCatalog,
+    GatewaySubscriptionError, GatewaySubscriptionRoute, NativeProvider, NativeToolMode,
+    ShareFuture, TurnScopedSubscriptionRequestGate, gateway_route_selection,
 };
 use plakous::tools::web::{
     FetchUrlLimits, FetchUrlPack, ImageGenFuture, ImageGenPack, ImageGenPort, ImageGenRequest,
@@ -120,6 +121,12 @@ extern "C" {
     fn index_history(this: &LinePlatform, batch: &str);
     #[wasm_bindgen(method, catch, js_name = historyTool)]
     fn history_tool(this: &LinePlatform, call: &str) -> Result<Promise, JsValue>;
+    /// The Codex catalog Home shares under `key`, as JSON text or null.
+    #[wasm_bindgen(method, catch, js_name = codexCatalog)]
+    fn codex_catalog(this: &LinePlatform, key: &str) -> Result<Promise, JsValue>;
+    /// Offers Home a Codex catalog to share under `key`, in the background.
+    #[wasm_bindgen(method, js_name = shareCodexCatalog)]
+    fn share_codex_catalog(this: &LinePlatform, key: &str, snapshot: &str);
     /// Background work ended and nothing else holds the actor; the object
     /// checks `idle` before it releases this activation.
     #[wasm_bindgen(method)]
@@ -215,6 +222,38 @@ impl Host {
     }
 }
 
+/// The Codex catalogs Home shares among its lines (spec 02 §4.7). A failed
+/// read or offer only means a live catalog read.
+struct HomeCatalogShare<'a>(&'a LinePlatform);
+
+impl CodexCatalogShare for HomeCatalogShare<'_> {
+    fn get<'a>(
+        &'a self,
+        key: &'a CodexCatalogKey,
+    ) -> ShareFuture<'a, Option<CodexCatalogSnapshot>> {
+        Box::pin(async move {
+            let key = serde_json::to_string(key).ok()?;
+            let reply = JsFuture::from(self.0.codex_catalog(&key).ok()?)
+                .await
+                .ok()?;
+            serde_json::from_str(&reply.as_string()?).ok()
+        })
+    }
+
+    fn put<'a>(
+        &'a self,
+        key: &'a CodexCatalogKey,
+        snapshot: &'a CodexCatalogSnapshot,
+    ) -> ShareFuture<'a, ()> {
+        if let (Ok(key), Ok(snapshot)) =
+            (serde_json::to_string(key), serde_json::to_string(snapshot))
+        {
+            self.0.share_codex_catalog(&key, &snapshot);
+        }
+        Box::pin(async {})
+    }
+}
+
 impl LineHost for Host {
     type Database = DoDatabase;
 
@@ -256,6 +295,7 @@ impl LineHost for Host {
                 &self.tools,
                 &self.sql,
                 &self.database,
+                &HomeCatalogShare(&self.platform),
                 setup,
             )
             .await
@@ -536,6 +576,7 @@ async fn configure(
     line_tools: &LineTools,
     sql: &Function,
     database: &DoDatabase,
+    codex_share: &dyn CodexCatalogShare,
     setup: &SetupTimes,
 ) -> Result<AgentBuilder, ConfigureFailure> {
     #[expect(
@@ -630,11 +671,12 @@ async fn configure(
         Some(pinned) => Followed::Pinned(pinned),
         None if follows_row && account.vertical() == Vertical::Codex => {
             let since = now();
-            let catalog = GatewayCodexCatalog::read(
+            let catalog = GatewayCodexCatalog::read_shared(
                 &gateway,
                 utc.clone(),
                 account.as_str(),
                 subscription_gate.clone(),
+                codex_share,
             )
             .await;
             setup.add("catalog", since, now());
@@ -828,6 +870,7 @@ async fn configure(
         tools: presented,
         subscription_gate,
         codex_catalog,
+        codex_share,
         full_window: line.full_window,
         retrieval: ports.retrieval.is_some(),
         image_gen: ports.image_gen.is_some(),
@@ -1192,6 +1235,8 @@ struct Route<'a> {
     subscription_gate: Arc<TurnScopedSubscriptionRequestGate>,
     /// A Codex account's catalog, where configure already read it.
     codex_catalog: Option<GatewayCodexCatalog>,
+    /// Where a Codex catalog read adopts and offers Home's shared catalog.
+    codex_share: &'a dyn CodexCatalogShare,
     lineage: SessionLineage,
     /// `[api] full_window`: a direct API route binds its model's full
     /// input window instead of its working window.
@@ -1681,6 +1726,7 @@ async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         tools,
         subscription_gate,
         codex_catalog,
+        codex_share,
         ..
     } = route;
     let build = |parallel: bool, tools: Vec<ConfiguredTool>| {
@@ -1710,9 +1756,15 @@ async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     // catalog row admits only when it rejects that choice.
     let catalog = match codex_catalog {
         Some(catalog) => catalog,
-        None => GatewayCodexCatalog::read(gateway, utc, account.as_str(), subscription_gate)
-            .await
-            .map_err(subscription_failure)?,
+        None => GatewayCodexCatalog::read_shared(
+            gateway,
+            utc,
+            account.as_str(),
+            subscription_gate,
+            codex_share,
+        )
+        .await
+        .map_err(subscription_failure)?,
     };
     let selected = build(false, tools.clone())?;
     match catalog.configure(&selected).await {
