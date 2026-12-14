@@ -1,6 +1,6 @@
 //! Commands that prompt sessions and read their turns.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Read as _};
 use std::path::PathBuf;
@@ -995,14 +995,12 @@ pub async fn log(out: &Out, host: Option<&str>, args: LogArgs) -> Result<Exit, F
     };
     let (mut view, rows) = read(&mut connection, &row, args.agent.as_deref(), range).await?;
     let mut lines = Vec::new();
-    let mut printed = HashSet::new();
     for row in rows {
         // A row the page cut is read whole before it is printed.
         let row = connection
             .whole(&mut view, &row)
             .await
             .map_err(|error| Failure::from_error("read a row", &error))?;
-        printed.insert(key_text(row.key));
         if out.json {
             lines.push(row_object(&row).to_string());
         } else if let Some(text) = row_text(&row.row, args.full) {
@@ -1013,37 +1011,33 @@ pub async fn log(out: &Out, host: Option<&str>, args: LogArgs) -> Result<Exit, F
     if !args.follow {
         return Ok(Exit::Completed);
     }
-    follow(out, &mut connection, &mut view, printed, args.full).await
+    follow(out, &mut connection, &mut view, args.full).await
 }
 
-/// `log -f`: tool lines as they appear, the other rows of each turn once
-/// the session goes idle. Runs until the connection ends.
+/// `log -f`: tool lines as they appear and each time their state moves,
+/// the other rows of each turn once the session goes idle. Runs until the
+/// connection ends.
 async fn follow(
     out: &Out,
     connection: &mut Connection,
     view: &mut View,
-    mut printed: HashSet<String>,
     full: bool,
 ) -> Result<Exit, Failure> {
-    let mut calls: HashSet<String> = view
-        .rows()
-        .filter_map(|row| match &row.row {
-            TranscriptRow::Tool(tool) => Some(tool.call_id.clone()),
-            _ => None,
-        })
-        .collect();
+    let print = |row: &Row| {
+        if out.json {
+            out.object(&row_object(row));
+        } else if let Some(text) = row_text(&row.row, full) {
+            out.line(&text);
+        }
+    };
+    // `log` printed the rows its range asked for; the earlier ones stay
+    // out of the follow.
+    let mut shown = Shown::of(view.rows());
     loop {
         let mut live = |view: &View| {
             for row in view.turn(view.last_prompt()) {
-                if let TranscriptRow::Tool(tool) = &row.row
-                    && calls.insert(tool.call_id.clone())
-                {
-                    printed.insert(key_text(row.key));
-                    if out.json {
-                        out.object(&row_object(row));
-                    } else {
-                        out.line(&format!("· {}", tool_summary(tool)));
-                    }
+                if matches!(row.row, TranscriptRow::Tool(_)) && shown.fresh(row) {
+                    print(row);
                 }
             }
         };
@@ -1052,14 +1046,43 @@ async fn follow(
             .await
             .map_err(|error| Failure::from_error("follow the session", &error))?;
         for row in view.rows() {
-            if matches!(row.row, TranscriptRow::Tool(_)) || !printed.insert(key_text(row.key)) {
-                continue;
+            if shown.fresh(row) {
+                print(row);
             }
-            if out.json {
-                out.object(&row_object(row));
-            } else if let Some(text) = row_text(&row.row, full) {
-                out.line(&text);
+        }
+    }
+}
+
+/// What `log -f` has shown: each row by key, and each tool call by the
+/// state it showed last, so a call shows again when its state moves.
+#[derive(Default)]
+struct Shown {
+    rows: HashSet<String>,
+    calls: HashMap<String, String>,
+}
+
+impl Shown {
+    /// `rows` counted as shown.
+    fn of<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Self {
+        let mut shown = Self::default();
+        for row in rows {
+            shown.fresh(row);
+        }
+        shown
+    }
+
+    /// Whether `row` is new, or a tool call whose state moved since it
+    /// showed; either way it counts as shown from now on.
+    fn fresh(&mut self, row: &Row) -> bool {
+        let new = self.rows.insert(key_text(row.key));
+        match &row.row {
+            TranscriptRow::Tool(tool) => {
+                self.calls
+                    .insert(tool.call_id.clone(), tool.state.clone())
+                    .as_ref()
+                    != Some(&tool.state)
             }
+            _ => new,
         }
     }
 }
@@ -1096,9 +1119,56 @@ fn print_capped(out: &Out, lines: &[String], max: Option<usize>) {
 
 #[cfg(test)]
 mod tests {
-    use plakd_wire_types::views::transcript::{Lane, RowKey};
+    use plak_client::session::Row;
+    use plakd_wire_types::views::transcript::{Lane, RowKey, TranscriptRow};
+    use serde_json::json;
 
-    use super::{key_text, parse_key};
+    use super::{Shown, key_text, parse_key};
+
+    fn row(anchor: u64, row: TranscriptRow) -> Row {
+        Row {
+            key: RowKey::new(anchor, Lane::Runtime, 0),
+            row,
+            truncated: None,
+        }
+    }
+
+    fn prompt(anchor: u64, text: &str) -> Row {
+        row(
+            anchor,
+            TranscriptRow::User {
+                text: text.to_owned(),
+                sent_at_ms: None,
+            },
+        )
+    }
+
+    fn call(anchor: u64, state: &str) -> Result<Row, serde_json::Error> {
+        let tool = serde_json::from_value(json!({
+            "call_id": "call-1", "name": "exec_command",
+            "activity_kind": "process", "state": state,
+        }))?;
+        Ok(row(anchor, TranscriptRow::Tool(tool)))
+    }
+
+    /// `log -f` shows a call again when its state moves, and never a row
+    /// it counted shown, an earlier turn's prompt among them.
+    #[test]
+    fn follow_shows_each_state_of_a_call_and_each_row_once() -> Result<(), serde_json::Error> {
+        let mut shown = Shown::of(&[prompt(1, "earlier"), prompt(5, "now"), call(6, "running")?]);
+        assert!(!shown.fresh(&prompt(1, "earlier")));
+        assert!(!shown.fresh(&call(6, "running")?));
+        assert!(shown.fresh(&call(6, "done:2s")?));
+        assert!(!shown.fresh(&call(6, "done:2s")?));
+        assert!(shown.fresh(&row(
+            7,
+            TranscriptRow::Assistant {
+                text: "ok".to_owned()
+            }
+        )));
+        assert!(!shown.fresh(&prompt(5, "now")));
+        Ok(())
+    }
 
     #[test]
     fn row_keys_round_trip_exactly_above_2_pow_53() {
