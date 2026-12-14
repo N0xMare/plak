@@ -3653,3 +3653,17 @@ fn a_cells_nested_calls_are_rows_under_their_exec_call() {
     assert!(apply_nested(&mut views, &feed.intents, &[orphan], None, false).is_empty());
     assert_eq!(views.state.nested_revision, 3);
 }
+
+#[test]
+fn a_view_state_keeps_a_last_turn_it_does_not_write() {
+    // The next build writes each session's last turn timing; this one reads
+    // the field and writes it back unchanged.
+    let mut stored = serde_json::to_value(SessionViewState::default()).unwrap();
+    assert!(stored.get("last_turn").is_none());
+    stored["last_turn"] = serde_json::json!({
+        "marks": [{"phase": "admitted", "at_ms": 1}, {"phase": "turn_ended", "at_ms": 9}],
+        "elided": 0,
+    });
+    let read: SessionViewState = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), stored);
+}
