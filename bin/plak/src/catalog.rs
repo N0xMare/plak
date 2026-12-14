@@ -193,6 +193,11 @@ fn account_line(row: &Value) -> String {
         text(row, "provider"),
         text(row, "status")
     );
+    // Readiness is the credential's; an allowance with nothing left is its
+    // own fact.
+    if exhausted(&row["allowance"]) {
+        line.push_str("  exhausted");
+    }
     for meter in row["allowance"]["meters"].as_array().into_iter().flatten() {
         let _ = write!(line, "  {}", text(meter, "label"));
         if let Some(used) = meter["percent_used"].as_u64() {
@@ -203,6 +208,25 @@ fn account_line(row: &Value) -> String {
         }
     }
     line
+}
+
+/// Whether an account's allowance has nothing left: a meter at its limit,
+/// or a key with none of its credit limit left.
+fn exhausted(allowance: &Value) -> bool {
+    let at_limit = allowance["meters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|meter| {
+            meter["percent_left"].as_u64() == Some(0)
+                || meter["percent_used"]
+                    .as_u64()
+                    .is_some_and(|used| used >= 100)
+        });
+    at_limit
+        || allowance["remaining_usd"]
+            .as_f64()
+            .is_some_and(|left| left <= 0.0)
 }
 
 pub async fn accounts(
@@ -331,4 +355,37 @@ pub fn schema(out: &Out) -> Exit {
 pub fn skill(out: &Out) -> Exit {
     out.answer(SKILL);
     Exit::Completed
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::account_line;
+
+    /// A ready credential whose allowance has nothing left reads exhausted;
+    /// one with some left does not.
+    #[test]
+    fn an_account_with_nothing_left_reads_exhausted_beside_ready() {
+        let row = |allowance| {
+            json!({"account": "claude", "provider": "claude", "status": "ready",
+                "ready": true, "allowance": allowance})
+        };
+        let weekly = |used, left| {
+            json!({"kind": "meters", "meters": [
+                {"label": "5h limit", "percent_used": 3, "percent_left": 97},
+                {"label": "Weekly limit", "percent_used": used, "percent_left": left},
+            ]})
+        };
+        assert_eq!(
+            account_line(&row(weekly(100, 0))),
+            "claude  claude  ready  ready  exhausted  5h limit 3% used  Weekly limit 100% used"
+        );
+        assert!(!account_line(&row(weekly(99, 1))).contains("exhausted"));
+        let credit =
+            |left: f64| json!({"kind": "openrouter", "limit_usd": 10.0, "remaining_usd": left});
+        assert!(account_line(&row(credit(0.0))).contains("ready  exhausted"));
+        assert!(!account_line(&row(credit(2.5))).contains("exhausted"));
+        assert!(!account_line(&row(json!(null))).contains("exhausted"));
+    }
 }
