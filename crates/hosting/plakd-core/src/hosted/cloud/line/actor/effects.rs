@@ -323,7 +323,7 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Closes and forgets the held link and its owner.
-    fn clear_link(&self) {
+    pub(in crate::hosted::cloud::line) fn clear_link(&self) {
         if let Some((link, _)) = self.link.borrow_mut().take() {
             link.close();
         }

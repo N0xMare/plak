@@ -246,7 +246,8 @@ channel on the line's runner`, tells its session once that it waits, and
 tries again every second. A line gives its channel back 2 seconds after its
 turn ends unless a next turn or a runner call is still unsettled. A line whose
 background commands still run keeps its channel until they end, so
-`plak stop` and a process stop reach them at any time.
+`plak stop` and a process stop reach them at any time. Deleting a session
+gives its lines' channels back at once, even while their commands run.
 [Limits and scaling](limits-and-scaling.md) covers how this paces bursts.
 
 ## How lines use the runner

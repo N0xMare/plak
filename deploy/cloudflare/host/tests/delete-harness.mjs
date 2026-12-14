@@ -144,6 +144,17 @@ function check(condition, message, detail) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// The hosted channels the relay counts open on the fake runner's machine,
+// as `plak machines` reads them.
+async function legs(env) {
+    const route = new URL(env.RELAY_URL).pathname;
+    const [, , deployment, machine] = route.split("/");
+    const relay = env.RUNNER_LINK.get(env.RUNNER_LINK.idFromName(deployment + "/" + machine));
+    const reply = await relay.fetch("https://runner-link.invalid/hosted-status",
+        { headers: { "plak-link-hosted": JSON.stringify({ route }) } });
+    return (await reply.json()).channels;
+}
+
 // Settings with one root template on `route`, a paired fake runner that
 // serves `channels` channels at once (as many as it likes when omitted), and
 // wire helpers whose shell prompts call `tool`.
@@ -193,10 +204,12 @@ async function host(env, route, tool, channels) {
         check(attached.ok?.answer === "attached", "the session attached", attached);
         return { ...created, attachment: attached.ok.attachment };
     };
-    const shell = async (client, session, command) => {
+    // `extra` adds tool arguments, such as `timeout: 0` for a background start.
+    const shell = async (client, session, command, extra = {}) => {
         const prompt = await ask(client, { op: "intent", attachment: session.attachment,
             client_id: crypto.randomUUID(), blobs: [],
-            intent: { kind: "prompt", body: { text: "call:" + tool + " " + JSON.stringify({ command }), images: [] } } },
+            intent: { kind: "prompt", body: { text: "call:" + tool + " " + JSON.stringify({ command, ...extra }),
+                images: [] } } },
         "prompt receipt");
         check(prompt.ok?.answer === "accepted", "prompt accepted", prompt);
     };
@@ -208,9 +221,25 @@ export const deletion = {
         const { home, member, connect, ask, start, shell } =
             await host(env, { account: "openrouter", model: "vendor/model-wide" }, "bash");
 
+        // A turn leaves a background job running, so its line holds its
+        // runner channel. Deleting the session closes that channel at once,
+        // though the job still runs.
+        let client = await connect();
+        const held = await start(client);
+        await shell(client, held, "serve", { timeout: 0 });
+        await client.read(frame => frame.observation?.body?.phase === "completed", "terminal", 60_000);
+        check(await legs(env) >= 1, "the line holds its channel while its job runs");
+        const dropped = await ask(client, { op: "delete_session", session: held.session }, "delete", 30_000);
+        check(dropped.ok?.answer === "deleted", "a session whose job runs deletes", dropped);
+        for (const end = Date.now() + 5_000; await legs(env) > 0; await sleep(100)) {
+            check(Date.now() < end, "the deleted session's runner channel closed", await legs(env));
+        }
+        client.socket.close(1000);
+        console.log("deletion: a deleted session's running job left no runner channel open");
+
         // The Line ends a shell turn; its terminal's deliveries fail for a
         // while. The delete is sent at once, before the Line's redelivery.
-        let client = await connect();
+        client = await connect();
         const first = await start(client);
         failTerminal = true;
         await shell(client, first, "echo first");

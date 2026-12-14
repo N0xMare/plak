@@ -1533,6 +1533,11 @@ impl<H: LineHost> LineActor<H> {
         self.drop_session().await;
         self.publish_feed().await?;
         self.transaction(|protocol| super::settle_close(protocol))?;
+        // A closed line runs nothing again, so it holds no runner channel,
+        // whatever its jobs are doing: a deleted session's object may be
+        // freed next without closing it. The runner keeps the promoted jobs.
+        self.watch_jobs(Vec::new())?;
+        self.clear_link();
         self.reclaim().await;
         Ok(Step::Idle)
     }
