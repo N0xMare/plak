@@ -242,8 +242,9 @@ nothing, one built before the declaration, as 32. A line that finds every
 channel in use is refused at once, logs `line configure: waiting for a free
 channel on the line's runner`, tells its session once that it waits, and
 tries again every second. A line gives its channel back 2 seconds after its
-turn ends unless a next turn or a runner call is still unsettled; the runner
-keeps its background commands.
+turn ends unless a next turn or a runner call is still unsettled. A line whose
+background commands still run keeps its channel until they end, so
+`plak stop` and a process stop reach them at any time.
 [Limits and scaling](limits-and-scaling.md) covers how this paces bursts.
 
 ## How lines use the runner

@@ -1285,10 +1285,14 @@ export const jobs = {
 
         // The user stops one running job through Home: the Line sends a
         // journaled `process.stop` with the user's reason and a 2-second grace.
+        // The stop comes well after the turn's idle release and the lease it
+        // would have let lapse: a line whose job runs keeps its channel and
+        // renews, so the stop reaches the runner from the job's holder.
         await turn(bash("serve", true));
         report = await fake.report();
         const served = report.processes.find(process => process.command === "serve" && process.running);
         check(served?.promoted, "a second promoted job", report.processes);
+        await new Promise(resolve => setTimeout(resolve, 3 * LEASE_MS));
         await script();
         const processes = await (await home.sessionRead(member, session, "processes", body({}))).json();
         const view = processes.processes?.find(process => process.id === id + ":p" + served.number);
@@ -1313,6 +1317,12 @@ export const jobs = {
         check(report.controls.some(control => control.verb === "jobs.stop" && control.reason === "user"),
             "a jobs.stop", report.controls);
         check(report.processes.every(process => !process.running), "nothing runs", report.processes);
+        // With no job left, the line's wake turn settles and the line lets
+        // its channel and lease go.
+        await waitFor("release once no job runs", async () => (await fake.report()).lines[0]?.adopted === false,
+            60_000).catch(async error => {
+            throw new Error(error.message + " " + JSON.stringify({ line: await probe(), fake: await fake.report() }));
+        });
         check((await home.stopProcesses(member, { tree_id: treeId, agent: null,
             id: "00000000-0000-4000-8000-0000000000e9:p1" })).kind === "unknown_node", "another line's process");
         console.log("jobs passed: " + JSON.stringify({ acks: report.acks, controls: report.controls.length,

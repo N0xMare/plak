@@ -1139,9 +1139,14 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Renews this generation's owner lease at its timer. A line with no
-    /// unsettled turn or runner call stops renewing and closes its channel,
-    /// so the lease lapses: the runner orphans the line and keeps its
-    /// promoted jobs.
+    /// unsettled turn or runner call and no watched job running stops
+    /// renewing and closes its channel, so the lease lapses: the runner
+    /// orphans the line and keeps its promoted jobs.
+    ///
+    /// A watched job keeps the line holding. A line that lets go may lose
+    /// its activation, and the runner refuses the same owner to any other
+    /// host instance (chapter 01 §8.4), so the user's stop could not reach
+    /// the job until a newer owner adopts.
     pub async fn renew(&self) {
         let Some((link, host)) = self.link.borrow().clone() else {
             return;
@@ -1153,7 +1158,10 @@ impl<H: LineHost> LineActor<H> {
             .is_some_and(|state| state.turn.is_some())
             || self
                 .transaction(|protocol| journal::unsettled(protocol))
-                .is_ok_and(|pending| !pending.is_empty());
+                .is_ok_and(|pending| !pending.is_empty())
+            || self
+                .transaction(|protocol| journal::host(protocol))
+                .is_ok_and(|record| !record.watched.is_empty());
         if link.is_closed() || self.owner.borrow().is_none() || !busy {
             self.clear_link();
             return;

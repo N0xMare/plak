@@ -1357,12 +1357,14 @@ actors and is not a second runtime.
   A call the line can no longer learn is recorded as unknown. The line binds
   as the home identity with its own host instance (chapter 01 section 8.4)
   only when it has runner work, renews its lease while a turn or call is
-  unsettled, and when idle closes its channel and lets the lease lapse so
-  the runner orphans the line and keeps promoted jobs. Runners bind on the
-  runner protocol version; source revision and flavor in the bind are
-  evidence only. The pinned TLS 1.3 raw-key carrier runs in the object, so
-  the relay sees only ciphertext and holds no endpoint key. The line store's
-  runner revision is a rollback barrier.
+  unsettled or a promoted job it watches runs, so the user's stop reaches
+  the job from the instance the runner fences the owner to; otherwise it
+  closes its channel and lets the lease lapse so the runner orphans the line
+  and keeps promoted jobs. Runners bind on the runner protocol version;
+  source revision and flavor in the bind are evidence only. The pinned TLS
+  1.3 raw-key carrier runs in the object, so the relay sees only ciphertext
+  and holds no endpoint key. The line store's runner revision is a rollback
+  barrier.
 - **Pairing.** Pairing binds over a fresh channel with the candidate runner
   key and returns the pin to save only if the runner's key, machine,
   protocol and bind admission all check out (section 3.1). The runner

@@ -1338,6 +1338,73 @@ fn a_user_stop_ends_one_promoted_job_as_a_journaled_control() {
     });
 }
 
+/// The renewal a settled turn arms keeps the channel while a job the line
+/// watches still runs, so the user's stop reaches the job as the holder.
+/// The platform releases an activation that holds no runner owner, and the
+/// runner refuses the same owner to its successor. Once no job runs, the
+/// renewal lets go.
+#[test]
+fn a_line_holds_its_runner_owner_while_a_job_runs() {
+    local(async {
+        let fixture = Fixture::new();
+        let (actor, _) = fixture.activate();
+        let line_link = link(&actor);
+        let environment = fixture.environment(Arc::clone(&line_link) as Arc<dyn RunnerLink>);
+        let sessions = RunnerSessions::from_link(
+            Arc::clone(&line_link) as Arc<dyn RunnerLink>,
+            &environment,
+            tools_owner(1),
+        );
+        let request = JoinedProcessStartRequest::new(
+            JoinedProcessCommand::literal("/bin/sh", ["-c".to_owned(), "sleep 30".to_owned()])
+                .unwrap(),
+            ".",
+            Vec::new(),
+            false,
+            JoinedProcessTerminalMode::Pipes,
+        )
+        .unwrap();
+        let id = served(&actor, async {
+            let id = sessions
+                .start(request, context(1, &call_id("call-7")))
+                .await
+                .unwrap();
+            sessions.promote(id).await.unwrap();
+            id
+        })
+        .await;
+        // The settled turn watches its running job, then renews.
+        actor
+            .watch_jobs(vec![plakous::tools::JoinedProcessSessions::job_number(id)])
+            .unwrap();
+        actor.renew().await;
+        let actor = if actor.runner_owner().is_some() {
+            actor
+        } else {
+            drop(actor);
+            fixture.activate().0
+        };
+        assert_eq!(
+            actor.stop_processes(None, false).await.unwrap(),
+            line::jobs::Stopped::Accepted,
+            "{:?}",
+            actor.host().reports
+        );
+        let jobs = served(&actor, sessions.jobs()).await.unwrap();
+        assert_eq!(
+            jobs[0].status,
+            plakous::tools::JobStatus::Stopped(plakous::tools::JobStopReason::User),
+            "{jobs:?}"
+        );
+
+        // The next settled turn finds no job running and lets go.
+        actor.watch_jobs(Vec::new()).unwrap();
+        actor.renew().await;
+        assert_eq!(actor.runner_owner(), None);
+        assert!(actor.link.borrow().is_none());
+    });
+}
+
 #[test]
 fn a_poll_waits_as_long_as_it_asks_the_runner_to() {
     let poll = |wait: u64| {

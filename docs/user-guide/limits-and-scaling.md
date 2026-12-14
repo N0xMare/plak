@@ -76,10 +76,11 @@ extra lines are refused a channel at once. Each waits on a 1-second pace,
 logs `line configure: waiting for a free channel on the line's runner`, and
 tells its session once that it is waiting. A line gives its channel back 2
 seconds after its turn ends unless a next turn or a runner call is still
-unsettled, so waiting lines start as earlier turns finish, in roughly one
-turn's time. The wait happens before the agent's first model call, so it does
-not count against the 300-second start bound. It lasts as long as every
-channel stays in use.
+unsettled or a background command it started still runs, which holds the
+channel until the command ends. Waiting lines start as earlier turns finish,
+in roughly one turn's time. The wait happens before the agent's first model
+call, so it does not count against the 300-second start bound. It lasts as
+long as every channel stays in use.
 
 `plak machines` prints each online runner's channels in use against its
 cap, such as `channels 12/128`, and `GET /api/runners/status` returns them as

@@ -1394,15 +1394,18 @@ impl<H: LineHost> LineActor<H> {
         // A line that runs no next turn soon gives its runner channel back
         // at this renewal, not a third of a lease later: the runner serves a
         // bounded number of channels, and a held one keeps this object in
-        // memory. A turn that starts first renews the lease instead.
+        // memory. A turn that starts first renews the lease instead, and a
+        // line whose jobs still run keeps renewing at its lease's cadence.
         let release = self
             .runner_owner()
             .map(|_| self.host.now_ms() + IDLE_RELEASE_MS);
         self.transaction(|protocol| {
             super::settle_turn(protocol, command, turn)?;
             match release {
-                Some(at) => super::runner::arm_renewal(protocol, at),
-                None => Ok(()),
+                Some(at) if super::runner::host(protocol)?.watched.is_empty() => {
+                    super::runner::arm_renewal(protocol, at)
+                }
+                _ => Ok(()),
             }
         })?;
         self.host.delete_command_images(command);
