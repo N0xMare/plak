@@ -214,17 +214,26 @@ fn detail_text(arguments: Option<String>, result: Option<&str>) -> Option<String
 /// Whether a process call's result left its command running: the call
 /// returned while the command went on, or its leader exited with children
 /// still running. Read, as [`process_failure`] reads it, from a process
-/// `status` beside an `output`.
+/// `status` beside an `output`. A presented shape (`Bash`, `bash`,
+/// `run_terminal_command`, `exec_command`) names a status only for an
+/// abnormal end; it carries the process handle, `session_id` or `task_id`,
+/// only until the command is joined.
 #[must_use]
 pub fn process_left_running(preview: &str) -> bool {
     let value = serde_json::from_str::<serde_json::Value>(preview.trim()).ok();
-    value
+    let Some(fields) = value
         .as_ref()
         .and_then(serde_json::Value::as_object)
         .filter(|fields| fields.contains_key("output"))
-        .and_then(|fields| fields.get("status"))
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|status| matches!(status, "running" | "leftover"))
+    else {
+        return false;
+    };
+    match fields.get("status") {
+        Some(status) => matches!(status.as_str(), Some("running" | "leftover")),
+        None => ["session_id", "task_id"]
+            .iter()
+            .any(|key| fields.get(*key).is_some_and(|handle| !handle.is_null())),
+    }
 }
 
 /// How a command a tool ran ended, when its result says it did not succeed:

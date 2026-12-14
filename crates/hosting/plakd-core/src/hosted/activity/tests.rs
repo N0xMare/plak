@@ -111,6 +111,37 @@ fn a_call_that_left_its_process_running_is_not_a_success() {
         completed_tool_state("exec_command", Some((true, r#"{"status":"running"}"#))),
         "succeeded"
     );
+    // The presented shapes the model saw, as the transcript records them:
+    // Claude's background start, Codex's and pi's, and Grok's.
+    for presented in [
+        r#"{"session_id":3,"output":"Command running in background with ID: 3."}"#,
+        r#"{"session_id":3,"output":""}"#,
+        r#"{"task_id":"p3","output":""}"#,
+    ] {
+        assert_eq!(
+            completed_tool_state("exec_command", Some((true, presented))),
+            "done:backgrounded",
+            "{presented}"
+        );
+    }
+    for (presented, state) in [
+        (r#"{"exit_code":0,"output":"late"}"#, "succeeded"),
+        (r#"{"output":"late"}"#, "succeeded"),
+        (
+            r#"{"exit_code":0,"session_id":3,"status":"leftover","output":""}"#,
+            "done:backgrounded",
+        ),
+        (
+            r#"{"status":"terminated","output":"[killed]"}"#,
+            "failed:terminated",
+        ),
+    ] {
+        assert_eq!(
+            completed_tool_state("exec_command", Some((true, presented))),
+            state,
+            "{presented}"
+        );
+    }
 }
 
 #[test]
