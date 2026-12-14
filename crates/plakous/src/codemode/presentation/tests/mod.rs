@@ -1,5 +1,7 @@
 //! Goldens: every presentation's model-visible bytes equal what
-//! `9ff2386e4^` (the last build with the native compositions) presented.
+//! `9ff2386e4^` (the last build with the native compositions) presented,
+//! except that `exec_js` and both `exec_py` descriptions add one sentence
+//! naming `image(...)`.
 //!
 //! `fixture_9ff2386e4.json` holds that build's nested catalogs as its
 //! compiler handed them to the renderers, and its `exec` pragma parses. The
@@ -170,30 +172,30 @@ fn javascript_and_python_cell_text_is_unchanged() -> TestResult {
     for (name, js, py, custom, bootstrap) in [
         (
             "coding_codex",
-            "94f53472e9962193aabad42061ef757e4e98484b456ed0ee9cc0fd660495e735",
-            "35be076f47a2166af998b3549030126f9cae9cb3412199cc16be337640f00f39",
-            "6bed5c3b0e13a06a8d040daeaec54b09b564a3cc184dd4b2ea031d73bab35b7a",
+            "2366ad8deda19e9f46e5907911beb3d0ac665618f246b55ab5435904a04d6157",
+            "0e00f6fdc7b8f9f989b1bd228aa1ea73a3573fc6288cc5b7b711f66d6ed30fbb",
+            "74d33949814d656f615612aebdf7ad801c5bdb19e2ec676d24f601b9fd7a7c5a",
             "41b43edff8743fcf445e1dbb096a454cc87a00c79722995f8bf42fa98ed0cc9c",
         ),
         (
             "coding_pi",
-            "6bc89a3d00f6e416e4d30501282abeecd15dc4d42008e22fa0a46f058893af43",
-            "705adb658baf0f58e28b50e607e24abd6b00125f781b119cbecad152a42d1a98",
-            "a9a87855a7aa3e4a7c3b3ea42abca9c47ee418eebbd70dae386a7fd2217e3f79",
+            "439d0920dd9c75d0e55e3e74442c58f84a3cb759223caee7607194584aaa554e",
+            "5b42e4075906d518a8d2c701b4f337002f57130385eac8eec59f86776430b7d5",
+            "89f236e090190a82d59084773a37440665352d315c26b57368dc8af76586bab8",
             "1f0fd8025c4d59c37ebe8b00df3a56d3fb038fabdda3fecd5c1a4679c1204462",
         ),
         (
             "coding_claude",
-            "69ef87519757709fe90e6310497da92bd567bc3626997173d2fc2fab9f56ab55",
-            "e596ddd0111f824598028b0d7185817a63481e1c091cba32f5bdd6297015eea3",
-            "28e39f9aed55176195eed06850b1daa0a4fb30e8606b8c5ff3384efe8d3424ba",
+            "462e69ce431fef53f07bee30be81390aaae17d114a578ad02e40fc5b7296a5b6",
+            "22366612ba7eb5e963cc40f10065691d85ac2c14780255b9f4e978b610ebe8be",
+            "7ef6c631f4a1c284b0ef037c7d8e13a7a3112c22f020b9c5960b5b3cbae9d681",
             "392c22b5cda0757d9a8974b3ab9d634665b5b1b1900aa57cada27f671e3c5851",
         ),
         (
             "coding_grok",
-            "5a626315237466f67ca16abf903a85e5a6fad1ac097245159bcf979492f480d3",
-            "ba13c287ded75fa649d8370b06ddd40ce2d95d0c09165b5beb9ed027182d5444",
-            "21e61c466de49d6e5b79f1f987c6cac2e471b675ca044261962def83bd95a3df",
+            "3b375b4362f804d0276ef2a75b8d49c30ffd11638759703c834ca675fcd1476d",
+            "45457eab0122f964ffe864c1eb8e79d519c747e5e0d5c7e5020687f67480de44",
+            "aed0b82b811b0f880d9baec8797fc6f8fdafe4f1044b96647d7811e1d095eeb0",
             "fd7c12b849221c06d997f74d889b27db25b630ddf0ffb08ee10c0de10420d1b0",
         ),
     ] {
