@@ -135,20 +135,24 @@ fn prompt(composition: Composition, surface: &CompiledSurface) -> String {
 }
 
 /// Whether `prompt` names the tool `name`. A name that is also an English
-/// word counts only where the prompt uses it as a tool: called, listed or
-/// paired with another tool.
+/// word counts whenever the prompt cites it in code, calls it, or instructs
+/// the model to use it as a tool.
 fn references(prompt: &str, name: &str) -> bool {
     const ENGLISH: [&str; 4] = ["read", "edit", "write", "wait"];
     if !ENGLISH.contains(&name) {
         return whole_word(prompt, name);
     }
     [
+        format!("`{name}`"),
         format!("tools.{name}("),
         format!("await {name}("),
         format!("{name} pages"),
         format!("{name} replaces"),
         format!("{name} creates"),
         format!("call {name} "),
+        format!("use {name} "),
+        format!("with {name} "),
+        format!("via {name} "),
         format!("exec and {name}"),
     ]
     .iter()

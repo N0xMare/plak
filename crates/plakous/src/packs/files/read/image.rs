@@ -1,64 +1,33 @@
 //! Image reads: `read` of a PNG, JPEG, GIF or WebP file returns the image.
 //!
-//! Only workspace paths are sniffed. Job-output and skill paths stay on the
-//! text path. A successful image is not a text-read observation.
-
-use std::path::{Path, PathBuf};
+//! Sniffing piggybacks on the first workspace read slice so ordinary text
+//! reads incur zero extra runner round-trips. Job-output and skill paths stay
+//! on the text path.
 
 use plakous_model::{ImageBlock, ImageDetailHint, MediaSource};
 use plakous_tools::{
     ImageSniffError, MAX_WORKSPACE_READ_SLICE_BYTES, ToolContext, ToolOutcome, ToolRuntimeError,
-    ToolRuntimeErrorKind, WorkspaceReadSliceRequest, backend_runtime_error, content_runtime_error,
-    operation_context, sniff_image,
+    ToolRuntimeErrorKind, WorkspaceReadCursor, WorkspaceReadSliceRequest, backend_runtime_error,
+    content_runtime_error, operation_context, sniff_image,
 };
 
 const IMAGE_READS_UNAVAILABLE: &str = "image reads are unavailable in this build";
 const IMAGE_BUDGET: &str = "image does not fit the 1 MiB tool-result budget even downscaled";
 
-/// First read used to decide whether the file is an image. A non-image stops
-/// here so the text read is the only read of the rest of the file. An image
-/// is read whole: the workspace read refuses a file over its 16 MiB bound
-/// before the first slice, and every resume is pinned to that content.
-const SNIFF_BYTES: u64 = 8 * 1024;
-
-/// The image outcome when `path` is a workspace image, else `None`.
-pub(super) async fn read_image(
-    context: &ToolContext,
-    path: &Path,
-) -> Result<Option<ToolOutcome>, ToolRuntimeError> {
-    let Ok(path) = super::relative_workspace_path(context, path) else {
-        return Ok(None);
-    };
-    match load_image(context, path).await? {
-        Some(bytes) => image_outcome(context, bytes).await.map(Some),
-        None => Ok(None),
-    }
-}
-
-fn is_image(bytes: &[u8]) -> bool {
+pub(super) fn is_image(bytes: &[u8]) -> bool {
     match sniff_image(bytes) {
         Ok(_) | Err(ImageSniffError::Dimensions) => true,
         Err(_) => false,
     }
 }
 
-async fn load_image(
+/// Completes reading a workspace image from its already-fetched first slice
+/// and normalizes it into an image tool outcome.
+pub(super) async fn finish_image(
     context: &ToolContext,
-    path: PathBuf,
-) -> Result<Option<Vec<u8>>, ToolRuntimeError> {
-    let request =
-        WorkspaceReadSliceRequest::start(path, SNIFF_BYTES).map_err(backend_runtime_error)?;
-    context.check_cancelled()?;
-    let slice = context
-        .environment()
-        .read_workspace(request, operation_context(context))
-        .await
-        .map_err(backend_runtime_error)?;
-    if !is_image(slice.bytes()) {
-        return Ok(None);
-    }
-    let mut bytes = slice.bytes().to_vec();
-    let mut next = slice.next().cloned();
+    mut bytes: Vec<u8>,
+    mut next: Option<WorkspaceReadCursor>,
+) -> Result<ToolOutcome, ToolRuntimeError> {
     while let Some(cursor) = next {
         let request = WorkspaceReadSliceRequest::resume(cursor, MAX_WORKSPACE_READ_SLICE_BYTES)
             .map_err(backend_runtime_error)?;
@@ -71,7 +40,7 @@ async fn load_image(
         bytes.extend_from_slice(slice.bytes());
         next = slice.next().cloned();
     }
-    Ok(Some(bytes))
+    image_outcome(context, bytes).await
 }
 
 async fn image_outcome(

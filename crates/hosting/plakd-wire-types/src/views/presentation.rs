@@ -65,14 +65,16 @@ fn builtin_activity_label(name: &str, kind: ActivityKind) -> &'static str {
         | "Bash"
         | "process_session_start"
         | "process_session_write"
-        | "process_session_terminate" => "running command",
-        "read_file" | "view_file" | "view_image" | "inspect_image" | "Read" | "web_fetch"
-        | "WebFetch" | "fetch" | "fetch_url" | "web__run" | "open_url" | "list_dir"
-        | "list_directory" | "ls" => "reading",
+        | "process_session_terminate"
+        | "process_wait"
+        | "process_stop" => "running command",
+        "read" | "read_file" | "view_file" | "view_image" | "inspect_image" | "Read"
+        | "web_fetch" | "WebFetch" | "fetch" | "fetch_url" | "web__run" | "open_url"
+        | "list_dir" | "list_directory" | "ls" => "reading",
         "search_repository" | "grep" | "Grep" | "glob" | "Glob" | "codebase_search"
         | "file_search" | "web_search" | "WebSearch" | "x_search" => "searching",
-        "apply_patch" | "search_replace" | "edit_file" | "write_file" | "create_file" | "Edit"
-        | "Write" | "write" => "editing",
+        "edit" | "apply_patch" | "search_replace" | "edit_file" | "write_file" | "create_file"
+        | "Edit" | "Write" | "write" => "editing",
         _ => "working",
     }
 }

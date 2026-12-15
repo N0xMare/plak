@@ -84,10 +84,23 @@ pub(super) fn load(db: &impl Sql, id: &str) -> Result<Option<SessionRow>> {
     ).optional()
 }
 
+/// The SQLite `sessions.composition` CHECK constraint predates the `code-mode-*`
+/// wire names; store the legacy tokens on the row and normalize on read via
+/// `CompositionSelection::parse` so existing Cloudflare DO tables need no DDL
+/// rebuild.
+const fn stored_composition(composition: CompositionSelection) -> &'static str {
+    match composition {
+        CompositionSelection::Direct => "direct",
+        CompositionSelection::FollowCatalog => "plakous-default",
+        CompositionSelection::CodeModeJs => "js-ptc",
+        CompositionSelection::CodeModePy => "py-ptc",
+    }
+}
+
 pub(super) fn insert(db: &impl Sql, s: &SessionRow) -> Result<usize> {
     db.run(
         "INSERT INTO sessions(id, revision, create_operation_id, workspace_root, workspace_identity, created_at, updated_at, account, model, effort, title, source_session_id, source_operation_id, locator, composition, target_selection, frozen_tools, carry_intent, node_tree_id, node_agent_id, root_profile, runner_display, title_override, archived, account_choices) VALUES (?1,1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
-        params![s.id, s.create_operation_id, s.workspace_root, s.workspace_identity, to_i64(s.created_at)?, to_i64(s.updated_at)?, s.account, s.model, s.effort, s.title, s.source_session_id, s.source_operation_id, s.locator.map(|v| v.to_string()), s.composition.as_str(), encode(&s.target)?, s.frozen_tools, s.carry_intent, s.node.tree_id, s.node.agent_id, profile(s)?, runner(s)?, s.title_override, s.archived, encode(&s.account_choices)?],
+        params![s.id, s.create_operation_id, s.workspace_root, s.workspace_identity, to_i64(s.created_at)?, to_i64(s.updated_at)?, s.account, s.model, s.effort, s.title, s.source_session_id, s.source_operation_id, s.locator.map(|v| v.to_string()), stored_composition(s.composition), encode(&s.target)?, s.frozen_tools, s.carry_intent, s.node.tree_id, s.node.agent_id, profile(s)?, runner(s)?, s.title_override, s.archived, encode(&s.account_choices)?],
     )
 }
 
@@ -95,7 +108,7 @@ pub(super) fn update(db: &impl Sql, s: &SessionRow, next: u64) -> Result<usize> 
     // A loaded record carries the view head, not a replacement genesis binding.
     db.run(
         "UPDATE sessions SET revision=?2, workspace_root=?4, workspace_identity=?5, updated_at=?7, account=?8, model=?9, effort=?10, title=?11, source_session_id=?12, source_operation_id=?13, locator=COALESCE(locator,?14), composition=?15, target_selection=?17, frozen_tools=COALESCE(frozen_tools,?18), carry_intent=?19, root_profile=COALESCE(root_profile,?22), account_choices=?24 WHERE id=?1 AND revision=?3 AND create_operation_id=?16 AND created_at=?6 AND node_tree_id=?20 AND node_agent_id=?21 AND (root_profile IS NULL OR root_profile IS ?22) AND runner_display IS ?23",
-        params![s.id, to_i64(next)?, to_i64(s.revision)?, s.workspace_root, s.workspace_identity, to_i64(s.created_at)?, to_i64(s.updated_at)?, s.account, s.model, s.effort, s.title, s.source_session_id, s.source_operation_id, s.locator.map(|v| v.to_string()), s.composition.as_str(), s.create_operation_id, encode(&s.target)?, s.frozen_tools, s.carry_intent, s.node.tree_id, s.node.agent_id, profile(s)?, runner(s)?, encode(&s.account_choices)?],
+        params![s.id, to_i64(next)?, to_i64(s.revision)?, s.workspace_root, s.workspace_identity, to_i64(s.created_at)?, to_i64(s.updated_at)?, s.account, s.model, s.effort, s.title, s.source_session_id, s.source_operation_id, s.locator.map(|v| v.to_string()), stored_composition(s.composition), s.create_operation_id, encode(&s.target)?, s.frozen_tools, s.carry_intent, s.node.tree_id, s.node.agent_id, profile(s)?, runner(s)?, encode(&s.account_choices)?],
     )
 }
 

@@ -128,9 +128,9 @@ function template(account, model, effort, tools = []) {
 // and the names its line offers the model in the route's vocabulary.
 const OPTIONAL_ROUTES = {
     anthropic: { account: "anthropic", model: "claude-sonnet-5", effort: "low",
-        tools: ["web_search", "web_fetch", "fetch_url"], names: ["WebFetch", "WebSearch", "fetch_url"] },
+        tools: ["web_search", "web_fetch", "fetch_url"], names: ["fetch_url", "web_fetch", "web_search"] },
     claude: { account: "claude", model: "claude-sonnet-5", effort: "low",
-        tools: ["web_search", "web_fetch", "fetch_url"], names: ["WebFetch", "WebSearch", "fetch_url"] },
+        tools: ["web_search", "web_fetch", "fetch_url"], names: ["fetch_url", "web_fetch", "web_search"] },
     openai: { account: "openai", model: "gpt-5.6-luna", effort: "low",
         tools: ["web_search", "fetch_url", "image_gen"], names: ["fetch_url", "image_gen", "web_search"] },
     codex: { account: "codex", model: "gpt-5.6-luna", effort: "low",
@@ -146,7 +146,7 @@ const OPTIONAL_ROUTES = {
     compat: { account: "openai-compat", model: "local-model", tools: ["fetch_url"], names: ["fetch_url"] },
 };
 // Every name an optional tool takes in any vocabulary.
-const OPTIONAL_NAMES = new Set(["WebFetch", "WebSearch", "fetch_url", "image_gen", "web_search", "x_search"]);
+const OPTIONAL_NAMES = new Set(["fetch_url", "image_gen", "web_fetch", "web_search", "x_search"]);
 
 // Home's settings revision 1, the only one the harness lines name.
 const SETTINGS = {

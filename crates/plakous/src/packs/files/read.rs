@@ -87,10 +87,7 @@ impl ToolExecutor for ReadFileTool {
                 .limit
                 .map_or(Ok(2_000), |value| exact_u64(value, "read limit is invalid"))?
                 .clamp(1, 2_000);
-            if let Some(outcome) = image::read_image(&context, &args.path).await? {
-                return Ok(outcome);
-            }
-            read_text_page(
+            read_page(
                 invocation,
                 context,
                 self.as_ref(),
@@ -104,7 +101,12 @@ impl ToolExecutor for ReadFileTool {
     }
 }
 
-async fn read_text_page(
+enum ReadSource {
+    Text(LeadingBytes),
+    Image(ToolOutcome),
+}
+
+async fn read_page(
     invocation: ToolInvocation,
     context: ToolContext,
     reader: &ReadFileTool,
@@ -114,7 +116,10 @@ async fn read_text_page(
     page_bytes: usize,
 ) -> Result<ToolOutcome, ToolRuntimeError> {
     let path_display = args.path.display().to_string();
-    let leading = read_leading_lines(&context, reader, &args, start_line, limit).await?;
+    let leading = match read_leading_lines(&context, reader, &args, start_line, limit).await? {
+        ReadSource::Image(outcome) => return Ok(outcome),
+        ReadSource::Text(leading) => leading,
+    };
     let (mut bytes, complete) = (leading.bytes, leading.complete);
     if bytes.iter().take(8_192).any(|byte| *byte == 0) {
         return ToolOutcome::failure_text(PLAKOUS_TOOL_READ_BINARY);
@@ -257,14 +262,16 @@ async fn read_leading_lines(
     args: &ReadFileArgs,
     start_line: u64,
     limit: u64,
-) -> Result<LeadingBytes, ToolRuntimeError> {
+) -> Result<ReadSource, ToolRuntimeError> {
     if let Some(issued) = args.path.to_str()
         && let Some(first) =
             context
                 .environment()
                 .read_job_output(issued, 0, MAX_STANDARD_TEXT_BYTES)
     {
-        return read_job_output_page(context, issued, first, start_line, limit).await;
+        return read_job_output_page(context, issued, first, start_line, limit)
+            .await
+            .map(ReadSource::Text);
     }
     let wanted_lines = start_line.saturating_sub(1).saturating_add(limit);
     if context.workspace().relative_input(&args.path).is_err()
@@ -276,27 +283,29 @@ async fn read_leading_lines(
             }
             None => skill_root::read_leading(root, &args.path, wanted_lines)?,
         };
-        return Ok(LeadingBytes {
+        return Ok(ReadSource::Text(LeadingBytes {
             revision: None,
             bytes,
             complete,
             skipped_lines: 0,
             dropped_partial: false,
             write_failed_after: None,
-        });
+        }));
     }
     let path = relative_workspace_path(context, &args.path)?;
     let mut request = WorkspaceReadSliceRequest::start(path, MAX_STANDARD_TEXT_BYTES)
         .map_err(backend_runtime_error)?;
     let mut bytes = Vec::new();
     let mut newlines = 0_u64;
-    let leading = |bytes, complete, revision| LeadingBytes {
-        revision: Some(revision),
-        bytes,
-        complete,
-        skipped_lines: 0,
-        dropped_partial: false,
-        write_failed_after: None,
+    let leading = |bytes, complete, revision| {
+        ReadSource::Text(LeadingBytes {
+            revision: Some(revision),
+            bytes,
+            complete,
+            skipped_lines: 0,
+            dropped_partial: false,
+            write_failed_after: None,
+        })
     };
     loop {
         context.check_cancelled()?;
@@ -305,6 +314,11 @@ async fn read_leading_lines(
             .read_workspace(request, operation_context(context))
             .await
             .map_err(backend_runtime_error)?;
+        if bytes.is_empty() && image::is_image(slice.bytes()) {
+            let outcome =
+                image::finish_image(context, slice.bytes().to_vec(), slice.next().cloned()).await?;
+            return Ok(ReadSource::Image(outcome));
+        }
         newlines += slice
             .bytes()
             .iter()

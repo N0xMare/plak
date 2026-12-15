@@ -983,7 +983,7 @@ export const runner = {
             const path = "large-" + n + ".txt";
             await fake.seed(path, "needle " + n + "\n", MB);
             const edited = await turn("call:edit " + JSON.stringify({ path,
-                edits: [{ oldText: "needle " + n, newText: "pinned " + n }] }), cut);
+                old_text: "needle " + n, new_text: "pinned " + n }), cut);
             check(JSON.stringify(edited.outcome).includes("complet"), "large edit turn " + n, edited.outcome);
             const file = await fake.file(path);
             check(file.size === MB && file.head.startsWith("pinned " + n) && file.writes === 1,
@@ -1222,7 +1222,7 @@ export const jobs = {
         await turn("call:read " + JSON.stringify({ path: "notes.txt" }));
         check((await result()).includes("needle here"), "read returned the file", await result());
         await turn("call:edit " + JSON.stringify({ path: "notes.txt",
-            edits: [{ oldText: "needle here", newText: "needle patched" }] }));
+            old_text: "needle here", new_text: "needle patched" }));
         let report = await fake.report();
         check(report.files["notes.txt"].includes("needle patched"), "edit patched the file",
             { files: report.files, result: await result() });
@@ -1886,7 +1886,7 @@ export const codemode_runner_codex = {
         check(tools.map(tool => tool.name).join() === "exec,wait", name + ": exactly exec and wait", tools);
         const [exec, wait] = tools;
         check(exec.type === "custom" && exec.format?.syntax === "lark"
-            && exec.format.definition.includes("// @exec:") && exec.description.startsWith("Run JavaScript.")
+            && exec.format.definition.includes("@exec:") && exec.description.startsWith("Run JavaScript.")
             && exec.description.includes("- bash: "), name + ": exec is the custom JavaScript cell tool", exec);
         check(wait.type === "function" && wait.description.startsWith("Wait on a running exec cell")
             && JSON.stringify(wait.parameters.required) === JSON.stringify(["cell_id"]),
@@ -2050,7 +2050,7 @@ export const runner_view_image = {
             'image("data:image/png;base64,' + IMAGES["small.png"] + '");',
         ].join("\n"));
         check(omitted.includes("[1 image(s) omitted: this tool's result carries text only here]")
-            && omitted.includes("do not support image inputs") && !omitted.includes("input_image"),
+            && omitted.includes("does not accept image input") && !omitted.includes("input_image"),
             name + ": a text-only model omits the cell's image and refuses an image read", omitted);
         // A `read` of an image on an Anthropic line puts an image block in
         // the Messages request.

@@ -196,17 +196,22 @@ impl ToolOperation {
             | "BashOutput"
             | "get_command_or_subagent_output"
             | "process_session_poll"
-            | "process_session_wait" => Self::WaitProcess,
+            | "process_session_wait"
+            | "process_wait" => Self::WaitProcess,
             "process_session_write" => Self::InputProcess,
             "process_session_read" => Self::ReadProcess,
             "process_session_interrupt" => Self::InterruptProcess,
-            "process_session_terminate" | "KillShell" | "TaskStop" | "kill_command_or_subagent" => {
-                Self::StopProcess
+            "process_session_terminate"
+            | "KillShell"
+            | "TaskStop"
+            | "kill_command_or_subagent"
+            | "process_stop" => Self::StopProcess,
+            "read" | "read_file" | "view_file" | "view_image" | "inspect_image" | "Read" => {
+                Self::Read
             }
-            "read_file" | "view_file" | "view_image" | "inspect_image" | "Read" => Self::Read,
             "search_repository" | "grep" | "Grep" | "glob" | "Glob" | "codebase_search"
             | "file_search" => Self::Search,
-            "apply_patch" | "search_replace" | "edit_file" | "Edit" => Self::Edit,
+            "edit" | "apply_patch" | "search_replace" | "edit_file" | "Edit" => Self::Edit,
             "write_file" | "create_file" | "Write" | "write" => Self::Write,
             "web_fetch" | "WebFetch" | "fetch" | "fetch_url" | "web__run" | "open_url" => {
                 Self::Fetch

@@ -77,7 +77,9 @@ fn process_route(name: &str, args: &Value) -> Option<ToolOperation> {
         },
         "process_session_read" => O::ReadProcess,
         "process_session_wait" => O::WaitProcess,
+        "process_wait" => read_or_wait(args.get("timeout_ms").and_then(Value::as_u64) == Some(0)),
         "process_session_interrupt" => O::InterruptProcess,
+        "process_stop" => O::StopProcess,
         "TaskStop" | "KillShell" | "kill_command_or_subagent" | "process_session_terminate" => {
             O::StopProcess
         }

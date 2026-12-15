@@ -211,7 +211,7 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
         | "bash"
         | "Shell"
         | "process_session_start" => first_str(&["cmd", "command"]),
-        "read_file" | "view_file" | "inspect_image" | "view_image" | "Read" => {
+        "read" | "read_file" | "view_file" | "inspect_image" | "view_image" | "Read" => {
             let path = first_str(&[
                 "path",
                 "file",
@@ -264,17 +264,19 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
         name if plakd_wire_types::views::presentation::McpCall::parse(name).is_some() => {
             mcp_arguments_subject(obj)
         }
-        "search_replace" | "edit_file" | "write_file" | "create_file" | "Edit" | "Write"
-        | "write" => {
+        "edit" | "search_replace" | "edit_file" | "write_file" | "create_file" | "Edit"
+        | "Write" | "write" => {
             let path = first_str(&["file_path", "path", "target_file"])?;
             let added = obj
-                .get("new_string")
+                .get("new_text")
+                .or_else(|| obj.get("new_string"))
                 .or_else(|| obj.get("contents"))
                 .or_else(|| obj.get("content"))
                 .and_then(|v| v.as_str())
                 .map(|text| text.lines().count());
             let removed = obj
-                .get("old_string")
+                .get("old_text")
+                .or_else(|| obj.get("old_string"))
                 .and_then(|v| v.as_str())
                 .map(|text| text.lines().count());
             Some(match (added, removed) {

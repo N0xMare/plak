@@ -3262,6 +3262,22 @@ fn affinity_key_and_gateway_session_emit_from_branch_identity() -> TestResult {
     assert!(codex.body().get("session_id").is_none());
     assert!(codex.body().get("cache_control").is_none());
 
+    let openai_platform = lower_responses_request(
+        &request,
+        ResponsesRequestConfig::new(
+            &protocol,
+            Some(&family),
+            &model,
+            ResponsesRequestPolicy::openai_platform_stateless(),
+            None,
+        )
+        .with_cache_affinity(Some(&affinity)),
+    )?;
+    assert_eq!(
+        openai_platform.body()["prompt_cache_key"],
+        json!(affinity.to_string())
+    );
+
     let openrouter = lower_responses_request(
         &request,
         ResponsesRequestConfig::new(

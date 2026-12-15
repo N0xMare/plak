@@ -96,14 +96,18 @@ impl Driver {
             return Ok(None);
         }
         let integer_handles = match &self.tool_presentation {
-            ToolPresentation::V1(exposure) => exposure
-                .definitions()
-                .iter()
-                .any(|definition| definition.name().as_str() == "write_stdin"),
-            ToolPresentation::V2(projection) => projection
-                .entries()
-                .iter()
-                .any(|entry| entry.exposed_name().as_str() == "write_stdin"),
+            ToolPresentation::V1(exposure) => exposure.definitions().iter().any(|definition| {
+                matches!(
+                    definition.name().as_str(),
+                    "write_stdin" | "process_wait" | "process_stop" | "exec"
+                )
+            }),
+            ToolPresentation::V2(projection) => projection.entries().iter().any(|entry| {
+                matches!(
+                    entry.exposed_name().as_str(),
+                    "write_stdin" | "process_wait" | "process_stop" | "exec"
+                )
+            }),
         };
         let files = jobs
             .iter()
