@@ -417,6 +417,7 @@ impl ResponsesRequestPolicy {
     ///
     /// Function schemas retain optional fields; provider strict normalization must
     /// not change their input contract. Canonical argument validation still applies.
+    /// `prompt_cache_key` carries the branch cache affinity, as on Codex.
     #[must_use]
     pub const fn openai_platform(
         storage: ResponsesStoragePolicy,
@@ -430,7 +431,7 @@ impl ResponsesRequestPolicy {
             ToolChoiceFieldPolicy::Always,
             storage,
             StoreFieldPolicy::Emit,
-            PromptCachePolicy::Unsupported,
+            PromptCachePolicy::AffinityKey,
             StructuredOutputPolicy::StrictJsonSchema,
             image_input,
             parallel_tool_calls,

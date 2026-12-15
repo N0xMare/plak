@@ -4,12 +4,12 @@
 use crate::hosted::account::VerticalRoute as _;
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::hosted_settings::{
-    HostedLineTools, HostedOpenAiCompat, HostedPromptVariant, HostedTemplate, HostedToolPolicy,
+    HostedLineTools, HostedOpenAiCompat, HostedTemplate, HostedToolPolicy,
 };
 use plakd_wire_types::topology::{TemplateName, WorkingSet};
 use plakous::agent::HarnessProfileSpec;
 use plakous::model::{ModelId, ProcessingTierDisposition, ProviderServiceTierId, ReasoningEffort};
-use plakous::prompts::{bases::PromptVariant, identity::PromptWorkspace};
+use plakous::prompts::identity::PromptWorkspace;
 use plakous::subscriptions::NativeToolMode;
 use plakous::tools::CompiledSurface;
 
@@ -441,10 +441,7 @@ pub struct LineSettings<'a> {
     pub protocol: ResolvedProtocol,
     /// Portable target, including the wire binding or exact native tier.
     pub target: TargetSelection,
-    /// Base prompt variant selected at export.
-    pub prompt_variant: PromptVariant,
-    /// The resolved composition: `direct`, `js-ptc`, `py-ptc` or
-    /// `native-ptc`.
+    /// The resolved composition: `direct`, `code-mode-js` or `code-mode-py`.
     pub composition: CompositionSelection,
     /// Optional tools to append to the product core tools, in bind order.
     pub optional_tools: Vec<OptionalTool>,
@@ -480,8 +477,7 @@ impl LineSettings<'_> {
     }
 
     /// Compiles the line's prompt for its composition against `surface`:
-    /// the line's own tools, or under a cell composition its cells' nested
-    /// tools, which Codex Code Mode's base also lists by name.
+    /// the line's own tools, or under Code Mode its cells' nested tools.
     ///
     /// # Errors
     /// Refuses a profile that does not validate.
@@ -491,48 +487,24 @@ impl LineSettings<'_> {
         surface: &CompiledSurface,
         workspace: PromptWorkspace<'_>,
     ) -> Result<HarnessProfileSpec, HostedSettingsError> {
-        let names = surface
-            .exposed_names()
-            .iter()
-            .map(plakous::model::ToolName::as_str)
-            .collect::<Vec<_>>();
-        let nested =
-            (self.composition == CompositionSelection::NativePtc).then_some(names.as_slice());
-        let profile = if let Some(provider) = self.account.vertical().capability().native_provider()
-        {
-            super::line_profile::subscription_profile(
-                provider,
-                &self.model,
-                self.effort,
-                nested,
-                subagents,
-                self.composition,
-                surface,
-                workspace,
-                self.prompt_variant,
-            )
-        } else {
-            super::line_profile::api_product_profile(
-                &self.account,
-                self.composition,
-                self.effort,
-                self.protocol,
-                self.model.as_str(),
-                subagents,
-                workspace,
-                surface,
-                self.prompt_variant,
-                nested.unwrap_or_default(),
-            )
-        };
-        profile.map_err(HostedSettingsError::InvalidInput)
+        super::line_profile::line_profile(
+            &self.account,
+            self.composition,
+            self.effort,
+            self.protocol,
+            self.model.as_str(),
+            subagents,
+            workspace,
+            surface,
+        )
+        .map_err(HostedSettingsError::InvalidInput)
     }
 }
 
-/// The OpenAI API models enrolled as Codex `CodeModeOnly`: the reviewed
-/// API models, each `code_mode_only` in the Codex `rust-v0.177.3` reference
+/// The OpenAI API models enrolled as `CodeModeOnly`: the reviewed API
+/// models, each `code_mode_only` in the Codex `rust-v0.177.3` reference
 /// catalog. An API key reads no authenticated catalog, so this table is the
-/// row's tool mode.
+/// row's tool mode; `plakous-default` binds such a row to `code-mode-js`.
 pub const OPENAI_API_CODE_MODE_ONLY: &[&str] = &[
     "gpt-6.3-astra",
     "gpt-6.2-sol",
@@ -543,10 +515,6 @@ pub const OPENAI_API_CODE_MODE_ONLY: &[&str] = &[
     "gpt-5.6-sol",
     "gpt-5.6-terra",
 ];
-
-/// The refusal of `native-ptc` on a row not enrolled for Codex Code Mode.
-pub const NATIVE_PTC_REFUSAL: &str = "native-ptc composition on a model whose row is not \
-     Codex CodeModeOnly; use direct, js-ptc or py-ptc";
 
 /// The tool mode of `model`'s row on a route that reads no authenticated
 /// catalog: the OpenAI API table's, else Direct. A Codex row's mode comes
@@ -573,9 +541,9 @@ pub enum Followed {
 /// The caller verifies runner pairing and supplies what `plakous-default`
 /// follows; the route's qualification decides the optional tools.
 ///
-/// `plakous-default` binds Codex Code Mode (`native-ptc`) on a
+/// `plakous-default` binds JavaScript Code Mode (`code-mode-js`) on a
 /// `CodeModeOnly` row and Direct otherwise; a line that recorded its
-/// composition keeps it. `native-ptc` named explicitly needs that row.
+/// composition keeps it. Both Code Mode runtimes bind on every row.
 ///
 /// # Errors
 /// Refuses a wrong route, unsupported composition or tool, missing runner,
@@ -654,31 +622,12 @@ pub fn resolve_line<'a>(
         }
         (CompositionSelection::FollowCatalog, Followed::Pinned(pinned)) => pinned,
         (CompositionSelection::FollowCatalog, Followed::Row(NativeToolMode::CodeModeOnly)) => {
-            CompositionSelection::NativePtc
+            CompositionSelection::CodeModeJs
         }
         (CompositionSelection::FollowCatalog, Followed::Row(_)) => CompositionSelection::Direct,
-        (CompositionSelection::NativePtc, Followed::Row(mode))
-            if mode != NativeToolMode::CodeModeOnly =>
-        {
-            return Err(Unsupported {
-                feature: NATIVE_PTC_REFUSAL.to_owned(),
-            });
-        }
+        // Both Code Mode runtimes run on every vertical.
         (configured, _) => configured,
     };
-    // The harness PTC compositions run on every vertical, and Codex Code
-    // Mode on a CodeModeOnly row. The typed Python SDK is not hosted.
-    if !matches!(
-        composition,
-        CompositionSelection::Direct
-            | CompositionSelection::JsPtc
-            | CompositionSelection::PyPtc
-            | CompositionSelection::NativePtc
-    ) {
-        return Err(Unsupported {
-            feature: format!("{} composition", composition.as_str()),
-        });
-    }
     let (protocol, target) = line_target(template, &account)?;
     let model = ModelId::new(&template.model).map_err(|error| error.to_string())?;
     let effort = template
@@ -706,10 +655,6 @@ pub fn resolve_line<'a>(
         effort,
         protocol,
         target,
-        prompt_variant: match settings.prompts.variant {
-            HostedPromptVariant::Parity => PromptVariant::Parity,
-            HostedPromptVariant::Legacy => PromptVariant::Legacy,
-        },
         composition,
         optional_tools,
         tool_policy: &settings.tools,

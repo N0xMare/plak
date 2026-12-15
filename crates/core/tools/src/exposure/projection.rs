@@ -27,48 +27,6 @@ use crate::{
 
 const PROJECTION_MAP_DIGEST_VERSION: u32 = 4;
 
-fn normalize_exec_command(schema: &PortableToolSchemaV2, raw: &str) -> Option<String> {
-    const IGNORED: [&str; 4] = [
-        "sandbox_permissions",
-        "justification",
-        "prefix_rule",
-        "session_id",
-    ];
-    let properties = schema.document().value().get("properties")?;
-    let parsed = SemanticJsonV1::parse(raw).ok()?;
-    let mut arguments = parsed.value().as_object()?.clone();
-    // The removed fields cannot affect execution. Frozen schemas that
-    // advertise these fields still validate them under their own contract.
-    let mut removed = false;
-    for name in IGNORED {
-        if properties.get(name).is_none() {
-            removed |= arguments.remove(name).is_some();
-        }
-    }
-    removed.then(|| Value::Object(arguments).to_string())
-}
-
-// Normalize only the two unambiguous compatibility forms. The same edit
-// schema validates the result; other inputs are validated as sent.
-fn normalize_pi_edit(raw: &str) -> Option<String> {
-    let parsed = SemanticJsonV1::parse(raw).ok()?;
-    let mut arguments = parsed.value().as_object()?.clone();
-    let edits = match arguments.get("edits") {
-        Some(value) if !arguments.contains_key("oldText") && !arguments.contains_key("newText") => {
-            let decoded = SemanticJsonV1::parse(value.as_str()?).ok()?;
-            Value::Array(decoded.value().as_array()?.clone())
-        }
-        None => {
-            let old = arguments.remove("oldText")?;
-            let new = arguments.remove("newText")?;
-            serde_json::json!([{"oldText": old, "newText": new}])
-        }
-        _ => return None,
-    };
-    arguments.insert("edits".to_owned(), edits);
-    Some(Value::Object(arguments).to_string())
-}
-
 /// Names only absent top-level keys from the already bounded, model-visible
 /// schema. Values from the rejected call are never copied into the error.
 pub(super) fn missing_required_fields(schema: &PortableToolSchemaV2, raw: &str) -> Option<String> {
@@ -91,53 +49,14 @@ pub(super) fn missing_required_fields(schema: &PortableToolSchemaV2, raw: &str) 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolProjectionLoweringV2 {
-    /// Codex `exec_command` into the canonical process-session operation.
-    CodexExecCommand,
-    /// Codex `write_stdin` into the canonical process-session operation.
-    CodexWriteStdin,
-    /// Grok Build `run_terminal_command` into the canonical process-session operation.
-    GrokRunTerminalCommand,
-    /// Grok Build process-only snapshot or multi-process await.
-    GrokGetCommandOutput,
-    /// Grok Build stop of one exact process job.
-    GrokKillCommand,
-    /// Codex-envelope `apply_patch` into the canonical mutator.
-    CodexApplyPatch,
-    /// Grok Build `read_file` into canonical read.
-    GrokReadFile,
-    /// Grok Build `grep` into canonical search.
-    GrokGrep,
-    /// Grok Build `search_replace` into canonical mutate.
-    GrokSearchReplace,
-    /// Grok Build `write` into canonical file mutation.
-    GrokWrite,
-    /// Grok Build `list_dir` into canonical repository listing.
-    GrokListDir,
-    /// Claude OAuth `Read` into canonical read.
-    ClaudeReadFile,
-    /// Claude OAuth `Bash` into canonical process start.
-    ClaudeBash,
-    /// Claude OAuth `TaskStop` into canonical process terminate.
-    ClaudeTaskStop,
-    /// Claude OAuth `Write` into canonical file create or overwrite via `apply_patch`.
-    ClaudeWrite,
-    /// Claude `Write` as [`Self::ClaudeWrite`]; on enrolled Claude 5 models it
-    /// may replace fully readable unread text other than a notebook.
-    ClaudeWriteUnreadText,
-    /// Claude OAuth `Edit` into canonical mutate; empty `old_string` is refused.
-    ClaudeEdit,
-    /// Pi `read` into canonical read.
-    PiRead,
-    /// Pi `bash` into canonical process start; `timeout` 0 starts in the background.
-    PiBash,
-    /// Pi `edit` into one canonical multi-edit mutation; empty `oldText` is refused.
-    PiEdit,
-    /// Pi `write` into canonical file create or overwrite.
-    PiWrite,
-    /// Pi `wait` into a canonical process await that wakes on the first terminal.
-    PiWait,
-    /// Pi `stop` into canonical process terminate.
-    PiStop,
+    /// `read` into canonical read.
+    Read,
+    /// `bash` into canonical process start; `timeout` 0 starts in the background.
+    Bash,
+    /// `process_wait` into a canonical process await that wakes on the first terminal.
+    ProcessWait,
+    /// `process_stop` into canonical process terminate.
+    ProcessStop,
     /// Projected arguments already match the bound canonical schema.
     CanonicalPassthrough,
 }
@@ -145,29 +64,10 @@ pub enum ToolProjectionLoweringV2 {
 impl ToolProjectionLoweringV2 {
     const fn operation(self) -> &'static str {
         match self {
-            Self::CodexExecCommand => "exec_command-to-start-or-poll",
-            Self::CodexWriteStdin => "write_stdin-to-write",
-            Self::GrokRunTerminalCommand => "grok-block-until-to-promotable-start-v2",
-            Self::GrokGetCommandOutput => "grok-task-ids-to-process-await-v1",
-            Self::GrokKillCommand => "grok-task-id-to-process-stop-v1",
-            Self::CodexApplyPatch => "codex-envelope-to-apply-patch",
-            Self::GrokReadFile => "grok-read-file-to-read",
-            Self::GrokGrep => "grok-grep-to-search",
-            Self::GrokSearchReplace => "grok-search-replace-to-mutate",
-            Self::GrokWrite => "grok-write-to-mutate",
-            Self::GrokListDir => "grok-list-dir-to-search",
-            Self::ClaudeReadFile => "claude-read-to-read",
-            Self::ClaudeBash => "claude-bash-to-joined-start",
-            Self::ClaudeTaskStop => "claude-task-stop-to-terminate-v2",
-            Self::ClaudeWrite => "claude-write-to-create-or-overwrite",
-            Self::ClaudeWriteUnreadText => "claude-write-to-create-or-overwrite-unread-text-v1",
-            Self::ClaudeEdit => "claude-edit-to-mutate",
-            Self::PiRead => "pi-read-to-read",
-            Self::PiBash => "pi-bash-to-joined-start",
-            Self::PiEdit => "pi-edits-to-mutate",
-            Self::PiWrite => "pi-write-to-create-or-overwrite",
-            Self::PiWait => "pi-ids-to-first-terminal-await",
-            Self::PiStop => "pi-id-to-terminate",
+            Self::Read => "read-to-read-v1",
+            Self::Bash => "bash-to-joined-start-v1",
+            Self::ProcessWait => "process-wait-to-first-terminal-await-v1",
+            Self::ProcessStop => "process-stop-to-terminate-v1",
             Self::CanonicalPassthrough => "canonical-passthrough",
         }
     }
@@ -477,9 +377,6 @@ impl ToolProjectionExposureV2 {
         // lowerings so a persisted descriptor from the JSON-wrapping version
         // cannot reopen against the corrected implementation.
         let lowering_program = match (&presentation, lowering) {
-            (_, ToolProjectionLoweringV2::CodexApplyPatch) => {
-                "codex-envelope-to-raw-utf8-apply-patch-v2"
-            }
             (
                 ProjectedToolPresentationV2::CustomUtf8 { .. },
                 ToolProjectionLoweringV2::CanonicalPassthrough,
@@ -491,35 +388,18 @@ impl ToolProjectionExposureV2 {
             lowering_program.as_bytes(),
             defaults.digest(),
         )?;
-        // Claude's numbered read result is a distinct executable raising program.
-        // Bind its semantics without changing nested raw JSON or unrelated tools.
+        // The read text and bash notices are distinct executable raising
+        // programs. Bind their semantics without changing nested raw JSON or
+        // unrelated tools.
         let raising_program = match (lowering, raising) {
-            (ToolProjectionLoweringV2::ClaudeBash, ToolProjectionRaisingV2::ProcessResult) => {
-                "claude_native_promotion_text_v2"
+            (ToolProjectionLoweringV2::Read, ToolProjectionRaisingV2::TextResultObjectV1) => {
+                "read_text_result_object_v2"
             }
-            (
-                ToolProjectionLoweringV2::GrokRunTerminalCommand,
-                ToolProjectionRaisingV2::ProcessResult,
-            ) => "grok_running_task_id_v2",
-            (
-                ToolProjectionLoweringV2::ClaudeReadFile,
-                ToolProjectionRaisingV2::TextResultObjectV1,
-            ) => "claude_cat_n_lossless_text_result_object_v2",
-            (ToolProjectionLoweringV2::ClaudeReadFile, ToolProjectionRaisingV2::Identity) => {
-                "claude_cat_n_lossless_identity_v2"
+            (ToolProjectionLoweringV2::Read, ToolProjectionRaisingV2::Identity) => {
+                "read_identity_v2"
             }
-            (ToolProjectionLoweringV2::PiRead, ToolProjectionRaisingV2::TextResultObjectV1) => {
-                "pi_read_text_result_object_v1"
-            }
-            (ToolProjectionLoweringV2::PiRead, ToolProjectionRaisingV2::Identity) => {
-                "pi_read_identity_v1"
-            }
-            (
-                ToolProjectionLoweringV2::GrokReadFile,
-                ToolProjectionRaisingV2::TextResultObjectV1,
-            ) => "grok_read_plain_metadata_text_result_object_v1",
-            (ToolProjectionLoweringV2::PiBash, ToolProjectionRaisingV2::ProcessResult) => {
-                "pi_background_notice_text_v1"
+            (ToolProjectionLoweringV2::Bash, ToolProjectionRaisingV2::ProcessResult) => {
+                "bash_background_notice_text_v2"
             }
             // Generic envelopes now join text and retain model-content parts.
             // Read programs above do not execute this path.
@@ -618,14 +498,12 @@ impl ToolProjectionExposureV2 {
     pub const fn raising(&self) -> ToolProjectionRaisingV2 {
         self.raising
     }
-    /// Whether local programmatic callers receive the raised JSON object.
-    /// Direct provider calls retain their text result representation.
+    /// Whether local programmatic callers receive the raised JSON object:
+    /// every process result is one, typed by [`Self::output_schema`]. Direct
+    /// provider calls retain their text result representation.
     #[must_use]
     pub const fn local_programmatic_returns_object(&self) -> bool {
-        matches!(
-            self.lowering,
-            ToolProjectionLoweringV2::CodexExecCommand | ToolProjectionLoweringV2::CodexWriteStdin
-        )
+        matches!(self.raising, ToolProjectionRaisingV2::ProcessResult)
     }
     /// Exact provider/model target.
     #[must_use]
@@ -771,11 +649,8 @@ impl ToolProjectionMap {
             if matches!(
                 entry.presentation(),
                 ProjectedToolPresentationV2::CustomUtf8 { .. }
-            ) && !matches!(
-                entry.lowering,
-                ToolProjectionLoweringV2::CodexApplyPatch
-                    | ToolProjectionLoweringV2::CanonicalPassthrough
-            ) {
+            ) && entry.lowering != ToolProjectionLoweringV2::CanonicalPassthrough
+            {
                 return Err(registration_error(
                     "custom projection has no UTF-8 lowering",
                 ));
@@ -790,13 +665,6 @@ impl ToolProjectionMap {
                 let definition = registry.definition(identity.name()).ok_or_else(|| {
                     registration_error("canonical projection operation is absent")
                 })?;
-                if entry.lowering == ToolProjectionLoweringV2::CodexApplyPatch
-                    && !matches!(definition.input(), ToolInputContract::Utf8(_))
-                {
-                    return Err(registration_error(
-                        "Codex patch projection requires canonical UTF-8 input",
-                    ));
-                }
                 if let ProjectedToolPresentationV2::CustomUtf8 { input, .. } = &entry.presentation
                     && !matches!(definition.input(), ToolInputContract::Utf8(bound) if bound == input)
                 {
@@ -1004,20 +872,12 @@ impl ToolProjectionMap {
                 let input_schema = entry.input_schema().ok_or_else(|| {
                     registration_error("structured projection is missing its input schema")
                 })?;
-                let raw = if entry.lowering() == ToolProjectionLoweringV2::CodexExecCommand {
-                    normalize_exec_command(input_schema, request.raw_arguments())
-                } else if entry.lowering() == ToolProjectionLoweringV2::PiEdit {
-                    normalize_pi_edit(request.raw_arguments())
-                } else {
-                    None
-                };
                 input_schema
-                    .parse_instance(raw.as_deref().unwrap_or_else(|| request.raw_arguments()))
+                    .parse_instance(request.raw_arguments())
                     .map_err(|error| {
-                        if let Some(fields) = missing_required_fields(
-                            input_schema,
-                            raw.as_deref().unwrap_or_else(|| request.raw_arguments()),
-                        ) {
+                        if let Some(fields) =
+                            missing_required_fields(input_schema, request.raw_arguments())
+                        {
                             return ToolRuntimeError::new(
                                 ToolRuntimeErrorKind::InvalidArguments,
                                 format!(
@@ -1125,22 +985,16 @@ impl ToolProjectionMap {
                 "projection receipt identity mismatch",
             ));
         }
-        if matches!(
-            entry.lowering,
-            ToolProjectionLoweringV2::ClaudeReadFile
-                | ToolProjectionLoweringV2::PiRead
-                | ToolProjectionLoweringV2::GrokReadFile
-        ) && entry.raising != ToolProjectionRaisingV2::RawUtf8V1
+        if entry.lowering == ToolProjectionLoweringV2::Read
+            && entry.raising != ToolProjectionRaisingV2::RawUtf8V1
             && outcome.kind() == crate::ToolOutcomeKind::Success
         {
-            // A direct Claude image read is already model content. Text reads
-            // still become cat -n or pi lines. Nested RawUtf8 never reaches
-            // this branch.
-            if entry.lowering == ToolProjectionLoweringV2::ClaudeReadFile
-                && outcome
-                    .parts()
-                    .iter()
-                    .any(|part| matches!(part, ToolResultPart::Image(_)))
+            // An image read is already model content. Text reads become the
+            // read text. Nested RawUtf8 never reaches this branch.
+            if outcome
+                .parts()
+                .iter()
+                .any(|part| matches!(part, ToolResultPart::Image(_)))
             {
                 return Ok(outcome);
             }
@@ -1173,20 +1027,6 @@ impl ToolProjectionMap {
         }
         if outcome.kind() == crate::ToolOutcomeKind::Success {
             return raise_process_result(entry, &outcome);
-        }
-        if outcome.kind() == crate::ToolOutcomeKind::Failure
-            && entry.lowering == ToolProjectionLoweringV2::CodexWriteStdin
-            && matches!(outcome.parts(), [ToolResultPart::Text(text)]
-                if text.text() == crate::environment::JOINED_STDIN_CLOSED)
-        {
-            let mut refusal = ToolOutcome::failure_text(
-                "stdin is closed for this session; rerun exec_command with tty=true to keep stdin open",
-            )?;
-            if let Some(update) = outcome.process_session_update() {
-                refusal = refusal.with_process_session_update(update);
-            }
-            refusal.process_telemetry = outcome.process_telemetry;
-            return Ok(refusal);
         }
         Ok(outcome)
     }

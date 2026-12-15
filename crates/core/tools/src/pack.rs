@@ -1,13 +1,10 @@
 //! The tool-pack seam: how a bundle of tools declares its registrations, how it
-//! looks to a model under each coding vocabulary, and what instruction text it
-//! earns.
+//! looks to a model, and what instruction text it earns.
 //!
-//! A pack owns four things that change together and are pinned together: the
-//! executors it registers, the model-visible menu it presents per
-//! [`CodingPresentation`], the instruction fragments its tools earn, and the
-//! digests of every string it owns. [`compile`] turns an ordered pack list into
-//! one projection over one frozen registry; nothing else may add a
-//! model-visible name.
+//! A pack owns three things that change together: the executors it registers,
+//! the model-visible menu it presents, and the instruction fragments its tools
+//! earn. [`compile`] turns an ordered pack list into one projection over one
+//! frozen registry; nothing else may add a model-visible name.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,15 +15,13 @@ use plakous_model::{
 };
 use serde_json::{Value, json};
 
-use crate::coding_presentation::CodingPresentation;
-use crate::prompt_digest::PromptPin;
 use crate::schema::object_schema;
 use crate::{
-    CanonicalProcessOperationV2, FrozenToolRegistry, NamespaceClash, NamespacePresentation,
-    NestedToolEligibility, PortableToolSchemaV2, PresentationProvider,
-    ProviderModelProjectionIdentityV2, ToolProjectionExposureV2, ToolProjectionLoweringV2,
-    ToolProjectionMap, ToolProjectionRaisingV2, ToolRegistration, ToolRegistryBuilder,
-    ToolRuntimeError, ToolRuntimeErrorKind, resolve_namespace,
+    CanonicalProcessOperationV2, FrozenToolRegistry, NamespacePresentation, NestedToolEligibility,
+    PortableToolSchemaV2, PresentationProvider, ProviderModelProjectionIdentityV2,
+    ToolProjectionExposureV2, ToolProjectionLoweringV2, ToolProjectionMap, ToolProjectionRaisingV2,
+    ToolRegistration, ToolRegistryBuilder, ToolRuntimeError, ToolRuntimeErrorKind,
+    resolve_namespace,
 };
 
 /// Which canonical operation an exposed name binds for one capability.
@@ -148,17 +143,6 @@ pub struct MenuEntry {
     lowering: ToolProjectionLoweringV2,
     output: MenuOutput,
     raising: ToolProjectionRaisingV2,
-    alternate: Option<Arc<str>>,
-    claimable: bool,
-    /// Bound job-lifetime tail copied from a core entry this one claimed.
-    /// Appended to a canonical definition's description at resolution, so a
-    /// claimed read/await/stop tool states the same foreground budget and
-    /// hard runtime cap the leaf's description does.
-    description_suffix: Option<Arc<str>>,
-    /// Bound job-lifetime tail this entry's own description states, declared
-    /// by the pack that rendered it. A claimer of this entry inherits it as
-    /// its description suffix.
-    lifetime_tail: Option<Arc<str>>,
 }
 
 impl MenuEntry {
@@ -179,58 +163,7 @@ impl MenuEntry {
             lowering,
             output: MenuOutput::ResultObject,
             raising: ToolProjectionRaisingV2::TextResultObjectV1,
-            alternate: None,
-            claimable: false,
-            description_suffix: None,
-            lifetime_tail: None,
         }
-    }
-
-    /// Declares that a capability registered under exactly this exposed name
-    /// and appended to the same surface replaces this core entry.
-    ///
-    /// The owning pack opts in per entry: a slot it presents that another
-    /// layer may cover with one capability that also does this entry's work
-    /// (Grok's output and kill tools on a node granted agent tools). Nothing
-    /// else yields; an undeclared clash still fails construction.
-    #[must_use]
-    pub const fn claimable(mut self) -> Self {
-        self.claimable = true;
-        self
-    }
-
-    /// Reports whether [`Self::claimable`] was declared.
-    #[must_use]
-    pub const fn is_claimable(&self) -> bool {
-        self.claimable
-    }
-
-    /// Appends `suffix` to this entry's model-visible description.
-    ///
-    /// Used when a claim takes over a core entry whose description carried the
-    /// bound job-lifetime tail. The canonical definition text stays put; only
-    /// the compiled surface grows the tail.
-    #[must_use]
-    pub fn with_description_suffix(mut self, suffix: &str) -> Self {
-        self.description_suffix = Some(Arc::from(suffix));
-        self
-    }
-
-    /// Declares the bound job-lifetime tail (foreground budget, hard runtime
-    /// cap and job-lifetime contract) this entry's description states, so a
-    /// claim that takes this entry over states the same bounds.
-    #[must_use]
-    pub fn with_lifetime_tail(mut self, tail: &str) -> Self {
-        self.lifetime_tail = Some(Arc::from(tail));
-        self
-    }
-
-    /// Declares the spelling this entry takes when a presentation of another
-    /// slot holds its name in the same namespace.
-    #[must_use]
-    pub fn with_alternate(mut self, alternate: &str) -> Self {
-        self.alternate = Some(Arc::from(alternate));
-        self
     }
 
     /// Places this entry at an exact ordinal in the compiled menu.
@@ -279,32 +212,19 @@ impl MenuEntry {
         self.ordinal
     }
 
-    /// Returns the declared alternate spelling, if any.
-    #[must_use]
-    pub fn alternate(&self) -> Option<&str> {
-        self.alternate.as_deref()
-    }
-
     /// This entry as a namespace presentation from `provider`: its slots are
     /// its canonical bindings.
     fn presentation(
         &self,
         provider: PresentationProvider,
     ) -> Result<NamespacePresentation, ToolRuntimeError> {
-        let presentation = NamespacePresentation::new(
+        Ok(NamespacePresentation::new(
             provider,
             tool_name(self.exposed(), "menu entry name is invalid")?,
             self.bindings
                 .iter()
                 .map(|binding| binding.canonical.clone()),
-        );
-        Ok(match self.alternate() {
-            Some(alternate) => presentation.with_alternate(tool_name(
-                alternate,
-                "menu entry alternate spelling is invalid",
-            )?),
-            None => presentation,
-        })
+        ))
     }
 }
 
@@ -384,8 +304,8 @@ impl PromptContribution {
     }
 }
 
-/// One bundle of tools: its registrations, its per-presentation menu, the
-/// instruction text its tools earn, and the digests of every string it owns.
+/// One bundle of tools: its registrations, its menu, and the instruction text
+/// its tools earn.
 pub trait ToolPack: Send + Sync {
     /// A stable pack id, e.g. `plakous.files.v3`.
     fn id(&self) -> &'static str;
@@ -404,15 +324,15 @@ pub trait ToolPack: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// The model-visible entries this pack presents under one vocabulary.
+    /// The model-visible entries this pack presents.
     ///
-    /// An empty menu is normal: a pack with nothing to say under Claude simply
-    /// does not appear there.
+    /// An empty menu is normal: a pack that only earns instruction text
+    /// presents no tool.
     ///
     /// # Errors
     ///
     /// Returns an invariant error when a declared entry is not valid.
-    fn menu(&self, presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError>;
+    fn menu(&self) -> Result<Vec<MenuEntry>, ToolRuntimeError>;
 
     /// Fails closed when the frozen registry does not carry this pack's exact
     /// durable identities.
@@ -420,12 +340,8 @@ pub trait ToolPack: Send + Sync {
     /// # Errors
     ///
     /// Returns a registration error when an identity is absent or has drifted.
-    fn verify(
-        &self,
-        presentation: CodingPresentation,
-        registry: &FrozenToolRegistry,
-    ) -> Result<(), ToolRuntimeError> {
-        let _ = (presentation, registry);
+    fn verify(&self, registry: &FrozenToolRegistry) -> Result<(), ToolRuntimeError> {
+        let _ = registry;
         Ok(())
     }
 
@@ -433,16 +349,13 @@ pub trait ToolPack: Send + Sync {
     fn contributions(&self) -> &[PromptContribution] {
         &[]
     }
-
-    /// Every model-visible string this pack owns, with its pinned digest.
-    fn pins(&self) -> &'static [PromptPin];
 }
 
 /// A pack that presents already-registered capabilities under their own names
-/// and descriptions, appended after the presentation's core menu.
+/// and descriptions, appended after the core menu.
 ///
-/// This is the default shape of an extension: it has no provider-familiar
-/// vocabulary to put on, so its `ToolDefinition` reaches the model verbatim.
+/// This is the default shape of an extension: its `ToolDefinition` reaches
+/// the model verbatim.
 #[derive(Clone, Debug, Default)]
 pub struct PassthroughPack {
     names: Vec<ToolName>,
@@ -490,12 +403,8 @@ impl ToolPack for PassthroughPack {
         "plakous.passthrough.v1"
     }
 
-    fn menu(&self, _presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+    fn menu(&self) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
         Self::appended_menu(&self.names)
-    }
-
-    fn pins(&self) -> &'static [PromptPin] {
-        &[]
     }
 }
 
@@ -578,13 +487,12 @@ pub fn register_packs(
 /// every invalid projection.
 pub fn compile(
     packs: &[Arc<dyn ToolPack>],
-    presentation: CodingPresentation,
     builder: ToolRegistryBuilder,
     target: ProviderModelProjectionIdentityV2,
 ) -> Result<CompiledSurface, ToolRuntimeError> {
     let mut builder = builder;
     register_packs(packs, &mut builder)?;
-    compile_over(packs, presentation, builder.freeze(), target)
+    compile_over(packs, builder.freeze(), target)
 }
 
 /// Compiles an ordered pack list over an already frozen registry.
@@ -602,21 +510,19 @@ pub fn compile(
 /// ([`ToolRuntimeError::namespace_clash`]).
 pub fn compile_over(
     packs: &[Arc<dyn ToolPack>],
-    presentation: CodingPresentation,
     registry: FrozenToolRegistry,
     target: ProviderModelProjectionIdentityV2,
 ) -> Result<CompiledSurface, ToolRuntimeError> {
     let mut declared = Vec::new();
     for pack in packs {
-        pack.verify(presentation, &registry)?;
-        for entry in pack.menu(presentation)? {
+        pack.verify(&registry)?;
+        for entry in pack.menu()? {
             if !entry.ordinal().is_core() {
                 require_nested_eligible(&registry, &entry)?;
             }
             declared.push((pack.id(), entry));
         }
     }
-    let declared = apply_claims(declared, Some(&registry))?;
     let names = resolve_declared(&declared)?;
     let mut entries = Vec::with_capacity(declared.len());
     for ((_, mut entry), name) in declared.into_iter().zip(names) {
@@ -645,119 +551,6 @@ pub fn compile_over(
     })
 }
 
-fn same_name_capability(entry: &MenuEntry) -> bool {
-    !entry.ordinal().is_core()
-        && matches!(
-            entry.bindings(),
-            [binding] if binding.canonical().as_str() == entry.exposed()
-        )
-}
-
-/// A same-name capability whose registration was flagged
-/// [`ToolRegistration::presented_name_claimer`]. The flag lives on the frozen
-/// registry, so it holds whichever appended pack presents the capability;
-/// without a registry nothing claims.
-fn is_slot_claimer(entry: &MenuEntry, registry: Option<&FrozenToolRegistry>) -> bool {
-    same_name_capability(entry)
-        && registry.is_some_and(|registry| {
-            entry.bindings().iter().all(|binding| {
-                registry
-                    .identity(binding.canonical())
-                    .is_some_and(crate::RegisteredToolIdentity::claims_presented_name)
-            })
-        })
-}
-
-/// Applies [`MenuEntry::claimable`]: an appended entry that presents a flagged
-/// capability registered under exactly its own exposed name claims that name,
-/// and a claimable core entry of the same name gives way to it. An unflagged
-/// same-name capability is a [`NamespaceClash`] (`SameSlot`).
-///
-/// The claiming capability then answers for the slot it took over, so its
-/// own text is the model-visible result (`ModelContentIdentityV1`), not the
-/// `{ "result": string }` envelope of an ordinary passthrough.
-fn apply_claims(
-    declared: Vec<(&'static str, MenuEntry)>,
-    registry: Option<&FrozenToolRegistry>,
-) -> Result<Vec<(&'static str, MenuEntry)>, ToolRuntimeError> {
-    let claimable_cores = declared
-        .iter()
-        .filter(|(_, entry)| entry.ordinal().is_core() && entry.claimable)
-        .map(|(_, entry)| Arc::clone(&entry.exposed))
-        .collect::<BTreeSet<_>>();
-    if let Some((pack_id, entry)) = declared.iter().find(|(_, entry)| {
-        same_name_capability(entry)
-            && !is_slot_claimer(entry, registry)
-            && claimable_cores.contains(entry.exposed.as_ref())
-    }) {
-        let core_pack = declared
-            .iter()
-            .find(|(_, core)| {
-                core.ordinal().is_core()
-                    && core.is_claimable()
-                    && core.exposed.as_ref() == entry.exposed.as_ref()
-            })
-            .map_or(*pack_id, |(id, _)| *id);
-        let name = tool_name(entry.exposed(), "menu entry name is invalid")?;
-        return Err(NamespaceClash::same_slot(
-            name,
-            PresentationProvider::Pack(core_pack),
-            PresentationProvider::Pack(pack_id),
-        )
-        .into());
-    }
-    let claimers = declared
-        .iter()
-        .filter(|(_, entry)| is_slot_claimer(entry, registry))
-        .map(|(_, entry)| Arc::clone(&entry.exposed))
-        .collect::<BTreeSet<_>>();
-    let claimed = declared
-        .iter()
-        .filter(|(_, entry)| {
-            entry.ordinal().is_core() && entry.claimable && claimers.contains(&entry.exposed)
-        })
-        .map(|(_, entry)| Arc::clone(&entry.exposed))
-        .collect::<BTreeSet<_>>();
-    if claimed.is_empty() {
-        return Ok(declared);
-    }
-    let tails = declared
-        .iter()
-        .filter(|(_, entry)| entry.ordinal().is_core() && claimed.contains(&entry.exposed))
-        .filter_map(|(_, entry)| {
-            entry
-                .lifetime_tail
-                .as_ref()
-                .map(|tail| (Arc::clone(&entry.exposed), Arc::clone(tail)))
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let claimed_output =
-        PortableToolSchemaV2::new(object_schema(json!({}), &[])).map_err(|error| {
-            ToolRuntimeError::from_sensitive_source(
-                ToolRuntimeErrorKind::InvalidDefinition,
-                "claimed entry output schema is invalid",
-                &error,
-            )
-        })?;
-    Ok(declared
-        .into_iter()
-        .filter(|(_, entry)| !(entry.ordinal().is_core() && claimed.contains(&entry.exposed)))
-        .map(|(id, entry)| {
-            if claimed.contains(&entry.exposed) {
-                let mut entry = entry
-                    .with_output(MenuOutput::Explicit(claimed_output.clone()))
-                    .with_raising(ToolProjectionRaisingV2::ModelContentIdentityV1);
-                if let Some(tail) = tails.get(entry.exposed.as_ref()) {
-                    entry = entry.with_description_suffix(tail);
-                }
-                (id, entry)
-            } else {
-                (id, entry)
-            }
-        })
-        .collect())
-}
-
 /// Resolves the namespace of declared `(pack id, entry)` pairs and returns
 /// the entries' resolved names in declaration order.
 fn resolve_declared(
@@ -770,29 +563,21 @@ fn resolve_declared(
     Ok(resolve_namespace(&presentations)?)
 }
 
-/// The ordered model-visible names an ordered pack list presents under one
-/// vocabulary, without a registry.
+/// The ordered model-visible names an ordered pack list presents, without a
+/// registry.
 ///
-/// Same ordering rule as [`compile_over`]: `(ordinal, exposed name)`. This is
-/// what replaced the closed `const` catalog table — the names are whatever the
-/// composed packs say they are.
+/// Same ordering rule as [`compile_over`]: `(ordinal, exposed name)`.
 ///
 /// # Errors
 ///
-/// Rejects an unresolvable name clash and an invalid menu name. Without a
-/// registry no capability is a flagged claimer, so a same-name appended entry
-/// over a claimable core entry is a clash here.
-pub fn menu_names(
-    packs: &[Arc<dyn ToolPack>],
-    presentation: CodingPresentation,
-) -> Result<Vec<ToolName>, ToolRuntimeError> {
+/// Rejects an unresolvable name clash and an invalid menu name.
+pub fn menu_names(packs: &[Arc<dyn ToolPack>]) -> Result<Vec<ToolName>, ToolRuntimeError> {
     let mut declared = Vec::new();
     for pack in packs {
-        for entry in pack.menu(presentation)? {
+        for entry in pack.menu()? {
             declared.push((pack.id(), entry));
         }
     }
-    let declared = apply_claims(declared, None)?;
     let names = resolve_declared(&declared)?;
     let mut entries = declared
         .iter()
@@ -921,14 +706,10 @@ pub fn resolve_entry(
                     "canonical coding capability is not a structured function",
                 ));
             };
-            let description = match entry.description_suffix.as_deref() {
-                Some(suffix) => format!("{} {suffix}", definition.description().trim_end()),
-                None => definition.description().to_owned(),
-            };
             ToolProjectionExposureV2::new(
                 operations,
                 entry.exposed(),
-                description,
+                definition.description(),
                 input_schema.clone(),
                 defaults,
                 entry.lowering,

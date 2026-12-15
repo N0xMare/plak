@@ -24,8 +24,6 @@ use crate::prompt_impl::instructions::{
 mod front_matter;
 mod listing;
 
-#[cfg(test)]
-pub(crate) use listing::SKILLS_PROMPT_PINS;
 pub use listing::SkillsPresentation;
 use listing::render_skills_listing;
 
@@ -390,23 +388,46 @@ impl SkillDiscovery {
         listing_source(content, presentation.label()).map(Some)
     }
 
-    /// The skills the `presentation` listing actually names: a skill cut by
-    /// the listing's byte bound is not listed, so it is not loadable either.
+    /// The skills the listing actually names: a skill cut by the listing's
+    /// byte bound is not listed, so it is not loadable either.
     #[must_use]
-    pub fn listed_skills(&self, presentation: SkillsPresentation) -> &[Skill] {
-        &self.skills[..listing::listed_count(presentation, &self.skills)]
+    pub fn listed_skills(&self) -> &[Skill] {
+        &self.skills[..listing::listed_count(&self.skills)]
     }
 
-    /// Keeps only the skills a frozen Claude listing names with the same
+    /// Keeps only the skills a frozen listing names with the same
     /// description, so a session reopened later loads exactly what it listed.
-    pub fn retain_listed_in(&mut self, frozen_claude_listing: &str) {
-        self.skills.retain(|skill| {
-            let line = listing::claude_entry(skill);
-            frozen_claude_listing
-                .lines()
-                .any(|listed| listed == line.trim_end())
-        });
+    pub fn retain_listed_in(&mut self, frozen_listing: &str) {
+        self.skills
+            .retain(|skill| frozen_listing.contains(&listing::entry(skill)));
     }
+}
+
+/// A frozen skills listing presented for `presentation`. Discovery freezes
+/// the Direct reader line before the line resolves its composition;
+/// construction names the reader the line compiled. Any other source is
+/// returned unchanged.
+///
+/// # Errors
+///
+/// Returns a profile error when the presented source cannot be registered.
+pub fn presented_source(
+    source: &RegisteredContextSource,
+    presentation: SkillsPresentation,
+) -> Result<RegisteredContextSource, ProfileError> {
+    let direct = SkillsPresentation::Direct.read_line();
+    if source.source_id() != SKILLS_SOURCE_ID
+        || presentation == SkillsPresentation::Direct
+        || !source.content().contains(direct)
+    {
+        return Ok(source.clone());
+    }
+    listing_source(
+        source
+            .content()
+            .replacen(direct, presentation.read_line(), 1),
+        presentation.label(),
+    )
 }
 
 /// The skills listing as one instruction source under `label`.
@@ -419,41 +440,6 @@ fn listing_source(content: String, label: &str) -> Result<RegisteredContextSourc
         format!("sha256:{}", hex_lower(&digest)),
         format!("plak-skills-v1:{label}"),
     )
-}
-
-/// The instruction sources to enroll after `instructions`, the node's
-/// assembled first-turn instructions.
-///
-/// Under the GPT-6.3 base, which carries Codex's own skills usage rules, the
-/// Codex listing goes without its usage block and keeps its roots and
-/// entries, as Codex renders the catalog for a model whose row sets
-/// `include_skills_usage_instructions: false`. Every other source, and every
-/// source under any other base, is returned unchanged.
-///
-/// # Errors
-///
-/// Returns a profile error when the shortened listing cannot be registered.
-pub fn sources_for_instructions(
-    instructions: &str,
-    sources: &[RegisteredContextSource],
-) -> Result<Vec<RegisteredContextSource>, ProfileError> {
-    let codex = format!("plak-skills-v1:{}", SkillsPresentation::Codex.label());
-    if !crate::prompt_impl::bases::codex::is_gpt63_base(instructions) {
-        return Ok(sources.to_vec());
-    }
-    sources
-        .iter()
-        .map(|source| {
-            if source.source_id() == SKILLS_SOURCE_ID && source.provenance() == codex {
-                listing_source(
-                    source.content().replace(&listing::codex_usage_block(), ""),
-                    "codex-catalog",
-                )
-            } else {
-                Ok(source.clone())
-            }
-        })
-        .collect()
 }
 
 /// Discovers skills under `roots`, in order, through `reader`. A missing root

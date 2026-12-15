@@ -61,12 +61,6 @@ pub use image_gen_port::{
     MAX_IMAGE_EDIT_INPUTS, MAX_IMAGE_PROMPT_BYTES,
 };
 pub use render::render_outcome;
-pub use text::{
-    PLAKOUS_WEB_CLAUDE_FETCH_DESCRIPTION, PLAKOUS_WEB_CLAUDE_SEARCH_DESCRIPTION,
-    PLAKOUS_WEB_FETCH_URL_DESCRIPTION, PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION,
-    PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION, PLAKOUS_WEB_SEARCH_DESCRIPTION,
-    PLAKOUS_WEB_X_SEARCH_DESCRIPTION,
-};
 
 use std::sync::Arc;
 
@@ -76,10 +70,10 @@ use plakous_model::{
 use serde_json::Value;
 
 use plakous_tools::{
-    CodingPresentation, MenuEntry, PassthroughPack, PromptPin, RegisteredToolId,
-    RetrievalErrorKind, RetrievalKind, RetrievalPort, RetrievalRequest, ToolContext, ToolExecutor,
-    ToolExecutorBindingIdentity, ToolExecutorId, ToolFuture, ToolInvocation, ToolOutcome, ToolPack,
-    ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind, operation_context,
+    MenuEntry, PassthroughPack, RegisteredToolId, RetrievalErrorKind, RetrievalKind, RetrievalPort,
+    RetrievalRequest, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId,
+    ToolFuture, ToolInvocation, ToolOutcome, ToolPack, ToolRegistration, ToolRuntimeError,
+    ToolRuntimeErrorKind, operation_context,
 };
 
 /// Longest accepted query, in bytes.
@@ -126,18 +120,11 @@ impl WebTool {
         }
     }
 
-    /// The model-visible name under `presentation`, or `None` when that
-    /// vocabulary has no shape for this wrapper.
-    #[must_use]
-    pub fn presented_name(self, presentation: CodingPresentation) -> Option<&'static str> {
-        self.shape(presentation).map(|shape| shape.name)
-    }
-
-    fn shape(self, presentation: CodingPresentation) -> Option<Shape> {
+    fn shape(self) -> Shape {
         match self {
-            Self::WebSearch => Some(search::shape(presentation)),
-            Self::WebFetch => web_fetch::shape(presentation),
-            Self::XSearch => x_search::shape(presentation),
+            Self::WebSearch => search::shape(),
+            Self::WebFetch => web_fetch::shape(),
+            Self::XSearch => x_search::shape(),
         }
     }
 
@@ -254,11 +241,9 @@ impl RetrievalOptions {
     }
 }
 
-/// The wrappers one session binds, presented in one vocabulary and served by
-/// one route's port.
+/// The wrappers one session binds, served by one route's port.
 #[derive(Clone)]
 pub struct WebToolPack {
-    presentation: CodingPresentation,
     tools: Vec<WebTool>,
     port: Arc<dyn RetrievalPort>,
     options: RetrievalOptions,
@@ -269,10 +254,8 @@ impl WebToolPack {
     ///
     /// # Errors
     ///
-    /// Refuses a tool the vocabulary has no shape for or the port does not
-    /// serve.
+    /// Refuses a tool the port does not serve.
     pub fn new(
-        presentation: CodingPresentation,
         tools: impl IntoIterator<Item = WebTool>,
         port: Arc<dyn RetrievalPort>,
     ) -> Result<Self, ToolRuntimeError> {
@@ -280,18 +263,14 @@ impl WebToolPack {
         tools.sort_unstable();
         tools.dedup();
         for tool in &tools {
-            if tool.shape(presentation).is_none() || !port.kinds().contains(&tool.kind()) {
+            if !port.kinds().contains(&tool.kind()) {
                 return Err(ToolRuntimeError::new(
                     ToolRuntimeErrorKind::UnsupportedCapability,
-                    format!(
-                        "{} has no {presentation:?} presentation or no retrieval port",
-                        tool.template_name()
-                    ),
+                    format!("{} has no retrieval port", tool.template_name()),
                 ));
             }
         }
         Ok(Self {
-            presentation,
             tools,
             port,
             options: RetrievalOptions::default(),
@@ -312,12 +291,7 @@ impl WebToolPack {
     }
 
     fn registration(&self, tool: WebTool) -> Result<ToolRegistration, ToolRuntimeError> {
-        let shape = tool.shape(self.presentation).ok_or_else(|| {
-            ToolRuntimeError::new(
-                ToolRuntimeErrorKind::Registration,
-                "web tool has no shape in this vocabulary",
-            )
-        })?;
+        let shape = tool.shape();
         let definition = ToolDefinition::new(
             ToolName::new(shape.name).map_err(registration_error("web tool name is invalid"))?,
             SEMANTIC_VERSION,
@@ -361,19 +335,15 @@ impl ToolPack for WebToolPack {
             .collect()
     }
 
-    /// Every wrapper appears under its vocabulary's name and description,
-    /// appended after the core menu in plan order.
-    fn menu(&self, _presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+    /// Every wrapper appears under its own name and description, appended
+    /// after the core menu in plan order.
+    fn menu(&self) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
         let names = self
             .registrations()?
             .iter()
             .map(|registration| registration.name().clone())
             .collect::<Vec<_>>();
         PassthroughPack::appended_menu(&names)
-    }
-
-    fn pins(&self) -> &'static [PromptPin] {
-        WEB_PROMPT_PINS
     }
 }
 
@@ -429,50 +399,6 @@ fn subject(request: &RetrievalRequest) -> String {
         RetrievalRequest::PageFetch { url, .. } => web_fetch::host(url).to_owned(),
     }
 }
-
-/// Every model-visible string the web pack owns.
-pub(crate) static WEB_PROMPT_PINS: &[PromptPin] = &[
-    PromptPin::new(
-        "web.claude.web_search",
-        PLAKOUS_WEB_CLAUDE_SEARCH_DESCRIPTION,
-        "f0363806c67da72b61fbfde1ebf9f27ea3bed68d1bd5c6ab0c6d7260c964db6a",
-    ),
-    PromptPin::new(
-        "web.claude.web_fetch",
-        PLAKOUS_WEB_CLAUDE_FETCH_DESCRIPTION,
-        "d5334d59c1a0a06abf1dd5d7f96e3e3193c5adff8bf47828526a618dccada4f8",
-    ),
-    PromptPin::new(
-        "web.web_search",
-        PLAKOUS_WEB_SEARCH_DESCRIPTION,
-        "008d3f8dfc06aaff0670f4de69b6049ffe12d8aa44dcb2ecd2545e6375058dfd",
-    ),
-    PromptPin::new(
-        "web.grok.x_search",
-        PLAKOUS_WEB_X_SEARCH_DESCRIPTION,
-        "130455172a0ca7b25c1bf7976cdba31df86b498f027143fad0a6cc578730872f",
-    ),
-    PromptPin::new(
-        "web.fetch_url",
-        PLAKOUS_WEB_FETCH_URL_DESCRIPTION,
-        "3bb6ae4a18a2aefec396db78f2990de4e9e740eeda8b270d5531260eb89db546",
-    ),
-    PromptPin::new(
-        "web.image_gen",
-        PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION,
-        "1cd7959d769c942eb28d0822e85b0fb1fd45d72bd30cba4c7ff4074e8c0ec82d",
-    ),
-    PromptPin::new(
-        "web.image_gen.sizeless",
-        PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION,
-        "003db1133102275584d3f34c785ac84cc50cca2f206e032b19c69239ee242421",
-    ),
-    PromptPin::new(
-        "web.untrusted_line",
-        render::UNTRUSTED_LINE_TEMPLATE,
-        "6430f61c5633b0659bab2873965d487bc4e8c7fed5d0013f99ffe969899c240c",
-    ),
-];
 
 #[cfg(test)]
 mod tests;

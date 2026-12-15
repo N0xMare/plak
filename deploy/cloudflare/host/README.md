@@ -421,10 +421,10 @@ The retired `code_mode` key still parses and does nothing: Code Mode comes
 from a template's `composition`. A line whose session froze the old
 `code_js` and `code_py` no longer reopens; its work continues on a new line.
 
-A settings template whose `composition` is `js-ptc` or `py-ptc` presents the
-model only `exec_js` and `wait_js`, or `exec_py` and `wait_py`, over the same
-cell session; the line's other tools, its MCP servers and the runner's
-coding tools under the route's names, are what a cell calls. Such a cell
+A settings template whose `composition` is `code-mode-js` or `code-mode-py`
+presents the model only `exec` and `wait` over one cell session; the line's
+other tools, its MCP servers and the runner's coding tools, are what a cell
+calls. Such a cell
 outlives the call that started it: `exec` runs it for a yield window and
 `wait` observes it again, in the same turn or a later one, also after the
 line was evicted. `CODE_MODE_HEAP_MIB` (a JSON variable such as

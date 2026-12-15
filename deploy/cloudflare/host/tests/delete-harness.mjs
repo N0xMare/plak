@@ -280,8 +280,8 @@ export const deletion = {
 export const publication = {
     async test(_ctrl, env) {
         const { connect, start, shell } =
-            await host(env, { account: "claude", model: "claude-sonnet-5", effort: "low" }, "Bash");
-        // A Claude turn with one Bash call; the Tree commits its terminal and
+            await host(env, { account: "claude", model: "claude-sonnet-5", effort: "low" }, "bash");
+        // A Claude turn with one bash call; the Tree commits its terminal and
         // then fails the Line's delivery calls for a while. The attached
         // socket still shows the committed turn end at once.
         const client = await connect();
@@ -302,8 +302,8 @@ export const publication = {
 export const depth = {
     async test(_ctrl, env) {
         const { connect, start, shell } =
-            await host(env, { account: "claude", model: "claude-sonnet-5", effort: "low" }, "Bash");
-        // A Claude turn with one Bash call: its admission, the call's
+            await host(env, { account: "claude", model: "claude-sonnet-5", effort: "low" }, "bash");
+        // A Claude turn with one bash call: its admission, the call's
         // start and result, the answer and the end are transcript updates
         // the Tree publishes and the socket shows.
         const client = await connect();
@@ -328,7 +328,7 @@ export const depth = {
 export const repair = {
     async test(_ctrl, env) {
         const { connect, start, shell } =
-            await host(env, { account: "claude", model: "claude-sonnet-5", effort: "low" }, "Bash");
+            await host(env, { account: "claude", model: "claude-sonnet-5", effort: "low" }, "bash");
         // Home refuses the Tree's publications of the ended turn for a
         // while and nothing else reaches the Tree: its alarm publishes the
         // row again, and the socket shows the end.

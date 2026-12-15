@@ -25,7 +25,7 @@ fn a_path_refusal_states_the_rule_and_where_the_shell_differs()
     assert_eq!(
         outside.message().as_str(),
         format!(
-            "path is outside the workspace root `{}`; file tools accept a path inside the workspace root: a relative path with no `..`, or an absolute path under the root. a command the shell tool runs is not bound by this rule and can reach outside the root",
+            "path is outside the workspace root `{}`; file tools accept a path inside the workspace root: a relative path, or an absolute path under the root; `..` may not climb above the root. a command the shell tool runs is not bound by this rule and can reach outside the root",
             canonical.display()
         )
     );
@@ -35,7 +35,7 @@ fn a_path_refusal_states_the_rule_and_where_the_shell_differs()
         .expect_err("a traversing path is refused");
     assert_eq!(
         traversing.message().as_str(),
-        "path leaves the workspace root with `..`; file tools accept a path inside the workspace root: a relative path with no `..`, or an absolute path under the root. a command the shell tool runs is not bound by this rule and can reach outside the root"
+        "path leaves the workspace root with `..`; file tools accept a path inside the workspace root: a relative path, or an absolute path under the root; `..` may not climb above the root. a command the shell tool runs is not bound by this rule and can reach outside the root"
     );
 
     // The rule the message states is the rule the policy applies.
@@ -43,6 +43,16 @@ fn a_path_refusal_states_the_rule_and_where_the_shell_differs()
         policy.relative_input(canonical.join("inside.txt"))?,
         PathBuf::from("inside.txt")
     );
+    // `..` that stays inside the root folds away instead of being refused.
+    assert_eq!(
+        policy.relative_input("./src/../inside.txt")?,
+        PathBuf::from("inside.txt")
+    );
+    assert_eq!(
+        policy.relative_input(canonical.join("a/b/../../inside.txt"))?,
+        PathBuf::from("inside.txt")
+    );
+    assert!(policy.relative_input("src/../../outside").is_err());
     Ok(())
 }
 

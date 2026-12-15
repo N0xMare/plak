@@ -20,8 +20,8 @@ effort = "xhigh"
 # type: enum · default: (unset) · fast|ultrafast; Codex kind only; the exact account and model must advertise the tier at bind
 service_tier = "fast"
 
-# How the model composes the product tools: direct calls one at a time, or a programmatic tool calling (PTC) cell. native-ptc is the provider's own PTC system (today only Codex Code Mode is enrolled); js-ptc and py-ptc are harness PTC on routes that admit them. plakous-default uses the versioned Plakous-recommended tool presentation for this provider/model; the resolved presentation is pinned for the session and does not select or substitute a model.
-# type: enum · default: "plakous-default" · direct|plakous-default|native-ptc|js-ptc|py-ptc; native-ptc is refused for openrouter, anthropic and xai-api, on openai it is valid only for a model enrolled as CodeModeOnly; openai-compat accepts only direct or plakous-default
+# How the model composes the product tools: direct calls one at a time, or a Code Mode cell that calls them, in JavaScript (code-mode-js) or Python (code-mode-py). plakous-default uses the versioned Plakous-recommended tool presentation for this provider/model; the resolved presentation is pinned for the session and does not select or substitute a model.
+# type: enum · default: "plakous-default" · direct|plakous-default|code-mode-js|code-mode-py; openai-compat accepts only direct or plakous-default
 composition = "plakous-default"
 
 # Wire protocol pin for an OpenRouter model whose family the gateway reports wrongly.

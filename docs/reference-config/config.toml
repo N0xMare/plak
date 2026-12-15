@@ -9,7 +9,7 @@
 [root]
 
 # Root-only composition override for the exact root account/model tuple, validated against its account/model. Changing root.agent or applying a profile clears it. Children keep their own template composition. py-sdk uses the typed Python SDK and is not valid in child templates.
-# type: enum · default: (unset) · direct|plakous-default|native-ptc|js-ptc|py-ptc|py-sdk
+# type: enum · default: (unset) · direct|plakous-default|code-mode-js|code-mode-py
 # composition = "py-sdk"
 
 # Template a new session binds at genesis; unset leaves the tuple to the CLI flags or the shell binding.
@@ -84,7 +84,7 @@ max_model_rounds = 512
 # Session-owned process budgets and hard runtime caps.
 [jobs]
 
-# Default process foreground budget before promotion. A fresh Codex exec_command start yields after its own yield_time_ms instead and is not governed by this setting. Bound at session construction and rebind; exact reopen keeps the stored value.
+# Default process foreground budget before promotion. A bash start without timeout uses it. Bound at session construction and rebind; exact reopen keeps the stored value.
 # type: integer · default: 30 · 1..=600
 foreground_seconds = 30
 

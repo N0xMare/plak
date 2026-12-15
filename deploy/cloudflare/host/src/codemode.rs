@@ -1,8 +1,8 @@
 //! In-process Code Mode on a line (`plakous::codemode`), with cells in the
-//! object's SQLite: a `js-ptc` or `py-ptc` line's `exec`/`wait` tools over
-//! a cell session that outlives each call, whose cells call the line's
-//! MCP, topology, runner coding and external agent tools under its prompt's
-//! names. A nested runner call carries the claim of the call driving the
+//! object's SQLite: a `code-mode-js` or `code-mode-py` line's `exec`/`wait`
+//! tools over a cell session that outlives each call, whose cells call the
+//! line's MCP, topology, runner coding and external agent tools under its
+//! prompt's names. A nested runner call carries the claim of the call driving the
 //! cell, under its own derived call id.
 
 use std::collections::BTreeSet;
@@ -16,14 +16,15 @@ use plakd_core::hosted::cloud::sql::{Bind, Database as _, Error, Sql as _};
 use plakd_core::hosted::cloud::tree::{NestedCallFact, NestedCallStep};
 pub(crate) use plakous::codemode::NestedTool;
 use plakous::codemode::{
-    CellSession, CellSessionOptions, CellStore, CellStoreError, CellValue, NestedCall,
-    NestedCallEvent, NestedCallFuture, NestedCallObserver, NestedCallPhase, NestedCallSite, Ptc,
-    PtcCells, cell_value, is_session_key, presentation, ptc_custom, ptc_pack, ptc_registrations,
+    CellSession, CellSessionOptions, CellStore, CellStoreError, CellValue, CodeModeCells,
+    CodeModeTools, NestedCall, NestedCallEvent, NestedCallFuture, NestedCallObserver,
+    NestedCallPhase, NestedCallSite, cell_value, code_mode_pack, code_mode_registrations,
+    is_session_key, presentation,
 };
 use plakous::model::{Clock, ToolDefinition};
 use plakous::tools::{
-    CodingPresentation, CompiledSurface, FrozenToolRegistry, ToolContext, ToolPack, ToolPolicy,
-    ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
+    CompiledSurface, FrozenToolRegistry, ToolContext, ToolPack, ToolPolicy, ToolRegistration,
+    ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde_json::Value;
 
@@ -222,6 +223,7 @@ pub(crate) fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) ->
             name: definition.name().as_str().to_owned(),
         }),
     )
+    .returning_json()
     .replay_safe()
 }
 
@@ -245,7 +247,7 @@ pub(crate) fn runner_tool(registration: &ToolRegistration) -> Result<NestedTool,
 pub(crate) fn external_agent_tool(
     registration: &ToolRegistration,
 ) -> Result<NestedTool, ToolRuntimeError> {
-    let tool = NestedTool::from_registration(registration)?;
+    let tool = NestedTool::from_json_registration(registration)?;
     Ok(
         if registration.definition().effect() == plakous::model::ToolEffect::ReadOnly {
             tool.replay_safe()
@@ -255,13 +257,12 @@ pub(crate) fn external_agent_tool(
     )
 }
 
-/// A `js-ptc` or `py-ptc` line's cells: the model sees only their `exec`
-/// and `wait` tools, and a cell calls the line's other tools under the
-/// names the line's prompt lists, its route's coding vocabulary among them.
-pub(crate) struct PtcLine {
-    ptc: Ptc,
-    custom: bool,
-    cells: PtcCells,
+/// A Code Mode line's cells: the model sees only their `exec` and `wait`
+/// tools, and a cell calls the line's other tools under the names the
+/// line's prompt lists.
+pub(crate) struct CodeModeLine {
+    tools: CodeModeTools,
+    cells: CodeModeCells,
     journal: CellJournal,
     clock: Arc<dyn Clock>,
     policy: Arc<dyn ToolPolicy>,
@@ -275,9 +276,8 @@ pub(crate) struct PtcLine {
     direct: Mutex<Vec<NestedTool>>,
 }
 
-impl PtcLine {
-    /// The cells of a line of composition `ptc`. `presentation` is the
-    /// route's coding vocabulary;
+impl CodeModeLine {
+    /// The cells of a line whose cell tools are `tools`;
     /// `heap` the deployment's heap bounds, in bytes, of a JavaScript cell
     /// and a Python session. Each nested call is admitted under `policy`
     /// and told to `observer`.
@@ -288,8 +288,7 @@ impl PtcLine {
         reason = "each input is one distinct fact of the line's cells"
     )]
     pub(crate) fn new(
-        ptc: Ptc,
-        presentation: CodingPresentation,
+        tools: CodeModeTools,
         journal: CellJournal,
         clock: &Arc<dyn Clock>,
         policy: &Arc<dyn ToolPolicy>,
@@ -303,9 +302,8 @@ impl PtcLine {
         options.python.memory_bytes = heap.python;
         options.python.output_bytes = presentation::PYTHON_MAX_OUTPUT_BYTES;
         Self {
-            ptc,
-            custom: ptc_custom(ptc, presentation),
-            cells: PtcCells::default(),
+            tools,
+            cells: CodeModeCells::default(),
             journal,
             clock: Arc::clone(clock),
             policy: Arc::clone(policy),
@@ -322,9 +320,8 @@ impl PtcLine {
         &self,
         nested: &FrozenToolRegistry,
     ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
-        ptc_registrations(
-            self.ptc,
-            self.custom,
+        code_mode_registrations(
+            self.tools,
             &self.cells,
             CELL_TOOL_ID_PREFIX.trim_end_matches('.'),
             &nested.registry_identity_digest()?.identity_bytes(),
@@ -367,12 +364,12 @@ impl PtcLine {
             self.options.clone(),
         )?
         .with_observer(Arc::clone(&self.observer));
-        if let Some(bootstrap) = self.ptc.bootstrap(&catalog).map_err(|error| {
+        if let Some(bootstrap) = self.tools.mode.bootstrap(&catalog).map_err(|error| {
             ToolRuntimeError::new(ToolRuntimeErrorKind::InvalidDefinition, error)
         })? {
             session = session.with_python_bootstrap(bootstrap);
         }
         self.cells.bind(Arc::new(session))?;
-        Ok(ptc_pack(self.ptc, self.custom, catalog))
+        Ok(code_mode_pack(self.tools, catalog))
     }
 }

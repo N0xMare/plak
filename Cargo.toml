@@ -54,7 +54,6 @@ exclude = [
 base64 = "0.22"
 bytes = "1"
 clap = "4"
-diffy = { version = "0.5.1", default-features = false }
 # In-process Code Mode engines: pure Rust, `wasm32-unknown-unknown`-compatible,
 # with durable suspend and resume (`plakous::codemode`).
 djs-core = { git = "https://github.com/earendil-works/djs", rev = "21eda41a0258f8a9501971e0ecf0936f5e5fecdc", default-features = false, features = ["embed", "snapshot", "unicode"] }

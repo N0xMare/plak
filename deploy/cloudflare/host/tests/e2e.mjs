@@ -1244,20 +1244,20 @@ export const e2e = {
     },
 };
 
-// A `js-ptc` root whose Code Mode cell spawns a child, lists the tree and
+// A `code-mode-js` root whose Code Mode cell spawns a child, lists the tree and
 // waits for the child: each nested call shows as its own row under the
-// `exec_js` call while the cell runs and again on a fresh attach, the
-// `wait_js` that continues the yielded cell adds its rows to the same cell,
+// `exec` call while the cell runs and again on a fresh attach, the
+// `wait` that continues the yielded cell adds its rows to the same cell,
 // the attach names the line's presentation, the turn ends on text, and no
 // second root turn follows.
 export const cellwait = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
         const settings = { ...SETTINGS, templates: { ...SETTINGS.templates,
-            coder: { ...SETTINGS.templates.coder, composition: "js-ptc" } } };
+            coder: { ...SETTINGS.templates.coder, composition: "code-mode-js" } } };
         const put = await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
             new Response(JSON.stringify(settings)).body);
-        check(put.status === 204, "settings with a js-ptc root pushed", put.status);
+        check(put.status === 204, "settings with a code-mode-js root pushed", put.status);
         const staged = await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
             new Response(JSON.stringify(pin)).body);
         check(staged.status === 204, "preview runner pin staged", staged.status);
@@ -1280,13 +1280,13 @@ export const cellwait = {
             check((await client.read(frame => frame.id === 3, "prompt receipt")).outcome.ok?.answer === "accepted",
                 "prompt accepted");
             // While the cell waits on its child, the root's rows show the
-            // exec_js call and, under it, the settled spawn and list and
+            // exec call and, under it, the settled spawn and list and
             // the wait still running.
             for (const end = Date.now() + 30_000; ; await sleep(50)) {
                 const rows = client.all.slice(from).filter(frame => scopeOf(frame) === "root")
                     .flatMap(rowsOf).map(item => item.row).filter(row => row?.kind === "tool");
                 const latest = new Map(rows.map(row => [row.call_id, row]));
-                const exec = [...latest.values()].find(row => row.name === "exec_js");
+                const exec = [...latest.values()].find(row => row.name === "exec");
                 const children = exec ? [...latest.values()].filter(row => row.parent_call_id === exec.call_id) : [];
                 const state = name => children.find(row => row.name === name)?.state;
                 if (state("spawn_agent") === "succeeded" && state("list_agents") === "succeeded"
@@ -1311,8 +1311,8 @@ export const cellwait = {
         await sleep(3000);
         const { rounds } = await counts(env);
         const waited = rounds.find(round => round.call === null && round.output?.includes("pong"));
-        check(rounds.some(round => round.call === "exec_js") && rounds.some(round => round.call === "wait_js")
-            && waited, "the yielded cell took the child's result through wait_js", rounds);
+        check(rounds.some(round => round.call === "exec") && rounds.some(round => round.call === "wait")
+            && waited, "the yielded cell took the child's result through wait", rounds);
         const woken = rounds.filter(round => round.prompt.includes("sub-agent results arrived"));
         check(woken.length === 0, "no second root turn after the cell took the result", woken);
         client.socket.close(1000);
@@ -1326,8 +1326,8 @@ export const cellwait = {
         const snapshot = await fresh.read(frame => frame.frame === "snapshot" && frame.scope === "root",
             "fresh snapshot");
         const tools = rowsOf(snapshot).map(item => item.row).filter(row => row?.kind === "tool");
-        const execs = tools.filter(row => row.name === "exec_js");
-        check(execs.length === 1 && execs[0].call_id === live.exec.call_id, "one exec_js row", tools);
+        const execs = tools.filter(row => row.name === "exec");
+        check(execs.length === 1 && execs[0].call_id === live.exec.call_id, "one exec row", tools);
         const children = tools.filter(row => row.parent_call_id === live.exec.call_id);
         check(JSON.stringify(children.map(row => [row.name, row.state, row.cell_id]))
             === JSON.stringify(["spawn_agent", "list_agents", "wait_agent"]
@@ -1335,10 +1335,10 @@ export const cellwait = {
             "the nested rows after a fresh attach, in call order under the cell", children);
         check(JSON.stringify(children.map(row => row.call_id))
             === JSON.stringify(live.children.map(row => row.call_id)), "the same nested calls", children);
-        check(execs[0].subject === "3 tools", "the exec_js row counts its nested calls", execs[0]);
+        check(execs[0].subject === "3 tools", "the exec row counts its nested calls", execs[0]);
         const binding = await fresh.read(frame => frame.observation?.kind === "binding", "fresh binding");
-        check(binding.observation.body.effective_presentation === "js-ptc"
-            && binding.observation.body.composition === "js-ptc", "the attach names the line's presentation",
+        check(binding.observation.body.effective_presentation === "code-mode-js"
+            && binding.observation.body.composition === "code-mode-js", "the attach names the line's presentation",
             binding.observation.body);
         console.log("cellwait: nested rows live and on attach: " + JSON.stringify({ exec: execs[0], children,
             binding: binding.observation.body }));

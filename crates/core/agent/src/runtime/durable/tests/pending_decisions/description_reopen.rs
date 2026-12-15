@@ -44,45 +44,9 @@ fn base_builder(
     model: &Arc<ArtifactModel>,
     registry: FrozenToolRegistry,
 ) -> TestResult<AgentBuilder> {
-    let mut builder = v2_direct_patch_decision_builder(workspace, model, registry.clone())?;
-    let projection = builder
-        .tool_projection
-        .as_ref()
-        .ok_or("missing projection")?;
-    let descriptions: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("base_files_descriptions.json"))?;
-    let entries = projection
-        .entries()
-        .iter()
-        .map(|entry| {
-            if entry.exposed_name().as_str() != "apply_patch" {
-                return Ok(entry.clone());
-            }
-            let plakous_model::ProjectedToolPresentationV2::CustomUtf8 { input, format } =
-                entry.presentation()
-            else {
-                return Err("expected custom patch".into());
-            };
-            Ok(plakous_tools::internal::projection_exposure_custom(
-                entry.canonical_operations().clone(),
-                entry.exposed_name().as_str(),
-                &descriptions["patch_envelope"],
-                *input,
-                format.clone(),
-                entry.defaults().clone(),
-                entry.lowering(),
-                entry.output_schema().clone(),
-                entry.raising(),
-                entry.target().clone(),
-            )?)
-        })
-        .collect::<TestResult<Vec<_>>>()?;
-    builder.tool_projection = Some(plakous_tools::internal::projection_map(
-        registry,
-        projection.target().clone(),
-        entries,
-    )?);
-    Ok(builder)
+    // The files menu exposes each canonical definition as written, so the
+    // projection compiled over the sealed registry carries its descriptions.
+    v2_direct_builder(workspace, model, registry)
 }
 
 #[tokio::test]
@@ -122,7 +86,7 @@ async fn base_sealed_file_descriptors_refuse_new_descriptions_without_rewriting_
         .open(
             "open:new-files",
             address,
-            v2_direct_patch_decision_builder(workspace.clone(), &model, coding_registry()?)?,
+            v2_direct_builder(workspace.clone(), &model, coding_registry()?)?,
         )
         .await;
     let error = result.err().ok_or("description drift silently reopened")?;

@@ -1,4 +1,4 @@
-use super::{CodingPresentation, RouteCapability, RouteKind};
+use super::{RouteCapability, RouteKind};
 use crate::hosted::binding::PlatformProvider;
 use crate::hosted::binding::ResolvedProtocol;
 
@@ -8,9 +8,7 @@ pub static OPENAI: RouteCapability = RouteCapability {
     account: "openai",
     aliases: &["openai"],
     kind: RouteKind::Platform(PlatformProvider::OpenAi),
-    presentation: CodingPresentation::Codex,
     protocol: Some(ResolvedProtocol::Responses),
-    native_protocol_vocabulary: true,
     usage_label: crate::hosted::account::Vertical::OpenAi.usage_label(),
 };
 

@@ -1,17 +1,5 @@
 #[test]
-fn child_prompt_pins_match_unchanged_text() {
-    assert_eq!(
-        plakous::tools::drifted_pins(CHILD_PROMPT_PINS),
-        [] as [(&str, String); 0]
-    );
-}
-#[test]
 fn transient_resume_render_preserves_failure_and_does_not_replay_work() {
-    assert!(
-        CHILD_PROMPT_PINS
-            .iter()
-            .any(|pin| pin.id() == "child.child_transient_resume_template")
-    );
     let rendered = TransientResume {
         failure: "DNS lookup failed before anything was sent",
     }
@@ -32,11 +20,10 @@ fn child_assignment_prompts_are_stable() {
     );
     for template in [
         PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_DIRECT,
-        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_TOOLS_PTC,
-        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_PY_PTC,
+        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_CODE_MODE_JS,
+        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_CODE_MODE_PY,
     ] {
         assert!(template.contains("Tier: {tier}"));
-        assert!(template.contains("Native plan or todo updates are not submission."));
         assert!(template.ends_with("{tier_line}"));
         assert!(!template.contains("write_effect"));
         assert!(!template.contains("merge_workspace"));
@@ -101,7 +88,7 @@ fn each_tier_renders_one_workspace_line() {
         for isolated in [false, true] {
             let line = child_tier_line(tier, isolated);
             assert!(line.contains("File-writing tools are not presented"));
-            assert!(line.contains("tools stay allowed when presented"));
+            assert!(line.contains("Process tools are allowed."));
         }
     }
     assert!(PLAK_CHILD_TIER_LINE_READ_ONLY.contains("adopt_candidate and discard_workspace"));
@@ -120,8 +107,8 @@ fn typed_start_renders_the_retired_substitution_chain() {
     for tier in [AgentTier::ReadOnly, AgentTier::Execute, AgentTier::Mutate] {
         for kind in [
             ChildAssignmentStartKind::Direct,
-            ChildAssignmentStartKind::ToolsPtc,
-            ChildAssignmentStartKind::PyPtc,
+            ChildAssignmentStartKind::CodeModeJs,
+            ChildAssignmentStartKind::CodeModePy,
         ] {
             for workspace_path in [None, Some("/repo/.plak/worktrees/c1")] {
                 for message in [None, Some("hello")] {
@@ -153,6 +140,18 @@ fn typed_start_renders_the_retired_substitution_chain() {
                     }
                     assert!(rendered.contains("reviewer"));
                     assert!(rendered.contains("check it"));
+                    // Each runtime's own call syntax: a JavaScript object,
+                    // Python keyword arguments.
+                    let call = match kind {
+                        ChildAssignmentStartKind::Direct => "Call submit_result with",
+                        ChildAssignmentStartKind::CodeModeJs => {
+                            "await tools.submit_result({turn_token: 7, output_json: "
+                        }
+                        ChildAssignmentStartKind::CodeModePy => {
+                            "await submit_result(turn_token=7, output_json="
+                        }
+                    };
+                    assert!(rendered.contains(call), "{rendered}");
                     assert!(
                         rendered.ends_with(child_tier_line(tier, workspace_path.is_some()))
                             || message.is_some()

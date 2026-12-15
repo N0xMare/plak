@@ -1,8 +1,5 @@
 //! Child assignment Start prompts and submit harness nudges.
 
-#[cfg(test)]
-use plakous::tools::PromptPin;
-
 use plakous::prompts::vocabulary::{AgentTier, Composition};
 
 /// Which child Start template to use from a resolved composition.
@@ -10,55 +7,52 @@ use plakous::prompts::vocabulary::{AgentTier, Composition};
 pub enum ChildAssignmentStartKind {
     /// `submit_result` is a presented tool the child calls directly.
     Direct,
-    /// `submit_result` is reached as `tools.submit_result` inside a cell.
-    ToolsPtc,
-    /// `submit_result` is reached as a bare call inside a Python cell.
-    PyPtc,
+    /// `submit_result` is reached as `tools.submit_result` inside a
+    /// JavaScript cell.
+    CodeModeJs,
+    /// `submit_result` is reached as a keyword call inside a Python cell.
+    CodeModePy,
 }
 
 impl ChildAssignmentStartKind {
     /// The Start template one composition's children are given.
-    ///
-    /// # Errors
-    /// Refuses root-only compositions without a child result channel.
-    pub const fn from_composition(composition: Composition) -> Result<Self, &'static str> {
-        Ok(match composition {
-            Composition::PythonCell => Self::PyPtc,
-            Composition::NativeCell | Composition::JavaScriptCell => Self::ToolsPtc,
+    #[must_use]
+    pub const fn from_composition(composition: Composition) -> Self {
+        match composition {
             Composition::Direct => Self::Direct,
-            Composition::PythonSdk => {
-                return Err("py-sdk is root-only and has no child result channel");
-            }
-        })
+            Composition::CodeModeJs => Self::CodeModeJs,
+            Composition::CodeModePy => Self::CodeModePy,
+        }
     }
 }
 
 /// Direct child genesis Start; `{template}`, `{tier}`, `{description}`, `{prompt}`, `{turn_token}`, `{schema}`, `{workspace_line}`, `{tier_line}`.
-pub const PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_DIRECT: &str = "Template: {template}\nTier: {tier}\n{workspace_line}Description: {description}\nPrompt: {prompt}\nTurn token: {turn_token}\n\nAssignment output schema:\n{schema}\n\nCall submit_result with this turn_token and schema-valid output_json, then stop; retry only if the tool result says the draft was rejected; after a committed receipt, do not submit another result. Do not answer the assignment in assistant text. Ending a turn without submit_result while nothing you started is running ends as completed_without_submission after reminders, not a successful assignment; do not treat the last assistant text as a result. Native plan or todo updates are not submission. {tier_line}";
+pub const PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_DIRECT: &str = "Template: {template}\nTier: {tier}\n{workspace_line}Description: {description}\nPrompt: {prompt}\nTurn token: {turn_token}\n\nAssignment output schema:\n{schema}\n\nCall submit_result with this turn_token and schema-valid output_json, then stop; retry only if the tool result says the draft was rejected; after a committed receipt, do not submit another result. Do not answer the assignment in assistant text. Ending a turn without submit_result while nothing you started is running ends as completed_without_submission after reminders, not a successful assignment; do not treat the last assistant text as a result. {tier_line}";
 
-/// native-ptc / js-ptc child genesis Start.
-pub const PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_TOOLS_PTC: &str = "The only success path is await tools.submit_result({turn_token: {turn_token}, output_json: \"<JSON string>\"}) matching the schema below; do not answer in assistant text.\n\nTemplate: {template}\nTier: {tier}\n{workspace_line}Description: {description}\nPrompt: {prompt}\nTurn token: {turn_token}\n\nAssignment output schema:\n{schema}\n\nEnding a turn without submit_result while nothing you started is running ends as completed_without_submission after reminders; do not treat assistant text as a result. Native plan or todo updates are not submission. {tier_line}";
+/// JavaScript Code Mode child genesis Start.
+pub const PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_CODE_MODE_JS: &str = "The only success path is await tools.submit_result({turn_token: {turn_token}, output_json: \"<JSON string>\"}) matching the schema below; do not answer in assistant text.\n\nTemplate: {template}\nTier: {tier}\n{workspace_line}Description: {description}\nPrompt: {prompt}\nTurn token: {turn_token}\n\nAssignment output schema:\n{schema}\n\nEnding a turn without submit_result while nothing you started is running ends as completed_without_submission after reminders; do not treat assistant text as a result. {tier_line}";
 
-/// py-ptc child genesis Start.
-pub const PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_PY_PTC: &str = "The only success path is await submit_result({turn_token: {turn_token}, output_json: \"<JSON string>\"}) matching the schema below; do not answer in assistant text.\n\nTemplate: {template}\nTier: {tier}\n{workspace_line}Description: {description}\nPrompt: {prompt}\nTurn token: {turn_token}\n\nAssignment output schema:\n{schema}\n\nEnding a turn without submit_result while nothing you started is running ends as completed_without_submission after reminders; do not treat assistant text as a result. Native plan or todo updates are not submission. {tier_line}";
+/// Python Code Mode child genesis Start: nested tools take keyword
+/// arguments.
+pub const PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_CODE_MODE_PY: &str = "The only success path is await submit_result(turn_token={turn_token}, output_json=\"<JSON string>\") matching the schema below; do not answer in assistant text.\n\nTemplate: {template}\nTier: {tier}\n{workspace_line}Description: {description}\nPrompt: {prompt}\nTurn token: {turn_token}\n\nAssignment output schema:\n{schema}\n\nEnding a turn without submit_result while nothing you started is running ends as completed_without_submission after reminders; do not treat assistant text as a result. {tier_line}";
 
 /// Prefix for the workspace line when the child owns its own copy (snapshot or fork); `{path}` is the POSIX path.
 pub const PLAK_CHILD_ASSIGNMENT_WORKSPACE_LINE_TEMPLATE: &str = "Workspace: {path}\n";
 
 /// `read_only` inherit closer: shared checkout, shell allowed, no file writes.
-pub const PLAK_CHILD_TIER_LINE_READ_ONLY: &str = "Your tier is read_only: you share the parent's live checkout. Process tools are allowed. File-writing tools are not presented; report rather than edit. Plan tools stay allowed when presented. Other agents may be working in this checkout; treat concurrent changes as owned by their authors and do not overwrite them. Use list_agents and send_agent_message to coordinate. adopt_candidate and discard_workspace stay valid when presented.";
+pub const PLAK_CHILD_TIER_LINE_READ_ONLY: &str = "Your tier is read_only: you share the parent's live checkout. Process tools are allowed. File-writing tools are not presented; report rather than edit. Other agents may be working in this checkout; treat concurrent changes as owned by their authors and do not overwrite them. Use list_agents and send_agent_message to coordinate. adopt_candidate and discard_workspace stay valid when presented.";
 
 /// `read_only` isolated closer: own snapshot copy.
-pub const PLAK_CHILD_TIER_LINE_READ_ONLY_ISOLATED: &str = "Your tier is read_only: the workspace above is your own snapshot copy of the parent's state. Process tools are allowed. File-writing tools are not presented; report rather than edit. Plan tools stay allowed when presented. The copy is thrown away unless the parent adopts a candidate sealed from it.";
+pub const PLAK_CHILD_TIER_LINE_READ_ONLY_ISOLATED: &str = "Your tier is read_only: the workspace above is your own snapshot copy of the parent's state. Process tools are allowed. File-writing tools are not presented; report rather than edit. The copy is thrown away unless the parent adopts a candidate sealed from it.";
 
 /// `execute` inherit closer.
-pub const PLAK_CHILD_TIER_LINE_EXECUTE: &str = "Your tier is execute: you share the parent's live checkout. Process tools are allowed. File-writing tools are not presented; plan tools stay allowed when presented. Other agents may be working here; treat concurrent changes as owned by their authors and do not overwrite them.";
+pub const PLAK_CHILD_TIER_LINE_EXECUTE: &str = "Your tier is execute: you share the parent's live checkout. Process tools are allowed. File-writing tools are not presented. Other agents may be working here; treat concurrent changes as owned by their authors and do not overwrite them.";
 
 /// `mutate` inherit closer.
 pub const PLAK_CHILD_TIER_LINE_MUTATE: &str = "Your tier is mutate: you share the parent's live checkout. File and process tools are allowed. Other agents may be working here; give them file-disjoint work or run writers in sequence. Treat concurrent changes as owned by their authors and do not overwrite them.";
 
 /// `execute` isolated closer: own snapshot copy.
-pub const PLAK_CHILD_TIER_LINE_EXECUTE_ISOLATED: &str = "Your tier is execute: the workspace above is your own snapshot copy of the parent's state. Process tools are allowed. File-writing tools are not presented; plan tools stay allowed when presented. The copy is thrown away unless the parent adopts a candidate sealed from it.";
+pub const PLAK_CHILD_TIER_LINE_EXECUTE_ISOLATED: &str = "Your tier is execute: the workspace above is your own snapshot copy of the parent's state. Process tools are allowed. File-writing tools are not presented. The copy is thrown away unless the parent adopts a candidate sealed from it.";
 
 /// `mutate` isolated closer: own fork.
 pub const PLAK_CHILD_TIER_LINE_MUTATE_ISOLATED: &str = "Your tier is mutate: the workspace above is your own fork of the parent's state. File and process tools are allowed, and nothing you write reaches the parent until it adopts a candidate sealed from this fork.";
@@ -94,8 +88,8 @@ pub const PLAK_CHILD_WAKE_PROMPT: &str = "Work you were waiting on changed while
 pub fn child_assignment_start_template(kind: ChildAssignmentStartKind) -> &'static str {
     match kind {
         ChildAssignmentStartKind::Direct => PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_DIRECT,
-        ChildAssignmentStartKind::ToolsPtc => PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_TOOLS_PTC,
-        ChildAssignmentStartKind::PyPtc => PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_PY_PTC,
+        ChildAssignmentStartKind::CodeModeJs => PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_CODE_MODE_JS,
+        ChildAssignmentStartKind::CodeModePy => PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_CODE_MODE_PY,
     }
 }
 
@@ -195,96 +189,6 @@ impl SubmitNudge {
             .replace("{schema}", schema)
     }
 }
-
-/// Every model-visible string this module owns.
-#[cfg(test)]
-pub static CHILD_PROMPT_PINS: &[PromptPin] = &[
-    PromptPin::new(
-        "child.child_transient_resume_template",
-        PLAK_CHILD_TRANSIENT_RESUME_TEMPLATE,
-        "8e39e6d541832bf12e2fa148938390a1ccf1e3069d0d6b37ccc7212be0134aa5",
-    ),
-    PromptPin::new(
-        "child.child_loss_resume_template",
-        PLAK_CHILD_LOSS_RESUME_TEMPLATE,
-        "4fbdc6e5f1798e98c9ef710dd7cd1178adf7476d233b28faf907371dea9e9588",
-    ),
-    PromptPin::new(
-        "child.child_handoff_resume_template",
-        PLAK_CHILD_HANDOFF_RESUME_TEMPLATE,
-        "091345d300c493140d75476640666707db6641350b3e6cb80850146d3666ba4f",
-    ),
-    PromptPin::new(
-        "child.child_assignment_start_template_direct",
-        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_DIRECT,
-        "cc2e1169792c46cfadc9b2514ab2077fe65cd624e50878da345d39950fe8a65d",
-    ),
-    PromptPin::new(
-        "child.child_assignment_start_template_tools_ptc",
-        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_TOOLS_PTC,
-        "974df5277639c4d6e5d24372fcec87f5ce0f40964fcd9c11dbe7cf9762bde2eb",
-    ),
-    PromptPin::new(
-        "child.child_assignment_start_template_py_ptc",
-        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_PY_PTC,
-        "5c8d58cd147bc85b9cbfe740fca6c5b8a3444c8be80c0292cd5cf0897b9236b7",
-    ),
-    PromptPin::new(
-        "child.child_assignment_workspace_line_template",
-        PLAK_CHILD_ASSIGNMENT_WORKSPACE_LINE_TEMPLATE,
-        "b7dab81dbc5f8f5a4ebcb92b64d6caa9cdd14b46a8eaa996db53d129d90b589b",
-    ),
-    PromptPin::new(
-        "child.child_assignment_message_prefix",
-        PLAK_CHILD_ASSIGNMENT_MESSAGE_PREFIX,
-        "e0ed2e668d4132cf46751fec30bf8e740f16f57c56010cd9bf2ca7a3e5099ddf",
-    ),
-    PromptPin::new(
-        "child.child_tier_line_read_only",
-        PLAK_CHILD_TIER_LINE_READ_ONLY,
-        "c90cc01f2b87dd82b4b8d4ab85f982290022677e59ca0d919111f1868f07ebc0",
-    ),
-    PromptPin::new(
-        "child.child_tier_line_read_only_isolated",
-        PLAK_CHILD_TIER_LINE_READ_ONLY_ISOLATED,
-        "181f7da4b47f13d3ce3086f1eefc567590abb36a7b9e460eec7d152184878d14",
-    ),
-    PromptPin::new(
-        "child.child_tier_line_execute",
-        PLAK_CHILD_TIER_LINE_EXECUTE,
-        "871509e46125a25148825a4eec3757816829f9bd453b5f684d0f6e97433064d8",
-    ),
-    PromptPin::new(
-        "child.child_tier_line_mutate",
-        PLAK_CHILD_TIER_LINE_MUTATE,
-        "2a1d439d1cc27ea374f46b1b9fdc7c016555e4a7a3f2945afd8745d91f4b4b98",
-    ),
-    PromptPin::new(
-        "child.child_tier_line_execute_isolated",
-        PLAK_CHILD_TIER_LINE_EXECUTE_ISOLATED,
-        "ca0516054794c65e6b59a8032300ce4f30d6a5d74e09fdb1f685704b03233de2",
-    ),
-    PromptPin::new(
-        "child.child_tier_line_mutate_isolated",
-        PLAK_CHILD_TIER_LINE_MUTATE_ISOLATED,
-        "11645d1bccb2cc90a3471013daa4ad33f0c516949b7b75ea260abca9d927dc9d",
-    ),
-    PromptPin::new(
-        "child.child_wake_prompt",
-        PLAK_CHILD_WAKE_PROMPT,
-        "17fff190a809e6021aa75ce1377b93911bc7737fb98be160480ad4168fc1c91b",
-    ),
-    PromptPin::new(
-        "child.child_submit_nudge_reminder_template",
-        PLAK_CHILD_SUBMIT_NUDGE_REMINDER_TEMPLATE,
-        "d90c013245b68a34193468369ebc903b876bd65fdcd6f8a062b15fa46c94d416",
-    ),
-    PromptPin::new(
-        "child.child_submit_nudge_force_template",
-        PLAK_CHILD_SUBMIT_NUDGE_FORCE_TEMPLATE,
-        "0347ff2ea96034f5ea3c1c23f80165b5155d17559adbb5f3e2f3a7bb32715085",
-    ),
-];
 
 #[cfg(test)]
 #[allow(clippy::expect_used, reason = "unit tests may assert with expect")]

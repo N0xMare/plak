@@ -112,37 +112,24 @@ Live tests are opt-in and may incur provider usage; see
 
 ## License
 
-Project-authored code is licensed under the [MIT License](LICENSE). The
-published `plakous` facade package is licensed `MIT AND Apache-2.0` because
-it includes Apache-2.0 excerpts. Third-party notices are in
+Project-authored code is licensed under the [MIT License](LICENSE), and so
+is the published `plakous` facade package. Third-party notices are in
 [`crates/plakous/NOTICE`](crates/plakous/NOTICE) and the release inventory.
 
 Third-party material keeps its upstream license:
 
-- OpenAI Codex prompt and code-mode protocol material (Apache-2.0) carries
-  its upstream license and attribution.
+- The OpenAI Codex Code Mode protocol snapshot (Apache-2.0) in
+  `crates/plakous/vendor/codex-code-mode-protocol/` carries its upstream
+  license and attribution.
 - The `plakous` facade links the in-process Code Mode evaluators: micro-monty
   for Python (`MIT AND PSF-2.0 AND Unicode-3.0`) and djs for JavaScript
   (`MIT OR Apache-2.0`). The release `THIRD-PARTY` inventory records their
   license expressions.
-- Excerpts reproduced from the OpenAI Codex CLI (Apache-2.0, Copyright 2025
-  OpenAI; license and notice in `crates/plakous/vendor/codex-prompt/`): the `apply_patch`
-  grammar and description (`crates/plakous/src/packs/files/codex_patch.rs`,
-  `crates/plakous/src/packs/files/text.rs`), the `exec_command` description
-  (`crates/plakous/src/packs/process/text.rs`), and the model catalog facts in
-  `crates/hosting/plakd-core/src/hosted/agent/fixtures/codex-reference-catalog.json`.
-- Tool schemas adapted from xAI's [Grok Build](https://github.com/xai-org/grok-build)
-  1.0.46 (Apache-2.0; license text in `crates/plakous/vendor/codex-prompt/LICENSE`):
-  `crates/plakous/src/packs/process/grok.rs`.
 - [pi](https://github.com/earendil-works/pi) material uses the MIT License
   (the same terms as [LICENSE](LICENSE)):
-  - 1.10.0, Copyright (c) 2026 Earendil Inc.: the prompt in
-    `crates/plakous/src/prompt_impl/bases/pi.rs` and the condensed descriptions
-    in `crates/plakous/src/packs/files/mod.rs` and
+  - 1.10.0, Copyright (c) 2026 Earendil Inc.: the condensed tool descriptions
+    in `crates/plakous/src/packs/files/text.rs` and
     `crates/plakous/src/packs/process/text.rs`.
   - 1.1.0, Copyright (c) 2025 Mario Zechner: the file and shell tool schemas
-    in `crates/plakous/src/packs/files/mod.rs` and
-    `crates/plakous/src/packs/process/pi.rs`, and the preceding
-    `CELL_PI_*_DESCRIPTION` texts retained in
-    `crates/plakous/src/packs/files/mod.rs` and
-    `crates/plakous/src/packs/process/text.rs`.
+    in `crates/plakous/src/packs/files/` and
+    `crates/plakous/src/packs/process/projection.rs`.

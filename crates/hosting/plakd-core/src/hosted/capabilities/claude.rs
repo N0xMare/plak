@@ -1,4 +1,4 @@
-use super::{CodingPresentation, RouteCapability, RouteKind};
+use super::{RouteCapability, RouteKind};
 use crate::hosted::binding::ResolvedProtocol;
 use plakous::subscriptions::NativeProvider;
 
@@ -8,9 +8,7 @@ pub static CLAUDE: RouteCapability = RouteCapability {
     account: "claude",
     aliases: &["claude"],
     kind: RouteKind::Native(NativeProvider::Claude),
-    presentation: CodingPresentation::Claude,
     protocol: Some(ResolvedProtocol::Messages),
-    native_protocol_vocabulary: true,
     usage_label: crate::hosted::account::Vertical::Claude.usage_label(),
 };
 

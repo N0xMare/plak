@@ -75,18 +75,21 @@ fn catalog_tool_mode_admits_only_its_exact_tool_shape() {
         ToolPresentationMode::Direct,
         &neighboring
     ));
-    // Plak js/py-ptc replaces the explicit Direct presentation on a
-    // CodeModeOnly row; the outer markers are not `exec`/`wait`.
-    for plak_ptc in [&["exec_js", "wait_js"][..], &["exec_py", "wait_py"][..]] {
+    // Plak Code Mode, JavaScript or Python, presents Direct `exec`/`wait`
+    // on any row, never beside other tools.
+    for row in [
+        CodexCatalogToolMode::CodeModeOnly,
+        CodexCatalogToolMode::Direct,
+    ] {
         assert!(codex_tool_mode_accepts(
-            Some(CodexCatalogToolMode::CodeModeOnly),
+            Some(row),
             ToolPresentationMode::Direct,
-            plak_ptc
+            &controls
         ));
-        assert!(codex_tool_mode_accepts(
-            Some(CodexCatalogToolMode::Direct),
+        assert!(!codex_tool_mode_accepts(
+            Some(row),
             ToolPresentationMode::Direct,
-            plak_ptc
+            &["exec", "wait", "read"]
         ));
     }
     assert!(!codex_tool_mode_accepts(
@@ -125,8 +128,7 @@ fn catalog_tool_mode_admits_only_its_exact_tool_shape() {
         &["exec", "wait", "exec_command"]
     ));
     // A hosted line presents Codex Code Mode as the line's own Direct
-    // `exec` and `wait`: exactly those two, never beside other tools, and
-    // only on a CodeModeOnly row.
+    // `exec` and `wait`: exactly those two, never beside other tools.
     assert!(codex_tool_mode_accepts(
         Some(CodexCatalogToolMode::CodeModeOnly),
         ToolPresentationMode::Direct,
@@ -141,11 +143,6 @@ fn catalog_tool_mode_admits_only_its_exact_tool_shape() {
         Some(CodexCatalogToolMode::CodeModeOnly),
         ToolPresentationMode::Direct,
         &["exec"]
-    ));
-    assert!(!codex_tool_mode_accepts(
-        Some(CodexCatalogToolMode::Direct),
-        ToolPresentationMode::Direct,
-        &controls
     ));
     assert!(!codex_tool_mode_accepts(
         Some(CodexCatalogToolMode::CodeMode),

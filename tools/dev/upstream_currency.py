@@ -142,20 +142,10 @@ def fetch(ref, observed):
 def binding_value(binding):
     path, selector = binding["file"], binding["selector"]
     body = (ROOT / path).read_text()
-    if selector.startswith("const "):
-        name = re.escape(selector.removeprefix("const "))
-        match = re.search(rf'\bconst {name}:\s*&str\s*=\s*"({VERSION})"\s*;', body)
-        if match:
-            return match[1]
-    else:
-        suffix = binding["suffix"]
-        matching = [
-            line
-            for line in body.splitlines()
-            if line.startswith(selector) and line.endswith(suffix)
-        ]
-        if len(matching) == 1:
-            return matching[0].removeprefix(selector).removesuffix(suffix)
+    name = re.escape(selector.removeprefix("const "))
+    match = re.search(rf'\bconst {name}:\s*&str\s*=\s*"({VERSION})"\s*;', body)
+    if selector.startswith("const ") and match:
+        return match[1]
     raise ValueError(f"cannot read binding {path}: {selector}")
 
 
@@ -213,10 +203,9 @@ def verify(manifest, snapshot, tag_at):
     return errors
 
 
-def check(manifest, compare, baseline):
+def check(manifest):
     observed = datetime.now(UTC)
     evidence = {}
-    latest_versions = {}
     with ThreadPoolExecutor() as pool:
         jobs = {name: pool.submit(fetch, ref, observed) for name, ref in manifest.items()}
         for name, job in jobs.items():
@@ -230,7 +219,6 @@ def check(manifest, compare, baseline):
                 f" -> {latest['version']} (stable {latest['published_at'][:10]})",
                 flush=True,
             )
-            latest_versions[name] = latest["version"]
             evidence[name] = {"source": manifest[name]["source"], "releases": rows}
     OUTPUT.mkdir(parents=True, exist_ok=True)
     snapshot = OUTPUT / SNAPSHOT.name
@@ -238,28 +226,20 @@ def check(manifest, compare, baseline):
         json.dumps({"observed_at": observed.isoformat(), "verticals": evidence}, indent=2) + "\n"
     )
     print(f"snapshot: {snapshot.relative_to(ROOT)}")
-    if compare:
-        from upstream_capture import compare_captures
-
-        return compare_captures(manifest, latest_versions, baseline)
     return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    lookup = sub.add_parser("check")
-    lookup.add_argument("--compare", action="store_true")
-    lookup.add_argument(
-        "--baseline", type=Path, help="reuse a directory of pinned synthetic native captures"
-    )
+    sub.add_parser("check")
     gate = sub.add_parser("verify")
     gate.add_argument("--tag-at", type=instant, help="check against the recorded tag time, not now")
     args = parser.parse_args()
     try:
         manifest = load(MANIFEST)
         if args.command == "check":
-            return check(manifest, args.compare, args.baseline)
+            return check(manifest)
         errors = [
             *binding_errors(manifest),
             *verify(manifest, load(SNAPSHOT), args.tag_at or datetime.now(UTC)),

@@ -14,9 +14,9 @@ use plakous_model::{
     ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
 };
 use plakous_tools::{
-    CodingPresentation, MenuEntry, PassthroughPack, PromptPin, RegisteredToolId, ToolContext,
-    ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId, ToolFuture, ToolInvocation,
-    ToolOutcome, ToolPack, ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
+    MenuEntry, PassthroughPack, RegisteredToolId, ToolContext, ToolExecutor,
+    ToolExecutorBindingIdentity, ToolExecutorId, ToolFuture, ToolInvocation, ToolOutcome, ToolPack,
+    ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -366,12 +366,8 @@ impl ToolPack for ExternalAgentsPack {
             .collect()
     }
 
-    fn menu(&self, _presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+    fn menu(&self) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
         PassthroughPack::appended_menu(&Self::names())
-    }
-
-    fn pins(&self) -> &'static [PromptPin] {
-        &[]
     }
 }
 

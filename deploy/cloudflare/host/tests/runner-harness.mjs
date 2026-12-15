@@ -1126,19 +1126,17 @@ export const images = {
         check(results.length === 3 && results.every(result => result.includes("bytes=3000000")),
             "image_gen reported each write", results);
         check((await counts()).images === 5, "one image request per call", (await counts()).images);
-        // The OpenAI route's Codex shell runs on the runner from a Responses
-        // round that carries a family artifact: `exec_command` covers more
-        // than one canonical operation, so it resolves by its arguments when
-        // the call lands, and the round still commits.
+        // The OpenAI route's `bash` runs on the runner from a Responses round
+        // that carries a family artifact, and the round still commits.
         const shell = "img-shell";
         check(applied(await tree.send(key, shell, { attempt: ATTEMPT }, submit(id, shell,
-            "call:exec_command " + JSON.stringify({ cmd: "rm fox-1.png" })))) === "accepted", shell);
+            "call:bash " + JSON.stringify({ command: "rm fox-1.png" })))) === "accepted", shell);
         const [shellTerminal] = await waitFor("terminal " + shell, async () => {
             const found = terminals(await tree.facts(), shell);
             return found.length > 0 && found;
         }, 60_000);
-        check(JSON.stringify(shellTerminal.outcome).includes("complet"), "exec_command turn", shellTerminal.outcome);
-        check((await counts()).toolResults.at(-1)?.includes("out:rm fox-1.png"), "exec_command ran on the runner",
+        check(JSON.stringify(shellTerminal.outcome).includes("complet"), "bash turn", shellTerminal.outcome);
+        check((await counts()).toolResults.at(-1)?.includes("out:rm fox-1.png"), "bash ran on the runner",
             (await counts()).toolResults.at(-1));
         console.log("runner images passed");
     },
@@ -1759,13 +1757,13 @@ export const sessions = {
 // has forgotten its key before the `wait`: the restored cell may only look
 // the call up, so it learns the outcome is unknown and nothing runs again.
 const CELLS_ON_RUNNER = {
-    js: { template: "cells", exec: "exec_js", wait: "wait_js", running: "Script running",
-        source: (one, two) => ({ yield_time_ms: 10_000, source: [
+    js: { template: "cells", exec: "exec", wait: "wait", running: "Script running",
+        source: (one, two) => ({ yield_time_ms: 10_000, code: [
             `const one = await tools.bash({ command: "${one}" });`,
             `const two = await tools.bash({ command: "${two}" });`,
-            "text(`one ${one}`); text(`two ${two}`);",
+            "text(`one ${one.output}`); text(`two ${two.output}`);",
         ].join("\n") }) },
-    py: { template: "cells_py", exec: "exec_py", wait: "wait_py", running: "Python cell running",
+    py: { template: "cells_py", exec: "exec", wait: "wait", running: "Python cell running",
         source: (one, two) => ({ yield_time_ms: 10_000, code: [
             `one = await bash(command="${one}")`,
             `two = await bash({"command": "${two}"})`,
@@ -1871,20 +1869,12 @@ const cellsOnRunner = (label, { forgotten = false } = {}) => ({
     },
 });
 
-/** SHA-256 of `text`, hex. */
-const sha256 = async text => [...new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)))]
-    .map(byte => byte.toString(16).padStart(2, "0")).join("");
-/** `value` as compact JSON with sorted keys. */
-const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === "object"
-    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
-
 // A Codex-route line on `plakous-default` over a `code_mode_only` row
-// presents only Codex Code Mode's `exec` and `wait`, with the restored
-// text. Its `exec` cell reads a file and then runs a command on the
-// runner, both through `exec_command` (the Codex vocabulary reads files
-// through the shell); the line resets while the read is out, and a `wait`
-// in a later turn finishes the cell with both answers, each run once under
-// its own derived call id.
+// presents only JavaScript Code Mode's `exec` and `wait`, `exec` as a
+// custom tool on raw source under the Lark grammar. Its `exec` cell runs two
+// commands on the runner through `bash`; the line resets while the first
+// is out, and a `wait` in a later turn finishes the cell with both answers,
+// each run once under its own derived call id.
 export const codemode_runner_codex = {
     async test(_ctrl, env) {
         initSync({ module: wasm });
@@ -1895,28 +1885,19 @@ export const codemode_runner_codex = {
         const { tools, instructions } = (await counts()).codexTools.at(-1);
         check(tools.map(tool => tool.name).join() === "exec,wait", name + ": exactly exec and wait", tools);
         const [exec, wait] = tools;
-        // The restored goldens: the Minimal preamble with the image helper
-        // a nested `view_image` adds, the Lark grammar, and the wait text
-        // and schema.
-        const preamble = exec.description.split("\n\nNested tool declarations")[0];
         check(exec.type === "custom" && exec.format?.syntax === "lark"
-            && await sha256(preamble) === "8ba4b023922d441fef26d930cda086a7bee76b4c26c5630a6badddb847475c2f"
-            && await sha256(exec.format.definition)
-                === "8eead048e20069c17fcd0b6fe5ee9ed29364868723f8e08889de146a2b4b7a8e",
-            name + ": exec carries the restored text and grammar", exec);
-        check(await sha256(wait.description) === "ed096972f728ad4735701a0fae8572e74dba4106ebd51c9e64d4b155b85634b8"
-            // The Responses lowering drops `$schema` from every tool's schema.
-            && await sha256(JSON.stringify(sorted({ $schema: "https://json-schema.org/draft/2020-12/schema",
-                ...wait.parameters })))
-                === "d39e5a056623b679c9b41b489c6e149dfcaeb6d696456a6e7728ac161d852d74",
-            name + ": wait carries the restored text and schema", wait);
-        check(instructions.includes("The provider-visible tools are exec and wait."),
+            && exec.format.definition.includes("// @exec:") && exec.description.startsWith("Run JavaScript.")
+            && exec.description.includes("- bash: "), name + ": exec is the custom JavaScript cell tool", exec);
+        check(wait.type === "function" && wait.description.startsWith("Wait on a running exec cell")
+            && JSON.stringify(wait.parameters.required) === JSON.stringify(["cell_id"]),
+            name + ": wait carries its text and schema", wait);
+        check(instructions.includes("Your only tools are exec and wait."),
             name + ": the code-mode prompt", instructions.slice(0, 400));
         const [read, command] = ["cat notes.txt", "echo codex cell"];
         const source = [
             '// @exec: {"yield_time_ms": 10000}',
-            `const notes = await tools.exec_command({ cmd: "${read}" });`,
-            `const ran = await tools.exec_command({ cmd: "${command}" });`,
+            `const notes = await tools.bash({ command: "${read}" });`,
+            `const ran = await tools.bash({ command: "${command}" });`,
             "text(`read ${notes.output}`); text(`ran ${ran.output}`);",
         ].join("\n");
         await turn("custom:exec " + source, "runner_sent");
@@ -1944,7 +1925,7 @@ export const codemode_runner_codex = {
     },
 };
 
-// A `js-ptc` line's cell calls `image_gen` and gets its text, and the image
+// A `code-mode-js` line's cell calls `image_gen` and gets its text, and the image
 // is written once; the cell's own `image(...)` output reaches the model, as
 // the route's model takes image input. A reset while a second
 // cell's write is out sends nothing again: the restored cell learns the
@@ -1959,11 +1940,13 @@ export const codemode_runner_images = {
         const { stub, turn, fake, counts } = line;
         const images = async () => (await counts()).images ?? 0;
         const dot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-        const draw = path => "call:exec_js " + JSON.stringify({ yield_time_ms: 10_000, source: [
+        // The OpenAI route carries exec as a custom tool on raw source.
+        const draw = path => "custom:exec " + [
+            '// @exec: {"yield_time_ms": 10000}',
             `const drawn = await tools.image_gen({ prompt: "a red fox", path: "${path}" });`,
             "text(`drawn ${typeof drawn}: ${drawn}`);",
             `image("${dot}");`,
-        ].join("\n") });
+        ].join("\n");
 
         const result = await turn(draw("cell-fox-1.png"));
         check(result.includes("Script completed") && result.includes("drawn string: image_gen wrote cell-fox-1.png")
@@ -1982,7 +1965,7 @@ export const codemode_runner_images = {
         await turn("after the reset");
         let waited = "";
         for (let waits = 0; waits < 5 && !waited.startsWith("Script failed"); waits++) {
-            waited = await turn("call:wait_js " + JSON.stringify({ cell_id: cell, yield_time_ms: 20_000 }));
+            waited = await turn("call:wait " + JSON.stringify({ cell_id: cell, yield_time_ms: 20_000 }));
             check(waited.startsWith("Script running") || waited.startsWith("Script failed"), name + ": wait", waited);
         }
         check(waited.includes("image_gen call is unknown") && !waited.includes("drawn "),
@@ -1999,13 +1982,13 @@ export const codemode_runner_images = {
 
 // Workspace images on the runner, read in the isolate. The 64 x 64 PNG
 // passes through unchanged, the 3000-pixel-wide one is downscaled to the
-// 2048-pixel edge, and both reach the model, from a direct `view_image`
-// and from a `js-ptc` cell's `image(await tools.view_image(...))`. The
-// 9000 x 9000 header is refused by its size before any decode, and bytes
-// that only start like a PNG are refused as unsupported. A route whose
-// model lacks image input refuses `view_image` and omits a cell's image.
-// Claude's `Read` of the PNG on an Anthropic line is an image block in the
-// Messages request.
+// 2048-pixel edge, and both reach the model, from a direct `read` and from
+// a `code-mode-js` cell's `image(await tools.read(...))`. The 9000 x 9000
+// header is refused by its size before any decode, and bytes that only
+// start like a PNG are refused as unsupported. A route whose model lacks
+// image input refuses an image `read` and omits a cell's image. A `read`
+// of the PNG on an Anthropic line is an image block in the Messages
+// request.
 const IMAGES = {
     "small.png": "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PMQ0AAAwDoEqv9ErYvQQckD4XAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYHLAB8+AWnmfUycAAAAAElFTkSuQmCC",
     "wide.png": "iVBORw0KGgoAAAANSUhEUgAAC7gAAAAoCAIAAADhFiCXAAABvElEQVR42u3aQQ0AAAjEsJOCNKQhFRuENKmCvZfqAQAAAAAAAACA9yIBAAAAAAAAAABGGQAAAAAAAAAAMMoAAAAAAAAAAIBRBgAAAAAAAAAAjDIAAAAAAAAAAGCUAQAAAAAAAAAAowwAAAAAAAAAABhlAAAAAAAAAADAKAMAAAAAAAAAgFEGAAAAAAAAAACMMgAAAAAAAAAAYJQBAAAAAAAAAACjDAAAAAAAAAAAGGUAAAAAAAAAAMAoAwAAAAAAAAAARhkAAAAAAAAAADDKAAAAAAAAAACAUQYAAAAAAAAAAKMMAAAAAAAAAAAYZQAAAAAAAAAAwCgDAAAAAAAAAABGGQAAAAAAAAAAMMoAAAAAAAAAAIBRBgAAAAAAAAAAjDIAAAAAAAAAAGCUAQAAAAAAAAAAowwAAAAAAAAAAEYZAAAAAAAAAAAwygAAAAAAAAAAgFEGAAAAAAAAAACMMgAAAAAAAAAAYJQBAAAAAAAAAACjDAAAAAAAAAAAGGUAAAAAAAAAAMAoAwAAAAAAAAAARhkAAAAAAAAAAIwyAAAAAAAAAABglAEAAAAAAAAAAKMMAAAAAAAAAADctjkCduLZx0OmAAAAAElFTkSuQmCC",
@@ -2019,7 +2002,7 @@ export const runner_view_image = {
         const fake = env.FAKE_RUNNER.getByName("machine");
         await fake.start();
         for (const [path, base64] of Object.entries(IMAGES)) await fake.seedBytes(path, base64);
-        const view = path => "call:view_image " + JSON.stringify({ path });
+        const view = path => "call:read " + JSON.stringify({ path });
         // The image part a Responses tool result carries, as a data URL.
         const imageOf = result => {
             try { return JSON.parse(result).find(part => part.type === "input_image")?.image_url ?? null; } catch {
@@ -2051,8 +2034,10 @@ export const runner_view_image = {
 
         const cells = await runnerLine(env, name + "-cells", "cells_image", "gpt-5.6-luna",
             { account: "openai", effort: "low" });
-        const cell = await cells.turn("call:exec_js " + JSON.stringify({ yield_time_ms: 10_000,
-            source: 'image(await tools.view_image({ path: "small.png" })); text("viewed");' }));
+        const cell = await cells.turn("custom:exec " + [
+            '// @exec: {"yield_time_ms": 10000}',
+            'image(await tools.read({ path: "small.png" })); text("viewed");',
+        ].join("\n"));
         check(cell.includes("viewed") && cell.includes("data:image/png;base64," + IMAGES["small.png"])
             && !cell.includes("omitted"), name + ": a cell's image reaches the model", cell);
 
@@ -2060,24 +2045,24 @@ export const runner_view_image = {
         const text = await runnerLine(env, name + "-codex", "codex_cells", "gpt-6.2-sol",
             { account: "codex", effort: "low" });
         const omitted = await text.turn("custom:exec " + [
-            'const viewed = await tools.view_image({ path: "small.png" }).catch(error => String(error));',
+            'const viewed = await tools.read({ path: "small.png" }).catch(error => String(error));',
             'text("viewed " + (typeof viewed === "string" ? viewed : JSON.stringify(viewed)));',
             'image("data:image/png;base64,' + IMAGES["small.png"] + '");',
         ].join("\n"));
         check(omitted.includes("[1 image(s) omitted: this tool's result carries text only here]")
             && omitted.includes("do not support image inputs") && !omitted.includes("input_image"),
-            name + ": a text-only model omits the cell's image and refuses view_image", omitted);
-        // Claude's `Read` of an image on an Anthropic line puts an image
-        // block in the Messages request.
+            name + ": a text-only model omits the cell's image and refuses an image read", omitted);
+        // A `read` of an image on an Anthropic line puts an image block in
+        // the Messages request.
         const claude = await runnerLine(env, name + "-claude", "anthropic", "claude-sonnet-5",
             { account: "anthropic", effort: "low" });
-        await claude.turn("call:Read " + JSON.stringify({ file_path: "/work/small.png" }));
+        await claude.turn("call:read " + JSON.stringify({ path: "small.png" }));
         const read = (await claude.counts()).messagesToolResults.at(-1) ?? "";
         const block = (() => {
             try { return JSON.parse(read).find(part => part.type === "image") ?? null; } catch { return null; }
         })();
         check(block?.source?.type === "base64" && block.source.media_type === "image/png"
-            && block.source.data === IMAGES["small.png"], name + ": Claude Read puts the image in the request", read);
+            && block.source.data === IMAGES["small.png"], name + ": an Anthropic read puts the image in the request", read);
         console.log(`runner ${name} passed: ` + JSON.stringify({ small, huge, bad, cell: cell.slice(0, 160),
             omitted: omitted.slice(0, 300), read: read.slice(0, 160) }));
     },

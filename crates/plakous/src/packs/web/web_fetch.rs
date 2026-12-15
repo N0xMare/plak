@@ -3,26 +3,22 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use plakous_tools::{CodingPresentation, RetrievalRequest, ToolRuntimeError, object_schema};
+use plakous_tools::{RetrievalRequest, ToolRuntimeError, object_schema};
 
-use crate::packs::web::text::PLAKOUS_WEB_CLAUDE_FETCH_DESCRIPTION;
+use crate::packs::web::text::PLAKOUS_WEB_FETCH_DESCRIPTION;
 use crate::packs::web::{MAX_PROMPT_BYTES, MAX_URL_BYTES, Shape, invalid, require_text};
 
-/// Only the Claude vocabulary presents a hosted fetch.
-pub(crate) fn shape(presentation: CodingPresentation) -> Option<Shape> {
-    match presentation {
-        CodingPresentation::Claude => Some(Shape {
-            name: "WebFetch",
-            description: PLAKOUS_WEB_CLAUDE_FETCH_DESCRIPTION,
-            schema: object_schema(
-                json!({
-                    "url": {"type": "string", "minLength": 8, "maxLength": MAX_URL_BYTES},
-                    "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_PROMPT_BYTES}
-                }),
-                &["url", "prompt"],
-            ),
-        }),
-        CodingPresentation::Codex | CodingPresentation::Grok | CodingPresentation::Pi => None,
+pub(crate) fn shape() -> Shape {
+    Shape {
+        name: "web_fetch",
+        description: PLAKOUS_WEB_FETCH_DESCRIPTION,
+        schema: object_schema(
+            json!({
+                "url": {"type": "string", "minLength": 8, "maxLength": MAX_URL_BYTES},
+                "prompt": {"type": "string", "minLength": 1, "maxLength": MAX_PROMPT_BYTES}
+            }),
+            &["url", "prompt"],
+        ),
     }
 }
 

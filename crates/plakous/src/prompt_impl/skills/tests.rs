@@ -66,7 +66,7 @@ fn missing_roots_list_nothing_and_report_nothing() {
     assert_eq!(discovery.diagnostics(), [] as [SkillDiagnostic; 0]);
     assert!(
         discovery
-            .registered_source(SkillsPresentation::Claude)
+            .registered_source(SkillsPresentation::Direct)
             .unwrap()
             .is_none()
     );
@@ -361,93 +361,26 @@ fn two_skills(fixture: &Fixture) -> SkillDiscovery {
 }
 
 #[test]
-fn each_family_gets_its_native_listing() {
+fn the_listing_names_the_compiled_reader() {
     let fixture = Fixture::new();
     let discovery = two_skills(&fixture);
-    let project = fixture.project();
-    let user = fixture.user();
     let render = |presentation| render_skills_listing(presentation, discovery.skills()).unwrap();
-
-    let codex = render(SkillsPresentation::Codex);
-    assert!(codex.starts_with(&format!(
-        "<skills_instructions>\n## Skills\n### Skill roots\n- `r0` = `{}`\n- `r1` = `{}`\n### Available skills\n- deploy: Ship <it> & check. (file: r0/deploy/SKILL.md)\n- commit: Write commits. (file: r1/commit/SKILL.md)\n### How to use skills\n",
-        project.display(),
-        user.display()
-    )));
-    assert!(codex.contains("read the entire SKILL.md yourself before acting"));
-    assert!(codex.ends_with("\n</skills_instructions>"));
-
+    let direct = render(SkillsPresentation::Direct);
     assert_eq!(
-        render(SkillsPresentation::Claude),
-        "The following skills are available for use with the Skill tool:\n\n- deploy: Ship <it> & check.\n- commit: Write commits."
-    );
-
-    assert_eq!(
-        render(SkillsPresentation::Grok),
+        direct,
         format!(
-            "The following skills are available for use:\n\n- deploy: Ship <it> & check.\n  Absolute path: {}/deploy/SKILL.md\n- commit: Write commits.\n  Absolute path: {}/commit/SKILL.md\n\nRead a skill's SKILL.md with read_file at its absolute path before following it; read_file also reads the other files in a listed skill's directory.",
-            project.display(),
-            user.display()
-        )
-    );
-
-    let pi = render(SkillsPresentation::Pi);
-    assert_eq!(
-        pi,
-        format!(
-            "<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.\n\n<available_skills>\n  <skill>\n    <name>deploy</name>\n    <description>Ship &lt;it&gt; &amp; check.</description>\n    <location>{}/deploy/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>commit</name>\n    <description>Write commits.</description>\n    <location>{}/commit/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>",
-            project.display(),
-            user.display()
-        )
-    );
-    let neutral = render(SkillsPresentation::Neutral);
-    assert_eq!(
-        neutral,
-        pi.replace(
-            "Use the read tool to load a skill's file",
-            "Load a skill's file"
-        )
-    );
-}
-
-#[test]
-fn the_gpt63_base_takes_the_codex_listing_without_its_usage_block() {
-    use crate::prompt_impl::bases::codex::{GPT6_DIRECT, GPT63};
-    let fixture = Fixture::new();
-    let discovery = two_skills(&fixture);
-    let source = |presentation| discovery.registered_source(presentation).unwrap().unwrap();
-    let codex = source(SkillsPresentation::Codex);
-    let pi = source(SkillsPresentation::Pi);
-    let gpt63 = format!("{}\n\nWorkspace root: /repo.", GPT63.trim_end());
-
-    let shortened = sources_for_instructions(&gpt63, &[pi.clone(), codex.clone()]).unwrap();
-    assert_eq!(shortened[0], pi);
-    assert_eq!(
-        shortened[1].content(),
-        format!(
-            "<skills_instructions>\n## Skills\n### Skill roots\n- `r0` = `{}`\n- `r1` = `{}`\n### Available skills\n- deploy: Ship <it> & check. (file: r0/deploy/SKILL.md)\n- commit: Write commits. (file: r1/commit/SKILL.md)\n</skills_instructions>",
+            "<skills>\nThe following skills provide specialized instructions for specific tasks.\nBefore following a skill, load its SKILL.md with read at the listed location.\nWhen a skill file references a relative path, resolve it against the skill's directory.\n\n<available_skills>\n  <skill>\n    <name>deploy</name>\n    <description>Ship &lt;it&gt; &amp; check.</description>\n    <location>{}/deploy/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>commit</name>\n    <description>Write commits.</description>\n    <location>{}/commit/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>",
             fixture.project().display(),
             fixture.user().display()
         )
     );
-    assert_eq!(shortened[1].source_id(), SKILLS_SOURCE_ID);
-    assert_eq!(shortened[1].provenance(), "plak-skills-v1:codex-catalog");
-    assert_ne!(shortened[1].version(), codex.version());
-
-    for instructions in [
-        GPT6_DIRECT,
-        crate::prompt_impl::bases::codex_direct_base_instructions_for(
-            crate::prompt_impl::bases::PromptVariant::Parity,
-        ),
-        crate::prompt_impl::bases::codex_direct_base_instructions_for(
-            crate::prompt_impl::bases::PromptVariant::Legacy,
-        ),
-        "",
+    for (presentation, reader) in [
+        (SkillsPresentation::CodeModeJs, "await tools.read({path})"),
+        (SkillsPresentation::CodeModePy, "await read(path=...)"),
     ] {
-        let unchanged = std::slice::from_ref(&codex);
         assert_eq!(
-            sources_for_instructions(instructions, unchanged).unwrap(),
-            unchanged
+            render(presentation),
+            direct.replace("with read at", &format!("with {reader} at"))
         );
     }
 }
@@ -462,12 +395,12 @@ fn the_listing_is_byte_bounded_with_an_omission_line() {
     }
     let discovery = fixture.discover();
     assert_eq!(discovery.skills().len(), 20);
-    let claude = render_skills_listing(SkillsPresentation::Claude, discovery.skills()).unwrap();
-    assert!(claude.len() <= MAX_SKILL_LISTING_BYTES + 200);
-    let listed = claude.matches("\n- s").count();
+    let listing = render_skills_listing(SkillsPresentation::Direct, discovery.skills()).unwrap();
+    assert!(listing.len() <= MAX_SKILL_LISTING_BYTES + 600);
+    let listed = listing.matches("<name>s").count();
     assert!(listed < 20);
-    assert!(claude.ends_with(&format!(
-        "- {} additional skills omitted from this bounded skills list.",
+    assert!(listing.ends_with(&format!(
+        "</available_skills>\n{} additional skills omitted from this bounded skills list.\n</skills>",
         20 - listed
     )));
 }
@@ -477,16 +410,16 @@ fn the_registered_source_is_the_listing_under_one_stable_id() {
     let fixture = Fixture::new();
     let discovery = two_skills(&fixture);
     let source = discovery
-        .registered_source(SkillsPresentation::Grok)
+        .registered_source(SkillsPresentation::CodeModeJs)
         .unwrap()
         .unwrap();
     assert_eq!(source.source_id(), SKILLS_SOURCE_ID);
     assert_eq!(
         source.content(),
-        render_skills_listing(SkillsPresentation::Grok, discovery.skills()).unwrap()
+        render_skills_listing(SkillsPresentation::CodeModeJs, discovery.skills()).unwrap()
     );
     assert!(source.version().starts_with("sha256:"));
-    assert_eq!(source.provenance(), "plak-skills-v1:grok");
+    assert_eq!(source.provenance(), "plak-skills-v1:code-mode-js");
     assert_eq!(
         crate::prompt_impl::instructions::instruction_source_scope_label(SKILLS_SOURCE_ID),
         "skills listing"
@@ -790,7 +723,7 @@ fn an_invalid_project_skill_leaves_the_user_skill_of_that_name_listed() {
 fn a_frozen_listing_keeps_only_the_skills_it_named() {
     let fixture = Fixture::new();
     let frozen = two_skills(&fixture)
-        .registered_source(SkillsPresentation::Claude)
+        .registered_source(SkillsPresentation::Direct)
         .unwrap()
         .unwrap()
         .content()
@@ -830,12 +763,15 @@ fn skills_cut_by_the_listing_bound_are_not_listed_skills() {
         write_skill(&fixture.project(), &name, &skill_file(&name, &description));
     }
     let discovery = fixture.discover();
-    let listed = discovery.listed_skills(SkillsPresentation::Claude);
-    let rendered = render_skills_listing(SkillsPresentation::Claude, discovery.skills()).unwrap();
+    let listed = discovery.listed_skills();
+    let rendered = render_skills_listing(SkillsPresentation::Direct, discovery.skills()).unwrap();
     assert!(listed.len() < discovery.skills().len());
-    assert_eq!(listed.len(), rendered.matches("\n- s").count());
-    assert!(rendered.contains(&format!("- {}:", listed.last().unwrap().name())));
-    assert!(!rendered.contains(&format!("- {}:", discovery.skills()[listed.len()].name())));
+    assert_eq!(listed.len(), rendered.matches("<name>s").count());
+    assert!(rendered.contains(&format!("<name>{}</name>", listed.last().unwrap().name())));
+    assert!(!rendered.contains(&format!(
+        "<name>{}</name>",
+        discovery.skills()[listed.len()].name()
+    )));
 }
 
 #[test]

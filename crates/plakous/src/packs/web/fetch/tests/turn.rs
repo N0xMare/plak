@@ -267,25 +267,19 @@ async fn pack_fetch_image_turn_completes_with_route_appropriate_model_content() 
         reply("200 OK", &[("content-type", "image/png")], &png(2, 3)),
     )])
     .await?;
-    for presentation in [CodingPresentation::Grok, CodingPresentation::Claude] {
-        for case in [
-            (true, true, true, true),
-            (false, true, true, true),
-            (true, false, true, true),
-            (true, true, false, true),
-            (true, true, true, false),
-        ] {
-            run_turn_case(&peer, presentation, case).await?;
-        }
+    for case in [
+        (true, true, true, true),
+        (false, true, true, true),
+        (true, false, true, true),
+        (true, true, false, true),
+        (true, true, true, false),
+    ] {
+        run_turn_case(&peer, case).await?;
     }
     Ok(())
 }
 
-async fn run_turn_case(
-    peer: &Peer,
-    presentation: CodingPresentation,
-    case: (bool, bool, bool, bool),
-) -> TestResult {
+async fn run_turn_case(peer: &Peer, case: (bool, bool, bool, bool)) -> TestResult {
     use std::str::FromStr;
     let (accepts_images, route_images, visual, normalize_ok) = case;
     let descriptor = descriptor(accepts_images)?;
@@ -301,12 +295,7 @@ async fn run_turn_case(
     let definitions = registry.freeze().definitions().to_vec();
     let configuration = configuration(&descriptor, &authority, &definitions)?;
     let target = projection_target(&configuration)?;
-    let surface = compile(
-        &[pack],
-        presentation,
-        ToolRegistryBuilder::default(),
-        target,
-    )?;
+    let surface = compile(&[pack], ToolRegistryBuilder::default(), target)?;
     let call = ToolCallBlock::new(
         CallId::from_str("00000000-0000-0000-0000-000000000100")?,
         ToolName::new("fetch_url")?,

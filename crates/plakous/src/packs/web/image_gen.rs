@@ -19,10 +19,10 @@ use plakous_model::{
     ToolInputContract, ToolName, ToolOutputContract, ToolResultPart,
 };
 use plakous_tools::{
-    CodingPresentation, ExecutionBackendErrorKind, MAX_STANDARD_IMAGE_BYTES, MenuEntry,
-    PassthroughPack, PromptPin, RegisteredToolId, RetrievalErrorKind, ToolContext, ToolExecutor,
-    ToolExecutorId, ToolFuture, ToolInvocation, ToolOutcome, ToolPack, ToolRegistration,
-    ToolRuntimeError, ToolRuntimeErrorKind, WorkspaceExpectedFileState, WorkspaceMutation,
+    ExecutionBackendErrorKind, MAX_STANDARD_IMAGE_BYTES, MenuEntry, PassthroughPack,
+    RegisteredToolId, RetrievalErrorKind, ToolContext, ToolExecutor, ToolExecutorId, ToolFuture,
+    ToolInvocation, ToolOutcome, ToolPack, ToolRegistration, ToolRuntimeError,
+    ToolRuntimeErrorKind, WorkspaceExpectedFileState, WorkspaceMutation,
     WorkspaceMutationTransaction, WorkspaceReadSliceRequest, WorkspaceReplacement, object_schema,
     operation_context,
 };
@@ -32,9 +32,7 @@ use serde_json::{Value, json};
 use crate::packs::web::text::{
     PLAKOUS_WEB_IMAGE_GEN_DESCRIPTION, PLAKOUS_WEB_IMAGE_GEN_SIZELESS_DESCRIPTION,
 };
-use crate::packs::web::{
-    SEMANTIC_VERSION, WEB_PROMPT_PINS, invalid, registration_error, require_text,
-};
+use crate::packs::web::{SEMANTIC_VERSION, invalid, registration_error, require_text};
 
 use crate::packs::web::{
     MAX_IMAGE_EDIT_INPUT_BYTES, MAX_IMAGE_EDIT_INPUTS, MAX_IMAGE_PROMPT_BYTES,
@@ -103,14 +101,10 @@ impl ToolPack for ImageGenPack {
         Ok(vec![self.registration()?])
     }
 
-    fn menu(&self, _presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+    fn menu(&self) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
         let name =
             ToolName::new(TOOL_NAME).map_err(registration_error("image_gen name is invalid"))?;
         PassthroughPack::appended_menu(&[name])
-    }
-
-    fn pins(&self) -> &'static [PromptPin] {
-        WEB_PROMPT_PINS
     }
 }
 

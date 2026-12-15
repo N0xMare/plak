@@ -28,9 +28,9 @@ use plakous_providers::transport::{
     Origin, Request, Response, ResponseBody,
 };
 use plakous_tools::{
-    CodingPresentation, MenuEntry, PassthroughPack, PromptPin, RegisteredToolId, ToolContext,
-    ToolExecutor, ToolExecutorId, ToolFuture, ToolInvocation, ToolOutcome, ToolPack,
-    ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind, object_schema,
+    MenuEntry, PassthroughPack, RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorId,
+    ToolFuture, ToolInvocation, ToolOutcome, ToolPack, ToolRegistration, ToolRuntimeError,
+    ToolRuntimeErrorKind, object_schema,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ use url::Url;
 
 use crate::packs::web::text::PLAKOUS_WEB_FETCH_URL_DESCRIPTION;
 use crate::packs::web::{
-    MAX_URL_BYTES, SEMANTIC_VERSION, WEB_PROMPT_PINS, invalid, registration_error, require_text,
+    MAX_URL_BYTES, SEMANTIC_VERSION, invalid, registration_error, require_text,
 };
 
 use crate::packs::web::fetch_limits::{
@@ -177,14 +177,10 @@ impl ToolPack for FetchUrlPack {
         Ok(vec![self.registration()?])
     }
 
-    fn menu(&self, _presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+    fn menu(&self) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
         let name =
             ToolName::new(TOOL_NAME).map_err(registration_error("fetch_url name is invalid"))?;
         PassthroughPack::appended_menu(&[name])
-    }
-
-    fn pins(&self) -> &'static [PromptPin] {
-        WEB_PROMPT_PINS
     }
 }
 

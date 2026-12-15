@@ -1,9 +1,5 @@
 //! The four canonical process operations and their wire requests.
 
-#[cfg(test)]
-use super::ProcessToolProjectionKind;
-#[cfg(test)]
-use super::projection::ProjectedProcessTool;
 use super::{
     Arc, BoundProcessSession, CanonicalProcessOperationV2, Deserialize, HeadTailPage,
     JoinedProcessCommand, JoinedProcessInputDisposition, JoinedProcessOutputCursor,
@@ -53,21 +49,6 @@ impl CanonicalProcessStartRequest {
         }
         Ok(())
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProcessExecRequest {
-    pub(crate) argv: Vec<String>,
-    pub(crate) workdir: PathBuf,
-    #[serde(default)]
-    pub(crate) stdin: bool,
-    #[serde(default)]
-    pub(crate) tty: bool,
-    #[serde(deserialize_with = "deserialize_semantic_u64")]
-    pub(crate) yield_time_ms: u64,
-    #[serde(deserialize_with = "deserialize_semantic_usize")]
-    pub(crate) max_output_bytes: usize,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -491,10 +472,6 @@ impl ProcessSessionTools {
         raw: &str,
         control: OperationContext,
     ) -> Result<ProcessExecutionResult, ToolRuntimeError> {
-        let tool = projection_tool(ProcessToolProjectionKind::CodexUnifiedExec, "exec_command")?;
-        tool.schema
-            .parse_instance(raw)
-            .map_err(projection_arguments)?;
         let args: CodexExecArgs = serde_json::from_str(raw).map_err(projection_arguments)?;
         let profile = self.codex_shell(args.shell.as_deref(), args.login.unwrap_or(true))?;
         let terminal_mode = if args.tty.unwrap_or(false) {
@@ -575,10 +552,6 @@ impl ProcessSessionTools {
         raw: &str,
         control: &OperationContext,
     ) -> Result<ProcessExecutionResult, ToolRuntimeError> {
-        let tool = projection_tool(ProcessToolProjectionKind::CodexUnifiedExec, "write_stdin")?;
-        tool.schema
-            .parse_instance(raw)
-            .map_err(projection_arguments)?;
         let args: CodexWriteArgs = serde_json::from_str(raw).map_err(projection_arguments)?;
         let session = Self::session(environment, args.session_id)?;
         if let Some(chars) = args.chars.as_deref().filter(|chars| !chars.is_empty()) {
@@ -635,49 +608,6 @@ impl ProcessSessionTools {
             request,
             yield_time_ms,
             max_output_bytes,
-            control,
-        )
-        .await
-    }
-
-    pub(crate) async fn exec_canonical(
-        &self,
-        environment: &plakous_tools::ExecutionEnvironment,
-        request: ProcessExecRequest,
-        control: OperationContext,
-    ) -> Result<ProcessExecutionResult, ToolRuntimeError> {
-        let mut argv = request.argv.into_iter();
-        let program = argv.next().ok_or_else(|| {
-            ToolRuntimeError::new(
-                ToolRuntimeErrorKind::InvalidArguments,
-                "process argv must not be empty",
-            )
-        })?;
-        if request.yield_time_ms > 600_000
-            || !(1..=PROCESS_OBSERVATION_BYTES).contains(&request.max_output_bytes)
-        {
-            return Err(ToolRuntimeError::new(
-                ToolRuntimeErrorKind::InvalidArguments,
-                "process exec bounds are invalid",
-            ));
-        }
-        let start = JoinedProcessStartRequest::new(
-            JoinedProcessCommand::argv(program, argv).map_err(backend_runtime_error)?,
-            request.workdir,
-            Vec::new(),
-            request.stdin,
-            if request.tty {
-                JoinedProcessTerminalMode::UnixPty
-            } else {
-                JoinedProcessTerminalMode::Pipes
-            },
-        )
-        .map_err(backend_runtime_error)?;
-        self.start_joined(
-            environment,
-            start,
-            request.yield_time_ms.clamp(250, 600_000),
-            request.max_output_bytes,
             control,
         )
         .await
@@ -1142,7 +1072,7 @@ impl ProcessSessionTools {
         for (handle, session) in sessions {
             let Ok(session) = session else {
                 let reported = Self::reported_canonical(environment, handle);
-                let mut task = json!({"task_id":format!("p{handle}"), "status":if reported.is_some() {"already_reported"} else {"not_found"}, "output":""});
+                let mut task = json!({"session_id":handle, "status":if reported.is_some() {"already_reported"} else {"not_found"}, "output":""});
                 if let Some(code) = reported.and_then(|result| result.projection.exit_code) {
                     task["exit_code"] = json!(code);
                 }
@@ -1216,7 +1146,7 @@ impl ProcessSessionTools {
                     if count == 1 { "process" } else { "processes" }
                 );
             }
-            let mut task = json!({"task_id":format!("p{handle}"), "status":if leftover.is_some() { "leftover" } else { process_status_label(status) }, "output":output});
+            let mut task = json!({"session_id":handle, "status":if leftover.is_some() { "leftover" } else { process_status_label(status) }, "output":output});
             if let Some(code) =
                 status_exit_code(status).or_else(|| leftover.and_then(|(code, _)| code))
             {
@@ -1309,21 +1239,4 @@ fn non_negative_f64_to_u64(value: f64) -> Option<u64> {
         reason = "whole non-negative values within u64 range"
     )]
     Some(value as u64)
-}
-
-#[cfg(test)]
-fn projection_tool(
-    projection: ProcessToolProjectionKind,
-    name: &str,
-) -> Result<ProjectedProcessTool, ToolRuntimeError> {
-    projection
-        .tools(plakous_tools::JobConfig::default())?
-        .into_iter()
-        .find(|tool| tool.name().as_str() == name)
-        .ok_or_else(|| {
-            ToolRuntimeError::new(
-                ToolRuntimeErrorKind::InvalidDefinition,
-                "process projection tool is absent",
-            )
-        })
 }

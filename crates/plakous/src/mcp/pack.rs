@@ -8,10 +8,9 @@ use plakous_model::{
     ToolOutputContract, ToolResourceKey,
 };
 use plakous_tools::{
-    CodingPresentation, McpServerName, MenuEntry, PassthroughPack, PromptPin, RegisteredToolId,
-    ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId, ToolFuture,
-    ToolInvocation, ToolOutcome, ToolOwnerClass, ToolPack, ToolRegistration, ToolRuntimeError,
-    ToolRuntimeErrorKind,
+    McpServerName, MenuEntry, PassthroughPack, RegisteredToolId, ToolContext, ToolExecutor,
+    ToolExecutorBindingIdentity, ToolExecutorId, ToolFuture, ToolInvocation, ToolOutcome,
+    ToolOwnerClass, ToolPack, ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde_json::{Map, Value};
 
@@ -117,12 +116,8 @@ impl ToolPack for McpToolPack {
             .collect()
     }
 
-    fn menu(&self, _presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+    fn menu(&self) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
         PassthroughPack::appended_menu(&self.exposed_names())
-    }
-
-    fn pins(&self) -> &'static [PromptPin] {
-        &[]
     }
 }
 

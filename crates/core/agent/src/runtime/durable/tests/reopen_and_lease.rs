@@ -29,21 +29,20 @@ fn v2_projection_carries_two_names_lowers_raises_and_reopens_exactly() -> TestRe
         effective_configuration,
         2,
     )?;
-    let projection = ProcessToolProjectionKind::CodexUnifiedExec.projection_map(
-        plakous_tools::JobConfig::default(),
+    let projection = process_projection(
         registry.clone(),
         target,
+        plakous_tools::JobConfig::default(),
     )?;
     let presentation = ToolPresentation::V2(Arc::new(projection.clone()));
     let compiled = projection.compile_request_view_v2()?;
-    assert_eq!(compiled.definitions().len(), 2);
     assert_eq!(
-        compiled.definitions()[0].exposed_name().as_str(),
-        "exec_command"
-    );
-    assert_eq!(
-        compiled.definitions()[1].exposed_name().as_str(),
-        "write_stdin"
+        compiled
+            .definitions()
+            .iter()
+            .map(|definition| definition.exposed_name().as_str())
+            .collect::<Vec<_>>(),
+        ["bash", "process_stop", "process_wait"]
     );
 
     let run_id = RunId::try_from(uuid::Uuid::from_u128(101))?;
@@ -54,17 +53,14 @@ fn v2_projection_carries_two_names_lowers_raises_and_reopens_exactly() -> TestRe
         ".",
         ExecutionEnvironmentConfig::default(),
     )?;
-    let projected_arguments = serde_json::to_string(&json!({
-        "cmd": "printf ok",
-        "workdir": environment.cwd(),
-    }))?;
+    let projected_arguments = serde_json::to_string(&json!({"command": "printf ok"}))?;
     let prepared = presentation.prepare(
         ToolInvocationRequest::new(
             run_id,
             TurnId::try_from(uuid::Uuid::from_u128(102))?,
             AttemptId::try_from(uuid::Uuid::from_u128(103))?,
             CallId::try_from(uuid::Uuid::from_u128(104))?,
-            ToolName::new("exec_command")?,
+            ToolName::new("bash")?,
             ToolCorrelation::default(),
             Arc::<str>::from(projected_arguments),
         ),
@@ -82,7 +78,7 @@ fn v2_projection_carries_two_names_lowers_raises_and_reopens_exactly() -> TestRe
             .expect("projected exposure")
             .exposed_name()
             .as_str(),
-        "exec_command"
+        "bash"
     );
     let raised = presentation.raise(
         prepared.projection_receipt.as_ref(),

@@ -405,26 +405,17 @@ pub fn process_session_update(outcome: &ToolOutcome) -> Option<ProcessSessionUpd
     outcome.process_session_update()
 }
 
-/// How a raising program rendered this outcome as a text file read, if it did.
-pub fn raised_file_read(outcome: &ToolOutcome) -> Option<&RaisedFileRead> {
+/// The read page a raising program rendered this outcome as, if it did. The
+/// runtime's observation cut keys on this mark, never on the text, to keep the
+/// read head-first.
+pub fn raised_file_read(outcome: &ToolOutcome) -> Option<&RaisedReadPage> {
     outcome.file_read()
 }
 
-/// How a raising program rendered a text file read. The runtime's observation
-/// cut keys on this mark, never on the text, to keep the read head-first.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RaisedFileRead {
-    /// The selected text, then one read metadata line the cut rewrites.
-    PlainWithMetadata,
-    /// Rendered lines, then notes and a continuation the presentation owns.
-    Page(RaisedReadPage),
-}
-
-/// One raised read page: rendered lines, then the presentation's notes and,
-/// when the page stops short of the end of the file, where to continue.
+/// One raised read page: rendered lines, then its notes and, when the page
+/// stops short of the end of the file, where to continue.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RaisedReadPage {
-    style: crate::exposure::ReadPageStyle,
     offset: u64,
     lines_bytes: usize,
     text_bytes: usize,
@@ -434,14 +425,12 @@ pub struct RaisedReadPage {
 
 impl RaisedReadPage {
     pub(crate) const fn new(
-        style: crate::exposure::ReadPageStyle,
         offset: u64,
         lines_bytes: usize,
         text_bytes: usize,
         notes: Vec<String>,
     ) -> Self {
         Self {
-            style,
             offset,
             lines_bytes,
             text_bytes,
@@ -465,7 +454,7 @@ impl RaisedReadPage {
     /// newline when `shown` is 0. The page's notes follow, then the
     /// presentation's continuation from the line after the last one shown.
     pub fn cut(&self, head: &str, shown: u64) -> String {
-        crate::exposure::cut_read_page(self.style, head, &self.notes, self.offset, shown)
+        crate::exposure::cut_read_page(head, &self.notes, self.offset, shown)
     }
 }
 

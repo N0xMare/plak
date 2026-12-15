@@ -6,10 +6,8 @@ use crate::runtime::prompts;
 use plakous_model::ContextHeadroom;
 use serde::{Deserialize, Serialize};
 
-use self::plain_read::PlainRead;
 use plakous_tools::internal::RaisedReadPage;
 
-mod plain_read;
 mod read_page;
 
 pub(in crate::runtime) const CANONICAL_RESULT_BYTES: usize =
@@ -133,8 +131,8 @@ pub(in crate::runtime) fn budgeted_observation_text(
 /// The least a cut is allowed to take, whatever its budget: room for the bare
 /// omitted-bytes marker, the wrapped withheld notice, or a small structured
 /// skeleton (a read's `next_offset`, a process result's exit code). A full
-/// output locator, or a withheld text read's notice with its metadata line or
-/// its notes and continuation, can raise this floor to that minimal notice.
+/// output locator, or a withheld text read's notice with its notes and
+/// continuation, can raise this floor to that minimal notice.
 pub(super) const CUT_FLOOR_BYTES: usize = 256;
 
 /// What a raising program rendered a tool result as. Only a declared shape
@@ -144,10 +142,7 @@ pub(in crate::runtime) enum ObservationShape {
     /// Anything else: JSON shapes are still recognised, text is cut as text.
     #[default]
     Text,
-    /// A plain-text file read: the selected text, then one read metadata line.
-    PlainFileRead,
-    /// A file read page whose presentation renders its own notes and
-    /// continuation.
+    /// A file read page that renders its own notes and continuation.
     ReadPage(Box<RaisedReadPage>),
 }
 
@@ -163,13 +158,6 @@ pub(super) fn clip_observation_shaped(
     shape: &ObservationShape,
 ) -> String {
     clip_observation(body, remaining, true, shape)
-}
-
-/// The plain read of a result declared one, when its text parses as one.
-fn plain_read<'a>(body: &'a str, shape: &ObservationShape) -> Option<PlainRead<'a>> {
-    matches!(shape, ObservationShape::PlainFileRead)
-        .then(|| PlainRead::parse(body))
-        .flatten()
 }
 
 /// The read page a result was declared, when `body` is exactly its text (the
@@ -198,9 +186,6 @@ fn clip_observation(
         return body.to_owned();
     }
     // A text file read stays head-first, like the JSON read below.
-    if let Some(read) = plain_read(body, shape) {
-        return read.cut(remaining, OBSERVATION_EXHAUSTED);
-    }
     if let Some(page) = read_page(body, shape) {
         return read_page::cut(body, page, remaining, OBSERVATION_EXHAUSTED);
     }
@@ -245,11 +230,8 @@ fn withheld_output(body: &str) -> String {
 // A path is a read locator, not dispensable log content. Even a
 // zero-byte allowance retains the smallest notice that names it. A file read's
 // lines are file content, never a locator: its smallest notice is the withheld
-// guidance and its metadata line or continuation.
+// guidance and its notes and continuation.
 fn full_output_notice(body: &str, wrappers: bool, shape: &ObservationShape) -> Option<String> {
-    if let Some(read) = plain_read(body, shape) {
-        return Some(read.cut(0, OBSERVATION_EXHAUSTED));
-    }
     if let Some(page) = read_page(body, shape) {
         return Some(read_page::cut(body, page, 0, OBSERVATION_EXHAUSTED));
     }

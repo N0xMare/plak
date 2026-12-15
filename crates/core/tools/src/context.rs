@@ -692,7 +692,7 @@ impl ToolContext {
 /// absolute path *is* accepted when it is inside the workspace root, so a
 /// reader who took the message literally rewrote a path that was already fine,
 /// and a reader who passed an outside path was never told that was the problem.
-const PATH_RULE: &str = "file tools accept a path inside the workspace root: a relative path with no `..`, or an absolute path under the root";
+const PATH_RULE: &str = "file tools accept a path inside the workspace root: a relative path, or an absolute path under the root; `..` may not climb above the root";
 
 /// What this containment does *not* cover (spec 04 §2.2).
 ///
@@ -710,10 +710,7 @@ const PATH_RULE: &str = "file tools accept a path inside the workspace root: a r
 const SHELL_DIFFERS: &str =
     "a command the shell tool runs is not bound by this rule and can reach outside the root";
 
-fn validate_relative(path: &Path) -> Result<&Path, ToolRuntimeError> {
-    if path.as_os_str().is_empty() {
-        return Ok(Path::new("."));
-    }
+fn validate_relative(path: &Path) -> Result<PathBuf, ToolRuntimeError> {
     if crate::environment::is_absolute(path)
         || matches!(path.components().next(), Some(Component::Prefix(_)))
     {
@@ -721,44 +718,67 @@ fn validate_relative(path: &Path) -> Result<&Path, ToolRuntimeError> {
             "path is outside the workspace root; {PATH_RULE}. {SHELL_DIFFERS}"
         )));
     }
-    if path
-        .components()
-        .any(|component| matches!(component, Component::ParentDir | Component::RootDir))
-    {
-        return Err(workspace_error(format!(
+    lexical_normal(path).ok_or_else(|| {
+        workspace_error(format!(
             "path leaves the workspace root with `..`; {PATH_RULE}. {SHELL_DIFFERS}"
-        )));
+        ))
+    })
+}
+
+/// `path` with `.` dropped and each `..` folded into the component before
+/// it, or `None` when a `..` would climb above where the path starts. An
+/// empty result is `.`.
+fn lexical_normal(path: &Path) -> Option<PathBuf> {
+    let mut normal = PathBuf::new();
+    let mut depth = 0_usize;
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                depth = depth.checked_sub(1)?;
+                normal.pop();
+            }
+            Component::Normal(name) => {
+                depth += 1;
+                normal.push(name);
+            }
+            Component::RootDir | Component::Prefix(_) => normal.push(component),
+        }
     }
-    Ok(path)
+    Some(if normal.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        normal
+    })
 }
 
 /// Lowers an input path onto a workspace-relative suffix under `root`.
 ///
-/// Absolute paths are accepted only when the canonical root is a lexical
-/// prefix of the path (the root itself or a descendant). `..` and other
-/// roots stay refused. The returned path is then subject to
-/// [`validate_relative`].
+/// An absolute path is accepted when, after folding its `..` components, the
+/// canonical root is a lexical prefix of it (the root itself or a
+/// descendant). A relative path may use `..` as long as it never climbs
+/// above the root. Symlink containment is the backend's per-component check.
 pub(crate) fn workspace_relative_suffix(
     root: &Path,
     path: &Path,
 ) -> Result<PathBuf, ToolRuntimeError> {
-    let lowered = if crate::environment::is_absolute(path) {
-        match path.strip_prefix(root) {
-            Ok(suffix) if suffix.as_os_str().is_empty() => PathBuf::from("."),
-            Ok(suffix) => suffix.to_path_buf(),
-            // An absolute path under the root is accepted and lowered; only an
-            // absolute path *elsewhere* is refused, and that is what it says.
-            Err(_) => {
-                return Err(workspace_error(format!(
-                    "path is outside the workspace root `{}`; {PATH_RULE}. {SHELL_DIFFERS}",
-                    root.display()
-                )));
-            }
-        }
-    } else {
-        path.to_path_buf()
+    if !crate::environment::is_absolute(path) {
+        return validate_relative(path);
+    }
+    let outside = || {
+        workspace_error(format!(
+            "path is outside the workspace root `{}`; {PATH_RULE}. {SHELL_DIFFERS}",
+            root.display()
+        ))
     };
-    validate_relative(lowered.as_path()).map(Path::to_path_buf)
+    let absolute = lexical_normal(path).ok_or_else(outside)?;
+    match absolute.strip_prefix(root) {
+        Ok(suffix) if suffix.as_os_str().is_empty() => Ok(PathBuf::from(".")),
+        Ok(suffix) => validate_relative(suffix),
+        // An absolute path under the root is accepted and lowered; only an
+        // absolute path *elsewhere* is refused, and that is what it says.
+        Err(_) => Err(outside()),
+    }
 }
 
 fn canonicalize_safe(path: &Path, context: &'static str) -> Result<PathBuf, ToolRuntimeError> {

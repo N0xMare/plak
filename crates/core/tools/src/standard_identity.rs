@@ -6,10 +6,6 @@
 //! registration — its id, its executor binding, the definition's version and
 //! output contract — core business, even though the executors that carry it
 //! live in the pack crates.
-//!
-//! `update_plan` is here in full because `durable.rs` normalizes the
-//! per-session plan authority: it compares the whole persisted registration,
-//! description and schema included, so both are durable format.
 
 use std::sync::Arc;
 
@@ -17,89 +13,13 @@ use plakous_model::{
     ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
     ToolResourceKey,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::capabilities::{STANDARD_CODING_TOOL_VERSION, UPDATE_PLAN_CAPABILITY_NAME};
-use crate::schema::object_schema;
+use crate::capabilities::STANDARD_CODING_TOOL_VERSION;
 use crate::{
-    RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId,
-    ToolFuture, ToolInvocation, ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
+    RegisteredToolId, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId, ToolRegistration,
+    ToolRuntimeError, ToolRuntimeErrorKind,
 };
-
-/// Standard `update_plan` tool description. Durable: it is compared field for
-/// field when a persisted plan registration is normalized.
-pub const PLAKOUS_TOOL_UPDATE_PLAN_DESCRIPTION: &str =
-    "Replace the bounded task plan and return its new authoritative revision and statuses.";
-
-/// The frozen canonical `update_plan` input schema.
-#[must_use]
-pub fn update_plan_input_schema() -> Value {
-    object_schema(
-        json!({
-            "plan": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "step": {"type": "string"},
-                        "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}
-                    },
-                    "required": ["step", "status"],
-                    "additionalProperties": false
-                }
-            }
-        }),
-        &["plan"],
-    )
-}
-
-/// The canonical `update_plan` definition.
-///
-/// # Errors
-///
-/// Returns an invalid-definition error when a built-in invariant cannot freeze.
-pub fn update_plan_definition() -> Result<ToolDefinition, ToolRuntimeError> {
-    standard_definition(
-        UPDATE_PLAN_CAPABILITY_NAME,
-        PLAKOUS_TOOL_UPDATE_PLAN_DESCRIPTION,
-        update_plan_input_schema(),
-        workspace_concurrency(&["harness.plan"])?,
-        ToolEffect::Mutating,
-    )
-}
-
-/// The exact `update_plan` registration one plan authority would enroll.
-///
-/// The executor refuses: this is the registration `durable.rs` compares a
-/// persisted one against, never one that dispatches.
-///
-/// # Errors
-///
-/// Returns an invalid-definition error when a built-in invariant cannot freeze.
-pub fn expected_update_plan_registration(
-    executor_id: &ToolExecutorId,
-) -> Result<ToolRegistration, ToolRuntimeError> {
-    standard_registration_with_executor(
-        "update-plan",
-        update_plan_definition()?,
-        Arc::new(UnboundPlanExecutor),
-        executor_id,
-    )
-}
-
-#[derive(Debug)]
-struct UnboundPlanExecutor;
-
-impl ToolExecutor for UnboundPlanExecutor {
-    fn execute(self: Arc<Self>, _invocation: ToolInvocation, _context: ToolContext) -> ToolFuture {
-        Box::pin(async {
-            Err(ToolRuntimeError::new(
-                ToolRuntimeErrorKind::Execution,
-                "this plan registration exists only to compare durable identity",
-            ))
-        })
-    }
-}
 
 /// One standard coding registration under its exact durable identity.
 ///
@@ -151,8 +71,20 @@ pub fn standard_registration_with_executor(
     .nested_eligible())
 }
 
-/// One standard coding capability definition under the shared version and
-/// output contract every standard tool carries.
+/// The output contract a standard capability declares.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StandardOutput {
+    /// One bounded UTF-8 text result.
+    Text,
+    /// Ordered model content: text, or images such as a `read` of an image.
+    ModelContent,
+}
+
+/// One standard coding capability definition under the shared version.
+///
+/// The definition is the tool's spec: its name, description, schema, effect
+/// and `output` contract reach the model as they are written here, Direct or
+/// nested in a Code Mode cell.
 ///
 /// # Errors
 ///
@@ -161,6 +93,7 @@ pub fn standard_definition(
     canonical_name: &'static str,
     description: &'static str,
     schema: Value,
+    output: StandardOutput,
     concurrency: ToolConcurrency,
     effect: ToolEffect,
 ) -> Result<ToolDefinition, ToolRuntimeError> {
@@ -182,7 +115,11 @@ pub fn standard_definition(
                 &error,
             )
         })?,
-        ToolOutputContract::model_content(128, 1_048_576).map_err(|error| {
+        match output {
+            StandardOutput::Text => ToolOutputContract::utf8(1_048_576),
+            StandardOutput::ModelContent => ToolOutputContract::model_content(128, 1_048_576),
+        }
+        .map_err(|error| {
             ToolRuntimeError::from_sensitive_source(
                 ToolRuntimeErrorKind::InvalidDefinition,
                 "standard tool output contract is invalid",
@@ -218,69 +155,4 @@ pub fn workspace_concurrency(keys: &[&str]) -> Result<ToolConcurrency, ToolRunti
                 &error,
             )
         })
-}
-
-/// Stable identity of one concrete plan-state authority configuration.
-///
-/// The identity is frozen into the update-plan executor registration, so an
-/// decision for one state owner cannot be replayed after the owner changes.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct PlanStateIdentity {
-    authority: Arc<str>,
-    revision: u64,
-}
-
-impl PlanStateIdentity {
-    /// Creates a portable nonzero authority revision.
-    ///
-    /// # Errors
-    ///
-    /// Returns a registration error for invalid authority text or revision.
-    pub fn new(authority: impl Into<Arc<str>>, revision: u64) -> Result<Self, ToolRuntimeError> {
-        let authority = authority.into();
-        let portable = !authority.is_empty()
-            && authority.len() <= 72
-            && authority.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
-            });
-        if !portable || revision == 0 {
-            return Err(ToolRuntimeError::new(
-                ToolRuntimeErrorKind::Registration,
-                "plan-state authority identity is invalid",
-            ));
-        }
-        Ok(Self {
-            authority,
-            revision,
-        })
-    }
-
-    /// Returns the stable authority name.
-    #[must_use]
-    pub fn authority(&self) -> &str {
-        &self.authority
-    }
-
-    /// Returns the authority configuration revision.
-    #[must_use]
-    pub const fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    /// The durable executor identity this authority registers `update_plan` under.
-    ///
-    /// # Errors
-    ///
-    /// Returns an invalid-identity error when the composed id is not valid.
-    #[allow(
-        clippy::missing_panics_doc,
-        reason = "the format is a valid id by construction"
-    )]
-    pub fn executor_id(&self) -> Result<ToolExecutorId, ToolRuntimeError> {
-        ToolExecutorId::new(format!(
-            "plakous.standard.update-plan.v1.{authority}.r{revision}",
-            authority = self.authority,
-            revision = self.revision,
-        ))
-    }
 }

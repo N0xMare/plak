@@ -144,7 +144,7 @@ def release_closure(triple: str) -> set[tuple[str, str]]:
 
 
 def _carries_third_party_material(package: dict, members: set[str]) -> bool:
-    """Includes the facade because its shipped prompt excerpts are vendored."""
+    """Includes the facade because its tool descriptions and schemas are adapted."""
     if package["id"] not in members or package["name"] == "plakous":
         return True
     return (package.get("metadata") or {}).get("plakous", {}).get("layer") == "vendor"
@@ -202,9 +202,6 @@ def license_files(package: dict) -> list[Path]:
     files = [
         path for path in directory.iterdir() if path.is_file() and LICENSE_FILE.search(path.name)
     ]
-    if package["name"] == "plakous":
-        prompts = directory / "vendor/codex-prompt"
-        files.extend(prompts / name for name in ("LICENSE", "NOTICE", "PROVENANCE.md"))
     return sorted(files)
 
 

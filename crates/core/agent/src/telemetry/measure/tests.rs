@@ -1,5 +1,5 @@
 use super::*;
-use plakous_tools::{FileReadValue, ListingValue, ProcessValue, SearchHitsValue};
+use plakous_tools::{FileReadValue, ProcessValue};
 
 fn read(path: &str, eof: bool, lines_cut: u64) -> ExecutionValue {
     ExecutionValue::FileRead(FileReadValue {
@@ -41,24 +41,21 @@ fn measure(canonical: &str, value: &ExecutionValue) -> ToolMeasurement {
 
 #[test]
 fn read_digest_is_lexical_salted_and_hides_the_path() {
-    let first = measure(
-        READ_FILE_CAPABILITY_NAME,
-        &read("src\\secret.txt", false, 0),
-    );
+    let first = measure(READ_CAPABILITY_NAME, &read("src\\secret.txt", false, 0));
     for same in ["./src/secret.txt", "src//secret.txt/", " src/./secret.txt"] {
         assert_eq!(
-            measure(READ_FILE_CAPABILITY_NAME, &read(same, true, 0)).access_digest,
+            measure(READ_CAPABILITY_NAME, &read(same, true, 0)).access_digest,
             first.access_digest,
             "{same}"
         );
     }
     assert_ne!(
-        measure(READ_FILE_CAPABILITY_NAME, &read("src/other.txt", true, 0)).access_digest,
+        measure(READ_CAPABILITY_NAME, &read("src/other.txt", true, 0)).access_digest,
         first.access_digest
     );
     let other_salt = measure_tool_call(
         Some(&[8; 32]),
-        READ_FILE_CAPABILITY_NAME,
+        READ_CAPABILITY_NAME,
         TelemetryTerminalStatus::Completed,
         Some(&read("src/secret.txt", true, 0)),
         None,
@@ -72,7 +69,7 @@ fn read_digest_is_lexical_salted_and_hides_the_path() {
 
 #[test]
 fn read_page_partial_follows_the_typed_page() {
-    let partial = |eof, cut| measure(READ_FILE_CAPABILITY_NAME, &read("a", eof, cut)).page_partial;
+    let partial = |eof, cut| measure(READ_CAPABILITY_NAME, &read("a", eof, cut)).page_partial;
     assert_eq!(partial(false, 0), Some(true));
     assert_eq!(partial(true, 3), Some(true));
     assert_eq!(partial(true, 0), Some(false));
@@ -82,52 +79,13 @@ fn read_page_partial_follows_the_typed_page() {
 fn no_salt_stores_no_digest() {
     let measured = measure_tool_call(
         None,
-        READ_FILE_CAPABILITY_NAME,
+        READ_CAPABILITY_NAME,
         TelemetryTerminalStatus::Completed,
         Some(&read("a", true, 0)),
         None,
     );
     assert_eq!(measured.access_digest, None);
     assert_eq!(measured.page_partial, Some(false));
-}
-
-#[test]
-fn searches_and_listings_digest_their_own_query_and_path() {
-    let search = |query: &str, cut, incomplete| {
-        measure(
-            SEARCH_REPOSITORY_CAPABILITY_NAME,
-            &ExecutionValue::SearchHits(SearchHitsValue {
-                query: query.to_owned(),
-                hits: Vec::new(),
-                hits_cut: cut,
-                incomplete,
-            }),
-        )
-    };
-    let listing = |path: &str, cut, incomplete| {
-        measure(
-            LIST_ENTRIES_CAPABILITY_NAME,
-            &ExecutionValue::Listing(ListingValue {
-                path: path.to_owned(),
-                entries: Vec::new(),
-                entries_cut: cut,
-                incomplete,
-            }),
-        )
-    };
-    assert_eq!(
-        search("needle", 0, false).access_digest,
-        search("needle", 4, false).access_digest
-    );
-    assert_eq!(search("needle", 0, false).page_partial, Some(false));
-    assert_eq!(search("needle", 1, false).page_partial, Some(true));
-    assert_eq!(search("needle", 0, true).page_partial, Some(true));
-    assert_eq!(
-        listing("./crates", 0, false).access_digest,
-        listing("crates/", 0, false).access_digest
-    );
-    assert_eq!(listing("crates", 2, false).page_partial, Some(true));
-    assert!(listing("crates", 0, false).range_first_line.is_none());
 }
 
 #[test]
@@ -240,5 +198,5 @@ fn tools_outside_the_measured_classes_measure_nothing() {
         ToolMeasurement::absent()
     );
     assert!(!measures_capability("apply_patch"));
-    assert!(measures_capability(READ_FILE_CAPABILITY_NAME));
+    assert!(measures_capability(READ_CAPABILITY_NAME));
 }

@@ -1,4 +1,4 @@
-use super::{CodingPresentation, RouteCapability, RouteKind};
+use super::{RouteCapability, RouteKind};
 use crate::hosted::binding::PlatformProvider;
 use crate::hosted::binding::ResolvedProtocol;
 
@@ -8,9 +8,7 @@ pub static ANTHROPIC: RouteCapability = RouteCapability {
     account: "anthropic",
     aliases: &["anthropic"],
     kind: RouteKind::Platform(PlatformProvider::Anthropic),
-    presentation: CodingPresentation::Claude,
     protocol: Some(ResolvedProtocol::Messages),
-    native_protocol_vocabulary: false,
     usage_label: crate::hosted::account::Vertical::Anthropic.usage_label(),
 };
 

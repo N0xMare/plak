@@ -78,7 +78,7 @@ range, and refuse the rest when the line is built.
 | `model` | string | The exact model id. See [Providers and accounts](providers-and-accounts.md#hosted-routes). |
 | `effort` | string or `null` | `none`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. The `anthropic` and `xai-api` routes require one the model publishes. |
 | `processing_tier` | string or `null` | Subscription routes only: `null` for Standard, `priority` or `ultrafast`. Must be `null` on API routes and OpenRouter. |
-| `composition` | composition | `direct`, `plakous-default`, `js-ptc`, `py-ptc` or `native-ptc`. `plakous-default` gives a model enrolled for Codex Code Mode `native-ptc` and every other model `direct`. `native-ptc` is refused on any other model, and `py-sdk` everywhere. |
+| `composition` | composition | `direct`, `plakous-default`, `code-mode-js` or `code-mode-py`. `plakous-default` gives a model enrolled for Code Mode `code-mode-js` and every other model `direct`. The retired names still load: `native-ptc` and `js-ptc` as `code-mode-js`, `py-ptc` and `py-sdk` as `code-mode-py`. |
 | `protocol` | `auto`, `chat`, `responses`, `messages` | Must be `auto` except on OpenRouter, whose hosted lines use Chat. |
 | `description` | string | The card a spawning model reads. |
 | `max_tier` | `read_only`, `execute`, `mutate` | The template's capability ceiling. |
@@ -94,16 +94,13 @@ range, and refuse the rest when the line is built.
 | `show_model` | bool | Shows the model on the template card. |
 | `display_name`, `summary`, `tags` | optional | Human text for a client to show; see [Human metadata](#human-metadata). |
 
-Composition values are `direct`, `plakous-default`, `native-ptc`, `js-ptc`,
-`py-ptc` and `py-sdk`; all but `py-sdk` build a hosted line. A
-`native-ptc` line shows the model only Codex Code Mode's `exec` and `wait`.
-A line keeps the composition it first resolved for its life.
-A `js-ptc` line shows the model only `exec_js` and `wait_js`, and a `py-ptc`
-line only `exec_py` and `wait_py`: the model writes a JavaScript or Python
-cell that calls the line's other tools, the runner's coding tools under the
-route's names among them. A cell that is still running when its yield window
-ends keeps running; the model observes it with `wait_js` or `wait_py`, in the
-same turn or a later one. Each tool a cell calls shows in the session as its
+Composition values are `direct`, `plakous-default`, `code-mode-js` and
+`code-mode-py`. A line keeps the composition it first resolved for its life.
+A Code Mode line shows the model only `exec` and `wait`: the model writes a
+JavaScript (`code-mode-js`) or Python (`code-mode-py`) cell that calls the
+line's other tools, the runner's coding tools among them. A cell that is
+still running when its yield window ends keeps running; the model observes it
+with `wait`, in the same turn or a later one. Each tool a cell calls shows in the session as its
 own row under the cell. A cell may call `image_gen`; it gets the tool's text,
 and the image is written to the workspace once. On a root line with
 `external_agents`, its cells call the six external agent tools; a cell
@@ -173,7 +170,7 @@ production keys start with `PLAK_HOST_` and the preview environment's with
 | `ASSETS_DIR` | Optional absolute path to a web client build. |
 | `RUNNER_LINK_SCRIPT`, `HOME_ID`, `RUNNERS`, `RUNNER_EDGE_KEY_FILE` | Runner pairing; see [Runners](runners.md). |
 | `LINE_TOOLS` | Optional one-line JSON: MCP servers and Code Mode per template. |
-| `CODE_MODE_HEAP_MIB` | Optional JSON such as `{"javascript": 16, "python": 32}`: the heap bound in MiB of each JavaScript cell and each Python session of a `js-ptc` or `py-ptc` line, 1 to 4096. A bound you omit or set to `null` keeps its default, 16 and 32, which fit Cloudflare; a self-hosted workerd may raise them (`run.sh` reads `PLAK_LOCAL_CODE_MODE_HEAP_MIB`). Any other value refuses every line until you fix it. |
+| `CODE_MODE_HEAP_MIB` | Optional JSON such as `{"javascript": 16, "python": 32}`: the heap bound in MiB of each JavaScript cell and each Python session of a Code Mode line, 1 to 4096. A bound you omit or set to `null` keeps its default, 16 and 32, which fit Cloudflare; a self-hosted workerd may raise them (`run.sh` reads `PLAK_LOCAL_CODE_MODE_HEAP_MIB`). Any other value refuses every line until you fix it. |
 | `LINE_WARM_MS` | Optional whole milliseconds a root agent keeps its session in memory after a turn, so a follow-up within that time skips setting it up again: 600000 (10 minutes) when unset, at most 840000; `0` or any other value releases it at once. See [Limits and scaling](limits-and-scaling.md#agent-start-up-under-bursts). |
 | `HOME_TEST_HOOKS`, `ACCESS_BROWSER_SERVICE_CLIENT_ID` | Preview only; `check-config.py` refuses them elsewhere. |
 

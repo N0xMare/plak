@@ -56,11 +56,6 @@ pub(crate) fn shell_program(command: &str) -> String {
     }
 }
 
-/// Classifies a literal argv program.
-pub(crate) fn argv_program(program: &str) -> String {
-    label(basename(program))
-}
-
 fn label(name: &str) -> String {
     if !name.is_empty()
         && name.len() <= MAX_PROGRAM_BYTES
@@ -159,7 +154,7 @@ fn skip_wrapper_options<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{argv_program, shell_program};
+    use super::shell_program;
 
     #[test]
     fn keeps_only_the_program_basename() {
@@ -252,8 +247,5 @@ mod tests {
         ] {
             assert_eq!(shell_program(command), "other", "{command:?}");
         }
-        assert_eq!(argv_program("/usr/bin/env"), "env");
-        assert_eq!(argv_program("/opt/a b/run"), "run");
-        assert_eq!(argv_program("12345"), "other");
     }
 }

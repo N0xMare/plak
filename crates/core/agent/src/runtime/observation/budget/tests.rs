@@ -406,163 +406,17 @@ fn a_clipped_process_output_keeps_its_tail_and_stays_valid_json()
     Ok(())
 }
 
-/// Splits a plain read into its text and its metadata fields.
-fn plain_read_parts(raised: &str) -> Option<(&str, Vec<(&str, &str)>)> {
-    let body = raised.strip_suffix('\n')?;
-    let start = body.rfind('\n').map_or(0, |index| index + 1);
-    let (text, metadata) = body.split_at(start);
-    let fields = metadata
-        .split(' ')
-        .map(|field| field.split_once('='))
-        .collect::<Option<Vec<_>>>()?;
-    Some((text, fields))
-}
-
-fn plain(body: &str, budget: usize) -> String {
-    super::clip_observation_shaped(body, budget, &super::ObservationShape::PlainFileRead)
-}
-
-#[test]
-fn a_cut_plain_read_stays_head_first_and_continues_after_the_lines_shown()
--> Result<(), Box<dyn std::error::Error>> {
-    use super::{CUT_FLOOR_BYTES, OBSERVATION_EXHAUSTED};
-    let mut content = String::new();
-    for index in 0..20_000 {
-        writeln!(content, "line {index} \"quoted\" λ")?;
-    }
-    let raised = format!(
-        "{content}offset=7 lines=20000 eof=false next_offset=20007 clipped_lines=3 workspace_generation=9\n"
-    );
-    let withheld = format!("{OBSERVATION_EXHAUSTED}\n");
-    for wrapped in [false, true] {
-        let body = if wrapped {
-            serde_json::json!({ "result": raised }).to_string()
-        } else {
-            raised.clone()
-        };
-        for budget in [0, 160, 512, 4_096, 65_536] {
-            let clipped = plain(&body, budget);
-            // A withheld page keeps its guidance and metadata line, which may
-            // pass the cut floor.
-            assert!(
-                clipped.len() <= budget.max(CUT_FLOOR_BYTES + withheld.len() + 32),
-                "{budget}: {} bytes",
-                clipped.len()
-            );
-            let inner = if wrapped {
-                let value: serde_json::Value = serde_json::from_str(&clipped)?;
-                value["result"].as_str().ok_or("wrapper lost")?.to_owned()
-            } else {
-                clipped
-            };
-            let (text, fields) = plain_read_parts(&inner).ok_or("metadata line lost")?;
-            let shown = if text == withheld {
-                0
-            } else {
-                assert!(content.starts_with(text), "{budget}: not a head cut");
-                assert!(text.ends_with('\n'), "{budget}: partial line");
-                text.lines().count()
-            };
-            let next = 7 + shown;
-            assert_eq!(
-                fields,
-                [
-                    ("offset", "7"),
-                    ("lines", shown.to_string().as_str()),
-                    ("eof", "false"),
-                    ("next_offset", next.to_string().as_str()),
-                    ("clipped_lines", "3"),
-                    ("workspace_generation", "9"),
-                    ("observation_truncated", "true"),
-                ],
-                "{budget}"
-            );
-            assert!(!inner.contains("omitted"), "{budget}: head and tail cut");
-            assert_eq!(budget == 0, shown == 0, "{budget}");
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn a_cut_plain_read_at_end_of_file_drops_the_final_newline_marker() {
-    let content = "a\r\n".repeat(2_000) + "tail";
-    let raised =
-        format!("{content}\noffset=1 lines=2001 eof=true next_offset=null final_newline=false\n");
-    let clipped = plain(&raised, 1_024);
-    assert!(clipped.len() <= 1_024);
-    assert!(clipped.contains(" eof=false next_offset="));
-    assert!(!clipped.contains("final_newline"));
-    assert!(!clipped.contains("tail"));
-    assert!(clipped.ends_with(" observation_truncated=true\n"));
-}
-
-#[test]
-fn a_full_output_line_inside_read_content_is_never_kept_as_a_locator() {
-    let content = format!(
-        "{}full output: /state/jobs/session/branch-p1-service.log\n{}",
-        "before\n".repeat(5_000),
-        "after\n".repeat(5_000)
-    );
-    let raised = format!("{content}offset=1 lines=10001 eof=true next_offset=null\n");
-    let wrapped = serde_json::json!({ "result": raised }).to_string();
-    for body in [raised.as_str(), wrapped.as_str()] {
-        for budget in [0, 160, 512] {
-            let clipped = plain(body, budget);
-            assert!(!clipped.contains("full output:"), "{budget}: {clipped}");
-            assert!(clipped.contains("observation_truncated=true"), "{budget}");
-        }
-    }
-}
-
-/// Only a result its raising program declared a plain read is cut as one: a
-/// process result whose last line happens to match the read metadata grammar
-/// keeps its head, tail and full-output locator.
-#[test]
-fn undeclared_text_ending_in_read_metadata_keeps_its_tail_and_locator() {
-    use super::clip_observation_text;
-    let path = "full output: /state/jobs/session/branch-p1-service.log";
-    let body = format!(
-        "{}{path}\noffset=1 lines=2 eof=true next_offset=null\n",
-        "build step ok\n".repeat(20_000)
-    );
-    for wrapped in [false, true] {
-        let body = if wrapped {
-            serde_json::json!({ "result": body }).to_string()
-        } else {
-            body.clone()
-        };
-        for budget in [0, 512, 4_096] {
-            let clipped = clip_observation_text(&body, budget);
-            assert!(clipped.contains(path), "{budget}: locator lost: {clipped}");
-            assert!(!clipped.contains("observation_truncated"), "{budget}");
-            if budget != 0 {
-                assert!(clipped.contains("omitted"), "{budget}: not head and tail");
-                assert!(
-                    clipped.contains("offset=1 lines=2 eof=true next_offset=null"),
-                    "{budget}: tail lost"
-                );
-            }
-        }
-    }
-}
-
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// One canonical read raised through `presentation`'s Direct read: the raised
-/// outcome and its `{"result": string}` text.
-fn raise_read(
-    presentation: plakous_tools::CodingPresentation,
-    canonical: &serde_json::Value,
-) -> TestResult<(plakous_tools::ToolOutcome, String)> {
-    use plakous::tools::{CodingPresentationExt as _, standard_coding_packs_in_memory};
+fn raise_read(canonical: &serde_json::Value) -> TestResult<(plakous_tools::ToolOutcome, String)> {
+    use plakous::tools::{CodingRole, compile_surface, standard_coding_packs_in_memory};
     use plakous_model::{
         AttemptId, CallId, Digest, DigestDomain, IntegrationClass, RunId, ToolCorrelation,
         ToolName, ToolResultPart, TurnId,
     };
     use plakous_tools::{
-        CodingPresentation, PROCESS_TOOL_PROJECTION_REVISION, ProviderModelProjectionIdentityV2,
-        ToolInvocationRequest, ToolOutcome, ToolRegistryBuilder, register_packs,
+        PROCESS_TOOL_PROJECTION_REVISION, ProviderModelProjectionIdentityV2, ToolInvocationRequest,
+        ToolOutcome, ToolRegistryBuilder, register_packs,
     };
     let mut builder = ToolRegistryBuilder::default();
     register_packs(&standard_coding_packs_in_memory()?, &mut builder)?;
@@ -582,24 +436,22 @@ fn raise_read(
         effective,
         PROCESS_TOOL_PROJECTION_REVISION,
     )?;
-    let map = presentation.projection_map(
+    let map = compile_surface(
         plakous_tools::JobConfig::default(),
+        CodingRole::Mutate,
         builder.freeze(),
         target,
-    )?;
-    let (name, arguments) = match presentation {
-        CodingPresentation::Claude => ("Read", r#"{"file_path":"a.txt"}"#),
-        CodingPresentation::Grok => ("read_file", r#"{"target_file":"a.txt"}"#),
-        _ => ("read", r#"{"path":"a.txt"}"#),
-    };
+        &[],
+    )?
+    .into_projection();
     let request = ToolInvocationRequest::new(
         "00000000-0000-7000-8000-000000000a01".parse::<RunId>()?,
         "00000000-0000-7000-8000-000000000a02".parse::<TurnId>()?,
         "00000000-0000-7000-8000-000000000a03".parse::<AttemptId>()?,
         "00000000-0000-7000-8000-000000000a04".parse::<CallId>()?,
-        ToolName::new(name)?,
+        ToolName::new("read")?,
         ToolCorrelation::default(),
-        arguments,
+        r#"{"path":"a.txt"}"#,
     );
     let (_, receipt) = map.prepare(request)?.into_parts();
     let raised = map.raise(
@@ -613,14 +465,9 @@ fn raise_read(
     Ok((raised, text))
 }
 
-/// The shape a raised read's mark declares.
 fn raised_shape(raised: &plakous_tools::ToolOutcome) -> super::ObservationShape {
-    use plakous_tools::internal::{RaisedFileRead, raised_file_read};
-    match raised_file_read(raised) {
-        Some(RaisedFileRead::Page(page)) => {
-            super::ObservationShape::ReadPage(Box::new(page.clone()))
-        }
-        Some(RaisedFileRead::PlainWithMetadata) => super::ObservationShape::PlainFileRead,
+    match plakous_tools::internal::raised_file_read(raised) {
+        Some(page) => super::ObservationShape::ReadPage(Box::new(page.clone())),
         None => super::ObservationShape::Text,
     }
 }
@@ -635,11 +482,8 @@ struct RaisedPage {
 }
 
 impl RaisedPage {
-    fn raise(
-        presentation: plakous_tools::CodingPresentation,
-        canonical: &serde_json::Value,
-    ) -> TestResult<Self> {
-        let (raised, wrapped) = raise_read(presentation, canonical)?;
+    fn raise(canonical: &serde_json::Value) -> TestResult<Self> {
+        let (raised, wrapped) = raise_read(canonical)?;
         let shape = raised_shape(&raised);
         if !matches!(shape, super::ObservationShape::ReadPage(_)) {
             return Err("a Direct read page carries no page mark".into());
@@ -680,25 +524,17 @@ fn canonical_page(content: &str, lines: usize, eof: bool) -> serde_json::Value {
     })
 }
 
-const CAT_N_NOTES: &str = "... 3 lines longer than 2000 characters were clipped\n... invalid UTF-8 was replaced with U+FFFD\n... page truncated to fit the context budget\n";
 const PI_NOTES: &str = "\n[3 lines longer than 2000 characters were clipped]\n\n[invalid UTF-8 was replaced with U+FFFD]\n\n";
 
-/// What a cut of `bare` showing `shown` lines must be, given the lines kept.
-fn expected_cut(
-    presentation: plakous_tools::CodingPresentation,
-    head: &str,
-    shown: usize,
-) -> String {
+fn expected_cut(head: &str, shown: usize) -> String {
     let next = 7 + shown;
-    match presentation {
-        plakous_tools::CodingPresentation::Claude => {
-            format!("{head}{CAT_N_NOTES}... more lines; next_offset={next}")
-        }
-        _ if shown == 0 => format!("{head}{PI_NOTES}[Use offset={next} to continue.]"),
-        _ => format!(
+    if shown == 0 {
+        format!("{head}{PI_NOTES}[Use offset={next} to continue.]")
+    } else {
+        format!(
             "{head}{PI_NOTES}[Showing lines 7-{}. Use offset={next} to continue.]",
             next - 1
-        ),
+        )
     }
 }
 
@@ -716,14 +552,9 @@ fn kept_head<'a>(bare: &str, inner: &'a str) -> (&'a str, usize) {
     (&inner[..end], shown)
 }
 
-const PAGE_PRESENTATIONS: [plakous_tools::CodingPresentation; 2] = [
-    plakous_tools::CodingPresentation::Claude,
-    plakous_tools::CodingPresentation::Pi,
-];
-
-/// Claude's `cat -n` read and pi's read are cut head-first to whole lines, by
-/// their raising program's mark: the page's notes stay, and each says in its
-/// own words where to continue after the last line shown.
+/// A read page is cut head-first to whole lines, by its raising program's
+/// mark: the page's notes stay, and it says where to continue after the
+/// last line shown.
 #[test]
 fn a_cut_read_page_stays_head_first_and_continues_after_the_lines_shown() -> TestResult {
     use super::{CUT_FLOOR_BYTES, OBSERVATION_EXHAUSTED};
@@ -731,14 +562,14 @@ fn a_cut_read_page_stays_head_first_and_continues_after_the_lines_shown() -> Tes
     for index in 0..2_000 {
         writeln!(content, "line {index} \"quoted\" λ")?;
     }
-    for presentation in PAGE_PRESENTATIONS {
-        let page = RaisedPage::raise(presentation, &canonical_page(&content, 2_000, false))?;
+    {
+        let page = RaisedPage::raise(&canonical_page(&content, 2_000, false))?;
         for wrapped in [false, true] {
             for budget in [0, 160, 512, 4_096, 32_768] {
                 let (inner, size) = page.cut(wrapped, budget)?;
                 assert!(
                     size <= budget.max(CUT_FLOOR_BYTES + OBSERVATION_EXHAUSTED.len() + 64),
-                    "{presentation:?} {wrapped} {budget}: {size} bytes"
+                    "{wrapped} {budget}: {size} bytes"
                 );
                 let (head, shown) = kept_head(&page.bare, &inner);
                 let head = if shown == 0 {
@@ -746,17 +577,9 @@ fn a_cut_read_page_stays_head_first_and_continues_after_the_lines_shown() -> Tes
                 } else {
                     head.to_owned()
                 };
-                assert_eq!(
-                    inner,
-                    expected_cut(presentation, &head, shown),
-                    "{presentation:?} {wrapped} {budget}"
-                );
+                assert_eq!(inner, expected_cut(&head, shown), "{wrapped} {budget}");
                 assert!(!inner.contains("omitted"), "{budget}: head and tail cut");
-                assert_eq!(
-                    budget < 512,
-                    shown == 0,
-                    "{presentation:?} {wrapped} {budget}"
-                );
+                assert_eq!(budget < 512, shown == 0, "{wrapped} {budget}");
             }
         }
     }
@@ -768,15 +591,15 @@ fn a_cut_read_page_stays_head_first_and_continues_after_the_lines_shown() -> Tes
 #[test]
 fn a_cut_crlf_read_page_keeps_whole_lines_and_drops_the_unterminated_tail() -> TestResult {
     let content = "a\r\n".repeat(2_000) + "tail";
-    for presentation in PAGE_PRESENTATIONS {
-        let page = RaisedPage::raise(presentation, &canonical_page(&content, 2_001, true))?;
+    {
+        let page = RaisedPage::raise(&canonical_page(&content, 2_001, true))?;
         for wrapped in [false, true] {
             let (inner, size) = page.cut(wrapped, 1_024)?;
-            assert!(size <= 1_024, "{presentation:?} {wrapped}: {size} bytes");
+            assert!(size <= 1_024, "{wrapped}: {size} bytes");
             let (head, shown) = kept_head(&page.bare, &inner);
-            assert!(shown > 0, "{presentation:?} {wrapped}");
-            assert!(head.ends_with("a\r\n"), "{presentation:?} {wrapped}");
-            assert_eq!(inner, expected_cut(presentation, head, shown));
+            assert!(shown > 0, "{wrapped}");
+            assert!(head.ends_with("a\r\n"), "{wrapped}");
+            assert_eq!(inner, expected_cut(head, shown));
             assert!(!inner.contains("tail"));
         }
     }
@@ -791,15 +614,15 @@ fn a_read_page_that_fits_no_line_leads_with_the_capacity_guidance() -> TestResul
     use super::OBSERVATION_EXHAUSTED;
     let long = format!("{}\nshort\n", "λ".repeat(1_999));
     let many = "short line\n".repeat(500);
-    for presentation in PAGE_PRESENTATIONS {
+    {
         for (content, lines, budget) in [(&long, 2, 1_024), (&long, 2, 0), (&many, 500, 0)] {
-            let page = RaisedPage::raise(presentation, &canonical_page(content, lines, true))?;
+            let page = RaisedPage::raise(&canonical_page(content, lines, true))?;
             for wrapped in [false, true] {
                 let (inner, _) = page.cut(wrapped, budget)?;
                 assert_eq!(
                     inner,
-                    expected_cut(presentation, &format!("{OBSERVATION_EXHAUSTED}\n"), 0),
-                    "{presentation:?} {wrapped} {budget}"
+                    expected_cut(&format!("{OBSERVATION_EXHAUSTED}\n"), 0),
+                    "{wrapped} {budget}"
                 );
             }
         }
@@ -808,16 +631,13 @@ fn a_read_page_that_fits_no_line_leads_with_the_capacity_guidance() -> TestResul
 }
 
 /// Text is never sniffed as a read page: a process result that ends in a line
-/// like either presentation's continuation keeps its head, tail and locator,
+/// like a read page's continuation keeps its head, tail and locator,
 /// and so does a body its page mark does not describe.
 #[test]
 fn unmarked_text_ending_like_a_read_page_keeps_its_tail_and_locator() -> TestResult {
     use super::clip_observation_text;
     let path = "full output: /state/jobs/session/branch-p1-service.log";
-    let page = RaisedPage::raise(
-        plakous_tools::CodingPresentation::Claude,
-        &canonical_page("one\ntwo\n", 2, false),
-    )?;
+    let page = RaisedPage::raise(&canonical_page("one\ntwo\n", 2, false))?;
     for tail in [
         "     1\tfoo\n... page truncated to fit the context budget\n... more lines; next_offset=12",
         "foo\n\n[Showing lines 1-2. Use offset=3 to continue.]",
@@ -860,8 +680,8 @@ fn a_restart_reconciled_read_page_is_cut_as_text() -> TestResult {
     for index in 0..2_000 {
         writeln!(content, "line {index}")?;
     }
-    for presentation in PAGE_PRESENTATIONS {
-        let (raised, text) = raise_read(presentation, &canonical_page(&content, 2_000, false))?;
+    {
+        let (raised, text) = raise_read(&canonical_page(&content, 2_000, false))?;
         let result = ToolResultBlock::new(
             "00000000-0000-7000-8000-000000000a05".parse::<CallId>()?,
             ToolExecutionOwner::Local,
@@ -890,15 +710,11 @@ fn a_restart_reconciled_read_page_is_cut_as_text() -> TestResult {
                 return Err("clipped read was not one text part".into());
             };
             let text = text.text();
+            assert_eq!(text.contains("omitted"), !head_first, "{text}");
             assert_eq!(
-                text.contains("omitted"),
+                text.contains("offset=2007 to continue"),
                 !head_first,
-                "{presentation:?}: {text}"
-            );
-            assert_eq!(
-                text.contains("next_offset=2007") || text.contains("offset=2007 to continue"),
-                !head_first,
-                "{presentation:?}: {text}"
+                "{text}"
             );
         }
     }

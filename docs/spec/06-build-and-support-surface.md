@@ -327,8 +327,8 @@ A manual run rehearses packaging without publishing artifacts or crates;
 tag only a passing commit. Before tagging, review each upstream reference
 enrolled in `tools/dev/upstream-references.json` against its latest stable
 upstream harness release outside the grace window defined in
-`tools/dev/upstream_currency.py`. Adopt model-visible differences or record
-an explicit decision with a reason. Release verification requires a recorded
+`tools/dev/upstream_currency.py`. Adopt wire, header and client-version
+differences or record an explicit decision with a reason. Release verification requires a recorded
 upstream snapshot covering the cutoff and checks it offline.
 RCs never become latest and never publish crates.
 Pin actions by full SHA and repin the stable installer before final
@@ -383,9 +383,9 @@ The portable library closures stay free of both.
 ### 7.2 Licenses
 
 Workspace MIT does not relicense vendored code. The published `plakous`
-facade package declares `MIT AND Apache-2.0` for its bundled excerpts. The
-release third-party inventory lists the facade and includes the excerpts'
-license and notice. Review allowances by crate and license, not blanket
+facade package is MIT; its NOTICE attributes the adapted pi tool descriptions
+and schemas, and the release third-party inventory lists the facade with that
+notice. Review allowances by crate and license, not blanket
 permission for a source or license kind.
 Include supplemental upstream attributions and full licenses in release
 notices; the allowlist and confidence threshold live in cargo-deny policy.

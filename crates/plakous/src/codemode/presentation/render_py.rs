@@ -1,14 +1,11 @@
-//! Python-flavoured catalogs: `exec_py` and the bootstrap of async tool
-//! wrappers a Python session runs before its first cell.
+//! The Python `exec` description and the bootstrap of async tool wrappers
+//! a Python session runs before its first cell.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::text::{
-    PLAKOUS_PY_PTC_CUSTOM_RUN_DESCRIPTION, PLAKOUS_PY_PTC_RUN_CATALOG_PREAMBLE,
-    PLAKOUS_PY_PTC_RUN_DESCRIPTION_BODY,
-};
+use super::text::{DECLARATIONS_HEADER, PYTHON_BODY, source_sentence};
 use super::{CatalogInput, CatalogReturns, CatalogTool};
 use crate::codemode::{PythonBinding, PythonBootstrap, PythonInput};
 
@@ -110,36 +107,40 @@ const PYTHON_KEYWORDS: &[&str] = &[
     "with", "yield",
 ];
 
-/// The structured `exec_py` description over `tools`, in catalog order.
+/// The Python `exec` description over `tools`, in catalog order; `custom`
+/// when `exec` takes raw source.
 #[must_use]
-pub fn python_exec_description(tools: &[CatalogTool]) -> String {
-    let catalog = tools
+pub fn python_exec_description(tools: &[CatalogTool], custom: bool) -> String {
+    let declarations = tools
         .iter()
         .map(|tool| {
-            let signature = tool_signature(tool);
-            format!("- `{}`: {}\n  `{signature}`", tool.name, tool.description)
+            format!(
+                "- {}: {}\n  {}",
+                tool.name,
+                tool.description,
+                tool_signature(tool)
+            )
         })
         .collect::<Vec<_>>()
         .join("\n");
-    format!("{PLAKOUS_PY_PTC_RUN_DESCRIPTION_BODY}{PLAKOUS_PY_PTC_RUN_CATALOG_PREAMBLE}{catalog}")
-}
-
-/// The raw-UTF-8 (custom) `exec_py` description over `tools`: the custom
-/// run preamble, then the structured authoring contract.
-#[must_use]
-pub fn python_custom_exec_description(tools: &[CatalogTool]) -> String {
     format!(
-        "{PLAKOUS_PY_PTC_CUSTOM_RUN_DESCRIPTION}\n\n{}",
-        python_exec_description(tools)
+        "Run Python. {} {PYTHON_BODY}{DECLARATIONS_HEADER}{declarations}",
+        source_sentence(custom, false)
     )
 }
 
+/// The Python type a nested call returns.
+fn return_type(returns: &CatalogReturns) -> String {
+    match returns {
+        CatalogReturns::Text => "str".to_owned(),
+        CatalogReturns::Json(Some(schema)) => render_python_type(schema),
+        CatalogReturns::Json(None) => "object".to_owned(),
+        CatalogReturns::Content => "str | dict".to_owned(),
+    }
+}
+
 fn tool_signature(tool: &CatalogTool) -> String {
-    let result = if tool.returns == CatalogReturns::Object {
-        "dict | list | str | int | float | bool | None"
-    } else {
-        "str"
-    };
+    let result = return_type(&tool.returns);
     let parameters = if let CatalogInput::Structured(schema) = &tool.input {
         let schema = Some(schema);
         let required = schema
@@ -319,7 +320,7 @@ mod tests {
             name: name.to_owned(),
             description: String::new(),
             input: CatalogInput::Text,
-            returns: CatalogReturns::Unknown,
+            returns: CatalogReturns::Text,
         };
         let Err(refused) = python_bootstrap(&[named("mcp__a-b"), named("mcp__a_b")]) else {
             panic!("two tools that take one Python name were accepted");

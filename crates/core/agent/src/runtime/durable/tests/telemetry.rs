@@ -546,8 +546,6 @@ async fn runtime_telemetry_turn_compaction_finished_carries_turn_context() -> Te
 fn real_measured_registry() -> TestResult<FrozenToolRegistry> {
     use plakous_tools::ToolPack as _;
     let mut registrations = plakous::tools::FilesToolPack::default().registrations()?;
-    registrations.extend(plakous::tools::SearchToolPack.registrations()?);
-    registrations.push(plakous::tools::SearchToolPack::list_entries_registration()?);
     registrations.extend(Arc::new(ProcessSessionTools::posix_sh()?).registrations()?);
     // The Direct exposure lists tools by name; the configured tools must match.
     registrations.sort_by(|left, right| left.name().cmp(right.name()));
@@ -617,22 +615,16 @@ async fn runtime_telemetry_measures_the_real_canonical_tools_without_content() -
         .with_scripted_tool_calls([
             (
                 0,
-                "read_file",
+                "read",
                 json!({"path": "secret-dir/notes.txt", "offset": 2, "limit": 2}).to_string(),
             ),
             (
                 1,
-                "read_file",
+                "read",
                 json!({"path": "./secret-dir//notes.txt"}).to_string(),
             ),
-            (
-                2,
-                "search_repository",
-                json!({"query": "needle-secret", "path": "."}).to_string(),
-            ),
-            (3, "list_entries", json!({"path": "secret-dir"}).to_string()),
-            (4, "process_session_start", process_start.to_string()),
-            (5, "process_session_poll", process_poll.to_string()),
+            (2, "process_session_start", process_start.to_string()),
+            (3, "process_session_poll", process_poll.to_string()),
         ]),
     );
     let authority = model.authority.clone();
@@ -679,11 +671,11 @@ async fn runtime_telemetry_measures_the_real_canonical_tools_without_content() -
     agent.shutdown().await?;
     let observations = lock_mutex(&sink.observations).clone();
     let rendered = format!("{observations:?}");
-    for secret in ["secret", "hunter2", "PGPASSWORD", "notes", "needle"] {
+    for secret in ["secret", "hunter2", "PGPASSWORD", "notes"] {
         assert!(!rendered.contains(secret), "{secret} reached telemetry");
     }
     let tools = tool_measurements(&observations);
-    assert_eq!(tools.len(), 6, "{tools:?}");
+    assert_eq!(tools.len(), 4, "{tools:?}");
     let (partial, whole) = (tools[0], tools[1]);
     assert!(partial.access_digest.is_some());
     assert_eq!(partial.access_digest, whole.access_digest, "./a//b is a/b");
@@ -696,18 +688,13 @@ async fn runtime_telemetry_measures_the_real_canonical_tools_without_content() -
     );
     assert_eq!(whole.range_first_line, Some(1));
     assert_eq!(whole.page_partial, Some(false));
-    let (search, listing) = (tools[2], tools[3]);
-    assert!(search.access_digest.is_some() && listing.access_digest.is_some());
-    assert_ne!(search.access_digest, partial.access_digest);
-    assert_eq!(search.page_partial, Some(false));
-    assert_eq!(listing.page_partial, Some(false));
-    let start = tools[4];
+    let start = tools[2];
     assert_eq!(
         start.command_class.map(|class| class.as_str().to_owned()),
         Some("sleep".to_owned())
     );
     assert!(start.wait_kind.is_none() && start.access_digest.is_none());
-    let poll = tools[5];
+    let poll = tools[3];
     assert_eq!(poll.wait_count, Some(1));
     assert_eq!(poll.wait_kind, Some(crate::WaitTargetKind::Process));
     assert_eq!(
@@ -722,7 +709,7 @@ async fn runtime_telemetry_measures_the_real_canonical_tools_without_content() -
             _ => None,
         })
         .collect();
-    assert_eq!(models.len(), 7);
+    assert_eq!(models.len(), 5);
     assert!(
         models
             .iter()
@@ -781,7 +768,7 @@ fn want_value_registry(seen: &Arc<Mutex<Vec<(String, bool)>>>) -> TestResult<Fro
     let mut registry = ToolRegistryBuilder::default();
     for (name, field, effect) in [
         ("process_session_start", "command", ToolEffect::Mutating),
-        ("read_file", "path", ToolEffect::ReadOnly),
+        ("read", "path", ToolEffect::ReadOnly),
     ] {
         let definition = ToolDefinition::new(
             ToolName::new(name)?,
@@ -895,7 +882,7 @@ async fn disabled_telemetry_asks_no_executor_for_a_value() -> TestResult {
             Arc::new(WorkspacePolicy::host(directory.path(), ".")?),
             want_value_registry(&seen)?,
             vec![
-                (0, "read_file", json!({"path": "a.txt"}).to_string()),
+                (0, "read", json!({"path": "a.txt"}).to_string()),
                 (
                     1,
                     "process_session_start",
@@ -911,7 +898,7 @@ async fn disabled_telemetry_asks_no_executor_for_a_value() -> TestResult {
         assert_eq!(
             *lock_mutex(&seen),
             [
-                ("read_file".to_owned(), enabled),
+                ("read".to_owned(), enabled),
                 ("process_session_start".to_owned(), enabled),
             ]
         );
@@ -935,7 +922,7 @@ async fn a_read_over_the_observation_budget_reports_one_clip() -> TestResult {
         "create:telemetry-clip",
         Arc::new(WorkspacePolicy::host(directory.path(), ".")?),
         real_measured_registry()?,
-        vec![(0, "read_file", json!({"path": "large.txt"}).to_string())],
+        vec![(0, "read", json!({"path": "large.txt"}).to_string())],
         Arc::new(TelemetryEmitter::enabled(sink.clone())),
         AgentConfig::default().with_observation_budget_cap_bytes(Some(2_048)),
     )

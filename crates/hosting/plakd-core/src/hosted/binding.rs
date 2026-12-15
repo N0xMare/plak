@@ -240,52 +240,49 @@ pub enum CompositionSelection {
     #[default]
     #[serde(rename = "plakous-default")]
     FollowCatalog,
-    /// The vertical's own programmatic tool calling system. Only Codex Code
-    /// Mode (`exec`/`wait`) is enrolled: Codex `CodeModeOnly` rows and `OpenAI`
-    /// API models enrolled as `CodeModeOnly`.
-    NativePtc,
-    /// Harness JavaScript PTC (`exec_js`/`wait_js`), on every vertical.
-    JsPtc,
-    /// Harness Python PTC (`exec_py`/`wait_py`), on every vertical.
-    PyPtc,
-    /// Root-only typed Python SDK (`run_py`).
-    PySdk,
+    /// JavaScript Code Mode on djs (`exec`/`wait`), on every vertical.
+    #[serde(
+        alias = "native-ptc",
+        alias = "native_ptc",
+        alias = "js-ptc",
+        alias = "js_ptc"
+    )]
+    CodeModeJs,
+    /// Python Code Mode on micro-monty (`exec`/`wait`), on every vertical.
+    #[serde(alias = "py-ptc", alias = "py_ptc", alias = "py-sdk", alias = "py_sdk")]
+    CodeModePy,
 }
 
 impl CompositionSelection {
     /// Stable explicit operator/config token, not the resolved runtime profile.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
+        plakd_wire_types::CompositionSelection::as_str(self.wire())
+    }
+
+    const fn wire(self) -> plakd_wire_types::CompositionSelection {
         match self {
-            Self::Direct => "direct",
-            Self::FollowCatalog => "plakous-default",
-            Self::NativePtc => "native-ptc",
-            Self::JsPtc => "js-ptc",
-            Self::PyPtc => "py-ptc",
-            Self::PySdk => "py-sdk",
+            Self::Direct => plakd_wire_types::CompositionSelection::Direct,
+            Self::FollowCatalog => plakd_wire_types::CompositionSelection::FollowCatalog,
+            Self::CodeModeJs => plakd_wire_types::CompositionSelection::CodeModeJs,
+            Self::CodeModePy => plakd_wire_types::CompositionSelection::CodeModePy,
         }
     }
 
-    /// Closed CLI and explicit operator tokens.
+    /// Closed CLI and explicit operator tokens; a retired PTC token reads as
+    /// the Code Mode runtime that replaced it.
     ///
     /// # Errors
-    /// Refuses unknown tokens rather than interpreting aliases or choosing a default.
+    /// Refuses unknown tokens rather than choosing a default.
     pub fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "direct" => Ok(Self::Direct),
-            "plakous-default" => Ok(Self::FollowCatalog),
-            "native-ptc" => Ok(Self::NativePtc),
-            "js-ptc" => Ok(Self::JsPtc),
-            "py-ptc" => Ok(Self::PyPtc),
-            "py-sdk" => Ok(Self::PySdk),
-            _ => Err(
-                "composition must be direct|plakous-default|native-ptc|js-ptc|py-ptc|py-sdk"
-                    .to_owned(),
-            ),
-        }
+        plakd_wire_types::CompositionSelection::parse(value)
+            .map(Self::from)
+            .ok_or_else(|| {
+                "composition must be direct|plakous-default|code-mode-js|code-mode-py".to_owned()
+            })
     }
 
-    /// Config and session persistence spell the same closed token set.
+    /// Config and session persistence spell the same token set.
     ///
     /// # Errors
     /// Returns the same unknown-token refusal as [`Self::parse`].
@@ -296,14 +293,7 @@ impl CompositionSelection {
 
 impl From<CompositionSelection> for plakd_wire_types::CompositionSelection {
     fn from(value: CompositionSelection) -> Self {
-        match value {
-            CompositionSelection::Direct => Self::Direct,
-            CompositionSelection::FollowCatalog => Self::FollowCatalog,
-            CompositionSelection::NativePtc => Self::NativePtc,
-            CompositionSelection::JsPtc => Self::JsPtc,
-            CompositionSelection::PyPtc => Self::PyPtc,
-            CompositionSelection::PySdk => Self::PySdk,
-        }
+        value.wire()
     }
 }
 
@@ -312,10 +302,8 @@ impl From<plakd_wire_types::CompositionSelection> for CompositionSelection {
         match value {
             plakd_wire_types::CompositionSelection::Direct => Self::Direct,
             plakd_wire_types::CompositionSelection::FollowCatalog => Self::FollowCatalog,
-            plakd_wire_types::CompositionSelection::NativePtc => Self::NativePtc,
-            plakd_wire_types::CompositionSelection::JsPtc => Self::JsPtc,
-            plakd_wire_types::CompositionSelection::PyPtc => Self::PyPtc,
-            plakd_wire_types::CompositionSelection::PySdk => Self::PySdk,
+            plakd_wire_types::CompositionSelection::CodeModeJs => Self::CodeModeJs,
+            plakd_wire_types::CompositionSelection::CodeModePy => Self::CodeModePy,
         }
     }
 }

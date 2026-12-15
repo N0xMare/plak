@@ -537,7 +537,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
             "Justfile",
             "tools/musl/musl.just",
             "tools/perf/perf.just",
-            "tools/prompts/prompts.just",
             "tools/dev/dev.just",
             "tools/dev/upstream.just",
             "tools/gate/test-env.sh",

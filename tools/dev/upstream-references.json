@@ -17,11 +17,5 @@
     "version": "1.0.106",
     "reviewed_at": "2026-12-11",
     "binding": {"file": "crates/providers/plakous-providers/src/xai/responses_dialect.rs", "selector": "const SUPERGROK_REFERENCE_CLIENT_VERSION"}
-  },
-  "pi": {
-    "source": {"kind": "npm", "package": "@earendil-works/pi-coding-agent"},
-    "version": "1.10.0",
-    "reviewed_at": "2026-12-12",
-    "binding": {"file": "crates/plakous/src/prompt_impl/bases/pi.rs", "selector": "//! The pi pack's base instruction, in pi ", "suffix": "'s structure."}
   }
 }

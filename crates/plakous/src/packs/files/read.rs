@@ -1,10 +1,10 @@
 use crate::packs::files::text::{
-    PLAKOUS_TOOL_READ_BINARY, PLAKOUS_TOOL_READ_FILE_DESCRIPTION, PLAKOUS_TOOL_READ_OFFSET_PAST_EOF,
+    PLAKOUS_TOOL_READ_BINARY, PLAKOUS_TOOL_READ_DESCRIPTION, PLAKOUS_TOOL_READ_OFFSET_PAST_EOF,
 };
 use plakous_model::{ToolConcurrency, ToolDefinition, ToolEffect};
 use plakous_tools::object_schema;
-use plakous_tools::standard_definition;
-use plakous_tools::{MAX_STANDARD_TEXT_BYTES, READ_FILE_CAPABILITY_NAME};
+use plakous_tools::{MAX_STANDARD_TEXT_BYTES, READ_CAPABILITY_NAME};
+use plakous_tools::{StandardOutput, standard_definition};
 use plakous_tools::{
     ToolContext, ToolExecutor, ToolFuture, ToolInvocation, ToolOutcome, ToolRuntimeError,
     ToolRuntimeErrorKind, WorkspaceReadSliceRequest,
@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use crate::packs::files::relative_workspace_path;
 
+mod image;
 pub(crate) mod skill_root;
 
 #[derive(Clone)]
@@ -35,8 +36,8 @@ impl ReadFileTool {
     ) -> Result<(ToolDefinition, Self), ToolRuntimeError> {
         Ok((
             standard_definition(
-                READ_FILE_CAPABILITY_NAME,
-                PLAKOUS_TOOL_READ_FILE_DESCRIPTION,
+                READ_CAPABILITY_NAME,
+                PLAKOUS_TOOL_READ_DESCRIPTION,
                 object_schema(
                     json!({
                         "path": {"type": "string"},
@@ -45,6 +46,7 @@ impl ReadFileTool {
                     }),
                     &["path"],
                 ),
+                StandardOutput::ModelContent,
                 ToolConcurrency::Parallel,
                 ToolEffect::ReadOnly,
             )?,
@@ -83,15 +85,9 @@ impl ToolExecutor for ReadFileTool {
             }
             let limit = args
                 .limit
-                .map_or(Ok(200), |value| exact_u64(value, "read limit is invalid"))?
+                .map_or(Ok(2_000), |value| exact_u64(value, "read limit is invalid"))?
                 .clamp(1, 2_000);
-            let page_bytes = read_response_bytes(&invocation);
-            if invocation
-                .exposure()
-                .is_some_and(|binding| binding.exposed_name().as_str() == "Read")
-                && let Some(outcome) =
-                    crate::packs::files::visual::claude_read(&context, &args.path).await?
-            {
+            if let Some(outcome) = image::read_image(&context, &args.path).await? {
                 return Ok(outcome);
             }
             read_text_page(
@@ -101,7 +97,7 @@ impl ToolExecutor for ReadFileTool {
                 args,
                 start_line,
                 limit,
-                page_bytes,
+                READ_PAGE_BYTES,
             )
             .await
         })
@@ -186,24 +182,11 @@ async fn read_text_page(
             .saturating_sub(selected) as u64,
         value_text,
     )?;
-    if let Some(revision) = leading.revision {
-        context
-            .environment()
-            .record_text_read(context.run_id(), &args.path, revision);
-    }
     Ok(outcome)
 }
 
-fn read_response_bytes(invocation: &ToolInvocation) -> usize {
-    if invocation
-        .exposure()
-        .is_some_and(|binding| binding.exposed_name().as_str() == "read")
-    {
-        50 * 1024
-    } else {
-        READ_RESPONSE_BYTES
-    }
-}
+/// The text one read page holds at most.
+const READ_PAGE_BYTES: usize = 50 * 1024;
 
 fn read_outcome(
     path: String,

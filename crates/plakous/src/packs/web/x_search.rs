@@ -3,32 +3,28 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use plakous_tools::{CodingPresentation, RetrievalRequest, ToolRuntimeError, object_schema};
+use plakous_tools::{RetrievalRequest, ToolRuntimeError, object_schema};
 
 use crate::packs::web::text::PLAKOUS_WEB_X_SEARCH_DESCRIPTION;
 use crate::packs::web::{MAX_DOMAINS, MAX_QUERY_BYTES, Shape, invalid, require_text};
 
-/// Only the Grok vocabulary presents X search.
-pub(crate) fn shape(presentation: CodingPresentation) -> Option<Shape> {
-    match presentation {
-        CodingPresentation::Grok => Some(Shape {
-            name: "x_search",
-            description: PLAKOUS_WEB_X_SEARCH_DESCRIPTION,
-            schema: object_schema(
-                json!({
-                    "query": {"type": "string", "minLength": 2, "maxLength": MAX_QUERY_BYTES},
-                    "handles": {
-                        "type": "array",
-                        "items": {"type": "string", "minLength": 1, "maxLength": 15},
-                        "maxItems": MAX_DOMAINS
-                    },
-                    "from_date": {"type": "string", "minLength": 10, "maxLength": 10},
-                    "to_date": {"type": "string", "minLength": 10, "maxLength": 10}
-                }),
-                &["query"],
-            ),
-        }),
-        CodingPresentation::Codex | CodingPresentation::Claude | CodingPresentation::Pi => None,
+pub(crate) fn shape() -> Shape {
+    Shape {
+        name: "x_search",
+        description: PLAKOUS_WEB_X_SEARCH_DESCRIPTION,
+        schema: object_schema(
+            json!({
+                "query": {"type": "string", "minLength": 2, "maxLength": MAX_QUERY_BYTES},
+                "handles": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1, "maxLength": 15},
+                    "maxItems": MAX_DOMAINS
+                },
+                "from_date": {"type": "string", "minLength": 10, "maxLength": 10},
+                "to_date": {"type": "string", "minLength": 10, "maxLength": 10}
+            }),
+            &["query"],
+        ),
     }
 }
 

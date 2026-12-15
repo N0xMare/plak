@@ -5,21 +5,22 @@ use std::sync::Arc;
 use super::*;
 use crate::packs::process::canonical::{
     CanonicalProcessAwaitRequest, CanonicalProcessInputDisposition, CanonicalProcessPollRequest,
-    CanonicalProcessStartRequest, CanonicalProcessWriteRequest, CodexWriteArgs,
+    CanonicalProcessStartRequest, CanonicalProcessWriteRequest,
 };
 use crate::packs::process::output::push_output_file;
-use crate::packs::process::projection::{codex_exec_command_schema, write_stdin_schema};
 use plakous_model::{
-    AttemptId, CallId, IntegrationClass, RunId, ToolCorrelation, ToolEffect, ToolName, TurnId,
+    AttemptId, CallId, Digest, DigestDomain, IntegrationClass, RunId, SemanticJsonV1,
+    ToolCorrelation, ToolEffect, ToolName, TurnId,
 };
 use plakous_tools::internal::{
     ProcessSessionUpdate, authorization_binding, authorization_grant, bind_effect_dispatch,
     executor, process_session_update, tool_context,
 };
 use plakous_tools::{
-    EffectAuthorizationGrantSource, ExecutionEnvironment, FrozenToolRegistry, ProgressSink,
-    ToolExecutor, ToolInvocationRequest, ToolOutcomeKind, ToolPolicyRevision, ToolRegistryBuilder,
-    ToolRegistryLimits, register_packs,
+    EffectAuthorizationGrantSource, ExecutionEnvironment, FrozenToolRegistry,
+    PROCESS_TOOL_PROJECTION_REVISION, ProgressSink, ProviderModelProjectionIdentityV2,
+    ToolExecutor, ToolInvocationRequest, ToolOutcomeKind, ToolPolicyRevision, ToolProjectionMap,
+    ToolRegistryBuilder, ToolRegistryLimits, register_packs,
 };
 
 #[test]
@@ -100,62 +101,39 @@ async fn process_values_are_demand_driven_and_leave_canonical_text_unchanged()
     Ok(())
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn leftover_jobs_raise_leader_status_and_handle_in_every_shell_vocabulary()
--> Result<(), Box<dyn Error>> {
-    let command = "sleep 30 & exit 7";
-    for (kind, tool, arguments) in [
-        (
-            ProcessToolProjectionKind::PiBash,
-            "bash",
-            json!({"command": command}),
-        ),
-        (
-            ProcessToolProjectionKind::CodexUnifiedExec,
-            "exec_command",
-            json!({"cmd": command, "login": false}),
-        ),
-        (
-            ProcessToolProjectionKind::GrokTerminal,
-            "run_terminal_command",
-            json!({"command": command, "description": "start service"}),
-        ),
-        (
-            ProcessToolProjectionKind::ClaudeOAuthBash,
-            "Bash",
-            json!({"command": command}),
-        ),
-    ] {
-        let workspace = tempfile::tempdir()?;
-        let environment = Arc::new(ExecutionEnvironment::host(
-            plakous_tools::ExecutionEnvironmentScope::Run(RunId::from_str(
-                "00000000-0000-0000-0000-000000000606",
-            )?),
-            workspace.path(),
-            ".",
-            plakous_tools::ExecutionEnvironmentConfig::default(),
-        )?);
-        let sessions = environment.joined_process_sessions()?;
-        let registry = process_session_registry()?;
-        let map = unified_exec_projection(registry.clone(), kind)?;
-        let outcome =
-            execute_projected_process_tool(&registry, &map, environment, tool, arguments).await?;
-        let value: Value = serde_json::from_str(&outcome.joined_text())?;
-        assert_eq!(value["exit_code"], 7, "{kind:?}: {value}");
-        assert!(
-            value["output"]
-                .as_str()
-                .ok_or("output")?
-                .contains("1 process still running as job")
-        );
-        assert!(value["session_id"].as_u64().is_some() || value["task_id"].as_str().is_some());
-        assert_eq!(sessions.running_job_count(), 1);
-        sessions.stop_jobs(
-            plakous_tools::JobStopReason::Model,
-            std::time::Duration::from_millis(200),
-        )?;
-    }
+async fn leftover_jobs_raise_leader_status_and_the_session_id() -> Result<(), Box<dyn Error>> {
+    let workspace = tempfile::tempdir()?;
+    let environment = Arc::new(ExecutionEnvironment::host(
+        plakous_tools::ExecutionEnvironmentScope::Run(RunId::from_str(
+            "00000000-0000-0000-0000-000000000606",
+        )?),
+        workspace.path(),
+        ".",
+        plakous_tools::ExecutionEnvironmentConfig::default(),
+    )?);
+    let sessions = environment.joined_process_sessions()?;
+    let registry = process_session_registry()?;
+    let map = process_projection(registry.clone())?;
+    let outcome = execute_projected_process_tool(
+        &registry,
+        &map,
+        environment,
+        "bash",
+        json!({"command": "sleep 30 & exit 7"}),
+    )
+    .await?;
+    let value: Value = serde_json::from_str(&outcome.joined_text())?;
+    assert_eq!(value["exit_code"], 7, "{value}");
+    let output = value["output"].as_str().ok_or("output")?;
+    assert!(output.contains("1 process still running as job"));
+    assert!(output.contains("process_stop"), "{output}");
+    assert!(value["session_id"].as_u64().is_some());
+    assert_eq!(sessions.running_job_count(), 1);
+    sessions.stop_jobs(
+        plakous_tools::JobStopReason::Model,
+        std::time::Duration::from_millis(200),
+    )?;
     Ok(())
 }
 
@@ -270,7 +248,7 @@ fn process_await_wait_does_not_reserve_a_blocking_worker() -> Result<(), Box<dyn
     let outcome = result??;
     let value: Value = serde_json::from_str(&outcome.joined_text())?;
     assert_eq!(value["tasks"][0]["status"], "running");
-    assert_eq!(value["tasks"][0]["task_id"], format!("p{handle}"));
+    assert_eq!(value["tasks"][0]["session_id"], handle);
     Ok(())
 }
 #[test]
@@ -320,30 +298,12 @@ fn process_executor_revision_rotates_the_exact_tuple_and_rejects_v2() -> Result<
         definition,
         executor,
     ))?;
-    let effective_configuration = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::EffectiveProviderConfiguration,
-        5,
-        &[b"predecessor-process-configuration"],
-    )?)?)?;
-    let target = ProviderModelProjectionIdentityV2::new(
-        IntegrationClass::Standard,
-        "test.responses",
-        "test.route",
-        "test.profile.r1",
-        PROCESS_PROJECTION_FAMILY,
-        "test-model",
-        "test-model",
-        effective_configuration,
-        PROCESS_TOOL_PROJECTION_REVISION,
-    )?;
-    let error = ProcessToolProjectionKind::CodexUnifiedExec
-        .projection_map(
-            plakous_tools::JobConfig::default(),
-            builder.freeze(),
-            target,
-        )
+    let error = process_projection(builder.freeze())
         .err()
         .ok_or("predecessor process tuple unexpectedly enrolled")?;
+    let error = error
+        .downcast::<ToolRuntimeError>()
+        .map_err(|_| "not a tool runtime error")?;
     assert_eq!(error.kind(), ToolRuntimeErrorKind::Registration);
     Ok(())
 }
@@ -455,7 +415,7 @@ async fn await_chatty_terminal_deduplicates_and_reports_consumed_jobs() -> Resul
 }
 
 #[test]
-fn await_schemas_require_exactly_one_nonempty_id_form() -> Result<(), Box<dyn Error>> {
+fn await_schemas_require_exactly_one_nonempty_id_form() {
     for ids in [
         json!({}),
         json!({"session_ids":[]}),
@@ -475,18 +435,6 @@ fn await_schemas_require_exactly_one_nonempty_id_form() -> Result<(), Box<dyn Er
             .is_ok_and(|request| request.validate().is_ok());
         assert!(!single && !multiple, "{args}");
     }
-    let grok = ProcessToolProjectionKind::GrokTerminal.tools(plakous_tools::JobConfig::default())?;
-    for args in [
-        json!({}),
-        json!({"task_ids":[]}),
-        json!({"task_ids":vec!["p1";129]}),
-    ] {
-        assert!(
-            grok[1].schema().parse_instance(&args.to_string()).is_err(),
-            "{args}"
-        );
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -736,246 +684,6 @@ fn canonical_process_registration_rejects_shell_identity_drift() -> Result<(), T
 }
 
 #[test]
-fn exact_process_projection_schemas_are_v2_bound_goldens() -> Result<(), ToolRuntimeError> {
-    let codex =
-        ProcessToolProjectionKind::CodexUnifiedExec.tools(plakous_tools::JobConfig::default())?;
-    assert_eq!(codex.len(), 2);
-    assert_eq!(codex[0].name().as_str(), "exec_command");
-    assert_eq!(codex[1].name().as_str(), "write_stdin");
-    assert_eq!(
-        codex[0].description(),
-        text::codex_bound_description(
-            PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION,
-            plakous_tools::JobConfig::default(),
-            true,
-        )
-    );
-    // A fresh start yields after yield_time_ms, so the job budget is absent.
-    assert!(codex[0].description().contains(
-        "A still-running command continues in the background with its session id after yield_time_ms;"
-    ));
-    assert!(!codex[0].description().contains("foreground budget"));
-    assert_eq!(
-        codex[1].description(),
-        text::codex_bound_description(
-            PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION,
-            plakous_tools::JobConfig::default(),
-            false,
-        )
-    );
-    assert!(
-        !codex[1].description().contains("still-running command"),
-        "write_stdin repeats the job-lifetime sentence: {}",
-        codex[1].description()
-    );
-    assert_eq!(
-        codex[0].schema().document().value().as_ref(),
-        &codex_exec_command_schema()
-    );
-    assert_eq!(
-        codex[1].schema().document().value().as_ref(),
-        &write_stdin_schema()
-    );
-    let exact_output = object_schema(
-        json!({
-            "exit_code": {"type":"integer"},
-            "session_id": {"type":"integer","minimum":1},
-            "status": {"type":"string","enum":["leftover","timed_out","terminated","cancelled","output_limit","failed","outcome_unknown","released","cleanup_unresolved"]},
-            "output": {"type":"string"}
-        }),
-        &["output"],
-    );
-    assert_eq!(
-        codex[0].output_schema().document().value().as_ref(),
-        &exact_output
-    );
-    assert_eq!(
-        codex[1].output_schema().document().value().as_ref(),
-        &exact_output
-    );
-    assert_eq!(
-        codex[0].schema().document().value()["required"],
-        json!(["cmd"])
-    );
-    assert_eq!(
-        codex[0].schema().document().value()["properties"]["yield_time_ms"]["description"],
-        "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms."
-    );
-    assert_eq!(
-        codex[0].schema().document().value()["properties"]["yield_time_ms"]["type"],
-        "number"
-    );
-    assert_eq!(
-        codex[1].schema().document().value()["required"],
-        json!(["session_id"])
-    );
-    codex[1]
-        .schema()
-        .parse_instance(r#"{"session_id":1,"chars":"hello\n"}"#)
-        .map_err(projection_arguments)?;
-    assert!(
-        serde_json::from_str::<CodexWriteArgs>(r#"{"session_id":1,"chars":"hello\n"}"#).is_ok()
-    );
-    assert_eq!(codex[0].output_schema(), codex[1].output_schema());
-    assert_eq!(
-        codex[0].output_schema().document().value()["required"],
-        json!(["output"])
-    );
-    assert!(
-        codex[0]
-            .schema()
-            .parse_instance(r#"{"cmd":"true"}"#)
-            .is_ok()
-    );
-    for invalid in [
-        r#"{"session_id":1}"#,
-        r"{}",
-        r#"{"cmd":"true","sandbox_permissions":"use_default"}"#,
-        r#"{"cmd":"true","justification":"ok"}"#,
-        r#"{"cmd":"true","prefix_rule":["git","pull"]}"#,
-        r#"{"cmd":"true","shell":"/bin/bash"}"#,
-        r#"{"cmd":"true","unknown":1}"#,
-    ] {
-        assert!(
-            codex[0].schema().parse_instance(invalid).is_err(),
-            "{invalid}"
-        );
-    }
-
-    let grok = ProcessToolProjectionKind::GrokTerminal.tools(plakous_tools::JobConfig::default())?;
-    assert_eq!(
-        grok.iter()
-            .map(|tool| tool.name().as_str())
-            .collect::<Vec<_>>(),
-        [
-            "run_terminal_command",
-            "get_command_or_subagent_output",
-            "kill_command_or_subagent"
-        ]
-    );
-    assert_eq!(grok[0].name().as_str(), "run_terminal_command");
-    assert_eq!(
-        grok[0].description(),
-        text::bound_description(
-            PLAKOUS_GROK_RUN_TERMINAL_COMMAND_DESCRIPTION,
-            plakous_tools::JobConfig::default(),
-            ProcessToolProjectionKind::GrokTerminal,
-            true,
-        )
-    );
-    assert!(
-        grok[0]
-            .description()
-            .contains(PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT)
-    );
-    assert!(
-        grok[0].schema().document().value()["properties"]
-            .get("background")
-            .is_none()
-    );
-    assert!(
-        grok[0].output_schema().document().value()["properties"]
-            .get("task_id")
-            .is_some()
-    );
-    assert!(
-        grok[0].output_schema().document().value()["properties"]
-            .get("session_id")
-            .is_none()
-    );
-    assert_eq!(
-        grok[0].schema().document().value()["required"],
-        json!(["command", "description"])
-    );
-    assert!(
-        grok[0]
-            .schema()
-            .parse_instance(r#"{"command":"true","description":"verify","block_until_ms":0}"#)
-            .is_ok()
-    );
-    assert!(
-        grok[1]
-            .schema()
-            .parse_instance(r#"{"task_ids":["p1","2"],"timeout_ms":3600000}"#)
-            .is_ok()
-    );
-    assert!(
-        grok[2]
-            .schema()
-            .parse_instance(r#"{"task_id":"p1"}"#)
-            .is_ok()
-    );
-    assert!(
-        grok[0]
-            .schema()
-            .parse_instance(r#"{"command":"true","description":"verify"}"#)
-            .is_ok()
-    );
-    for invalid in [
-        r#"{"command":"true"}"#,
-        r#"{"command":"true","description":"verify","timeout":1.5}"#,
-        r#"{"command":"true","description":"verify","task_id":1}"#,
-        r#"{"command":"true","description":"verify","background":false}"#,
-        r#"{"command":"true","description":"verify","background":true}"#,
-    ] {
-        assert!(
-            grok[0].schema().parse_instance(invalid).is_err(),
-            "{invalid}"
-        );
-    }
-
-    let claude =
-        ProcessToolProjectionKind::ClaudeOAuthBash.tools(plakous_tools::JobConfig::default())?;
-    assert_eq!(claude[0].name().as_str(), "Bash");
-    assert_eq!(
-        claude[0].description(),
-        text::bound_description(
-            CLAUDE_OAUTH_BASH_DESCRIPTION,
-            plakous_tools::JobConfig::default(),
-            ProcessToolProjectionKind::ClaudeOAuthBash,
-            true,
-        )
-    );
-    assert!(
-        claude[0]
-            .description()
-            .contains(PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT)
-    );
-    assert!(
-        claude[0]
-            .schema()
-            .parse_instance(r#"{"command":"true"}"#)
-            .is_ok()
-    );
-    assert!(
-        claude[0]
-            .schema()
-            .parse_instance(r#"{"command":"true","run_in_background":true}"#)
-            .is_ok()
-    );
-    let names = claude
-        .iter()
-        .map(|tool| tool.name().as_str())
-        .collect::<Vec<_>>();
-    // No output tool; background output is
-    // reported on completion and a leaf waits through a longer timeout.
-    assert_eq!(names, ["Bash", "TaskStop"]);
-    let bash = claude[0].description();
-    assert!(bash.contains("`timeout` is how long to block for the result"));
-    assert!(bash.contains("Wait by giving a long command a timeout long enough to finish"));
-    assert!(bash.contains("search with grep, rg or find"));
-    assert!(!bash.contains("BashOutput"));
-    assert!(!bash.contains("observation hint"));
-    assert!(
-        claude[1]
-            .schema()
-            .parse_instance(r#"{"task_id":"3"}"#)
-            .is_ok()
-    );
-    Ok(())
-}
-
-#[test]
 fn background_preempts_starts_not_existing_job_observations() {
     assert!(ObservationWait::PromotionHint.preempted(plakous_tools::ToolPreempt::Background));
     assert!(!ObservationWait::Hint.preempted(plakous_tools::ToolPreempt::Background));
@@ -1131,34 +839,16 @@ async fn contended_observation_does_not_block_the_async_worker() -> Result<(), B
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
-fn explicit_start_hints_are_not_rejected_before_clamping() -> Result<(), ToolRuntimeError> {
-    for (kind, arguments) in [
-        (
-            ProcessToolProjectionKind::CodexUnifiedExec,
-            r#"{"cmd":"true","yield_time_ms":900000}"#,
-        ),
-        (
-            ProcessToolProjectionKind::PiBash,
-            r#"{"command":"true","timeout":900}"#,
-        ),
-        (
-            ProcessToolProjectionKind::ClaudeOAuthBash,
-            r#"{"command":"true","timeout":900000}"#,
-        ),
-        (
-            ProcessToolProjectionKind::GrokTerminal,
-            r#"{"command":"true","description":"verify","block_until_ms":900000}"#,
-        ),
-    ] {
-        assert!(
-            kind.tools(plakous_tools::JobConfig::default())?[0]
-                .schema()
-                .parse_instance(arguments)
-                .is_ok(),
-            "{kind:?} must accept hints above the observation ceiling"
-        );
-    }
+fn explicit_start_hints_are_not_rejected_before_clamping() -> Result<(), Box<dyn Error>> {
+    let map = process_projection(process_session_registry()?)?;
+    let bash = map
+        .by_exposed(&ToolName::new("bash")?)
+        .ok_or("bash is not presented")?;
+    bash.input_schema()
+        .ok_or("bash has no schema")?
+        .parse_instance(r#"{"command":"true","timeout":900}"#)?;
     Ok(())
 }
 
@@ -2160,30 +1850,28 @@ async fn execute_process_invocation(
     Ok(executor.execute(invocation, context).await?)
 }
 
-fn unified_exec_projection(
-    registry: FrozenToolRegistry,
-    kind: ProcessToolProjectionKind,
-) -> Result<ToolProjectionMap, Box<dyn Error>> {
+/// The process menu compiled over `registry`.
+fn process_projection(registry: FrozenToolRegistry) -> Result<ToolProjectionMap, Box<dyn Error>> {
     let configuration = serde_json::from_value(serde_json::to_value(Digest::sha256(
         DigestDomain::EffectiveProviderConfiguration,
         5,
         &[b"stdin-projection-test"],
     )?)?)?;
-    Ok(kind.projection_map(
+    let target = ProviderModelProjectionIdentityV2::new(
+        IntegrationClass::Standard,
+        "test.responses",
+        "test.route",
+        "test.profile.r1",
+        "test-family",
+        "test-model",
+        "test-model",
+        configuration,
+        PROCESS_TOOL_PROJECTION_REVISION,
+    )?;
+    let packs: Vec<Arc<dyn ToolPack>> = vec![Arc::new(ProcessToolPack::menu_only(
         plakous_tools::JobConfig::default(),
-        registry,
-        ProviderModelProjectionIdentityV2::new(
-            IntegrationClass::Standard,
-            "test.responses",
-            "test.route",
-            "test.profile.r1",
-            PROCESS_PROJECTION_FAMILY,
-            "test-model",
-            "test-model",
-            configuration,
-            PROCESS_TOOL_PROJECTION_REVISION,
-        )?,
-    )?)
+    ))];
+    Ok(plakous_tools::compile_over(&packs, registry, target)?.into_projection())
 }
 
 async fn execute_projected_process_tool(
@@ -2213,11 +1901,10 @@ async fn execute_projected_process_tool(
     )?)
 }
 
-/// On a node without agent tools Grok's output and kill tools refuse a
-/// task id that is not a process id before any effect, without claiming
-/// to know what it names.
+/// `process_wait` and `process_stop` refuse an id that is not a process
+/// session id before any effect, without claiming to know what it names.
 #[test]
-fn grok_process_tools_refuse_non_process_task_ids_as_policy() -> Result<(), Box<dyn Error>> {
+fn process_tools_refuse_non_process_ids_as_policy() -> Result<(), Box<dyn Error>> {
     let workspace = tempfile::tempdir()?;
     let environment = ExecutionEnvironment::host(
         plakous_tools::ExecutionEnvironmentScope::Run(RunId::from_str(
@@ -2227,16 +1914,10 @@ fn grok_process_tools_refuse_non_process_task_ids_as_policy() -> Result<(), Box<
         ".",
         plakous_tools::ExecutionEnvironmentConfig::default(),
     )?;
-    let map = unified_exec_projection(
-        process_session_registry()?,
-        ProcessToolProjectionKind::GrokTerminal,
-    )?;
+    let map = process_projection(process_session_registry()?)?;
     for (tool, arguments) in [
-        (
-            "get_command_or_subagent_output",
-            json!({"task_ids": ["p1", "c3"]}),
-        ),
-        ("kill_command_or_subagent", json!({"task_id": "c3"})),
+        ("process_wait", json!({"ids": [1, 0]})),
+        ("process_stop", json!({"id": 0})),
     ] {
         let Err(error) = map.prepare_in_environment(
             ToolInvocationRequest::new(
@@ -2250,13 +1931,12 @@ fn grok_process_tools_refuse_non_process_task_ids_as_policy() -> Result<(), Box<
             ),
             &environment,
         ) else {
-            return Err(format!("{tool} admitted an agent id").into());
+            return Err(format!("{tool} admitted a non-process id").into());
         };
-        assert_eq!(error.kind(), ToolRuntimeErrorKind::Policy, "{tool}");
-        assert!(error.proven_no_effect(), "{tool}");
-        assert_eq!(
-            error.message().as_str(),
-            "task id `c3` is not a process id; this agent has no agent tools"
+        assert!(
+            error.proven_no_effect(),
+            "{tool}: {}",
+            error.message().as_str()
         );
     }
     Ok(())
@@ -2276,16 +1956,16 @@ fn stop_job_raises_the_projected_stop_bytes() -> Result<(), Box<dyn Error>> {
         plakous_tools::ExecutionEnvironmentConfig::default(),
     )?;
     let registry = process_session_registry()?;
-    let map = unified_exec_projection(registry, ProcessToolProjectionKind::GrokTerminal)?;
+    let map = process_projection(registry)?;
     let prepared = map.prepare_in_environment(
         ToolInvocationRequest::new(
             RunId::from_str("00000000-0000-0000-0000-000000000612")?,
             TurnId::from_str("00000000-0000-0000-0000-000000000613")?,
             AttemptId::from_str("00000000-0000-0000-0000-000000000614")?,
             CallId::from_str("00000000-0000-0000-0000-000000000615")?,
-            ToolName::new("kill_command_or_subagent")?,
+            ToolName::new("process_stop")?,
             ToolCorrelation::default(),
-            json!({"task_id": "p1"}).to_string(),
+            json!({"id": 1}).to_string(),
         ),
         &environment,
     )?;
@@ -2310,175 +1990,63 @@ fn stop_job_raises_the_projected_stop_bytes() -> Result<(), Box<dyn Error>> {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn production_unified_exec_lowering_gives_non_tty_null_stdin() -> Result<(), Box<dyn Error>> {
-    for kind in [ProcessToolProjectionKind::CodexUnifiedExec] {
-        let workspace = tempfile::tempdir()?;
-        let environment = Arc::new(ExecutionEnvironment::host(
-            plakous_tools::ExecutionEnvironmentScope::Run(RunId::from_str(
-                "00000000-0000-0000-0000-000000000604",
-            )?),
-            workspace.path(),
-            ".",
-            plakous_tools::ExecutionEnvironmentConfig::default(),
-        )?);
-        let registry = process_session_registry()?;
-        let map = unified_exec_projection(registry.clone(), kind)?;
-        for tty in [None, Some(false)] {
-            let mut arguments =
-                json!({"cmd":"cat", "login":false, "yield_time_ms": FINISHED_PROCESS_YIELD_MS});
-            if let Some(tty) = tty {
-                arguments["tty"] = json!(tty);
-            }
-            let outcome = execute_projected_process_tool(
-                &registry,
-                &map,
-                environment.clone(),
-                "exec_command",
-                arguments,
-            )
-            .await?;
-            assert_eq!(outcome.kind(), ToolOutcomeKind::Success);
-            let result: Value = serde_json::from_str(&outcome.joined_text())?;
-            assert_eq!(
-                result["exit_code"], 0,
-                "non-tty cat must finish on EOF: {kind:?}"
-            );
-            assert!(result["session_id"].is_null());
-            assert_eq!(result["output"], "");
-        }
-    }
+async fn bash_gives_non_tty_null_stdin() -> Result<(), Box<dyn Error>> {
+    let workspace = tempfile::tempdir()?;
+    let environment = Arc::new(ExecutionEnvironment::host(
+        plakous_tools::ExecutionEnvironmentScope::Run(RunId::from_str(
+            "00000000-0000-0000-0000-000000000604",
+        )?),
+        workspace.path(),
+        ".",
+        plakous_tools::ExecutionEnvironmentConfig::default(),
+    )?);
+    let registry = process_session_registry()?;
+    let map = process_projection(registry.clone())?;
+    let outcome = execute_projected_process_tool(
+        &registry,
+        &map,
+        environment,
+        "bash",
+        json!({"command": "cat", "timeout": FINISHED_PROCESS_YIELD_MS / 1000}),
+    )
+    .await?;
+    assert_eq!(outcome.kind(), ToolOutcomeKind::Success);
+    let result: Value = serde_json::from_str(&outcome.joined_text())?;
+    assert_eq!(result["exit_code"], 0, "non-tty cat must finish on EOF");
+    assert!(result["session_id"].is_null());
     Ok(())
 }
 
 /// A process page cut at its output bound, of bytes the presentation
-/// escapes, raises on every process presentation inside the per-result
-/// model-visible bound.
+/// escapes, raises inside the per-result model-visible bound.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_maximum_escaped_process_page_raises_on_every_process_presentation()
--> Result<(), Box<dyn Error>> {
-    let command = "yes '\"\\' | head -c 200000";
-    for (kind, tool, arguments) in [
-        (
-            ProcessToolProjectionKind::PiBash,
-            "bash",
-            json!({"command": command}),
-        ),
-        (
-            ProcessToolProjectionKind::CodexUnifiedExec,
-            "exec_command",
-            json!({"cmd": command, "login": false, "yield_time_ms": 10_000}),
-        ),
-        (
-            ProcessToolProjectionKind::GrokTerminal,
-            "run_terminal_command",
-            json!({"command": command, "description": "print escaped bytes"}),
-        ),
-        (
-            ProcessToolProjectionKind::ClaudeOAuthBash,
-            "Bash",
-            json!({"command": command}),
-        ),
-    ] {
-        let workspace = tempfile::tempdir()?;
-        let environment = Arc::new(ExecutionEnvironment::host(
-            plakous_tools::ExecutionEnvironmentScope::Run(RunId::from_str(
-                "00000000-0000-0000-0000-000000000606",
-            )?),
-            workspace.path(),
-            ".",
-            plakous_tools::ExecutionEnvironmentConfig::default(),
-        )?);
-        let registry = process_session_registry()?;
-        let map = unified_exec_projection(registry.clone(), kind)?;
-        let outcome = execute_projected_process_tool(&registry, &map, environment, tool, arguments)
-            .await
-            .map_err(|error| format!("{kind:?}: {error:?}"))?;
-        assert_eq!(outcome.kind(), ToolOutcomeKind::Success, "{kind:?}");
-        let raised = outcome.joined_text();
-        assert!(
-            raised.len() <= SemanticJsonV1::maximum_string_bytes() - 4_096,
-            "{kind:?}: {} bytes",
-            raised.len()
-        );
-        let value: Value = serde_json::from_str(&raised)?;
-        assert!(value.is_object(), "{kind:?}");
-        assert!(raised.contains("\\\"\\\\"), "{kind:?}: output kept");
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn production_unified_exec_closed_stdin_refusal_explains_tty_retry()
--> Result<(), Box<dyn Error>> {
-    for kind in [ProcessToolProjectionKind::CodexUnifiedExec] {
-        let workspace = tempfile::tempdir()?;
-        let environment = Arc::new(ExecutionEnvironment::host(
-            plakous_tools::ExecutionEnvironmentScope::Run(RunId::from_str(
-                "00000000-0000-0000-0000-000000000605",
-            )?),
-            workspace.path(),
-            ".",
-            plakous_tools::ExecutionEnvironmentConfig::default(),
-        )?);
-        let registry = process_session_registry()?;
-        let map = unified_exec_projection(registry.clone(), kind)?;
-        let started = execute_projected_process_tool(
-            &registry,
-            &map,
-            environment.clone(),
-            "exec_command",
-            json!({"cmd":"exec sleep 60", "login":false, "tty":false, "yield_time_ms":0}),
-        )
-        .await?;
-        assert_eq!(started.kind(), ToolOutcomeKind::Success);
-        let handle = serde_json::from_str::<Value>(&started.joined_text())?["session_id"]
-            .as_u64()
-            .ok_or("missing live process handle")?;
-        let canonical = execute_process_session_tool(
-            &registry,
-            environment.clone(),
-            PROCESS_SESSION_WRITE_NAME,
-            &json!({"session_id":handle, "input":"hello", "disposition":"keep_open"}).to_string(),
-        )
-        .await?;
-        assert_eq!(canonical.kind(), ToolOutcomeKind::Failure);
-        assert_eq!(canonical.joined_text(), "joined process stdin is closed");
-        for input in ["hello", "\u{3}not-an-interrupt"] {
-            let refused = execute_projected_process_tool(
-                &registry,
-                &map,
-                environment.clone(),
-                "write_stdin",
-                json!({"session_id":handle, "chars":input}),
-            )
-            .await?;
-            assert_eq!(refused.kind(), ToolOutcomeKind::Failure);
-            assert_eq!(
-                refused.joined_text(),
-                "stdin is closed for this session; rerun exec_command with tty=true to keep stdin open"
-            );
-        }
-        let stopped = execute_projected_process_tool(
-            &registry,
-            &map,
-            environment.clone(),
-            "write_stdin",
-            json!({"session_id":handle, "chars":"\u{3}"}),
-        )
-        .await?;
-        assert_eq!(stopped.kind(), ToolOutcomeKind::Success);
-        let polled = execute_projected_process_tool(
-            &registry,
-            &map,
-            environment,
-            "write_stdin",
-            json!({"session_id":handle, "chars":"", "yield_time_ms":0}),
-        )
-        .await?;
-        assert_eq!(polled.kind(), ToolOutcomeKind::Success);
-    }
+async fn a_maximum_escaped_process_page_raises_inside_the_bound() -> Result<(), Box<dyn Error>> {
+    let workspace = tempfile::tempdir()?;
+    let environment = Arc::new(ExecutionEnvironment::host(
+        plakous_tools::ExecutionEnvironmentScope::Run(RunId::from_str(
+            "00000000-0000-0000-0000-000000000606",
+        )?),
+        workspace.path(),
+        ".",
+        plakous_tools::ExecutionEnvironmentConfig::default(),
+    )?);
+    let registry = process_session_registry()?;
+    let map = process_projection(registry.clone())?;
+    let outcome = execute_projected_process_tool(
+        &registry,
+        &map,
+        environment,
+        "bash",
+        json!({"command": "yes '\"\\' | head -c 200000"}),
+    )
+    .await?;
+    assert_eq!(outcome.kind(), ToolOutcomeKind::Success);
+    let raised = outcome.joined_text();
+    assert!(raised.len() <= SemanticJsonV1::maximum_string_bytes() - 4_096);
+    let value: Value = serde_json::from_str(&raised)?;
+    assert!(value.is_object());
+    assert!(raised.contains("\\\"\\\\"), "output kept");
     Ok(())
 }
 

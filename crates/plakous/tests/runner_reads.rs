@@ -104,20 +104,15 @@ impl Placed {
             Some(Arc::new(ExactImage(image))),
         );
         let mut builder = ToolRegistryBuilder::default();
-        for pack in [
-            Arc::new(plakous::tools::FilesToolPack::default()) as Arc<dyn ToolPack>,
-            Arc::new(plakous::tools::SearchToolPack),
-        ] {
-            for registration in pack.registrations()? {
-                builder.register(registration)?;
-            }
+        for registration in plakous::tools::FilesToolPack::default().registrations()? {
+            builder.register(registration)?;
         }
         let registry = builder.freeze();
         let read = registry
-            .identity(&ToolName::new("read_file")?)
+            .identity(&ToolName::new("read")?)
             .ok_or("missing read")?
             .clone();
-        let exposed = ToolExposureMap::new(registry.clone(), [ToolExposure::new(read, "Read")?])?;
+        let exposed = ToolExposureMap::new(registry.clone(), [ToolExposure::new(read, "read")?])?;
         Ok(Self {
             _link: link,
             runtime: ToolRuntime::new(registry, Arc::new(environment), Arc::new(Allow)),
@@ -143,7 +138,7 @@ impl Placed {
             ToolCorrelation::default(),
             Arc::<str>::from(arguments.to_string()),
         );
-        let invocation = if name == "Read" {
+        let invocation = if name == "read" {
             self.exposed.prepare(request)?
         } else {
             self.runtime.prepare(request)?
@@ -195,26 +190,26 @@ fn text(outcome: &ToolOutcome) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runner_reads_claude_small_text() -> TestResult {
+async fn runner_reads_small_text() -> TestResult {
     let root = tempfile::tempdir()?;
     std::fs::write(root.path().join("small.txt"), "alpha\nbeta\n")?;
     let placed = Placed::new(root.path(), vec![]).await?;
     let outcome = placed
-        .invoke("Read", json!({"path":"small.txt"}), 1, false)
+        .invoke("read", json!({"path":"small.txt"}), 1, false)
         .await?;
     assert!(text(&outcome).contains("beta"));
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runner_reads_claude_image_resumes() -> TestResult {
+async fn runner_reads_image_resumes() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut image = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec();
     image.resize(64 * 1024, 0);
     std::fs::write(root.path().join("image.png"), &image)?;
     let placed = Placed::new(root.path(), image).await?;
     let outcome = placed
-        .invoke("Read", json!({"path":"image.png"}), 1, false)
+        .invoke("read", json!({"path":"image.png"}), 1, false)
         .await?;
     assert!(matches!(
         outcome.parts().first(),
@@ -234,7 +229,7 @@ async fn runner_reads_text_multiple_slices() -> TestResult {
     let placed = Placed::new(root.path(), vec![]).await?;
     let outcome = placed
         .invoke(
-            "read_file",
+            "read",
             json!({"path":"large.txt", "offset":1701,"limit":1}),
             1,
             false,
@@ -245,40 +240,24 @@ async fn runner_reads_text_multiple_slices() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runner_reads_patch_two_existing_files() -> TestResult {
+async fn runner_edits_two_existing_files() -> TestResult {
     let root = tempfile::tempdir()?;
     for path in ["a.txt", "b.txt"] {
         std::fs::write(root.path().join(path), "before\n")?;
     }
     let placed = Placed::new(root.path(), vec![]).await?;
-    let patch = ["a.txt", "b.txt"].map(|path| format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+after\n")).join("");
-    placed
-        .invoke("apply_patch", json!({"patch":patch}), 1, true)
-        .await?;
+    for (call, path) in [(1, "a.txt"), (2, "b.txt")] {
+        placed
+            .invoke(
+                "edit",
+                json!({"path": path, "old_text": "before", "new_text": "after"}),
+                call,
+                true,
+            )
+            .await?;
+    }
     for path in ["a.txt", "b.txt"] {
         assert_eq!(std::fs::read_to_string(root.path().join(path))?, "after\n");
-    }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn runner_reads_search_context_multiple_files() -> TestResult {
-    let root = tempfile::tempdir()?;
-    for path in ["a.txt", "b.txt"] {
-        std::fs::write(root.path().join(path), "before\nneedle\nafter\n")?;
-    }
-    let placed = Placed::new(root.path(), vec![]).await?;
-    let outcome = placed
-        .invoke(
-            "search_repository",
-            json!({"path":".","query":"needle", "use_regex":true, "context":1}),
-            1,
-            false,
-        )
-        .await?;
-    let text = text(&outcome);
-    for expected in ["a.txt", "b.txt", "before", "after"] {
-        assert!(text.contains(expected), "{text}");
     }
     Ok(())
 }

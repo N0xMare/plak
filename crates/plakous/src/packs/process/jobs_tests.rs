@@ -732,24 +732,13 @@ async fn control_c_stops_a_pipe_job_and_consumes_as_terminal_result() -> TestRes
 }
 
 #[test]
-fn process_descriptions_explain_session_owned_background_jobs() -> TestResult {
-    for kind in [
-        ProcessToolProjectionKind::PiBash,
-        ProcessToolProjectionKind::CodexUnifiedExec,
-        ProcessToolProjectionKind::ClaudeOAuthBash,
-        ProcessToolProjectionKind::GrokTerminal,
-    ] {
-        let descriptions = kind
-            .tools(plakous_tools::JobConfig::default())?
-            .iter()
-            .map(|tool| tool.description().to_owned())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(descriptions.contains("background"));
-        assert!(descriptions.contains("automatically"));
-        assert!(!descriptions.contains("terminated when the current root turn ends"));
+fn process_descriptions_explain_session_owned_background_jobs() {
+    let bash = text::bash_description(plakous_tools::JobConfig::default());
+    for description in [bash.as_str(), text::PROCESS_WAIT_DESCRIPTION] {
+        assert!(description.contains("background"));
+        assert!(description.contains("automatically"));
+        assert!(!description.contains("terminated when the current root turn ends"));
     }
-    Ok(())
 }
 
 #[tokio::test]
@@ -989,7 +978,7 @@ async fn first_terminal_await_over_every_own_job_returns_when_one_ends() -> Test
     let status = |handle: u64| {
         tasks
             .iter()
-            .find(|task| task["task_id"] == format!("p{handle}"))
+            .find(|task| task["session_id"] == handle)
             .map(|task| task["status"].clone())
     };
     assert_eq!(status(second), Some(Value::from("exited")));
@@ -1132,115 +1121,19 @@ async fn grok_terminal_snapshot_survives_repeated_reads_and_preserves_natural_ex
 }
 
 #[test]
-fn every_process_description_states_default_numeric_job_bounds() -> TestResult {
-    for kind in [
-        ProcessToolProjectionKind::PiBash,
-        ProcessToolProjectionKind::CodexUnifiedExec,
-        ProcessToolProjectionKind::ClaudeOAuthBash,
-        ProcessToolProjectionKind::GrokTerminal,
-    ] {
-        let codex = kind == ProcessToolProjectionKind::CodexUnifiedExec;
-        for tool in kind.tools(plakous_tools::JobConfig::default())? {
-            // A fresh Codex start yields after yield_time_ms, not the job budget.
-            assert_eq!(
-                tool.description().contains("foreground budget: 30 seconds"),
-                !codex,
-                "{}: {}",
-                tool.name(),
-                tool.description()
-            );
-            assert!(
-                tool.description()
-                    .to_lowercase()
-                    .contains("hard runtime cap: 10 hours")
-            );
-            let shell = matches!(
-                tool.name().as_str(),
-                "bash" | "exec_command" | "run_terminal_command" | "Bash"
-            );
-            let action = tool.description().contains("Wait/read: write_stdin")
-                || tool.description().contains("Wait by giving a long command")
-                || tool
-                    .description()
-                    .contains("Wait with wait; stop with stop")
-                || tool
-                    .description()
-                    .contains("Read with get_command_or_subagent_output");
-            assert_eq!(action, shell, "{}: {}", tool.name(), tool.description());
-            let lifetime = if codex {
-                PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT
-                    .replace("after the foreground budget", "after yield_time_ms")
-            } else {
-                PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT.to_owned()
-            };
-            assert_eq!(
-                tool.description().contains(&lifetime),
-                shell,
-                "{} repeats the job-lifetime sentence",
-                tool.name()
-            );
-            if tool.name().as_str() == "bash" {
-                assert!(
-                    tool.description()
-                        .contains("`wait` only when this turn needs the result"),
-                    "{}",
-                    tool.description()
-                );
-            }
-        }
-    }
-    Ok(())
+fn bash_description_states_default_numeric_job_bounds() {
+    let bash = text::bash_description(plakous_tools::JobConfig::default());
+    assert!(bash.contains("waits 30 seconds"), "{bash}");
+    assert!(bash.contains("10-hour runtime cap"), "{bash}");
+    assert!(bash.contains("process_stop"), "{bash}");
 }
 
 #[test]
-fn every_process_description_states_non_default_numeric_job_bounds() -> TestResult {
-    let config = plakous_tools::JobConfig::new(47, 3)?;
-    for kind in [
-        ProcessToolProjectionKind::PiBash,
-        ProcessToolProjectionKind::CodexUnifiedExec,
-        ProcessToolProjectionKind::ClaudeOAuthBash,
-        ProcessToolProjectionKind::GrokTerminal,
-    ] {
-        let codex = kind == ProcessToolProjectionKind::CodexUnifiedExec;
-        for tool in kind.tools(config)? {
-            assert_eq!(
-                tool.description()
-                    .contains("foreground budget: 47 seconds (47000 ms)"),
-                !codex
-            );
-            assert!(
-                tool.description()
-                    .to_lowercase()
-                    .contains("hard runtime cap: 3 hours")
-            );
-            let starter = matches!(
-                tool.name().as_str(),
-                "bash" | "exec_command" | "run_terminal_command" | "Bash"
-            );
-            let lifetime = if codex {
-                PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT
-                    .replace("after the foreground budget", "after yield_time_ms")
-            } else {
-                PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT.to_owned()
-            };
-            assert_eq!(
-                tool.description().contains(&lifetime),
-                starter,
-                "{} repeats the job-lifetime sentence: {}",
-                tool.name(),
-                tool.description()
-            );
-            assert!(!tool.description().contains("default 30000 ms"));
-            assert!(!tool.description().contains("10 hours"));
-        }
-    }
-    let codex = ProcessToolProjectionKind::CodexUnifiedExec.tools(config)?;
-    assert!(
-        codex[0].schema().document().value()["properties"]["yield_time_ms"]["description"]
-            .as_str()
-            .ok_or("hint description absent")?
-            .contains("Defaults to 10000 ms; effective range is 250-30000 ms.")
-    );
+fn bash_description_states_non_default_numeric_job_bounds() -> TestResult {
+    let bash = text::bash_description(plakous_tools::JobConfig::new(47, 3)?);
+    assert!(bash.contains("waits 47 seconds"), "{bash}");
+    assert!(bash.contains("3-hour runtime cap"), "{bash}");
+    assert!(!bash.contains("10-hour"));
     Ok(())
 }
 
@@ -1446,7 +1339,7 @@ pub(super) async fn assert_notice_wait(
     assert_eq!(
         value,
         serde_json::json!({"tasks": [{
-            "task_id": format!("p{handle}"),
+            "session_id": handle,
             "status": "already_reported",
             "output": "",
             "exit_code": 7,

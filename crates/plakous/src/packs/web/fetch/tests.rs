@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use plakous_model::ToolResultPart;
 use plakous_providers::transport::{AddressPolicy, Client, Limits};
-use plakous_tools::{CodingPresentation, ToolOutcome, ToolOutcomeKind, ToolPack};
+use plakous_tools::{ToolOutcome, ToolOutcomeKind, ToolPack};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
@@ -303,14 +303,7 @@ fn the_pack_registers_one_read_only_parallel_nested_tool_in_every_vocabulary() -
     assert_eq!(definition.effect(), ToolEffect::ReadOnly);
     assert_eq!(definition.concurrency(), ToolConcurrency::Parallel);
     assert_eq!(definition.description(), PLAKOUS_WEB_FETCH_URL_DESCRIPTION);
-    for presentation in [
-        CodingPresentation::Claude,
-        CodingPresentation::Codex,
-        CodingPresentation::Grok,
-        CodingPresentation::Pi,
-    ] {
-        assert_eq!(pack.menu(presentation)?.len(), 1, "{presentation:?}");
-    }
+    assert_eq!(pack.menu()?.len(), 1);
     Ok(())
 }
 

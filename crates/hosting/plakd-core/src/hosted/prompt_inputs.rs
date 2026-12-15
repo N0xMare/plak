@@ -18,10 +18,8 @@ pub const fn prompt_composition(selection: ProductCompositionSelection) -> Compo
         ProductCompositionSelection::Direct | ProductCompositionSelection::FollowCatalog => {
             Composition::Direct
         }
-        ProductCompositionSelection::NativePtc => Composition::NativeCell,
-        ProductCompositionSelection::JsPtc => Composition::JavaScriptCell,
-        ProductCompositionSelection::PyPtc => Composition::PythonCell,
-        ProductCompositionSelection::PySdk => Composition::PythonSdk,
+        ProductCompositionSelection::CodeModeJs => Composition::CodeModeJs,
+        ProductCompositionSelection::CodeModePy => Composition::CodeModePy,
     }
 }
 

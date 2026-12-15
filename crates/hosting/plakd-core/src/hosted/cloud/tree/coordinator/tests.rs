@@ -3397,13 +3397,13 @@ fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
             ),
             step(
                 2,
-                "view_image",
+                "read",
                 NestedCallStep::Sent {
                     input: r#"{"path":"a.png"}"#.to_owned(),
                 },
             ),
         ],
-        presentation: Some("native-ptc".to_owned()),
+        presentation: Some("code-mode-js".to_owned()),
         timing: None,
     });
     let receipt = send(&tree, &root, 2, cells, 101);
@@ -3468,7 +3468,10 @@ fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
         .unwrap_or_else(|| panic!("no binding in {frames:#?}"));
     assert_eq!(
         binding["observation"]["body"]["effective_presentation"],
-        "native-ptc"
+        "code-mode-js"
     );
-    assert_eq!(binding["observation"]["body"]["composition"], "native-ptc");
+    assert_eq!(
+        binding["observation"]["body"]["composition"],
+        "code-mode-js"
+    );
 }

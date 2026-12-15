@@ -3,20 +3,20 @@ use super::{
     CachePolicy, CompiledProviderConfiguration, ConfiguredLanguageModel, ConfiguredTool,
     ContextAdmissionRequirement, CredentialSelectionId, EffectiveProviderConfiguration,
     FamilyPolicyEnvelope, FinishReason, FixedClock, GenerationLimits, HarnessResult,
-    InMemoryPlanState, LOOPBACK_PROTOCOL, LanguageModel, LocalDurabilityDisposition, LoopbackModel,
-    LoopbackScenario, ModelAdapterProfileId, ModelErrorKind, ModelId, ModelImplementationIdentity,
-    NamespaceId, NonZeroU32, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, Path,
-    PlanStateIdentity, ProcessSessionTools, ProviderAuthorityClassId,
-    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
-    ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffortDisposition,
-    ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition,
-    ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStateDisposition,
-    RetentionDisposition, RuntimeModelAuthority, SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS, ScriptPlan,
-    ScriptedOperation, SelectedProviderConfiguration, SessionRuntimeBinding, SystemIdGenerator,
-    ToolChoice, ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutionDisposition,
-    ToolInputContract, ToolName, ToolOutputContract, ToolRegistration, ToolRegistryBuilder,
-    WorkspacePolicy, authority_bindings, descriptor, descriptor_over_protocol,
-    descriptor_with_projected_input, fixture_time, json, script_descriptor, scripted_agent_config,
+    LOOPBACK_PROTOCOL, LanguageModel, LocalDurabilityDisposition, LoopbackModel, LoopbackScenario,
+    ModelAdapterProfileId, ModelErrorKind, ModelId, ModelImplementationIdentity, NamespaceId,
+    NonZeroU32, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, Path,
+    ProcessSessionTools, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
+    ProviderProfileRevisionId, ProviderRouteSelection, ProviderSemanticEvidence,
+    ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
+    ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
+    ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition,
+    RuntimeModelAuthority, SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS, ScriptPlan, ScriptedOperation,
+    SelectedProviderConfiguration, SessionRuntimeBinding, SystemIdGenerator, ToolChoice,
+    ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutionDisposition, ToolInputContract,
+    ToolName, ToolOutputContract, ToolRegistration, ToolRegistryBuilder, WorkspacePolicy,
+    authority_bindings, descriptor, descriptor_over_protocol, descriptor_with_projected_input,
+    fixture_time, json, script_descriptor, scripted_agent_config,
     scripted_runtime_binding_with_cursor_inner, scripted_tool_policy,
     scripted_topology_runtime_binding_inner,
 };
@@ -350,7 +350,6 @@ pub fn projected_terminal_failure_runtime_binding(
         Arc::new(model),
         &descriptor,
         account,
-        plakous::tools::CodingPresentation::Codex,
         Vec::new(),
         (None, None),
     )?;
@@ -404,7 +403,6 @@ pub fn projected_scripted_runtime_binding_with(
         Arc::new(model),
         &descriptor,
         account,
-        plakous::tools::CodingPresentation::Codex,
         Vec::new(),
         (effort, None),
     )?;
@@ -450,19 +448,14 @@ pub fn projected_scripted_runtime_binding_named(
         Arc::new(loopback),
         &descriptor,
         account,
-        plakous::tools::CodingPresentation::Codex,
         Vec::new(),
         (None, None),
     )?;
     Ok(SessionRuntimeBinding::new(builder))
 }
 
-/// The scripted model over the standard coding packs, presented in pi's
-/// vocabulary under an exact V2 Direct projection.
-///
-/// pi exposes one canonical patch tool, `apply_patch`, as two names, `edit`
-/// and `write`, so a script that calls both commits two calls with one
-/// canonical name and two exposed names.
+/// The scripted model over the standard coding packs under an exact V2
+/// Direct projection.
 ///
 /// # Errors
 ///
@@ -515,7 +508,6 @@ pub fn scripted_pi_runtime_binding_for_presentation(
         model,
         &descriptor,
         account,
-        plakous::tools::CodingPresentation::Pi,
         extensions,
         (None, frozen),
     )?
@@ -524,34 +516,22 @@ pub fn scripted_pi_runtime_binding_for_presentation(
     Ok(SessionRuntimeBinding::new(builder))
 }
 
-/// The standard coding packs under `presentation`'s exact V2 Direct
-/// projection, so a product host's projection-reconstruction gate admits a
+/// The standard coding packs under their exact V2 Direct projection, so a product host's projection-reconstruction gate admits a
 /// reopen.
 fn projected_coding_builder(
     workspace: &Path,
     model: Arc<dyn LanguageModel>,
     descriptor: &ResolvedModelDescriptor,
     account: &[u8],
-    presentation: plakous::tools::CodingPresentation,
     extensions: Vec<ToolRegistration>,
     (effort, frozen): (
         Option<plakous::model::ReasoningEffort>,
         Option<&plakous::sessions::FrozenSessionPresentation>,
     ),
 ) -> HarnessResult<AgentBuilder> {
-    use plakous::tools::CodingPresentationExt as _;
-    // A fixed plan-state identity, so a reopen's fresh binding names the same
-    // executor registrations the create froze.
-    let plan_state = Arc::new(InMemoryPlanState::with_identity(PlanStateIdentity::new(
-        "offline.projected.plan-state",
-        1,
-    )?));
     let mut registry = ToolRegistryBuilder::default();
     plakous::tools::register_packs(
-        &plakous::tools::standard_coding_packs(
-            plan_state,
-            Arc::new(ProcessSessionTools::posix_sh()?),
-        ),
+        &plakous::tools::standard_coding_packs(Arc::new(ProcessSessionTools::posix_sh()?)),
         &mut registry,
     )?;
     let extra_names = extensions
@@ -599,12 +579,14 @@ fn projected_coding_builder(
         Some(frozen) => frozen
             .restore_projection(registry.clone())?
             .ok_or("scripted Direct child has no recorded projection")?,
-        None => presentation.projection_map_with_extensions(
+        None => plakous::tools::compile_surface(
             plakous::tools::JobConfig::default(),
+            plakous::tools::CodingRole::Mutate,
             registry.clone(),
             target,
             &extra_names,
-        )?,
+        )?
+        .into_projection(),
     };
     Ok(AgentBuilder::new(
         configured,

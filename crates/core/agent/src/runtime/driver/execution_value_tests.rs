@@ -10,13 +10,27 @@ use plakous_model::{
     ToolOutputContract,
 };
 use plakous_tools::{
-    ExecutionValue, FrozenToolRegistry, PlanValue, RegisteredToolId, ToolExecutorBindingIdentity,
-    ToolExecutorId, ToolInvocationRequest, ToolOutcome, ToolRegistration, ToolRegistryBuilder,
-    WorkspacePolicy,
+    ExecutionValue, FileReadValue, FrozenToolRegistry, RegisteredToolId,
+    ToolExecutorBindingIdentity, ToolExecutorId, ToolInvocationRequest, ToolOutcome,
+    ToolRegistration, ToolRegistryBuilder, WorkspacePolicy,
 };
 use std::sync::atomic::AtomicU64;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn sample_value() -> ExecutionValue {
+    ExecutionValue::FileRead(FileReadValue {
+        path: "a.txt".to_owned(),
+        text: "unchanged".to_owned(),
+        first_line: 1,
+        lines: 1,
+        eof: true,
+        lines_cut: 0,
+        clipped_lines: 0,
+        lossy: false,
+        revision: None,
+    })
+}
 
 fn registry(effect: ToolEffect, attach: bool, images: bool) -> TestResult<FrozenToolRegistry> {
     let definition = ToolDefinition::new(
@@ -39,7 +53,7 @@ fn registry(effect: ToolEffect, attach: bool, images: bool) -> TestResult<Frozen
     }
     let outcome = ToolOutcome::success(parts)?;
     let outcome = if attach {
-        outcome.with_value(ExecutionValue::Plan(PlanValue { revision: 7 }))?
+        outcome.with_value(sample_value())?
     } else {
         outcome
     };
@@ -204,10 +218,7 @@ fn image_environment(
 async fn supervised_read_only_and_claimed_effect_keep_values_out_of_evidence() -> TestResult {
     for effect in [ToolEffect::ReadOnly, ToolEffect::Mutating] {
         let typed = Box::pin(execute(effect, true, false)).await?;
-        assert_eq!(
-            typed.value,
-            Some(ExecutionValue::Plan(PlanValue { revision: 7 }))
-        );
+        assert_eq!(typed.value, Some(sample_value()));
         let plain = Box::pin(execute(effect, false, false)).await?;
         assert!(plain.value.is_none());
         let entry = EntryId::try_from(uuid::Uuid::from_u128(9304))?;

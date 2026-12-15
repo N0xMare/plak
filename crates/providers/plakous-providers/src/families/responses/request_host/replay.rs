@@ -483,7 +483,7 @@ impl ResponsesArtifactReplayBridge {
                 // be replayed by a latest stateless artifact, but they were
                 // produced under the tool-plan that sealed them. After a
                 // composition rebind the current catalog must not semantic-pair
-                // those names (Direct `read_file` vs js-ptc `exec_js`/`wait_js`).
+                // those names (Direct `read` vs Code Mode `exec`/`wait`).
                 // Pair only this response's output window.
                 if canonical_position >= producing_prefix {
                     let native: Value = serde_json::from_str(envelope.payload().get())

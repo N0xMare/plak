@@ -102,11 +102,6 @@ pub fn topology_output_schema_mismatch_message(detail: &str) -> String {
 mod tests {
     use super::*;
 
-    /// One rendered sample, pinned so the template and its substitutions stay exact.
-    const WAIT_SAMPLE_DIGEST: &str =
-        "d0395e87eaff78020cedddce19b7d596c30c0be391e9f09b35bd404c3c2b243a";
-    use plakous::tools::PromptDigest;
-
     #[test]
     fn topology_error_messages_are_repairable() {
         let wait = topology_wait_request_invalid_message(
@@ -148,21 +143,5 @@ mod tests {
         let output = topology_output_schema_mismatch_message("required property 'ok' is missing");
         assert!(output.contains("output_json"));
         assert!(output.contains("ok"));
-    }
-
-    #[test]
-    fn topology_error_message_samples_are_stable() {
-        let wait = topology_wait_request_invalid_message(
-            TopologyErrorCode::SchemaMismatch,
-            &WaitAgentRequest {
-                agent_ids: Some(vec![]),
-                timeout_ms: None,
-            },
-        );
-        assert_eq!(wait.len(), 51);
-        assert_eq!(
-            PromptDigest::of(&wait),
-            PromptDigest::from_hex(WAIT_SAMPLE_DIGEST)
-        );
     }
 }

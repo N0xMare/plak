@@ -1,0 +1,5 @@
+# Scenario: comp-code-mode-py.
+# Codex Luna with code-mode-py composition.
+
+[root]
+agent = "luna"

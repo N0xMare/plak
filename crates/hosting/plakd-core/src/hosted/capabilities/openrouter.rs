@@ -1,4 +1,4 @@
-use super::{CodingPresentation, RouteCapability, RouteKind};
+use super::{RouteCapability, RouteKind};
 
 /// Gateway route facts; the binding, not this table, selects its exact wire.
 pub static OPENROUTER: RouteCapability = RouteCapability {
@@ -6,9 +6,7 @@ pub static OPENROUTER: RouteCapability = RouteCapability {
     account: "openrouter",
     aliases: &["openrouter"],
     kind: RouteKind::OpenRouter,
-    presentation: CodingPresentation::Pi,
     protocol: None,
-    native_protocol_vocabulary: false,
     usage_label: crate::hosted::account::Vertical::OpenRouter.usage_label(),
 };
 

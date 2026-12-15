@@ -14,7 +14,6 @@ use plakous::prompts::instructions::{
     SourceResolution, discover_instruction_sources, discover_through,
 };
 use plakous::prompts::skills::{SkillRoot, SkillsPresentation, discover_skills};
-use plakous::tools::CodingPresentation;
 use plakous::tools::runner::{RunnerCall, RunnerFailure, RunnerLink, RunnerVerb};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -73,18 +72,6 @@ impl PromptSources {
     }
 }
 
-/// The skills listing a coding vocabulary presents. Claude Code's listing
-/// names a `Skill` tool a hosted line does not register, so a Claude line
-/// lists its skills as pi does, by the files the read tool opens.
-#[must_use]
-pub const fn skills_presentation(presentation: CodingPresentation) -> SkillsPresentation {
-    match presentation {
-        CodingPresentation::Codex => SkillsPresentation::Codex,
-        CodingPresentation::Grok => SkillsPresentation::Grok,
-        CodingPresentation::Claude | CodingPresentation::Pi => SkillsPresentation::Pi,
-    }
-}
-
 /// Discovers the workspace's instructions and project skills on the runner.
 ///
 /// # Errors
@@ -94,7 +81,6 @@ pub async fn discover(
     link: Arc<LineRunnerLink>,
     root: &Path,
     cwd: &Path,
-    presentation: SkillsPresentation,
 ) -> Result<PromptSources, String> {
     let reader = RunnerSourceReader { link };
     let instructions = discover_through(&reader, |reader| {
@@ -115,7 +101,7 @@ pub async fn discover(
         .await
         .map_err(|error| format!("skills could not be discovered: {error}"))?;
     if let Some(listing) = skills
-        .registered_source(presentation)
+        .registered_source(SkillsPresentation::Direct)
         .map_err(|error| format!("skills listing is invalid: {error}"))?
     {
         found.push(&listing);

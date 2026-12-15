@@ -325,14 +325,12 @@ impl ToolExecutor for ProcessSessionTools {
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
             let identity = invocation.identity();
-            let exec = identity.name().as_str() == "process_session_exec"
-                && identity.tool_id().as_str() == "plakous.process.exec.v1";
             let canonical =
                 canonical_operation(identity.name().as_str(), identity.tool_id().as_str())?;
             let mut value = invocation.arguments().value().as_ref().clone();
             let program = (invocation.want_value()
                 && canonical == CanonicalProcessOperationV2::Start)
-                .then(|| start_program(exec, &value))
+                .then(|| start_program(&value))
                 .flatten();
             let (operation, hint_source) = process_observation_labels(canonical, &mut value);
             if canonical == CanonicalProcessOperationV2::Poll {
@@ -354,14 +352,6 @@ impl ToolExecutor for ProcessSessionTools {
                     .await;
             }
             let result = match canonical {
-                CanonicalProcessOperationV2::Start if exec => {
-                    self.exec_canonical(
-                        &environment,
-                        serde_json::from_value(value).map_err(projection_arguments)?,
-                        control,
-                    )
-                    .await
-                }
                 CanonicalProcessOperationV2::Start => {
                     self.start_canonical(
                         &environment,
@@ -437,11 +427,7 @@ impl ToolExecutor for ProcessSessionTools {
 }
 
 /// The program a start runs, from its own canonical arguments.
-fn start_program(exec: bool, arguments: &serde_json::Value) -> Option<String> {
-    if exec {
-        let program = arguments.get("argv")?.as_array()?.first()?.as_str()?;
-        return Some(crate::packs::process::program::argv_program(program));
-    }
+fn start_program(arguments: &serde_json::Value) -> Option<String> {
     let command = arguments.get("command")?.as_str()?;
     Some(crate::packs::process::program::shell_program(command))
 }
@@ -468,8 +454,7 @@ fn canonical_operation(
     tool_id: &str,
 ) -> Result<CanonicalProcessOperationV2, ToolRuntimeError> {
     match (name, tool_id) {
-        (PROCESS_SESSION_CAPABILITY_NAME, PROCESS_SESSION_REGISTERED_TOOL_ID)
-        | ("process_session_exec", "plakous.process.exec.v1") => {
+        (PROCESS_SESSION_CAPABILITY_NAME, PROCESS_SESSION_REGISTERED_TOOL_ID) => {
             Ok(CanonicalProcessOperationV2::Start)
         }
         (PROCESS_SESSION_WRITE_NAME, PROCESS_SESSION_WRITE_REGISTERED_TOOL_ID) => {
@@ -736,34 +721,6 @@ impl ProcessSessionTools {
             .nested_eligible())
         })
         .collect()
-    }
-
-    /// Registers literal argv execution for an explicitly enrolled SDK catalog.
-    /// Existing process packs do not enroll this capability.
-    ///
-    /// # Errors
-    ///
-    /// Returns a definition or executor-identity error.
-    pub fn exec_registration(self: Arc<Self>) -> Result<ToolRegistration, ToolRuntimeError> {
-        let definition = plakous_tools::standard_definition(
-            "process_session_exec",
-            "Start a joined process with literal argv and no shell. stdin keeps a non-TTY input pipe open.",
-            super::projection::process_exec_schema()?
-                .document()
-                .value()
-                .as_ref()
-                .clone(),
-            ToolConcurrency::Serial,
-            ToolEffect::Mutating,
-        )?;
-        Ok(ToolRegistration::new(
-            RegisteredToolId::new("plakous.process.exec.v1")?,
-            ToolExecutorId::new("plakous.process.exec.v1")?,
-            ToolExecutorBindingIdentity::new(1, &[b"literal-argv-joined-process"])?,
-            definition,
-            self,
-        )
-        .nested_eligible())
     }
 
     pub(crate) fn reported_canonical(

@@ -4,7 +4,7 @@ description = "Provider-neutral, library-first agent harness library"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license = "MIT AND Apache-2.0"
+license = "MIT"
 repository.workspace = true
 documentation = "https://docs.rs/plakous"
 readme.workspace = true
@@ -40,18 +40,17 @@ web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-
 # The in-process Code Mode engines (`plakous::codemode`): djs for JavaScript and
 # TypeScript, micro-monty for Python. Pure Rust, `wasm32-unknown-unknown`
 # compatible, with durable suspend and resume of a cell waiting on tool calls.
-# `ptc_registrations` packages them as `exec` and `wait` tools over an
-# embedder's nested tools and cell store.
-# The pinned Codex Code Mode text (`exec`/`wait` descriptions, Lark grammar
-# and pragma parser) comes from the vendored protocol snapshot.
+# `code_mode_registrations` packages them as `exec` and `wait` tools over an
+# embedder's nested tools and cell store. The `exec` pragma parser comes from
+# the vendored protocol snapshot.
 codemode = ["dep:djs-core", "dep:djs-prelude", "dep:getrandom", "dep:micro-monty", "dep:plakous-codex-code-mode-protocol", "dep:thiserror"]
 # The decoding tool-result image normalizer (`plakous::tools::ToolImageDecoder`):
 # png, jpeg, gif and webp within host-given decode limits, area-averaged
 # downscaling and re-encoding. Pure Rust, `wasm32-unknown-unknown` compatible.
 image-decode = ["dep:plakous-image", "plakous-image/normalize"]
-# The native coding tools: the files, search, plan and process packs and the
-# standard coding menus (`plakous::tools`). Off for hosts that present no local workspace tools.
-coding-tools = ["dep:diffy", "dep:tokio", "tokio/macros", "tokio/sync"]
+# The native coding tools: the files and process packs and the standard
+# coding menus (`plakous::tools`). Off for hosts that present no local workspace tools.
+coding-tools = ["dep:tokio", "tokio/macros", "tokio/sync"]
 # External cloud agents (`plakous::external_agents`): the provider seam, the
 # Amp Threads API v2 client over the portable `HttpTransport` and the
 # `external_agent_*` tool pack; with `gateway-client`, Amp through a credential
@@ -118,7 +117,6 @@ all-features = true
 
 [dependencies]
 base64 = { workspace = true, optional = true }
-diffy = { workspace = true, optional = true }
 futures-util = { workspace = true, features = ["std"], optional = true }
 getrandom = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }

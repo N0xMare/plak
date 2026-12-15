@@ -1399,7 +1399,7 @@
       ]
     },
     "CompositionSelection": {
-      "description": "How the model may compose the product's tools.",
+      "description": "How the model may compose the product's tools.\n\nSettings written before the two Code Mode runtimes still load: the retired\n`native-ptc` and `js-ptc` tokens read as [`Self::CodeModeJs`], `py-ptc` and\n`py-sdk` as [`Self::CodeModePy`], in either kebab or snake case. Writes use\nthe current token only.",
       "oneOf": [
         {
           "const": "direct",
@@ -1412,23 +1412,13 @@
           "type": "string"
         },
         {
-          "const": "native-ptc",
-          "description": "Explicit Codex-native Code Mode where admitted.",
+          "const": "code-mode-js",
+          "description": "JavaScript Code Mode on djs: `exec` and `wait` only.",
           "type": "string"
         },
         {
-          "const": "js-ptc",
-          "description": "Plak-owned JavaScript PTC profile.",
-          "type": "string"
-        },
-        {
-          "const": "py-ptc",
-          "description": "Plak-owned Python PTC profile.",
-          "type": "string"
-        },
-        {
-          "const": "py-sdk",
-          "description": "Root-only typed Python harness SDK (`run_py`).",
+          "const": "code-mode-py",
+          "description": "Python Code Mode on micro-monty: `exec` and `wait` only.",
           "type": "string"
         }
       ]

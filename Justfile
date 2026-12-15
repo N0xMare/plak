@@ -6,7 +6,6 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
 mod musl 'tools/musl/musl.just'
 mod perf 'tools/perf/perf.just'
-mod prompts 'tools/prompts/prompts.just'
 mod dev 'tools/dev/dev.just'
 mod upstream 'tools/dev/upstream.just'
 

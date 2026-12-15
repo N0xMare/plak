@@ -53,8 +53,9 @@ function facts() {
 
 let responses = 0;
 
-// One Responses stream: optional text, then optional function call.
-function events(model, { text, call }) {
+// One Responses stream: optional text, then an optional function call or
+// custom tool call (`custom`: a name and raw input).
+function events(model, { text, call, custom }) {
     const id = "resp_e2e_" + ++responses;
     const output = [];
     const stream = [{ type: "response.created", response: { id, object: "response", status: "in_progress", model } }];
@@ -86,6 +87,18 @@ function events(model, { text, call }) {
         );
         output.push(item);
     }
+    if (custom !== undefined) {
+        const item = { type: "custom_tool_call", id: "ctc_" + id, status: "completed", call_id: "call_" + id,
+            name: custom.name, input: custom.input };
+        const index = output.length;
+        stream.push(
+            { type: "response.output_item.added", output_index: index, item: { ...item, status: "in_progress", input: "" } },
+            { type: "response.custom_tool_call_input.delta", output_index: index, item_id: item.id, delta: custom.input },
+            { type: "response.custom_tool_call_input.done", output_index: index, item_id: item.id, input: custom.input },
+            { type: "response.output_item.done", output_index: index, item },
+        );
+        output.push(item);
+    }
     stream.push({ type: "response.completed", response: { id, object: "response", status: "completed", model, output,
         usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } });
     return stream.map((event, sequence_number) => "data: " + JSON.stringify({ ...event, sequence_number }) + "\n\n");
@@ -100,11 +113,12 @@ function script(input) {
     const users = input.filter(item => item.role === "user").map(textOf);
     const prompt = users.at(-1) ?? "";
     const last = input.at(-1);
-    const calls = input.filter(item => item.type === "function_call");
+    const calls = input.filter(item => ["function_call", "custom_tool_call"].includes(item.type));
     const lastCall = calls.at(-1);
     const outputOf = name => {
         const call = calls.findLast(item => item.name === name);
-        const result = call && input.find(item => item.type === "function_call_output" && item.call_id === call.call_id);
+        const result = call && input.find(item => ["function_call_output", "custom_tool_call_output"]
+            .includes(item.type) && item.call_id === call.call_id);
         return result && (typeof result.output === "string" ? result.output : JSON.stringify(result.output));
     };
     const token = users.join("\n").match(/Turn token: (\d+)/);
@@ -139,23 +153,24 @@ function script(input) {
         return { text: "child answered: " + (outputOf("wait_agent") ?? "").slice(0, 200) };
     }
     if (users.at(-1)?.startsWith("cellwait")) {
-        // One `js-ptc` cell spawns a child, lists the tree and waits for
-        // the child; it yields before the child answers and `wait_js`
-        // continues it.
+        // One `code-mode-js` cell spawns a child, lists the tree and waits
+        // for the child; it yields before the child answers and `wait`
+        // continues it. The OpenAI route carries `exec` as a custom tool.
         if (!calls.length) {
             const schema = JSON.stringify({ type: "object", properties: { answer: { type: "string" } },
                 required: ["answer"] });
-            return { call: { name: "exec_js", args: { yield_time_ms: 500, source: [
+            return { custom: { name: "exec", input: [
+                "// @exec: {\"yield_time_ms\": 500}",
                 "const spawned = await tools.spawn_agent({ template: \"helper\", description: \"pong\",",
                 "    prompt: \"answer pong\", output_schema_json: " + JSON.stringify(schema) + ", tier: \"read_only\" });",
                 "const agents = await tools.list_agents({});",
                 "text(`listed ${agents.agents.length}`);",
                 "const r = await tools.wait_agent({ agent_ids: [spawned.agent_id], timeout_ms: 30000 });",
                 "text(JSON.stringify(r).slice(0, 300));",
-            ].join("\n") } } };
+            ].join("\n") } };
         }
         const cell = /cell ID (\S+)/u.exec(outputOf(lastCall.name) ?? "")?.[1];
-        if (cell) return { call: { name: "wait_js", args: { cell_id: cell, yield_time_ms: 30000 } } };
+        if (cell) return { call: { name: "wait", args: { cell_id: cell, yield_time_ms: 30000 } } };
         return { text: "cell waited: " + (outputOf(lastCall.name) ?? "").slice(0, 200) };
     }
     if (users.at(-1)?.startsWith("recall")) {
@@ -340,9 +355,11 @@ export default {
         const step = script(body.input);
         const prompt = body.input.filter(item => item.role === "user").map(textOf).at(-1) ?? "";
         counts.rounds.push({ prompt: prompt.slice(0, 60), tools: (body.tools ?? []).map(tool => tool.name),
-            call: step.call?.name ?? null, output: (() => {
+            call: step.call?.name ?? step.custom?.name ?? null, output: (() => {
                 const item = body.input.at(-1);
-                return item?.type === "function_call_output" ? String(item.output).slice(0, 300) : null;
+                return ["function_call_output", "custom_tool_call_output"].includes(item?.type)
+                    ? String(typeof item.output === "string" ? item.output : JSON.stringify(item.output)).slice(0, 300)
+                    : null;
             })() });
         const stall = prompt.startsWith("stall");
         const parts = stall ? events(body.model, { text: "streaming..." }).slice(0, 4) : events(body.model, step);
@@ -351,7 +368,7 @@ export default {
         const final = body.input.filter(item => item.type === "function_call").at(-1)?.name === "submit_result";
         // The last round of a "tools" turn streams its first text chunk
         // (frame 4: status, created, item, part, delta) and then waits.
-        const tools = prompt.startsWith("tools") && step.call === undefined;
+        const tools = prompt.startsWith("tools") && step.call === undefined && step.custom === undefined;
         const held = () => (child && (hold === "all" || (hold === "final" && final)))
             || (tools && hold === "tools");
         // Child holds are counted apart: the test waits for one of them.

@@ -1,113 +1,15 @@
 //! The tree's model-visible text: tool descriptions, the delegation policy
 //! sentences, the template-card header lines, and the refusal messages.
 //!
-//! Tool descriptions are the model-visible protocol — the digest test below
+//! Tool descriptions are the model-visible protocol — the tests below
 //! asserts the text quotes the protocol's own constants — so the canonical
 //! strings belong to the tree. A shared prompt module that re-voices a
-//! description constructs its own table and owns its own pins; nothing here
+//! description constructs its own table; nothing here
 //! is edited from outside.
 
 pub mod errors;
 
-#[cfg(any(test, feature = "test-support"))]
-use plakous::tools::PromptPin;
-
 use crate::orchestration::protocol::Delegation;
-
-/// Every model-visible string this module owns.
-#[cfg(any(test, feature = "test-support"))]
-pub static TOPOLOGY_PROMPT_PINS: &[PromptPin] = &[
-    PromptPin::new(
-        "topology.topology_spawn_description_template",
-        PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE,
-        "3e3b977ae86b2be8712db7d112371352845961e5ac9110f314b9cba8593ef996",
-    ),
-    PromptPin::new(
-        "topology.topology_send_description",
-        PLAK_TOPOLOGY_SEND_DESCRIPTION,
-        "4e07e3cf144985b3d4f28663d29ae628ed4192cc6a06f7f567941239f97b688b",
-    ),
-    PromptPin::new(
-        "topology.topology_list_description",
-        PLAK_TOPOLOGY_LIST_DESCRIPTION,
-        "86b5ae7b5aea659a530d264bc66e6e9e5f60aec52a020649c73674b0e6be8f72",
-    ),
-    PromptPin::new(
-        "topology.topology_wait_description",
-        PLAK_TOPOLOGY_WAIT_DESCRIPTION,
-        "311d8158ae89c975d0cb4371e670eb334f97b9eb7cc5f88d33eeb502c134e877",
-    ),
-    PromptPin::new(
-        "topology.topology_submit_description",
-        PLAK_TOPOLOGY_SUBMIT_DESCRIPTION,
-        "f6cff03756b249e356bbab7ffb816a39999f07307f3e83510ef81a3a64eaa384",
-    ),
-    PromptPin::new(
-        "topology.topology_interrupt_description",
-        PLAK_TOPOLOGY_INTERRUPT_DESCRIPTION,
-        "2c84ab6bfe4d8f45b7bafa5d02a28bf2e8dee9cb75a3a16719abf1d8305921a6",
-    ),
-    PromptPin::new(
-        "topology.topology_task_output_description",
-        PLAK_TOPOLOGY_TASK_OUTPUT_DESCRIPTION,
-        "429c55e2587225d48bcaea3646dba7c8574406a1a8c2cd3aa2c312781dc88cb4",
-    ),
-    PromptPin::new(
-        "topology.topology_task_kill_description",
-        PLAK_TOPOLOGY_TASK_KILL_DESCRIPTION,
-        "adc002d996612ff0b135387465f25f679e6862c384788210df03c18022c29033",
-    ),
-    PromptPin::new(
-        "topology.topology_jobs_wait_description",
-        PLAK_TOPOLOGY_JOBS_WAIT_DESCRIPTION,
-        "5170aef254f0c22cb1b0e389585f58f9a55032b8f68f92a077dbff7290d2c9a1",
-    ),
-    PromptPin::new(
-        "topology.topology_jobs_stop_description",
-        PLAK_TOPOLOGY_JOBS_STOP_DESCRIPTION,
-        "416b3f1f1ed6dd0f23380a56010665b708eb47b5e83c7baf644f5ceb414167d0",
-    ),
-    PromptPin::new(
-        "topology.topology_close_description",
-        PLAK_TOPOLOGY_CLOSE_DESCRIPTION,
-        "0cc2e5859d0f73fb3b255bb61d2dd2d6d3c601e992302bf912a0ff0d158b5fc4",
-    ),
-    PromptPin::new(
-        "topology.topology_adopt_description_template",
-        PLAK_TOPOLOGY_ADOPT_DESCRIPTION_TEMPLATE,
-        "316b989fda43f44d68bac09f51ef6b21b9b123553259426ae64f51f6f9764dbc",
-    ),
-    PromptPin::new(
-        "topology.topology_discard_description",
-        PLAK_TOPOLOGY_DISCARD_DESCRIPTION,
-        "5ee4c40111d8f7039b272a8690e1a98a1006f537cf3c77e7028d1edaefcdc283",
-    ),
-    PromptPin::new(
-        "topology.topology_operation_fallback_template",
-        PLAK_TOPOLOGY_OPERATION_FALLBACK_TEMPLATE,
-        "1237cbd22336b831171e657069dc3d0d5d74cd15772334060cea385deeafae77",
-    ),
-    PromptPin::new(
-        "topology.delegation_explicit",
-        PLAK_DELEGATION_EXPLICIT,
-        "cc2c73c60f62806e45cacf16090f4079645297c82075afe09ebbfe42fb02b922",
-    ),
-    PromptPin::new(
-        "topology.delegation_proactive",
-        PLAK_DELEGATION_PROACTIVE,
-        "f457fd472e191b970c922f828076bfa6d9a8638643043971a9701e911a70688a",
-    ),
-    PromptPin::new(
-        "topology.template_cards_header",
-        PLAK_TEMPLATE_CARDS_HEADER,
-        "397400e9c2ef573c9c0ead48d9bb19238a484278647daf729b07baac97e7363d",
-    ),
-    PromptPin::new(
-        "topology.template_cards_none",
-        PLAK_TEMPLATE_CARDS_NONE,
-        "159c4047c113ad6a0c817196dd57ad6cc24f05ebb75421732da5d83a01272554",
-    ),
-];
 
 /// `spawn_agent` tool description template; `{await}` is the presented await
 /// tool, `{nodes}` and `{children}` are the caller's granted tree and
@@ -202,14 +104,6 @@ mod tests {
         DEFAULT_WAIT_TIMEOUT_MS, MAX_MESSAGE_BYTES, MAX_OUTPUT_JSON_BYTES, MAX_TREE_DEPTH,
         MAX_WAIT_TIMEOUT_MS,
     };
-
-    #[test]
-    fn topology_prompt_pins_match_unchanged_text() {
-        assert_eq!(
-            plakous::tools::drifted_pins(TOPOLOGY_PROMPT_PINS),
-            [] as [(&str, String); 0]
-        );
-    }
 
     #[test]
     fn topology_spawn_limits_match_protocol_constants() {

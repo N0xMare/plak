@@ -90,13 +90,10 @@ def fake_metadata(base: pathlib.Path) -> dict:
             "plakous",
             base / "ws/crates/plakous",
             None,
-            "MIT AND Apache-2.0",
+            "MIT",
             {
                 "LICENSE": "facade MIT",
-                "NOTICE": "Grok Build 1.0.46; Copyright (c) 2025 Mario Zechner",
-                "vendor/codex-prompt/LICENSE": "prompt Apache",
-                "vendor/codex-prompt/NOTICE": "prompt notice",
-                "vendor/codex-prompt/PROVENANCE.md": "prompt provenance",
+                "NOTICE": "pi 1.1.0; Copyright (c) 2025 Mario Zechner",
             },
         ),
         package(
@@ -230,11 +227,6 @@ class ReleaseTarballTests(unittest.TestCase):
                         f"{stem}/licenses/plakous-1.0.0",
                         f"{stem}/licenses/plakous-1.0.0/LICENSE",
                         f"{stem}/licenses/plakous-1.0.0/NOTICE",
-                        f"{stem}/licenses/plakous-1.0.0/vendor",
-                        f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt",
-                        f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt/LICENSE",
-                        f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt/NOTICE",
-                        f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt/PROVENANCE.md",
                         f"{stem}/licenses/vendored-protocol-1.0.0",
                         f"{stem}/licenses/vendored-protocol-1.0.0/LICENSE",
                         f"{stem}/licenses/vendored-protocol-1.0.0/NOTICE",
@@ -253,10 +245,7 @@ class ReleaseTarballTests(unittest.TestCase):
             facade = f"{stem}/licenses/plakous-1.0.0"
             for name, expected in {
                 "LICENSE": b"facade MIT",
-                "NOTICE": b"Grok Build 1.0.46; Copyright (c) 2025 Mario Zechner",
-                "vendor/codex-prompt/LICENSE": b"prompt Apache",
-                "vendor/codex-prompt/NOTICE": b"prompt notice",
-                "vendor/codex-prompt/PROVENANCE.md": b"prompt provenance",
+                "NOTICE": b"pi 1.1.0; Copyright (c) 2025 Mario Zechner",
             }.items():
                 self.assertEqual(archive.extractfile(f"{facade}/{name}").read(), expected)
             third_party = archive.extractfile(f"{stem}/THIRD-PARTY").read().decode()
@@ -266,7 +255,7 @@ class ReleaseTarballTests(unittest.TestCase):
         listed = [line.split()[0] for line in third_party.splitlines()[3:]]
         self.assertEqual(listed, ["deep", "left", "plakous", "vendored-protocol"])
         self.assertIn("left 1.0.0  MIT OR Apache-2.0  https://example.invalid/left", third_party)
-        self.assertIn("plakous 1.0.0  MIT AND Apache-2.0", third_party)
+        self.assertIn("plakous 1.0.0  MIT", third_party)
         self.assertEqual(
             (out / "SHA256SUMS").read_text(), f"{sha(first)}  plak-{VERSION}-{LINUX}.tar.gz\n"
         )
@@ -446,9 +435,7 @@ class ReleaseClosureTests(unittest.TestCase):
         ):
             self.assertNotIn(fixture, files(package), package)
         facade = files("plakous")
-        self.assertTrue(
-            {"NOTICE", "vendor/codex-prompt/LICENSE", "vendor/codex-prompt/NOTICE"} <= facade
-        )
+        self.assertIn("NOTICE", facade)
 
 
 class InstallScriptTests(unittest.TestCase):

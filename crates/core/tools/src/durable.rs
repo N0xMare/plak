@@ -273,9 +273,6 @@ impl ToolExecutorBindingsBuilder {
 fn canonical_executor_authority(
     registration: &RegistrationWireV1,
 ) -> Result<(String, Digest), ToolDescriptorError> {
-    const PRODUCT_PLAN_PREFIX: &str = "plakous.standard.update-plan.v1.plak.session.";
-    const PRODUCT_PLAN_SUFFIX: &str = ".r1";
-    const NORMALIZED_PRODUCT_PLAN_ID: &str = "plakous.standard.update-plan.v1.product-session.r1";
     if registration.executor_id == crate::capabilities::PROCESS_SESSION_EXECUTOR_ID
         && registration.executor_binding_identity.domain() == DigestDomain::ToolDefinition
     {
@@ -287,56 +284,10 @@ fn canonical_executor_authority(
         return Ok((registration.executor_id.clone(), identity.digest()));
     }
 
-    let Some(branch_identity) = registration.executor_id.strip_prefix(PRODUCT_PLAN_PREFIX) else {
-        return Ok((
-            registration.executor_id.clone(),
-            registration.executor_binding_identity,
-        ));
-    };
-    let Some(session_id) = branch_identity.strip_suffix(PRODUCT_PLAN_SUFFIX) else {
-        return Err(ToolDescriptorError::InvalidSemantics);
-    };
-    let valid_session_id = session_id.len() == 36
-        && session_id.bytes().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
-            }
-        });
-    if !valid_session_id {
-        return Err(ToolDescriptorError::InvalidSemantics);
-    }
-    let authority =
-        crate::standard_identity::PlanStateIdentity::new(format!("plak.session.{session_id}"), 1)
-            .map_err(invalid_runtime)?;
-    let executor_id = authority.executor_id().map_err(invalid_runtime)?;
-    let mut expected_registry = ToolRegistryBuilder::default();
-    expected_registry
-        .register(
-            crate::standard_identity::expected_update_plan_registration(&executor_id)
-                .map_err(invalid_runtime)?,
-        )
-        .map_err(invalid_runtime)?;
-    let expected = FrozenToolRegistryDescriptor::capture(&expected_registry.freeze())?
-        .wire
-        .registrations
-        .into_iter()
-        .find(|candidate| candidate.executor_id == registration.executor_id)
-        .ok_or(ToolDescriptorError::InvalidSemantics)?;
-    if registration != &expected {
-        return Err(ToolDescriptorError::InvalidSemantics);
-    }
-    let normalized_binding = ToolExecutorBindingIdentity::new(
-        4,
-        &[
-            b"standard-coding-tool",
-            NORMALIZED_PRODUCT_PLAN_ID.as_bytes(),
-        ],
-    )
-    .map_err(invalid_runtime)?
-    .digest();
-    Ok((NORMALIZED_PRODUCT_PLAN_ID.to_owned(), normalized_binding))
+    Ok((
+        registration.executor_id.clone(),
+        registration.executor_binding_identity,
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

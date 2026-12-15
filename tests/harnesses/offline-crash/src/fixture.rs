@@ -47,11 +47,11 @@ use plakous::sessions::{
     SessionRecoveryPhase, SessionRuntimeBinding, SessionWorkflowUnavailable,
 };
 use plakous::tools::{
-    AlwaysAllowPolicy, EffectDecisionPrompt, InMemoryPlanState, PlanStateIdentity,
-    ProcessSessionTools, RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorId, ToolExposure,
-    ToolExposureMap, ToolFuture, ToolInvocation, ToolOutcome, ToolPolicy, ToolPolicyDecision,
-    ToolPolicyFuture, ToolPolicyRequest, ToolPolicyRevision, ToolRegistration, ToolRegistryBuilder,
-    ToolRuntimeError, ToolRuntimeErrorKind, WorkspacePolicy,
+    AlwaysAllowPolicy, EffectDecisionPrompt, ProcessSessionTools, RegisteredToolId, ToolContext,
+    ToolExecutor, ToolExecutorId, ToolExposure, ToolExposureMap, ToolFuture, ToolInvocation,
+    ToolOutcome, ToolPolicy, ToolPolicyDecision, ToolPolicyFuture, ToolPolicyRequest,
+    ToolPolicyRevision, ToolRegistration, ToolRegistryBuilder, ToolRuntimeError,
+    ToolRuntimeErrorKind, WorkspacePolicy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;

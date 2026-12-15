@@ -287,16 +287,6 @@ fn bindings_with_calls(
     Ok(builder.freeze())
 }
 
-fn product_plan_registry(session_id: &str) -> TestResult<FrozenToolRegistryDescriptor> {
-    let authority =
-        crate::standard_identity::PlanStateIdentity::new(format!("plak.session.{session_id}"), 1)?;
-    let mut registry = ToolRegistryBuilder::default();
-    registry.register(crate::standard_identity::expected_update_plan_registration(
-        &authority.executor_id()?,
-    )?)?;
-    Ok(FrozenToolRegistryDescriptor::capture(&registry.freeze())?)
-}
-
 /// The presented-name claimer flag is host authority: reconstruction
 /// re-takes it from the live binding table, never from the persisted
 /// descriptor, and it moves no digest.
@@ -557,39 +547,6 @@ fn canonical_authority_refuses_retired_composition_markers() -> TestResult {
 }
 
 #[test]
-fn canonical_authority_normalizes_only_exact_product_plan_tool_state_identity() -> TestResult {
-    let first = product_plan_registry("6276f0c6-e24b-49ae-a630-6ced6b01cbad")?;
-    let second = product_plan_registry("a9991d7d-28a8-47c3-8ce2-edc7d57871a1")?;
-    assert_ne!(first, second);
-    assert_eq!(
-        first.canonical_authority_identity()?,
-        second.canonical_authority_identity()?
-    );
-
-    let malformed = product_plan_registry("not-a-session-uuid")?;
-    assert!(malformed.canonical_authority_identity().is_err());
-
-    let exact_id = "plakous.standard.update-plan.v1.plak.session.\
-        6276f0c6-e24b-49ae-a630-6ced6b01cbad.r1";
-    let mut spoofed = ToolRegistryBuilder::default();
-    spoofed.register(
-        ToolRegistration::new(
-            RegisteredToolId::new("plakous.standard.update-plan")?,
-            ToolExecutorId::new(exact_id)?,
-            ToolExecutorBindingIdentity::new(4, &[b"spoofed-binding"])?,
-            structured_definition("update_plan")?,
-            Arc::new(CountingExecutor {
-                calls: Arc::new(AtomicUsize::new(0)),
-            }),
-        )
-        .nested_eligible(),
-    )?;
-    let spoofed = FrozenToolRegistryDescriptor::capture(&spoofed.freeze())?;
-    assert!(spoofed.canonical_authority_identity().is_err());
-    Ok(())
-}
-
-#[test]
 fn bindings_reject_duplicates_and_resolution_requires_every_exact_id() -> TestResult {
     let executor: Arc<dyn ToolExecutor> = Arc::new(CountingExecutor {
         calls: Arc::new(AtomicUsize::new(0)),
@@ -785,22 +742,28 @@ fn projection_map_for_target(
     let entries = [
         ToolProjectionExposureV2::new(
             [(crate::CanonicalProcessOperationV2::Start, identity.clone())],
-            "exec_command",
+            "bash",
             "start or yield",
-            projection_schema("cmd")?,
+            projection_schema("command")?,
             defaults.clone(),
-            ToolProjectionLoweringV2::CodexExecCommand,
+            ToolProjectionLoweringV2::Bash,
             output.clone(),
             ToolProjectionRaisingV2::ProcessResult,
             target.clone(),
         )?,
         ToolProjectionExposureV2::new(
-            [(crate::CanonicalProcessOperationV2::Write, identity)],
-            "write_stdin",
-            "write or poll",
-            projection_schema("chars")?,
+            [(crate::CanonicalProcessOperationV2::Terminate, identity)],
+            "process_stop",
+            "stop",
+            PortableToolSchemaV2::new(json!({
+                "$schema":"https://json-schema.org/draft/2020-12/schema",
+                "type":"object",
+                "properties":{"id":{"type":"integer","minimum":1}},
+                "required":["id"],
+                "additionalProperties":false
+            }))?,
             defaults,
-            ToolProjectionLoweringV2::CodexWriteStdin,
+            ToolProjectionLoweringV2::ProcessStop,
             output,
             ToolProjectionRaisingV2::ProcessResult,
             target.clone(),
@@ -1100,7 +1063,7 @@ fn v2_projection_descriptor_roundtrips_multiple_names_to_one_executor() -> TestR
     ));
     assert_eq!(
         resolved
-            .prepare(request("exec_command", r#"{"cmd":"x"}"#)?)?
+            .prepare(request("bash", r#"{"command":"x"}"#)?)?
             .receipt()
             .ok_or("projected receipt missing")?
             .canonical_identity()
@@ -1110,7 +1073,7 @@ fn v2_projection_descriptor_roundtrips_multiple_names_to_one_executor() -> TestR
     );
     assert_eq!(
         resolved
-            .prepare(request("write_stdin", r#"{"chars":"x"}"#)?)?
+            .prepare(request("process_stop", r#"{"id":1}"#)?)?
             .receipt()
             .ok_or("projected receipt missing")?
             .canonical_identity()

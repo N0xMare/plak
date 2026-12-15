@@ -5,7 +5,7 @@ mod map;
 mod projection;
 mod raising;
 
-pub use lowering::{PI_READ_IMAGE_REFUSAL, UNIFIED_EXEC_MAX_YIELD_MS, UNIFIED_EXEC_MIN_YIELD_MS};
+pub use lowering::{PROCESS_MAX_YIELD_MS, PROCESS_MIN_YIELD_MS};
 pub use map::{ToolExposure, ToolExposureMap};
 pub(crate) use map::{
     exposed_definition, exposure_map_digest, registry_identity_digest,
@@ -17,7 +17,7 @@ pub use projection::{
     ToolProjectionExposureV2, ToolProjectionLoweringV2, ToolProjectionMap, ToolProjectionRaisingV2,
     ToolProjectionReceiptV2,
 };
-pub(crate) use raising::{ReadPageStyle, cut_read_page};
+pub(crate) use raising::cut_read_page;
 
 #[cfg(test)]
 #[allow(

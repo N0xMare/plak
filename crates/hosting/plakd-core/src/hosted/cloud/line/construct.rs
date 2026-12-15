@@ -14,7 +14,7 @@ use plakous::model::{ConfiguredLanguageModel, ReasoningEffort, ReplayDisposition
 use plakous::prompts::identity::{ProductAgreementPack, PromptWorkspace};
 use plakous::subscriptions::SubscriptionRequestLimits;
 use plakous::tools::{
-    CodingPresentation, CompiledSurface, ExecutionBackendDescriptor, FrozenToolRegistry, JobConfig,
+    CodingRole, CompiledSurface, ExecutionBackendDescriptor, FrozenToolRegistry, JobConfig,
     PROCESS_TOOL_PROJECTION_REVISION, PassthroughPack, ProviderModelProjectionIdentityV2,
     ToolOwnerClass, ToolPack, ToolProjectionMap, WorkspacePolicy,
 };
@@ -229,8 +229,9 @@ pub fn resolve<'a>(
 /// vocabulary its route wears and the prompt sources frozen with it.
 #[derive(Clone, Copy, Debug)]
 pub struct Coding<'a> {
-    /// The provider-native names the coding tools are shown under.
-    pub presentation: CodingPresentation,
+    /// Whether the line's coding tools include `edit` and `write`: a
+    /// fenced tier compiles without them.
+    pub role: CodingRole,
     /// The workspace's `AGENTS.md` files and skills listing, in order.
     pub sources: &'a [RegisteredContextSource],
     /// The process budgets the agent binds.
@@ -322,13 +323,8 @@ pub fn harness_plan(
     let presented = cells
         .map(|cells| {
             let pack = (cells.bind)(&surface)?;
-            plakous::tools::compile_over(
-                &[pack],
-                coding.map_or(CodingPresentation::Pi, |coding| coding.presentation),
-                registry.clone(),
-                target,
-            )
-            .map(CompiledSurface::into_projection)
+            plakous::tools::compile_over(&[pack], registry.clone(), target)
+                .map(CompiledSurface::into_projection)
         })
         .transpose()?;
     let (root, cwd) = placement.map_or((Path::new("/"), Path::new("/")), |placement| {
@@ -340,10 +336,12 @@ pub fn harness_plan(
         PromptWorkspace::new(root, cwd, os.unwrap_or("unknown")),
     )?;
     let profile = with_canonical_exposure(&product)?;
-    let sources = plakous::prompts::skills::sources_for_instructions(
-        product.base_instructions(),
-        coding.map_or(&[], |coding| coding.sources),
-    )?;
+    let skills = skills_presentation(line.composition);
+    let sources = coding
+        .map_or(&[][..], |coding| coding.sources)
+        .iter()
+        .map(|source| plakous::prompts::skills::presented_source(source, skills))
+        .collect::<Result<Vec<_>, _>>()?;
     let (profile, sources) = enroll_sources(&profile, &sources)?;
     let plan = plakous::agent::compile_explicit_runtime_profile(
         &profile,
@@ -360,59 +358,53 @@ pub fn harness_plan(
     })
 }
 
-/// The plan authority a line's coding tools keep their plan under. A line
-/// is one session, so one fixed authority names its plan in every
-/// activation; it never derives from the process, which a Worker lacks.
-pub const PLAN_STATE: &str = "plak.session.hosted-line";
-
-/// The four standard coding packs a line registers on its runner: the files
-/// pack, search, process sessions over `/bin/sh` and the plan.
+/// The standard coding packs a line registers on its runner: the files
+/// pack and process sessions over `/bin/sh`.
 ///
 /// # Errors
-/// Refuses only if the fixed shell profile or plan identity cannot be built.
+/// Refuses only if the fixed shell profile cannot be built.
 pub fn coding_packs(
     files: plakous::tools::FilesToolPack,
 ) -> Result<Vec<std::sync::Arc<dyn ToolPack>>, plakous::tools::ToolRuntimeError> {
     let process = std::sync::Arc::new(plakous::tools::ProcessSessionTools::posix_sh()?);
-    let identity = plakous::tools::PlanStateIdentity::new(PLAN_STATE, 1).map_err(|error| {
-        plakous::tools::ToolRuntimeError::new(
-            plakous::tools::ToolRuntimeErrorKind::InvalidArguments,
-            error.to_string(),
-        )
-    })?;
-    let plan = std::sync::Arc::new(plakous::tools::InMemoryPlanState::with_identity(identity));
     Ok(plakous::tools::standard_coding_packs_with_files(
-        files, plan, process,
+        files, process,
     ))
 }
 
-/// Registers the coding packs' tools on a line, with or without the Codex
-/// freeform patch envelope
-/// ([`registers_patch_envelope`](super::policy::registers_patch_envelope)),
-/// and returns what it registered.
+/// Registers the coding packs' tools on a line and returns what it
+/// registered.
 ///
 /// # Errors
 /// Refuses what [`coding_packs`] or the registry refuses.
 pub fn register_coding(
-    patch_envelope: bool,
     files: plakous::tools::FilesToolPack,
     builder: &mut plakous::tools::ToolRegistryBuilder,
 ) -> Result<Vec<plakous::tools::ToolRegistration>, plakous::tools::ToolRuntimeError> {
     let mut registered = Vec::new();
     for pack in coding_packs(files)? {
         for registration in pack.registrations()? {
-            if patch_envelope
-                || !matches!(
-                    registration.definition().input(),
-                    plakous::model::ToolInputContract::Utf8(_)
-                )
-            {
-                builder.register(registration.clone())?;
-                registered.push(registration);
-            }
+            builder.register(registration.clone())?;
+            registered.push(registration);
         }
     }
     Ok(registered)
+}
+
+/// The reader a line's skills listing names: the compiled `read` its
+/// composition calls.
+const fn skills_presentation(
+    composition: crate::hosted::binding::CompositionSelection,
+) -> plakous::prompts::skills::SkillsPresentation {
+    use crate::hosted::binding::CompositionSelection;
+    use plakous::prompts::skills::SkillsPresentation;
+    match composition {
+        CompositionSelection::CodeModeJs => SkillsPresentation::CodeModeJs,
+        CompositionSelection::CodeModePy => SkillsPresentation::CodeModePy,
+        CompositionSelection::Direct | CompositionSelection::FollowCatalog => {
+            SkillsPresentation::Direct
+        }
+    }
 }
 
 /// The registered names the coding packs own.
@@ -445,15 +437,13 @@ fn prompt_surface(
         .map(|definition| definition.name().clone())
         .filter(|name| !owned.iter().any(|owned| owned == name.as_str()));
     let mut packs: Vec<std::sync::Arc<dyn ToolPack>> = match coding {
-        Some(coding) => plakous::tools::standard_coding_menus(coding.job_config),
+        Some(coding) => plakous::tools::standard_coding_menus(coding.job_config, coding.role),
         None => Vec::new(),
     };
     packs.push(std::sync::Arc::new(PassthroughPack::new(names)));
     packs.push(std::sync::Arc::new(agreements(registry, host_wakes)));
-    let presentation = coding.map_or(CodingPresentation::Pi, |coding| coding.presentation);
     Ok(plakous::tools::compile_over(
         &packs,
-        presentation,
         registry.clone(),
         target,
     )?)

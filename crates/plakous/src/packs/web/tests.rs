@@ -3,7 +3,7 @@ use std::error::Error;
 use plakous_model::ToolResultPart;
 use plakous_tools::{
     OperationContext, RetrievalError, RetrievalFuture, RetrievalOutcome, RetrievalSource,
-    RetrievalUsage, ToolOutcomeKind, drifted_pins,
+    RetrievalUsage, ToolOutcomeKind,
 };
 use serde_json::json;
 
@@ -33,6 +33,8 @@ const ALL_KINDS: [RetrievalKind; 3] = [
     RetrievalKind::PostSearch,
 ];
 
+const ALL_TOOLS: [WebTool; 3] = [WebTool::WebSearch, WebTool::WebFetch, WebTool::XSearch];
+
 fn text(outcome: &ToolOutcome) -> &str {
     match outcome.parts() {
         [ToolResultPart::Text(text)] => text.text(),
@@ -41,42 +43,21 @@ fn text(outcome: &ToolOutcome) -> &str {
 }
 
 #[test]
-fn every_pinned_string_matches_its_digest() {
-    assert_eq!(drifted_pins(WEB_PROMPT_PINS), Vec::new());
-}
-
-#[test]
-fn vocabulary_menus_name_each_wrapper() {
-    let table = [
-        (
-            CodingPresentation::Claude,
-            [Some("WebSearch"), Some("WebFetch"), None],
-        ),
-        (CodingPresentation::Codex, [Some("web_search"), None, None]),
-        (
-            CodingPresentation::Grok,
-            [Some("web_search"), None, Some("x_search")],
-        ),
-        (CodingPresentation::Pi, [Some("web_search"), None, None]),
-    ];
-    for (presentation, names) in table {
-        for (tool, name) in [WebTool::WebSearch, WebTool::WebFetch, WebTool::XSearch]
-            .into_iter()
-            .zip(names)
-        {
-            assert_eq!(
-                tool.presented_name(presentation),
-                name,
-                "{presentation:?} {tool:?}"
-            );
-        }
-    }
+fn every_wrapper_registers_under_its_template_name() -> TestResult {
+    let pack = WebToolPack::new(ALL_TOOLS, port(&ALL_KINDS))?;
+    let names = pack
+        .registrations()?
+        .iter()
+        .map(|registration| registration.name().as_str().to_owned())
+        .collect::<Vec<_>>();
+    let expected = ALL_TOOLS.map(WebTool::template_name);
+    assert_eq!(names, expected);
+    Ok(())
 }
 
 #[test]
 fn pack_registers_read_only_parallel_local_wrappers_in_plan_order() -> TestResult {
     let pack = WebToolPack::new(
-        CodingPresentation::Claude,
         [WebTool::WebFetch, WebTool::WebSearch, WebTool::WebFetch],
         port(&ALL_KINDS),
     )?;
@@ -86,7 +67,7 @@ fn pack_registers_read_only_parallel_local_wrappers_in_plan_order() -> TestResul
         .iter()
         .map(|registration| registration.name().as_str())
         .collect::<Vec<_>>();
-    assert_eq!(names, ["WebSearch", "WebFetch"]);
+    assert_eq!(names, ["web_search", "web_fetch"]);
     for registration in &registrations {
         let definition = registration.definition();
         assert_eq!(definition.effect(), ToolEffect::ReadOnly);
@@ -100,35 +81,17 @@ fn pack_registers_read_only_parallel_local_wrappers_in_plan_order() -> TestResul
 }
 
 #[test]
-fn pack_refuses_an_unshaped_or_unserved_wrapper() {
-    assert!(
-        WebToolPack::new(
-            CodingPresentation::Codex,
-            [WebTool::XSearch],
-            port(&ALL_KINDS)
-        )
-        .is_err()
-    );
-    assert!(
-        WebToolPack::new(
-            CodingPresentation::Claude,
-            [WebTool::WebFetch],
-            port(&[RetrievalKind::WebSearch])
-        )
-        .is_err()
-    );
+fn pack_refuses_an_unserved_wrapper() {
+    assert!(WebToolPack::new([WebTool::WebFetch], port(&[RetrievalKind::WebSearch])).is_err());
 }
 
 #[test]
 fn arguments_lower_to_requests() -> TestResult {
     assert_eq!(
-        WebTool::WebSearch.request(json!({
-            "query": "  rust 1.99 release  ",
-            "allowed_domains": ["Blog.Rust-Lang.org"]
-        }))?,
+        WebTool::WebSearch.request(json!({"query": "  rust 1.99 release  "}))?,
         RetrievalRequest::WebSearch {
             query: "rust 1.99 release".to_owned(),
-            allowed_domains: vec!["blog.rust-lang.org".to_owned()],
+            allowed_domains: Vec::new(),
             blocked_domains: Vec::new(),
             max_uses: 5,
         }
@@ -165,11 +128,7 @@ fn invalid_arguments_are_refused_before_any_request() {
         (WebTool::WebSearch, json!({"query": " "})),
         (
             WebTool::WebSearch,
-            json!({"query": "q", "allowed_domains": ["a.com"], "blocked_domains": ["b.com"]}),
-        ),
-        (
-            WebTool::WebSearch,
-            json!({"query": "q", "allowed_domains": ["a b"]}),
+            json!({"query": "q", "allowed_domains": ["a.com"]}),
         ),
         (WebTool::WebSearch, json!({"query": "q", "extra": 1})),
         (

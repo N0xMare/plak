@@ -1247,12 +1247,7 @@ fn discovery_reads_the_workspaces_instructions_and_skills_on_the_runner() {
         let line_link = link(&actor);
         let found = served(
             &actor,
-            sources::discover(
-                line_link,
-                &root,
-                &root.join("sub"),
-                plakous::prompts::skills::SkillsPresentation::Codex,
-            ),
+            sources::discover(line_link, &root, &root.join("sub")),
         )
         .await
         .unwrap();
@@ -1289,12 +1284,7 @@ fn a_runner_without_instruction_reads_is_never_frozen_as_instructionless() {
         let line_link = link(&actor);
         let found = served(
             &actor,
-            sources::discover(
-                line_link,
-                &fixture.root,
-                &fixture.root,
-                plakous::prompts::skills::SkillsPresentation::Pi,
-            ),
+            sources::discover(line_link, &fixture.root, &fixture.root),
         )
         .await;
         assert!(found.is_err(), "{found:?}");

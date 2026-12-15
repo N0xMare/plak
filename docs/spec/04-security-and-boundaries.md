@@ -33,9 +33,8 @@ preflight; this guard does not itself change exact reopen.
 
 Read-only/execute tiers fence dedicated writes, not shells. Forking
 separates checkouts by convention; isolation requires a VM or container.
-Occupancy admits only enrolled process presentations and canonical plans;
-lowering (including Grok todo_write) grants no new effect/child authority.
-Root-only SDK and unenrolled TaskOutput are not child capabilities.
+Occupancy admits only the enrolled process tools; lowering grants no new
+effect or child authority.
 Changed occupancy or native-exec identity requires carry, not exact reopen.
 
 MCP stdio starts host-authority services from frozen operator argv and

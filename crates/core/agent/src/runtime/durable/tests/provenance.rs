@@ -691,10 +691,10 @@ fn reopened_projection_reports_provider_target_drift() -> TestResult {
             configuration,
             2,
         )?;
-        Ok(ProcessToolProjectionKind::CodexUnifiedExec.projection_map(
-            plakous_tools::JobConfig::default(),
+        Ok(process_projection(
             registry.clone(),
             target,
+            plakous_tools::JobConfig::default(),
         )?)
     };
     let persisted = projection(b"original provider evidence")?;
@@ -713,10 +713,10 @@ fn reopened_projection_reports_provider_target_drift() -> TestResult {
     );
     // Same target, different registry: a reopen never adopts drifted tools.
     let same_target = projection(b"original provider evidence")?;
-    let drifted = ProcessToolProjectionKind::PiBash.projection_map(
-        plakous_tools::JobConfig::default(),
+    let drifted = process_projection(
         registry,
         same_target.target().clone(),
+        plakous_tools::JobConfig::new(47, 3)?,
     )?;
     assert_eq!(drifted.target(), same_target.target());
     assert_ne!(drifted.digest(), same_target.digest());

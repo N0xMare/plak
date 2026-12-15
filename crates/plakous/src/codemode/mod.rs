@@ -18,17 +18,17 @@
 //! A [`CellSession`] keeps cells by cell id in an embedder's [`CellStore`],
 //! so a cell outlives the tool call that started it: `exec` starts one and
 //! `wait` observes it in yield windows, and each nested call runs under its
-//! own derived call id ([`nested_call_id`]). [`ptc_registrations`] packages
-//! the session as the `exec` and `wait` tools, and [`presentation`] holds the
-//! text of their presentations.
+//! own derived call id ([`nested_call_id`]). [`code_mode_registrations`]
+//! packages the session as the `exec` and `wait` tools, and [`presentation`]
+//! holds their text.
 
 #![forbid(unsafe_code)]
 
 mod executor;
 mod javascript;
 pub mod presentation;
-mod ptc;
 mod python;
+mod runtime;
 mod session;
 mod suspend;
 mod value;
@@ -43,11 +43,14 @@ use serde_json::Value;
 
 pub use executor::{
     CellStore, CellStoreError, MemoryCellStore, NestedCall, NestedCallEvent, NestedCallFuture,
-    NestedCallObserver, NestedCallPhase, NestedCallSite, NestedTool, cell_value,
+    NestedCallObserver, NestedCallPhase, NestedCallSite, NestedTool, cell_value, returns_of,
 };
 pub use javascript::{JavaScriptCell, JavaScriptSetup, JavaScriptTool, JavaScriptToolKind};
-pub use ptc::{Ptc, PtcCells, ptc_custom, ptc_pack, ptc_registrations};
 pub use python::{PythonBinding, PythonBootstrap, PythonInput, PythonSession};
+pub use runtime::{
+    CodeMode, CodeModeCells, CodeModeTools, EXEC_TOOL_NAME, WAIT_TOOL_NAME, code_mode_pack,
+    code_mode_registrations,
+};
 pub use session::{
     CellSession, CellSessionError, CellSessionOptions, CellState, Observation, is_session_key,
     nested_call_id,

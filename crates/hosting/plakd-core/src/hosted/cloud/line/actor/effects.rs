@@ -217,19 +217,10 @@ impl<H: LineHost> LineActor<H> {
         let sources = if let Some(frozen) = &record.sources {
             serde_json::from_value(frozen.clone())?
         } else {
-            let account: crate::hosted::account::AccountRef = state
-                .binding
-                .account
-                .parse()
-                .map_err(|_| Error::Protocol("invalid line account"))?;
-            let presentation = sources::skills_presentation(
-                super::super::policy::presentation_for(account.vertical()),
-            );
             let discovery = sources::discover(
                 Arc::clone(&link),
                 std::path::Path::new(&placement.root),
                 std::path::Path::new(&placement.cwd),
-                presentation,
             );
             // The reads go through the link, which this actor serves.
             let found = match select(pin!(discovery), pin!(self.serve_tools())).await {

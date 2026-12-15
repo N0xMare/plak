@@ -3105,17 +3105,14 @@ call, the nested namespace for a cell's call, the provider's own name for a
 provider-hosted call). There is no single-name `tool()` accessor, so every
 reader states which name it means. A name that resolves to no exposure records
 the emitted name as both, and its call is rejected before validation. Approval
-identity, topology detection and the plan tool's restore bind the canonical
+identity and topology detection bind the canonical
 name; provider replay sends the exposed name exactly, every kernel alike; views
 label by exposed name (the wire field is omitted if it equals the canonical
 name). Display telemetry records the exposed name; classification follows the
 canonical name. Tool results correlate by call identity and record no name. This
 is part of runtime checkpoint format epoch 39. V2 lowering preserves the
 canonical input contract's wire shape: structured targets receive semantic JSON,
-while bounded UTF-8 targets receive the exact validated text. In particular,
-Codex `apply_patch` sends its `*** Begin Patch` envelope unchanged to the
-canonical UTF-8 patch executor through Direct and nested projections; JSON
-quoting or wrapping that envelope changes the tool input and is invalid. UTF-8
+while bounded UTF-8 targets receive the exact validated text. UTF-8
 lowering programs have exact durable identities; reopening a descriptor with a
 different lowering identity fails reconstruction. Canonical model history stores
 a provider custom-tool call's input as a JSON string in `ToolCallBlock`. The
@@ -3198,8 +3195,8 @@ identity.
 A host may compile a narrower callable set from its occupancy grant at
 construction. The same set governs Direct and nested catalogs and earned
 instructions; omitted presentations do not change canonical effects or
-executor bindings. The Codex minimal native catalog can omit `apply_patch`
-while retaining process and plan tools. Exact reopen uses the checkpoint
+executor bindings. A `read_only` or `execute` node compiles without `edit`
+and `write` while retaining `read` and the process tools. Exact reopen uses the checkpoint
 identity, not a wider current default.
 
 Chapter 02 Section 6.3 owns the product's pack vocabulary and lowerings.
@@ -3218,22 +3215,6 @@ Neither shadow nor chain alternates. Absent a unique keeper, shared slot,
 or taken alternate produces typed `NamespaceClash` identifying both
 providers, first clash in declaration order. All Direct and nested
 catalogs and identities use those resolved names.
-
-An entry marked claimable by its lowering yields only to an appended,
-host-flagged registration under exactly its exposed name. The claiming
-tool returns its own model content, not the passthrough result envelope.
-Without the flag, the collision remains `SameSlot`, including in nested
-projection. The allowed entries are Grok output/kill and pi wait/stop;
-Plak flags only its matching topology registrations (chapter 03 Section
-3). The trusted host sets the construction-only flag. It enters no
-persisted bytes or digest and is reapplied to the exact registration
-IDs from live bindings, so reopen and revalidation reproduce claims.
-The compiler reads registry metadata independent of appended pack;
-`menu_names` without a registry claims nothing. Pi wait declares the
-`wait_jobs` alternate beside the native-ptc marker. Product enrollment
-refuses that combination; offline contracts exercise it. Plak compiles
-every native and API surface under its runtime and reports both clash
-providers before inference.
 
 Every registration is `PlakLocal` by default or `Mcp(server)`.
 `McpServerName` forbids the `__` delimiter so the exposed name splits
@@ -3263,22 +3244,12 @@ identity and is recaptured from live bindings on reconstruction. It uses the
 existing canonical `Mcp` variant (Section 8.6). Every protocol replays MCP
 exactly like local.
 
-Presentation evidence transfers across routes for the same model family and
-pack. A pack qualified on an OAuth vertical is the qualified presentation for an
-API route serving the same model family: the OpenAI API wears the Codex pack
-(Direct and, on rows the product enrolls as `CodeModeOnly`, Code Mode), the xAI
-API the Grok pack and the Anthropic API the Claude pack. The transfer covers the
-tool vocabulary and the pack's base instruction, never the OAuth costume: client
-identity headers, reference-client versions, identity system blocks and billing
-blocks. `CodingPresentation::Pi` is the library's generic presentation. Plak
-declares it for OpenRouter and every custom integration; embedders choose in
-their own route catalogs. The reference Code Mode profile (Section 9.3) is not a
-Direct presentation. Codex's family-specific opening identity line is pack base
-text, not costume (chapter 02 Section 6.2.1). Code Mode presentations compile
-only for the Codex OAuth tuple and the OpenAI API `openai.responses` /
-`openai.platform` tuple. The library does not restrict OpenAI API Code Mode by
-model family; the product's API enrollment table sets the tool mode without
-reading the Codex catalog (chapter 02 Section 2.3).
+Every route presents the one coding core (chapter 02 Section 6.3) under the one
+base instruction. The OAuth costume (client identity headers, reference-client
+versions, identity system blocks and billing blocks) is route mechanics, not
+presentation. Code Mode compiles on every route; how `exec` takes its source is
+a wire switch (Section 9.1). The product's API enrollment table sets an OpenAI
+API row's tool mode without reading the Codex catalog (chapter 02 Section 2.3).
 
 Admitting a compiled V2 tool projection as the exact candidate for a route is
 **not** a fact the runtime can derive: the answer depends on which packs the
@@ -4196,47 +4167,22 @@ The complete worst-case result is budgeted before effects; oversized listings
 are refused, never truncated successes. Transaction failures have no success
 listing; partial publication remains recovery-required.
 
-Blind whole-file replacement of an existing file requires an explicit
-successful text-read observation in the current session attachment. This covers
-empty-old-string `apply_patch` with `replace_all`, every presented Write/write,
-and SDK `edit_files` write operations. SDK `expect` is an additional check, not
-a bypass; ordered writes to files created within the same transaction need no
-prior read. Missing files use expected state `Missing`; existing files use
-`Content(last_read_identity)`, revalidated by the backend's mutation preflight
-before publication, never an unconditional write after a separate check.
-Content freshness is not mtime freshness: identical bytes remain fresh.
-One projection-bound exception: the unread-text Write lowering, on an
-enrolled Claude 5 target, may replace an existing file with no observation
-when the whole file preflights as text without NUL bytes and it is not a
-notebook. Its expected state is `Content` of that full preflight's
-identity. An observed file keeps the ordinary guard, a stale observation
-still refuses, and the read-guarded Write lowering never takes it.
-Create-only empty-old-string calls and context-checked exact edits and patches
-keep their existing preconditions and need no prior read. The guard prevents
-accidental clobbers, not deliberate shell writes or intentional patches, and
-does not add isolation from external writers or cross-file atomic publication.
-Binary targets that cannot be text-read refuse with a separate-call
-delete-then-create remedy; over-limit targets name a process-tool remove/shrink
-remedy, and directory targets require a file path. These are definite failure
-results before effects, not runtime errors or implicit read authorizations.
+`write` needs no earlier read. It reads the file's current state, `Missing`
+or `Content(identity)`, and passes it as the expected state, which the
+backend's mutation preflight revalidates before publication, never an
+unconditional write after a separate check: a file that changes while the write
+is prepared refuses rather than being overwritten. Content freshness is not
+mtime freshness. `edit` matches exact text against the content it preflights.
+Neither guard adds isolation from external writers or cross-file atomic
+publication. Binary targets refuse `write` with a delete-then-create remedy;
+over-limit targets name a process-tool remove/shrink remedy, and directory
+targets require a file path. These are definite failure results before
+effects, not runtime errors.
 
-The environment shares bounded, in-memory read observations across clones,
-keyed by owning run and canonical contained path. Only the file-read executor
-records one after a successful text result; a page still identifies the whole
-file. Failed, binary or image reads, search, shell, other agents, job outputs
-and implicit preflight grant none. Absolute, relative and contained link
-aliases share the key without changing containment or symlink refusals.
-Invalidate all touched keys, including both sides of moves and no-ops.
-Eviction requires rereading. Tokens survive turns, cells and compaction
-on the same attachment, not reconstruction, resume/reload, fork/import or
-another agent. They are never persisted or inferred from history.
-`crates/core/tools/src/environment/read_observations.rs` owns the cap;
-chapter 02 Section 6.3 owns unread and stale refusal text.
-
-Mutation descriptions state these contracts in every presentation, including
-SDK enrollment. Their compiled tool/plan identities are sealed: exact reopen
-refuses a supplied fresh plan that disagrees with the persisted descriptors,
-rather than silently rewriting the session's tools.
+Mutation descriptions state these contracts. Their compiled tool/plan
+identities are sealed: exact reopen refuses a supplied fresh plan that
+disagrees with the persisted descriptors, rather than silently rewriting the
+session's tools.
 
 Filesystem, process, environment and network effects require explicit
 `ExecutionEnvironment` and `ToolPolicy`. Chapter 04 Section 2.1 owns
@@ -4309,14 +4255,6 @@ route row and a port, connected once through a deferred port. The product's
 image support rows are in `crates/hosting/plakd-core/src/hosted/tool_plan.rs`.
 Qualification covers generation, saving and visual readback.
 
-Three additional canonical capabilities have explicit opt-in registration
-entry points, not default pack registrations or presentation menus:
-`FilesToolPack::edit_files_registration`,
-`ProcessSessionTools::exec_registration`, and
-`SearchToolPack::list_entries_registration`. They are nested-eligible when a
-host enrolls them. No existing Direct, Code Mode, js-ptc or py-ptc catalog
-includes them.
-
 `FilesToolPack::with_skill_roots(roots)` builds the files pack whose canonical
 read also admits regular files under those skill roots outside the workspace
 (spec 04 Section 2.1; Plak passes only the user skill root); each root is
@@ -4328,7 +4266,7 @@ pack; `standard_coding_packs` uses the default. No descriptor, menu or
 registration identity changes with the roots. `plakous::prompts::skills`
 discovers Agent Skills under explicit roots, renders the per-family listing and
 registers it as one context source (`plak.skills.v1`), narrows a discovery to
-the skills a frozen Claude listing names, and loads one listed skill again with
+the skills a frozen listing names, and loads one listed skill again with
 the same validation; it reads no environment, and the product supplies the roots
 (spec 02 Section 6.1.1). `AGENTS.md` discovery
 (`plakous::prompts::instructions`), skill discovery and a skill's load reach
@@ -4345,26 +4283,10 @@ reads the embedding process's filesystem with the same descriptor-anchored,
 no-follow, non-blocking opens. The product uses it for local and explicitly
 global sources, not for a placed workspace.
 
-`edit_files` takes a nonempty bounded `ops` array. Each operation has an `op`
-tag: `patch` takes a Codex `patch` envelope; `replace` takes `path`, `old`,
-`new` and optional `all` (false); `write` takes `path` and `content`; `delete`
-takes `path`; `move` takes `path` and `to`. Optional `expect` is `absent` or
-the complete content's `WorkspaceContentIdentity` digest string. Preconditions
-and operations run in order against a private overlay, so a later operation
-sees earlier changes. A patch's `expect` applies to each source in its
-envelope. Replacement requires a nonempty exact match, unique unless `all` is
-true; moves require an absent destination in the overlay. A move copies bounded
-bytes (including non-UTF-8 content) and deletes the source; it does not preserve
-source permission bits or inode identity. A newly created destination has mode
-0600. If earlier operations deleted an originally existing destination, final
-publication replaces it using that destination's original permissions.
-Patch parsing, including
-`*** Move to:`, uses the same parser as `apply_patch`. Every path is
-workspace-contained and `.git` and `.jj` components are refused using
-ASCII-case-insensitive comparison. A failing
-operation names its one-based index and publishes nothing. After all
-operations validate, one `mutate_workspace` transaction compares the original
-content or absence of every touched file and publishes the final states.
+`edit` and `write` each publish through one `mutate_workspace` transaction,
+which compares the original content or absence of every touched file and
+publishes the final states. Every path is workspace-contained, and `.git` and
+`.jj` components are refused using ASCII-case-insensitive comparison.
 The backend groups target parents by (device, inode) and rejects sibling names
 that alias the same directory entry under the filesystem's own case folding or
 normalization. A case-only rename on a case-insensitive filesystem is refused
@@ -4380,22 +4302,7 @@ per file, with no rollback once publication starts. A publication failure is
 `RecoveryRequired`; some targets may already have changed. Cancellation before
 publication changes no target. This claims neither isolation from other
 filesystem readers nor atomicity across host loss. The result reports
-`changed_files` and the named path/action listing above. Unread or stale blind
-writes return the exact refusal without an operation-index prefix.
-
-`process_session_exec` uses literal argv, never shell source, with an
-absolute executable or basename on the captured absolute PATH entries.
-A requested stdin pipe does not require a TTY. The canonical session's
-admission, environment, observation, promotion, handles and bounded cleanup
-are unchanged. Its schema is in `crates/plakous/src/packs/process/session.rs`.
-
-`list_entries` uses the blocking repository backend to return sorted typed
-paths without reading contents. Depth one lists immediate children; traversal
-does not prune directories for a glob mismatch. Ignore rules are rooted in the
-workspace, not parent or global files. Explicit .git and .jj paths are refused
-and links are not followed. Traversal, match and retained-byte bounds apply.
-Schema and result details are in
-`crates/plakous/src/packs/files/search/list_entries.rs`.
+`changed_files` and the named path/action listing above.
 
 A repository query walks a live tree, so it surveys rather than transacts. Every
 directory child is opened relative to its parent descriptor with `O_NOFOLLOW`:
@@ -4404,7 +4311,7 @@ root. A child that is not a directory, regular file or symbolic link -- a
 socket, fifo or device -- is skipped without being opened, and a child whose
 open or metadata fails is skipped too. Only an entry that vanished between the
 listing and the open is silently ignored; every other skipped entry is counted
-and reported in the query result, and the search tool surfaces that count. **A
+and reported in the query result. **A
 directory entry the walk cannot traverse never fails the query.** A non-UTF-8
 child name is likewise skipped and counted; a requested query root with an
 invalid name still refuses. When a query's glob has a literal leading directory
@@ -4421,8 +4328,8 @@ descriptor walk above still does every open, so ignore rules can prune but never
 widen what is reachable. An ignored directory is pruned before it is opened.
 Every observed directory entry, including ignored, administrative, unreadable
 and nonregular entries, consumes the tree-entry budget; only `.` and `..` are
-exempt. This bounds enumeration even when no content is admitted. These shared
-rules apply to agent grep/glob and list tools as well as operator queries.
+exempt. This bounds enumeration even when no content is admitted. These rules
+apply to every repository query.
 `.git` and `.jj` are excluded case-insensitively and never walked; other dot
 entries (`.github`, `.cargo`) are walked unless ignored. A path glob is relative
 to the query root: a pattern without `/` matches the file name at any depth, a
@@ -4431,14 +4338,12 @@ component, `**` crosses components, and `[...]` classes and `{a,b}` alternatives
 are glob syntax. A regular-expression query matches each line of each walked
 UTF-8 file and reports a line once; like the literal query it stops on its match
 bound or its scanned-byte bound, never on a file count, and it counts files
-skipped as oversized or binary. The standard search pack bounds scanned text at
-**256 MiB** and traversal at **10,000 tree entries**, skipping and counting
-files over **1 MiB**, binary files and unreadable entries. A file that changed
+skipped as oversized or binary. Each query carries its own scanned-byte, tree-entry and file-size bounds
+(`RepositoryQueryLimits`) and skips and counts oversized and binary files and
+unreadable entries. A file that changed
 between the walk and its read, or while being read (an appended log, for
 example), is skipped and counted as changed rather than failing the query; only
-mutation preflight treats such a change as a conflict. The scanned-byte ceiling
-is large enough for ordinary source repositories (over eight times this tree)
-while retaining bounded I/O and cancellation. The environment artifact bound
+mutation preflight treats such a change as a conflict. The environment artifact bound
 limits each retained file and the result, not their cumulative scanned bytes;
 the independently validated query ceiling bounds aggregate scan I/O. The backend
 reports the actual stopping resource (tree entries, considered files, scanned
@@ -4454,11 +4359,11 @@ This is not a resource stop. Context read beyond an early match stop replaces a
 NUL-containing line with `[binary context line omitted: contains NUL]` and
 continues with the following context lines, never emitting unmarked NUL.
 Skip-only reports do not recommend narrowing. Early-stop and clipped-output
-advice uses the presentation's own parameters: Grok grep `path`/`pattern`, and
-`search_repository` `path`/`filename_glob`/`query`. Regex output reserves 1 KiB
+advice uses the query's own parameters, `search_repository`
+`path`/`filename_glob`/`query`. Regex output reserves 1 KiB
 of its 64 KiB result for the header, reports the resulting 63 KiB clipping
 bound, and gives narrowing advice once. Output clipping does not change backend
-incompleteness. Descriptions state these bounds on every presentation.
+incompleteness.
 
 A create whose parent directories are missing creates them one component at a
 time beneath the root descriptor, each opened `O_NOFOLLOW | O_DIRECTORY` so an
@@ -4546,10 +4451,7 @@ in place. On every target a reopen awaits the runner's job read before it
 matches durable job rows, so a job the runner still runs stays the runner's
 job rather than a local snapshot. Where a runner service's job events do not
 stream, as on wasm32, a process await reads the line's jobs and its
-foreground sessions at a backed-off interval bounded by its deadline. Over a
-runner, `list_dir` refuses a regular file and marks a listing the backend cut
-short; unlike the host listing it omits ignored entries and symbolic links,
-which the backend's repository listing never reports.
+foreground sessions at a backed-off interval bounded by its deadline.
 
 The async VCS port is awaited outside tree locks and writers (chapter 03
 Section 16). Remote reads are unkeyed. Effects are keyed tree steps recorded
@@ -4658,13 +4560,8 @@ remains pre-spawn path revalidation, not an atomic filesystem-object exec fence.
 Joined process sessions are one canonical capability with exact-model
 projections over it. Non-interactive commands use null stdin, not an open or
 closed pipe: `cat` receives EOF and `rg pattern` without a path searches the
-working directory. Codex `exec_command` keeps writable stdin only with `tty:
-true`; `write_stdin` still polls and stops non-PTY sessions, but nonempty input
-requires a PTY. Closed-stdin input refusals in these projections remain definite
-tool failures and tell the caller to rerun `exec_command` with `tty=true` to
-keep stdin open; empty polling and exact Ctrl-C remain valid. Claude `Bash`,
-Grok `run_terminal_command` and pi `bash` have no stdin-input operation and
-always use null stdin. A canonical start that explicitly requests open stdin
+working directory. `bash` has no stdin-input operation and always uses null
+stdin. A canonical start that explicitly requests open stdin
 retains its writable pipe; supplied initial input is delivered through a pipe
 before closing it when no further input is requested. Each start races
 completion against its foreground hint, cancellation and the preempt flag
@@ -4677,30 +4574,22 @@ kills the foreground process. Promotion and the supervisor share one atomic
 foreground/promoted/cancelling decision; a cancellation winner refuses promotion
 and the call reports cancellation, never a running handle. The default
 foreground budget is 30 seconds, bound by `JobConfig` to the environment
-descriptor. A fresh Codex `exec_command` start instead yields after its
-`yield_time_ms`, default 10000 ms and clamped to 250..30000 ms, independent of
-`JobConfig`. For the other vocabularies and for sealed Codex schemas, a start
-without a hint uses the bound default and explicit hints clamp to 0..600 seconds
-with a 250 ms first observation. Projected start schemas accept hints above the
-ceiling so lowering, rather than schema validation, performs the clamp. Claude `timeout` is an
-observation hint, not a kill timer; `run_in_background` selects hint zero. The
+descriptor. A `bash` start without
+`timeout` uses the bound default, and an explicit `timeout` clamps to 0..600
+seconds with a 250 ms first observation. Projected start schemas accept hints above the
+ceiling so lowering, rather than schema validation, performs the clamp. `timeout` is an
+observation hint, not a kill timer; `0` starts the command in the background. The
 hard session runtime cap defaults to ten hours and is separately bound at
 construction and rebind. Exact reopen uses stored values, not live config. Every
-process tool description, including read/await/stop tools and nested JavaScript,
-Python and native Code Mode catalogs, states the bound hard runtime cap in hours
-and, where the bound foreground budget governs, that budget in seconds and
-milliseconds. Fresh Codex descriptions omit the foreground budget. Only the
-process-starting description states job lifetime and names the route's read,
-await and stop actions. It says running commands promote with an ID after the
-foreground budget, or after `yield_time_ms` for a fresh Codex start, completion
-is automatic, and jobs survive turns. Daemons retain work across quit (including
-escalated quit), same-build restart and upgrade; otherwise release stops it.
-Explicit stop, attempt end and hard cap also stop it. Read, await, stop and
-write do not repeat that lifetime or action sentence, including claimed
-descriptions. Compilation and admission use the bound JobConfig; reconstruction
-uses the restored values. A fresh Codex hint description states its 10000 ms
-default and 250..30000 ms range; a sealed Codex hint description states the
-bound default, hint ceiling and first-observation minimum.
+process tool description, top-level and nested, states the bound hard runtime
+cap in hours and, where the bound foreground budget governs, that budget in
+seconds. Only the `bash` description states job lifetime: a command still
+running after its timeout keeps running under its `session_id`, and its
+completion is reported automatically. Daemons retain work across quit
+(including escalated quit), same-build restart and upgrade; otherwise release
+stops it. Explicit stop, attempt end and hard cap also stop it. `process_wait`
+and `process_stop` do not repeat that sentence. Compilation and admission use the bound JobConfig; reconstruction
+uses the restored values. 
 
 Literal processes keep their 300-second execution duration. A session keeps a
 bounded window of its newest output (the environment's combined output limit,
@@ -4709,28 +4598,26 @@ the window reads from the window's start and is told the exact number of bytes
 it missed, which the process tools render as `[... N bytes of output omitted
 ...]`. A foreground page over its byte budget keeps its first 30% and last 70%
 on line boundaries with that marker between, because a failure is usually at the
-end of a long log. A start that returns a running session, a poll and a
-`write_stdin` return **all** output since the previous observation, summarised
+end of a long log. A start that returns a running session and a poll
+return **all** output since the previous observation, summarised
 the same way, and advance the cursor to its end: a model polling a long test run
 sees the newest output each call instead of paging through the backlog. A raised
 process result carries `status` when the process did not run to its own exit
 (`timed_out`, `terminated`, `cancelled`, `output_limit`, `failed`, `released`,
-`cleanup_unresolved`), and the Grok and Claude text presentations end with
-`[exit N]` for a nonzero exit or a line naming the abnormal end. `write_stdin`
-writes and then returns the output that follows and `max_output_tokens`.
-Nonempty writes retain the 250 ms..30 s observation window. Empty polls wait for
+`cleanup_unresolved`), and the `bash`
+result ends with `[exit N]` for a nonzero exit or a line naming the abnormal
+end. Canonical writes return the output that follows and `max_output_tokens`;
+nonempty writes retain the 250 ms..30 s observation window. Empty polls wait for
 exit or new output, clamped to 5..300 seconds on the first consecutive quiet
 poll. When `ProcessPackConfig::completion_notices` is true (the hosted node has
 earned `host_wakes`), the second and subsequent consecutive quiet empty polls
 hold until exit, new output, steer, another own job's terminal change, host
 notice, or a 900-second ceiling. Another own job means a newly terminal promoted
 job since admission, excluding the observed session and inline foreground exits.
-The hold applies to Codex `write_stdin`, to `exec_command(session_id)` on sealed
-Codex schemas (the only schemas that present it) and to the canonical plain
-single-id `process_session_poll`, top-level and nested. Grok
-`get_command_or_subagent_output`, pi `wait`, canonical
-`read_so_far`/`wait_for_exit` and Claude Bash starts retain their own
-observation windows; they gain Notice preemption, not repeat holds. A canonical
+The hold applies to the canonical plain single-id `process_session_poll`,
+top-level and nested. `process_wait`, canonical `read_so_far`/`wait_for_exit`
+and `bash` starts retain their own observation windows; they gain Notice
+preemption, not repeat holds. A canonical
 single-id `wait_for_exit=true` selects exit observation even when
 `read_so_far=false`: it waits for exit, preemption or its requested ceiling,
 then reports a bounded output tail. This is an intended canonical projection
@@ -4744,8 +4631,8 @@ running. Its exit is reported automatically.` With completion notices disabled
 every empty poll keeps the 5..300-second window. The end-the-turn instruction
 remains in force. Exactly `\u0003`, with or without a PTY, stops the job. The
 canonical write schema admits empty-poll hints through 300 seconds;
-nonempty-input execution still enforces 30 seconds. A zero start hint in every
-process vocabulary selects the 250 ms first observation, not the default
+nonempty-input execution still enforces 30 seconds. A zero `bash` `timeout`
+selects the 250 ms first observation, not the default
 foreground budget. The canonical and projection revisions bind the validated
 poll forms and terminal tombstone observations; their values live in
 `crates/core/tools/src/capabilities.rs`. Lowering carries the neutral hint
@@ -4757,20 +4644,16 @@ job ledger is full (`crates/core/agent/src/manifest/jobs.rs:9`), keep observing
 the foreground process through its ordinary observation budget. Ledger
 saturation never kills it.
 
-For Grok start, `block_until_ms: 0` requests backgrounding after the
-first 250 ms observation, returning a foreground result if the command
-already exited. The Grok start returns `pN` on promotion. Its await
-takes one shared deadline, snapshots on omission or zero, and otherwise
-waits for all named jobs under the pack's bound. Steer returns early
-without stopping them. Only top-level committed terminal tool results
-consume these notices; running snapshots and nested reads do not. `N`
-and `pN` name the same job and duplicate IDs are observed once. Await
-polls status without repeatedly copying output, then reads one bounded
-newest tail; status, not tail completeness, determines terminality.
-Reachable consumed tombstones answer already reported, and unknown or
-evicted IDs answer not found without failing other tasks. Reading or
-stopping a reachable reported job returns terminal status and empty
-output idempotently.
+`process_wait` takes one shared deadline, snapshots on zero, and otherwise
+returns at the first fresh terminal of the named jobs, or of every unreported
+job when `ids` is omitted, under the pack's bound. Steer returns early without
+stopping them. Only top-level committed terminal tool results consume these
+notices; running snapshots and nested reads do not. Duplicate IDs are observed
+once. Await polls status without repeatedly copying output, then reads one
+bounded newest tail; status, not tail completeness, determines terminality.
+Reachable consumed tombstones answer already reported, and unknown or evicted
+IDs answer not found without failing other tasks. Stopping a reachable
+reported job returns terminal status and empty output idempotently.
 
 Canonical Poll accepts exactly one single-ID, multi-ID or first-terminal
 form. First-terminal await, `wake: "any"`, returns at the first fresh terminal.
@@ -4782,61 +4665,22 @@ list. Ordinary multi-ID await waits for all named jobs. The portable V2
 schema cannot express these cross-field alternatives. The inventories,
 bounds and task formats are in
 `crates/plakous/src/packs/process/canonical.rs` and
-`crates/plakous/src/packs/process/grok.rs`.
+`crates/plakous/src/packs/process/projection.rs`.
 
-Grok's pack refuses non-process IDs as no-effect policy errors; no monitors
-are accepted. On a node granted agent tools, topology's claim of the output
-and kill names covers children and own processes (chapter 03 Sections 3, 4.4
-and 4.5). Process-only calls still use `ProcessSessionTools::await_jobs` and
-`ProcessSessionTools::stop_job` and return the same bytes. Optional integer
-hints use omission, not explicit null, to select defaults.
+`process_wait` and `process_stop` take only process IDs, the integer
+`session_id` `bash` returned; agents have their own tools. They run
+`ProcessSessionTools::await_jobs` and `ProcessSessionTools::stop_job`. Optional
+integer hints use omission, not explicit null, to select defaults.
 
-Claude has no dedicated process output, search or plan tool. Bash uses
-the bound foreground budget by default; its timeout is an observation
-hint, not a kill timer. Search uses the shell and retained job output uses
-the issued file and Read, not a fabricated TaskOutput schema. Claude Read
-omits the PDF pages option; a PDF is not an image read. TaskStop requires
-the Bash process ID, not the deprecated alias or agent IDs. Its
-description names the Bash ID, not `interrupt_agent`. Agent
-actions are separate and descriptions mention actions outside the core
-only when presented. Bash names the issued output and how to read it;
-Claude, Grok and the canonical file-read descriptions allow exactly an
-issued path of the current service, not another process or agent's path.
-Canonical wording refers to a process result or completion notice, not a
-shell that may be absent from a nested menu. Claude Read also names the
-write-failure marker. Chapter 02 Section 6.3 owns the pack vocabulary.
-
-Pi uses a text-only read lowering, which refuses images before effects, and
-clips using its own page bounds. Pi bash defaults to the foreground budget,
-not a kill timer; zero selects the first observation. It shares promotion,
-output and exit reporting. Its wait uses first-terminal await, includes
-unreported exits when IDs are omitted, and supports snapshot and steer; stop
-uses canonical termination. The pi pack accepts only its own process IDs, and
-refuses other IDs with a no-effect policy error without guessing what they
-name. On nodes granted agent tools, topology claims both names to cover
-children and own processes, with no separately presented agent wait or
-interrupt (chapter 03 Sections 3, 4.4 and 4.5). Own-process calls run the
-exact same entry points and return the same bytes, including bare wait if no
-child is pending or an own process has ended unreported. Schemas, hints and
-rendering are in `crates/plakous/src/packs/process/pi.rs` and
-`crates/plakous/src/packs/files/read.rs`.
-
-Pi edit advertises an edit array and lowers to the canonical edit list.
-Before validating the advertised schema, normalize either a JSON-encoded
-edit array or a flat top-level `oldText`/`newText` pair without `edits`.
-Mixed forms, malformed values and other off-schema inputs refuse.
-Every nonempty old string matches exactly once in the original and
-edits must not overlap. They apply in one replacement or none does;
-refusal identifies the offending indices. Codex patch admits a move
-immediately after an update header, with or without hunks. It patches
-the source and creates the absent
-destination and deletes the source within the same transaction, using
-the same containment as any write. Git-style rename is refused.
-Canonical patch accepts exactly one of an envelope, a single text
-replacement or an edit list at a file path. Mixed or incomplete forms
-are definite pre-effect failures. The parsers and schemas are in
-`crates/plakous/src/packs/files/patch.rs` and
-`crates/plakous/src/packs/files/codex_patch.rs`.
+`bash` names the issued output file when its output is clipped, and `read`
+admits exactly an issued path of the current service, not another process or
+agent's path. Descriptions mention actions outside the core only when
+presented. `read` pages text under its own bounds and returns an image only on
+a model that takes image input, refusing before effects elsewhere
+(`crates/plakous/src/packs/files/read.rs`). `edit` replaces one exact
+`old_text` that occurs once in the file, or every occurrence with
+`replace_all`; a missing or ambiguous match refuses with nothing changed
+(`crates/plakous/src/packs/files/edit.rs`).
 
 A private jobs root is optional; without it no output path is issued. The
 hosted registry binds a root for every attached service. Promotion creates a
@@ -4858,8 +4702,7 @@ attempts the incomplete marker once. Report the same marker even if append
 failed: after the full-output line in notices, before it in tool pages, and at
 the last read page. Memory observations do not change. Failed creation never
 fails promotion. Promoted results, summarized clipped pages and completion
-notices name the exact issued path. Claude may add its native promotion line
-afterward. The notice escapes markup; the tool page retains byte-exact
+notices name the exact issued path. The notice escapes markup; the tool page retains byte-exact
 spelling. History and export preserve text, not admission or inode evidence;
 restart never reissues them (chapter 04 Section 2.1). `spill_output` uses the
 same private creation and cap, takes a fresh job number, and marks consumed
@@ -5070,8 +4913,8 @@ never an inferred exit, stop or `OutcomeUnknown`. An unsuccessful handoff and an
 ordinary lease release do not prove this fact. Already recorded exact exit/stop
 evidence remains unchanged. The released process notice says ownership was
 explicitly released, does not prove exit, and the process may still be running.
-Poll answers and process output schemas use `released`, and the Grok and Claude
-text presentations end with `[released: ownership was relinquished; the process
+Poll answers and process output schemas use `released`, and the `bash`
+result ends with `[released: ownership was relinquished; the process
 may still be running]`; write refusals say ownership was released and nothing
 was written, never that the process already exited. Reopen retains no signal or
 stdin authority.
@@ -5593,24 +5436,26 @@ options (`CellSessionOptions`), not constants; a presentation that names a
 bound states the configured value. Both engines restore a cell's PRNG state
 from its snapshot; the clock a restored cell reads is the restoring host's.
 
-`ptc_registrations` packages a session as a harness PTC composition's
-`exec_js`/`wait_js` or `exec_py`/`wait_py`, with `exec_py` taking raw source
-under its grammar on the Codex vocabulary, or as Codex Code Mode's `exec`
-and `wait` (`Ptc::Codex`): `exec` takes raw JavaScript under the Codex Lark
-grammar, whose first-line pragma sets its yield window and output budget,
-and is described with the exact Codex wording only over the frozen
-seven-tool reference catalog, else the minimal wording. Their registrations carry short
-descriptions; `ptc_pack` presents them with the full text over the session's
-catalog through a projection, because that text passes a tool definition's
-description bound. A cell calls a nested tool by the name and input its
+`code_mode_registrations` packages a session as a Code Mode composition's
+`exec` and `wait`, on either runtime (`CodeMode::Js` on djs or `CodeMode::Py`
+on micro-monty). `CodeModeTools::custom` is the provider wire switch, not a
+presentation: when set, `exec` takes raw source under its Lark grammar, a
+JavaScript source optionally opening with a `// @exec:` pragma that sets its
+yield window and output budget; otherwise `exec` takes a JSON object with a
+`code` field. The registrations carry short descriptions; `code_mode_pack`
+presents them with the full text over the session's catalog through a
+projection, because that text passes a tool definition's description bound.
+A cell calls a nested tool by the name and input its
 catalog shows: `NestedTool::projected` lowers the call through the
 surface's projection to the canonical tool and returns the canonical result
 text, not the direct call's result envelope. The session's policy admits the
 call under the canonical definition of each operation the name lowers to,
-as it admits a direct call of that name, and only when it allows every one. It returns an object only where the projection returns one to
-programs (Codex `exec_command` and `write_stdin`). A result that carries
-only images, as `view_image`'s does, reaches the cell as
-`{image_url, detail}` per image, the data URL inline; a result with text
+as it admits a direct call of that name, and only when it allows every one. Each nested tool's declared result derives from its output contract
+(`returns_of`): `Utf8` text is a `string`, a structured result the value its
+schema describes, and model content a `string` or an image. The process tools
+resolve to their raised objects and `read` to its page text, a plain string, or
+its image. A result that carries only images, as an image `read`'s does,
+reaches the cell as `{image_url, detail}` per image, the data URL inline; a result with text
 beside its images, as `image_gen`'s, reaches the cell as its text alone, so
 no image bytes enter the cell's heap or its snapshots. Results follow the product
 result grammars: a JavaScript status (`Script running with cell ID <id>`, `Script
@@ -5633,13 +5478,11 @@ the cell fails with a message naming the bound. When a result's text and
 images would pass the 1 MiB bound, the text gets fewer tokens (Python:
 bytes) until the result fits; images are kept whole.
 
-`plakous::codemode::presentation` holds the model-visible text of the cell
-presentations as pure text and schema over a catalog: Codex `exec`/`wait`,
-`exec_js`/`wait_js`, `exec_py`/`wait_py` and `run_py`. The Codex `exec`
-wording adapts Codex `rust-v0.173.0`; its Lark grammar and pragma parser
-come from the vendored protocol snapshot (chapter 06 §7.3). The text MUST
-stay byte-identical to its pinned goldens unless a reviewed change
-regenerates them (chapter 05 §2.5).
+`plakous::codemode::presentation` holds the model-visible text of `exec` and
+`wait` as pure text and schema over a catalog, for both runtimes. The Lark
+grammar and pragma parser come from the vendored protocol snapshot (chapter 06
+§7.3). The coding matrix test checks that `exec` declares every nested tool
+with the type its output contract gives (chapter 05 §2.5).
 
 ### 9.2 Retired local composition
 

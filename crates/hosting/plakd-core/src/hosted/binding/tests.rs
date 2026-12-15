@@ -3,13 +3,11 @@ use super::{
     TargetSelection, WIRE_RESOLUTION_REVISION, WireBinding,
 };
 
-const COMPOSITIONS: [CompositionSelection; 6] = [
+const COMPOSITIONS: [CompositionSelection; 4] = [
     CompositionSelection::Direct,
     CompositionSelection::FollowCatalog,
-    CompositionSelection::NativePtc,
-    CompositionSelection::JsPtc,
-    CompositionSelection::PyPtc,
-    CompositionSelection::PySdk,
+    CompositionSelection::CodeModeJs,
+    CompositionSelection::CodeModePy,
 ];
 const PROTOCOLS: [ProtocolSelection; 4] = [
     ProtocolSelection::Auto,
@@ -43,6 +41,16 @@ fn config_labels_round_trip_through_the_binding_vocabulary() {
         CompositionSelection::parse("follow-catalog").is_err(),
         "the retired follow-catalog spelling is refused everywhere"
     );
+    for (token, expected) in [
+        ("native-ptc", CompositionSelection::CodeModeJs),
+        ("js_ptc", CompositionSelection::CodeModeJs),
+        ("py-ptc", CompositionSelection::CodeModePy),
+        ("py-sdk", CompositionSelection::CodeModePy),
+    ] {
+        assert_eq!(CompositionSelection::parse_config(token), Ok(expected));
+        let read: CompositionSelection = serde_json::from_str(&format!("\"{token}\"")).unwrap();
+        assert_eq!(read, expected, "{token} loads from settings");
+    }
     for protocol in PROTOCOLS {
         assert_eq!(ProtocolSelection::parse(protocol.as_str()), Ok(protocol));
         let wire = plakd_wire_types::ProtocolSelection::from(protocol);

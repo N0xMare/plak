@@ -25,7 +25,6 @@ mod limits;
 mod metadata;
 mod process_options;
 mod product_paths;
-mod read_observations;
 
 pub use config::{
     CredentialDelegation, CredentialSlotId, DelegatedAuthorityId, DelegationSourceAuthorityId,

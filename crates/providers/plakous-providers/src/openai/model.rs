@@ -1010,8 +1010,10 @@ fn codex_tool_mode_accepts(
             ) && exact_code_mode_controls)
                 || (selected == ToolPresentationMode::Direct && !has_exec && !has_wait)
         }
+        // Plak Code Mode, either runtime, is also a Direct `exec` and `wait`.
         Some(CodexCatalogToolMode::Direct) => {
-            selected == ToolPresentationMode::Direct && !has_exec && !has_wait
+            selected == ToolPresentationMode::Direct
+                && (exact_code_mode_controls || (!has_exec && !has_wait))
         }
         Some(CodexCatalogToolMode::CodeMode) => {
             selected == ToolPresentationMode::LocalComposition && hybrid_code_mode_surface

@@ -1,4 +1,4 @@
-use super::{CodingPresentation, RouteCapability, RouteKind};
+use super::{RouteCapability, RouteKind};
 use crate::hosted::binding::ResolvedProtocol;
 use plakous::subscriptions::NativeProvider;
 
@@ -8,9 +8,7 @@ pub static CODEX: RouteCapability = RouteCapability {
     account: "codex",
     aliases: &["codex", "chatgpt"],
     kind: RouteKind::Native(NativeProvider::Codex),
-    presentation: CodingPresentation::Codex,
     protocol: Some(ResolvedProtocol::Responses),
-    native_protocol_vocabulary: true,
     usage_label: crate::hosted::account::Vertical::Codex.usage_label(),
 };
 

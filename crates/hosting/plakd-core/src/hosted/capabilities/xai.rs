@@ -1,4 +1,4 @@
-use super::{CodingPresentation, RouteCapability, RouteKind};
+use super::{RouteCapability, RouteKind};
 use crate::hosted::binding::PlatformProvider;
 use crate::hosted::binding::ResolvedProtocol;
 
@@ -8,9 +8,7 @@ pub static XAI: RouteCapability = RouteCapability {
     account: "xai-api",
     aliases: &["xai-api"],
     kind: RouteKind::Platform(PlatformProvider::Xai),
-    presentation: CodingPresentation::Grok,
     protocol: Some(ResolvedProtocol::Responses),
-    native_protocol_vocabulary: false,
     usage_label: crate::hosted::account::Vertical::XaiApi.usage_label(),
 };
 

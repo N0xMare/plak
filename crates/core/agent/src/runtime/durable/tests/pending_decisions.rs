@@ -527,19 +527,10 @@ async fn durable_hosted_pending_decision_reopens_with_baton_and_quiesces() -> Te
     Box::pin(reopen_pending_decision(true, true, false)).await
 }
 
-fn v2_direct_patch_decision_builder(
-    workspace: Arc<WorkspacePolicy>,
-    model: &Arc<ArtifactModel>,
-    registry: FrozenToolRegistry,
-) -> TestResult<AgentBuilder> {
-    v2_direct_builder(workspace, model, registry, CodingPresentation::Codex)
-}
-
 fn v2_direct_builder(
     workspace: Arc<WorkspacePolicy>,
     model: &Arc<ArtifactModel>,
     registry: FrozenToolRegistry,
-    presentation: CodingPresentation,
 ) -> TestResult<AgentBuilder> {
     let descriptor = model.descriptor.clone();
     let authority = model.authority.clone();
@@ -577,11 +568,7 @@ fn v2_direct_builder(
         Vec::new(),
     )?;
     let target = projection_target_for(&configured, &descriptor)?;
-    let projection = presentation.projection_map(
-        plakous_tools::JobConfig::default(),
-        registry.clone(),
-        target,
-    )?;
+    let projection = coding_projection(registry.clone(), target)?;
     let admission: Arc<dyn ProjectionCandidateAdmission> = FakeProjectionAdmission::new(true);
     Ok(AgentBuilder::new(configured, registry, workspace)
         .tool_projection(projection)
@@ -599,16 +586,16 @@ fn v2_direct_builder(
 }
 
 #[tokio::test]
-async fn pending_v2_custom_patch_reopens_and_executes_without_provider_replay() -> TestResult {
+async fn pending_v2_projected_write_reopens_and_executes_without_provider_replay() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let registry = coding_registry()?;
     let descriptor = standard_image_test_descriptor()?;
     let authority = artifact_authority(&descriptor, 1)?;
-    let patch = "*** Begin Patch\n*** Add File: restored.txt\n+restored λ\n*** End Patch";
+    let write = serde_json::json!({"path": "restored.txt", "content": "restored λ\n"});
     let model = Arc::new(
         ArtifactModel::new(descriptor, authority, 0, 0xc0de_7200, false)
-            .with_scripted_tool_calls([(0, "apply_patch", serde_json::to_string(patch)?)]),
+            .with_scripted_tool_calls([(0, "write", write.to_string())]),
     );
     let store = Arc::new(TestCreateStore::default());
     let sessions = DurableSessionRuntime::current(
@@ -618,18 +605,15 @@ async fn pending_v2_custom_patch_reopens_and_executes_without_provider_replay() 
     )?;
     let original = sessions
         .create(
-            "create:pending-v2-custom-patch",
-            v2_direct_patch_decision_builder(Arc::clone(&workspace), &model, registry.clone())?,
+            "create:pending-v2-write",
+            v2_direct_builder(Arc::clone(&workspace), &model, registry.clone())?,
         )
         .await?;
     let turn = original
-        .start(
-            CommandId::new("pending-v2-custom-patch")?,
-            "await patch approval",
-        )
+        .start(CommandId::new("pending-v2-write")?, "await write approval")
         .await?
         .into_turn()
-        .ok_or("patch turn not admitted")?;
+        .ok_or("write turn not admitted")?;
     let turn_id = turn.id();
     let address = loop {
         let checkpoint = original.checkpoint();
@@ -654,26 +638,23 @@ async fn pending_v2_custom_patch_reopens_and_executes_without_provider_replay() 
     store.expire_active_lease();
     let opened = sessions
         .open(
-            "open:pending-v2-custom-patch",
+            "open:pending-v2-write",
             address,
-            v2_direct_patch_decision_builder(workspace, &model, registry)?,
+            v2_direct_builder(workspace, &model, registry)?,
         )
         .await
-        .map_err(|error| format!("custom patch reopen failed: {}", error.message()))?;
+        .map_err(|error| format!("write reopen failed: {}", error.message()))?;
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = opened else {
-        return Err("pending custom patch did not restore as working".into());
+        return Err("pending write did not restore as working".into());
     };
     assert_eq!(turn.turn_id(), turn_id);
     let decision = turn
         .pending_decision()
-        .ok_or("restored custom patch decision absent")?
+        .ok_or("restored write decision absent")?
         .clone();
     assert_eq!(
         turn.control()
-            .allow_effect(
-                decision,
-                EffectDecisionAuditId::new("test:restore-custom-patch")?
-            )
+            .allow_effect(decision, EffectDecisionAuditId::new("test:restore-write")?)
             .await?,
         EffectDecisionStatus::Allowed
     );
@@ -711,11 +692,10 @@ pub(super) fn committed_tool_result_texts(checkpoint: &RuntimeCheckpoint) -> Vec
 }
 
 /// A maximum-size read page, of plain long lines and of the most heavily
-/// escaped text, raises on every Direct read presentation without an
-/// observation cut, commits to canonical history and reopens unchanged.
+/// escaped text, raises without an observation cut, commits to canonical
+/// history and reopens unchanged.
 #[tokio::test]
-async fn maximum_read_pages_raise_commit_and_reopen_on_every_direct_read_presentation() -> TestResult
-{
+async fn maximum_read_pages_raise_commit_and_reopen() -> TestResult {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bulk = (0..2_784_usize)
         .map(|line| {
@@ -729,23 +709,8 @@ async fn maximum_read_pages_raise_commit_and_reopen_on_every_direct_read_present
     let escaped = (0..2_000_usize)
         .flat_map(|line| [line.to_string(), ":".to_owned(), escaped_line.clone()])
         .collect::<String>();
-    for (index, (presentation, tool, path_key, continuation)) in [
-        (
-            CodingPresentation::Claude,
-            "Read",
-            "file_path",
-            "next_offset=",
-        ),
-        (
-            CodingPresentation::Grok,
-            "read_file",
-            "target_file",
-            "next_offset",
-        ),
-        (CodingPresentation::Pi, "read", "path", "Use offset="),
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, (tool, path_key, continuation)) in
+        [("read", "path", "Use offset=")].into_iter().enumerate()
     {
         let directory = tempfile::tempdir()?;
         std::fs::write(directory.path().join("bulk.txt"), &bulk)?;
@@ -779,13 +744,8 @@ async fn maximum_read_pages_raise_commit_and_reopen_on_every_direct_read_present
         let agent = sessions
             .create(
                 &format!("create:maximum-read-{index}"),
-                v2_direct_builder(
-                    Arc::clone(&workspace),
-                    &model,
-                    registry.clone(),
-                    presentation,
-                )?
-                .tool_policy(Arc::new(AlwaysAllowPolicy)),
+                v2_direct_builder(Arc::clone(&workspace), &model, registry.clone())?
+                    .tool_policy(Arc::new(AlwaysAllowPolicy)),
             )
             .await?;
         let result = agent.prompt("read both files").await?.result().await?;
@@ -819,7 +779,7 @@ async fn maximum_read_pages_raise_commit_and_reopen_on_every_direct_read_present
             );
         }
         assert!(
-            texts[0].len() > if tool == "read" { 48_000 } else { 200_000 },
+            texts[0].len() > 48_000,
             "{tool}: the bulk page is near the bound ({} bytes)",
             texts[0].len()
         );
@@ -831,7 +791,7 @@ async fn maximum_read_pages_raise_commit_and_reopen_on_every_direct_read_present
             .open(
                 &format!("open:maximum-read-{index}"),
                 address,
-                v2_direct_builder(workspace, &model, registry, presentation)?
+                v2_direct_builder(workspace, &model, registry)?
                     .tool_policy(Arc::new(AlwaysAllowPolicy)),
             )
             .await?
@@ -850,80 +810,6 @@ async fn maximum_read_pages_raise_commit_and_reopen_on_every_direct_read_present
         assert_eq!(committed_tool_result_texts(&reopened_checkpoint), texts);
         reopened.shutdown().await?;
     }
-    Ok(())
-}
-
-#[test]
-fn pending_custom_patch_refuses_stale_encoded_argument_binding_before_effect() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let run_id = RunId::try_from(uuid::Uuid::from_u128(0xc0de_7201))?;
-    let environment = Arc::new(ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id),
-        directory.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-    )?);
-    let registry = coding_registry()?;
-    let configuration = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::EffectiveProviderConfiguration,
-        5,
-        &[b"pending-custom-patch"],
-    )?)?)?;
-    let target = ProviderModelProjectionIdentityV2::new(
-        plakous_model::IntegrationClass::Standard,
-        "test.responses",
-        "test.route",
-        "test.profile.r1",
-        "responses-family",
-        "exact-model",
-        "exact-model",
-        configuration,
-        plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
-    )?;
-    let projection = CodingPresentation::Codex.projection_map(
-        plakous_tools::JobConfig::default(),
-        registry.clone(),
-        target,
-    )?;
-    let policy = Arc::new(RestoreDecisionPolicy::new()?);
-    let runtime = ToolRuntime::new(registry, Arc::clone(&environment), policy);
-    let patch = "*** Begin Patch\n*** Add File: stale.txt\n+must not appear\n*** End Patch";
-    let encoded = serde_json::to_string(patch)?;
-    let request = |text: &str| -> TestResult<ToolInvocationRequest> {
-        Ok(ToolInvocationRequest::new(
-            run_id,
-            TurnId::try_from(uuid::Uuid::from_u128(0xc0de_7202))?,
-            AttemptId::try_from(uuid::Uuid::from_u128(0xc0de_7203))?,
-            CallId::try_from(uuid::Uuid::from_u128(0xc0de_7204))?,
-            ToolName::new("apply_patch")?,
-            ToolCorrelation::default(),
-            Arc::<str>::from(text),
-        ))
-    };
-    // This is the old pending invocation: its raw input was the canonical
-    // JSON string, including quotes, rather than the decoded patch text.
-    let old = projection.prepare_in_environment(request(&encoded)?, &environment)?;
-    let persisted = plakous_tools::internal::authorization_binding(
-        old.invocation(),
-        environment.descriptor().clone(),
-        runtime.policy_revision().clone(),
-    )?;
-    let current = projection.prepare_in_environment(request(patch)?, &environment)?;
-    assert_ne!(
-        old.invocation().arguments().digest(),
-        current.invocation().arguments().digest()
-    );
-    let refused = runtime.restore_pending_effect_decision(
-        current.into_parts().0,
-        persisted.digest(),
-        EffectDecisionPrompt::new("restore stale patch"),
-    );
-    let error = refused
-        .err()
-        .ok_or("stale encoded pending patch was restored")?;
-    assert_eq!(error.kind(), ToolRuntimeErrorKind::Policy);
-    assert!(error.to_string().contains("is not exact"), "{error}");
-    assert!(!directory.path().join("stale.txt").exists());
     Ok(())
 }
 

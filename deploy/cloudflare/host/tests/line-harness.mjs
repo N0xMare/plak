@@ -167,17 +167,17 @@ const SETTINGS = {
         codemode: template("openrouter", "vendor/model-v1"),
         // JavaScript and Python PTC across activations, with room for the
         // cells' results; `LINE_TOOLS` gives them the lebop MCP server.
-        cells: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
-        cells_py: { ...template("openrouter", "vendor/model-wide"), composition: "py-ptc" },
-        // `LINE_TOOLS` gives this `js-ptc` root and the `plakous-default`
+        cells: { ...template("openrouter", "vendor/model-wide"), composition: "code-mode-js" },
+        cells_py: { ...template("openrouter", "vendor/model-wide"), composition: "code-mode-py" },
+        // `LINE_TOOLS` gives this `code-mode-js` root and the `plakous-default`
         // Codex root on the fixture's `code_mode_only` row the external
         // agent tools, which their cells call.
-        cells_amp: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
+        cells_amp: { ...template("openrouter", "vendor/model-wide"), composition: "code-mode-js" },
         codex_amp: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
-        // A `js-ptc` line whose cells search the web and fetch a page.
-        cells_web: { ...template("openai", "gpt-5.6-luna", "low", ["web_search", "fetch_url"]), composition: "js-ptc" },
-        // A `js-ptc` line whose cells call `image_gen`.
-        cells_image: { ...template("openai", "gpt-5.6-luna", "low", ["image_gen"]), composition: "js-ptc" },
+        // A `code-mode-js` line whose cells search the web and fetch a page.
+        cells_web: { ...template("openai", "gpt-5.6-luna", "low", ["web_search", "fetch_url"]), composition: "code-mode-js" },
+        // A `code-mode-js` line whose cells call `image_gen`.
+        cells_image: { ...template("openai", "gpt-5.6-luna", "low", ["image_gen"]), composition: "code-mode-js" },
         // `plakous-default` on the fixture's `code_mode_only` Codex row.
         codex_cells: { ...template("codex", "gpt-6.2-sol", "low"), composition: "plakous-default" },
         // The fixture's wide-window model, so Amp tool results are not withheld.
@@ -843,7 +843,7 @@ export const hibernation = {
 
 // MCP and Code Mode inside the Line: the line lists and calls a Streamable
 // HTTP MCP server (lebop's contract) over its service binding, then a
-// `js-ptc` line runs a djs (TypeScript) cell and a `py-ptc` line a
+// `code-mode-js` line runs a djs (TypeScript) cell and a `code-mode-py` line a
 // micro-monty (Python) cell that call the same tool. While each cell waits
 // on its held call it exists only as suspended bytes in the object's
 // SQLite; the cell resumes from them and completes. The `codemode`
@@ -916,20 +916,20 @@ export const codemode_mcp = {
             return cells[0];
         };
         const jsLine = await open("codemode-js", "cells");
-        const js = await cell(jsLine, "js", "exec_js", "01", { source: [
+        const js = await cell(jsLine, "js", "exec", "01", { code: [
             "interface Found { hits: string[] }",
             "const found = await tools.mcp__lebop__search({ q: \"hold-js\" }) as Found;",
             "text(`js ${found.hits.join(\",\")} clock=${Date.now() > 1700000000000}`);",
         ].join("\n") }, ["js hold-js-a,hold-js-b clock=true"]);
         const pyLine = await open("codemode-py", "cells_py");
-        const py = await cell(pyLine, "py", "exec_py", "02", { code: [
+        const py = await cell(pyLine, "py", "exec", "02", { code: [
             "found = await mcp__lebop__search(q=\"hold-py\")",
             "print(\"py\", \",\".join(found[\"hits\"]))",
             "len(found[\"hits\"]) * 21",
         ].join("\n") }, ["py hold-py-a,hold-py-b", "42"]);
 
         // The line reported each nested call to the tree under the cell's
-        // `exec_*` call, sent and then answered.
+        // `exec` call, sent and then answered.
         const nested = (await tree.facts()).flatMap(body => body.nested_calls ?? []);
         for (const tool of ["mcp__lebop__search"]) {
             const steps = nested.filter(step => step.tool === tool).map(step => step.step.kind);
@@ -944,9 +944,9 @@ export const codemode_mcp = {
         // Python cell asks for the 256 KiB bound the fixture model's window
         // holds.
         for (const [line, command, tool, input] of [
-            [jsLine, "loud_js", "exec_js",
-                { source: "for (;;) { text('x'.repeat(65536)); for (let i = 0; i < 20000; i++) {} }" }],
-            [pyLine, "loud_py", "exec_py", { max_output_bytes: 262144, code: "while True:\n    print('x' * 100_000)\n" }],
+            [jsLine, "loud_js", "exec",
+                { code: "for (;;) { text('x'.repeat(65536)); for (let i = 0; i < 20000; i++) {} }" }],
+            [pyLine, "loud_py", "exec", { max_output_tokens: 10000, code: "while True:\n    print('x' * 100_000)\n" }],
         ]) {
             const started = Date.now();
             await line.turn(command, `call:${tool} ` + JSON.stringify({ yield_time_ms: 10_000, ...input }));
@@ -996,8 +996,8 @@ export const codemode_mcp = {
     },
 };
 
-// Code Mode cells across activations: a `js-ptc` line's `exec_js` and
-// `wait_js`, and a `py-ptc` line's `exec_py` and `wait_py`, which take a
+// Code Mode cells across activations: a `code-mode-js` and a `code-mode-py`
+// line's `exec` and `wait`, which take a
 // yield window. A cell outlives the call that started it and the line's
 // reset; a nested topology call sent before a reset is sent again under its
 // own id after it and the tree runs it once; a nested MCP call in flight
@@ -1065,7 +1065,7 @@ export const codemode_cells = {
         // The cell sends a topology call the tree holds, and the line resets.
         const topoLine = await open("cells-topo");
         check(await tree.testHoldTopology(true) === 0, "nothing held yet");
-        await topoLine.turn("topo", "exec_js", { yield_time_ms: 10_000, source: [
+        await topoLine.turn("topo", "exec", { yield_time_ms: 10_000, code: [
             "const agents = await tools.list_agents({});",
             "text(`agents ${JSON.stringify(agents)}`);",
         ].join("\n") });
@@ -1082,7 +1082,7 @@ export const codemode_cells = {
         const topo = await settled("topo");
         // The restored cell sends its call again under the same id; the line
         // answers it with the reply the tree recorded once.
-        await topoLine.turn("topo_wait", "wait_js", { cell_id: cell, yield_time_ms: 20_000 });
+        await topoLine.turn("topo_wait", "wait", { cell_id: cell, yield_time_ms: 20_000 });
         const resumed = await finished("topo_wait");
         const ran = (await tree.facts()).filter(body => body.kind === "topology");
         check(ran.length === 1 && ran[0].tool?.name === "list_agents", "the tree ran the call once", ran);
@@ -1096,10 +1096,10 @@ export const codemode_cells = {
         // model calls `wait` in the same turn: the wait gets the answer of
         // the one call.
         const sameLine = await open("cells-same");
-        await sameLine.turn("same", "exec_js", { yield_time_ms: 300, source: [
+        await sameLine.turn("same", "exec", { yield_time_ms: 300, code: [
             "const found = await tools.mcp__lebop__search({ q: \"hold-same\" });",
             "text(`same ${found.hits.join(\",\")}`);",
-        ].join("\n") }, ["wait_js", { cell_id: "$cell", yield_time_ms: 20_000 }]);
+        ].join("\n") }, ["wait", { cell_id: "$cell", yield_time_ms: 20_000 }]);
         await waitFor("same window ended", async () =>
             (await counts()).toolResults.some(result => result.includes("Script running with cell ID")));
         check((await lebop("/fixture/state")).held === 1, "the same-turn call is in flight");
@@ -1114,7 +1114,7 @@ export const codemode_cells = {
         // An MCP call is in flight when the `exec` window ends; the cell is
         // kept and the turn settles.
         const heldLine = await open("cells-held");
-        await heldLine.turn("held", "exec_js", { yield_time_ms: 300, source: [
+        await heldLine.turn("held", "exec", { yield_time_ms: 300, code: [
             "const found = await tools.mcp__lebop__search({ q: \"hold-cell\" });",
             "text(`held ${found.hits.join(\",\")}`);",
         ].join("\n") });
@@ -1125,7 +1125,7 @@ export const codemode_cells = {
         check((await lebop("/fixture/state")).held === 1, "the mcp call is in flight");
         // The settled line releases its activation, and the flight with it.
         await waitFor("activation released", async () => !(await heldLine.stub().testActive()));
-        await heldLine.turn("held_wait", "wait_js", { cell_id: heldCell, yield_time_ms: 5_000 });
+        await heldLine.turn("held_wait", "wait", { cell_id: heldCell, yield_time_ms: 5_000 });
         const after = await finished("held_wait");
         check(after.includes("the outcome of this mcp__lebop__search call is unknown")
             && after.includes("stopped before it answered"), "the flight was not kept", after);
@@ -1139,7 +1139,7 @@ export const codemode_cells = {
         // fence, and its nested mutating MCP call is denied in the cell,
         // with nothing reaching the server.
         const fenced = await open("cells-fenced", "read_only");
-        await fenced.turn("fenced", "exec_js", { yield_time_ms: 10_000, source: [
+        await fenced.turn("fenced", "exec", { yield_time_ms: 10_000, code: [
             "const agents = await tools.list_agents({});",
             "text(`read ${agents.agents.length}`);",
             "try { await tools.mcp__lebop__search({ q: \"fenced\" }); text(\"allowed\"); }",
@@ -1154,13 +1154,13 @@ export const codemode_cells = {
         const afterFence = (await lebop("/fixture/state")).seen.filter(entry => entry.rpc === "tools/call");
         check(afterFence.length === calls.length, "the fenced child sent nothing", afterFence);
 
-        // A `py-ptc` line: the cell's keyword call of the held topology tool
-        // survives the reset, `wait_py` resumes it with the recorded reply,
+        // A `code-mode-py` line: the cell's keyword call of the held topology tool
+        // survives the reset, `wait` resumes it with the recorded reply,
         // and the globals it left serve the next cell.
         const pyLine = await open("cells-py", null, "cells_py");
         const ranBefore = (await tree.facts()).filter(body => body.kind === "topology").length;
         const heldBefore = await tree.testHoldTopology(true);
-        await pyLine.turn("py", "exec_py", { yield_time_ms: 10_000, code: [
+        await pyLine.turn("py", "exec", { yield_time_ms: 10_000, code: [
             "agents = await list_agents()",
             "print('py agents', len(agents['agents']))",
         ].join("\n") });
@@ -1173,13 +1173,13 @@ export const codemode_cells = {
         await waitFor("python readmitted", pyLine.stored);
         await tree.testHoldTopology(false);
         await settled("py");
-        await pyLine.turn("py_wait", "wait_py", { cell_id: pyCell, yield_time_ms: 20_000 });
+        await pyLine.turn("py_wait", "wait", { cell_id: pyCell, yield_time_ms: 20_000 });
         const pyResumed = await finished("py_wait");
         check(pyResumed.startsWith("Python cell completed\n") && pyResumed.includes("py agents 1"),
             "the restored python cell got the recorded reply", pyResumed);
         const pyRan = (await tree.facts()).filter(body => body.kind === "topology");
         check(pyRan.length === ranBefore + 1, "the tree ran the python cell's call once", pyRan);
-        await pyLine.turn("py_next", "exec_py", { code: "len(agents['agents']) + 41" });
+        await pyLine.turn("py_next", "exec", { code: "len(agents['agents']) + 41" });
         const pyNext = await finished("py_next");
         check(pyNext === "Python cell completed\n42\n", "globals outlive their cell", pyNext);
 
@@ -1187,12 +1187,12 @@ export const codemode_cells = {
         // 8 MiB, which this allocation passes; the Python bound it omits
         // keeps its 32 MiB default, which the same allocation fits.
         const heapLine = await open("cells-heap");
-        await heapLine.turn("heap_js", "exec_js", { source:
+        await heapLine.turn("heap_js", "exec", { code:
             "const big = []; for (let i = 0; i < 60000; i++) big.push(\"x\".repeat(100) + i); text(`kept ${big.length}`);" });
         const heapJs = await finished("heap_js");
         check(heapJs.includes("Script failed\nWall time ") && heapJs.includes("memory limit reached")
             && !heapJs.includes("kept"), "the deployment's javascript heap bound stops the cell", heapJs);
-        await pyLine.turn("heap_py", "exec_py", { code:
+        await pyLine.turn("heap_py", "exec", { code:
             "big = []\nfor i in range(60000):\n    big.append('x' * 100 + str(i))\nprint('kept', len(big))\ndel big" });
         const heapPy = await finished("heap_py");
         check(heapPy.startsWith("Python cell completed\nkept 60000"), "python keeps its default heap", heapPy);
@@ -1337,7 +1337,7 @@ export const external_agents = {
     },
 };
 
-// A `js-ptc` cell calls `web_search` and `fetch_url` under the route's
+// A `code-mode-js` cell calls `web_search` and `fetch_url` under the route's
 // names and gets their results: the search through the route's side
 // request, the page over the isolate's Fetch.
 export const codemode_retrieval = {
@@ -1365,13 +1365,15 @@ export const codemode_retrieval = {
         };
         await turn("hello");
         const named = (await counts()).tools.at(-1).names;
-        check(named.join() === "exec_js,wait_js", "only exec_js and wait_js", named);
-        const result = await turn("call:exec_js " + JSON.stringify({ yield_time_ms: 10_000, source: [
+        check(named.join() === "exec,wait", "only exec and wait", named);
+        // The OpenAI route carries exec as a custom tool on raw source.
+        const result = await turn("custom:exec " + [
+            '// @exec: {"yield_time_ms": 10000}',
             'const found = await tools.web_search({ query: "plak fixture" });',
             "text(`found ${found}`);",
             'const page = await tools.fetch_url({ url: "https://docs.example/page" });',
             "text(`page ${page}`);",
-        ].join("\n") }));
+        ].join("\n"));
         const { searches, pages } = await counts();
         check(result.startsWith("Script completed") && result.includes("Fixture search answer for: ")
             && result.includes("plak fixture") && result.includes("https://docs.example/page"),
@@ -1390,12 +1392,12 @@ export const codemode_retrieval = {
 // sent again, finds the thread with `external_agent_list` and waits on it:
 // Amp sees exactly one spawn per cell. `codex_amp` is a `plakous-default`
 // Codex root on the fixture's `code_mode_only` row, which binds Codex Code
-// Mode with the external agent tools; `cells_amp` is a `js-ptc` root.
+// Mode with the external agent tools; `cells_amp` is a `code-mode-js` root.
 const AMP_CELLS = {
     codex: { template: "codex_amp", wait: "wait",
         exec: source => "custom:exec // @exec: {\"yield_time_ms\": 1000}\n" + source },
-    js: { template: "cells_amp", wait: "wait_js",
-        exec: source => "call:exec_js " + JSON.stringify({ yield_time_ms: 1000, source }) },
+    js: { template: "cells_amp", wait: "wait",
+        exec: code => "call:exec " + JSON.stringify({ yield_time_ms: 1000, code }) },
 };
 const AMP_TOOLS = ["external_agent_spawn", "external_agent_wait", "external_agent_list", "external_agent_status",
     "external_agent_read", "external_agent_send"];
@@ -1460,11 +1462,10 @@ export const codemode_amp = {
             if (label === "codex") {
                 const { tools, instructions } = (await counts()).codexTools.at(-1);
                 check(tools.map(tool => tool.name).join() === "exec,wait", label + ": only exec and wait", named);
-                check(AMP_TOOLS.every(name => tools[0].description.includes("### `" + name + "`")
-                    && instructions.includes(name)), label + ": exec and the prompt list the six tools",
-                    tools[0].description);
+                check(AMP_TOOLS.every(name => tools[0].description.includes("- " + name + ": ")),
+                    label + ": exec declares the six tools", { description: tools[0].description, instructions });
             } else {
-                check(named.join() === "exec_js,wait_js", label + ": only exec_js and wait_js", named);
+                check(named.join() === "exec,wait", label + ": only exec and wait", named);
             }
             const before = await spawns();
             await gateway("/fixture-amp-hold?ms=20000", { method: "POST" });

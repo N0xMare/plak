@@ -1,22 +1,21 @@
-//! The line's tool fence and coding vocabulary: which tools a node's tier
-//! may run, and which provider-native names its coding tools wear.
+//! The line's tool fence: which tools a node's tier may run, and the one
+//! projection a line admits.
 
 use std::sync::Arc;
 
 use plakous::model::{CompiledProviderConfiguration, ToolEffect};
 use plakous::tools::{
-    AlwaysAllowPolicy, CodingPresentation, FrozenToolRegistry, JobConfig,
-    ProjectionCandidateAdmission, ToolPolicy, ToolPolicyDecision, ToolPolicyDenial,
-    ToolPolicyFuture, ToolPolicyRequest, ToolPolicyRevision, ToolProjectionMap, ToolRuntimeError,
-    ToolRuntimeErrorKind,
+    AlwaysAllowPolicy, FrozenToolRegistry, JobConfig, ProjectionCandidateAdmission, ToolPolicy,
+    ToolPolicyDecision, ToolPolicyDenial, ToolPolicyFuture, ToolPolicyRequest, ToolPolicyRevision,
+    ToolProjectionMap, ToolRuntimeError, ToolRuntimeErrorKind,
 };
 
-use crate::hosted::account::Vertical;
-use crate::hosted::binding::ResolvedProtocol;
 use plakd_wire_types::topology::Tier;
 
+use crate::hosted::account::Vertical;
+
 /// Occupancy fence for a non-`mutate` tier: denies the workspace-mutating
-/// coding tools (`apply_patch` and friends) but keeps the tree's topology
+/// coding tools (`edit` and `write`) but keeps the tree's topology
 /// tools and the process tools. `read_only` and `execute` may run commands;
 /// they still cannot write files through the file tools.
 ///
@@ -36,20 +35,9 @@ const PROCESS_SESSION_TOOLS: [&str; 4] = [
     "process_session_terminate",
 ];
 
-/// Provider-visible shell names that lower to the process-session tools.
+/// The model-visible process tools that lower to the process-session tools.
 fn is_process_presentation_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "exec_command"
-            | "run_terminal_command"
-            | "Bash"
-            | "write_stdin"
-            | "shell"
-            | "TaskStop"
-            | "get_command_or_subagent_output"
-            | "kill_command_or_subagent"
-            | "stop"
-    )
+    matches!(name, "bash" | "process_wait" | "process_stop")
 }
 
 /// The registered id prefix of the line's Code Mode cell tools. A cell has
@@ -74,9 +62,7 @@ pub fn occupancy_read_only_allows(name: &str, effect: ToolEffect) -> bool {
         ToolEffect::Mutating => {
             matches!(
                 name,
-                "update_plan"
-                    | "merge_plan"
-                    | "submit_result"
+                "submit_result"
                     | "send_agent_message"
                     | "spawn_agent"
                     | "interrupt_agent"
@@ -134,37 +120,26 @@ pub fn tier_policy(tier: Tier) -> Arc<dyn ToolPolicy> {
     }
 }
 
-/// The coding vocabulary a route presents, as native `plakd` chose it: the
-/// Codex and `OpenAI` API routes wear Codex's names, Claude and the Anthropic
-/// API Claude Code's, Grok and the xAI API grok-build's, and every custom
-/// integration (`OpenRouter`, a compatible Chat endpoint) pi's.
+/// The coding surface a spawned node at `tier` compiles: only a `mutate`
+/// node is shown `edit` and `write`. The occupancy fence still denies them
+/// on the other tiers; leaving them off the surface keeps the model from
+/// being offered a call it is refused.
 #[must_use]
-pub const fn presentation_for(vertical: Vertical) -> CodingPresentation {
-    match vertical {
-        Vertical::Codex | Vertical::OpenAi => CodingPresentation::Codex,
-        Vertical::Claude | Vertical::Anthropic => CodingPresentation::Claude,
-        Vertical::Grok | Vertical::XaiApi => CodingPresentation::Grok,
-        Vertical::OpenRouter | Vertical::OpenAiCompat => CodingPresentation::Pi,
+pub const fn coding_role(tier: Tier) -> plakous::tools::CodingRole {
+    match tier {
+        Tier::Mutate => plakous::tools::CodingRole::Mutate,
+        Tier::ReadOnly | Tier::Execute => plakous::tools::CodingRole::ReadOnly,
     }
 }
 
-/// Whether a line on this route registers the Codex freeform patch envelope
-/// with its coding tools. Only the Codex vocabulary presents it. The xAI
-/// routes and `OpenRouter`'s Responses wire refuse a request that carries a
-/// freeform tool its projection does not cover, so their lines leave it out.
-/// The Messages and Chat wires offer only what the projection covers, so
-/// lines on them keep the envelope their sessions froze and never show it.
+/// Whether a Code Mode line's `exec` takes raw source as a custom tool. Only
+/// the Codex and `OpenAI` API Responses wires carry custom tools; every other
+/// route sends `exec` a JSON object with a `code` field. This is a wire
+/// switch, not a different presentation: the cells and their catalog are
+/// the same.
 #[must_use]
-pub const fn registers_patch_envelope(vertical: Vertical, protocol: ResolvedProtocol) -> bool {
-    match vertical {
-        Vertical::Grok | Vertical::XaiApi => false,
-        Vertical::OpenRouter => !matches!(protocol, ResolvedProtocol::Responses),
-        Vertical::Codex
-        | Vertical::OpenAi
-        | Vertical::Claude
-        | Vertical::Anthropic
-        | Vertical::OpenAiCompat => true,
-    }
+pub const fn custom_exec(vertical: Vertical) -> bool {
+    matches!(vertical, Vertical::Codex | Vertical::OpenAi)
 }
 
 /// Admits exactly the projection the line compiled for its configuration:
@@ -207,14 +182,8 @@ mod tests {
 
     #[test]
     fn occupancy_fence_denies_file_writes_and_keeps_shell_and_topology() {
-        assert!(!occupancy_read_only_allows(
-            "apply_patch",
-            ToolEffect::Mutating
-        ));
-        assert!(!occupancy_read_only_allows(
-            "patch_envelope",
-            ToolEffect::Mutating
-        ));
+        assert!(!occupancy_read_only_allows("edit", ToolEffect::Mutating));
+        assert!(!occupancy_read_only_allows("write", ToolEffect::Mutating));
         assert!(occupancy_read_only_allows(
             "process_session_start",
             ToolEffect::Mutating
@@ -223,10 +192,7 @@ mod tests {
             "spawn_agent",
             ToolEffect::Mutating
         ));
-        assert!(occupancy_read_only_allows(
-            "read_file",
-            ToolEffect::ReadOnly
-        ));
+        assert!(occupancy_read_only_allows("read", ToolEffect::ReadOnly));
         // An MCP tool that writes is fenced like a file write.
         assert!(!occupancy_read_only_allows(
             "github__create_issue",
@@ -259,9 +225,9 @@ mod tests {
     /// A cell's call of a presented coding name is admitted under the
     /// canonical definitions it lowers to, and only when the fence allows
     /// every one; a direct call is admitted under the one its input lowers
-    /// to. For every name of every vocabulary those canonical definitions
-    /// get one answer, so the cell and the direct call always agree, and
-    /// the shells and plans a fenced tier runs directly run from a cell.
+    /// to. For every presented name those canonical definitions get one
+    /// answer, so the cell and the direct call always agree, and the
+    /// process tools a fenced tier runs directly run from a cell.
     #[test]
     fn a_cell_and_a_direct_call_of_every_presented_name_get_one_fence_answer() {
         use plakous::model::{
@@ -273,8 +239,7 @@ mod tests {
         };
 
         let mut builder = ToolRegistryBuilder::default();
-        super::super::construct::register_coding(true, FilesToolPack::default(), &mut builder)
-            .unwrap();
+        super::super::construct::register_coding(FilesToolPack::default(), &mut builder).unwrap();
         let registry = builder.freeze();
         let effective: EffectiveProviderConfigurationId = serde_json::from_value(
             serde_json::to_value(
@@ -300,60 +265,45 @@ mod tests {
             PROCESS_TOOL_PROJECTION_REVISION,
         )
         .unwrap();
+        let surface = plakous::tools::compile_over(
+            &plakous::tools::standard_coding_menus(
+                JobConfig::default(),
+                plakous::tools::CodingRole::Mutate,
+            ),
+            registry.clone(),
+            target,
+        )
+        .unwrap();
         let mut runs = Vec::new();
-        for presentation in [
-            CodingPresentation::Codex,
-            CodingPresentation::Claude,
-            CodingPresentation::Grok,
-            CodingPresentation::Pi,
-        ] {
-            let surface = plakous::tools::compile_over(
-                &plakous::tools::standard_coding_menus(JobConfig::default()),
-                presentation,
-                registry.clone(),
-                target.clone(),
-            )
-            .unwrap();
-            for exposed in surface.exposed_names() {
-                let Some(entry) = surface.projection().by_exposed(exposed) else {
-                    continue;
-                };
-                // Each canonical operation's answer, as a direct call whose
-                // input lowers to it is admitted.
-                let direct = entry
-                    .canonical_operations()
-                    .values()
-                    .map(|identity| {
-                        let definition = registry.definition(identity.name()).unwrap();
-                        occupancy_allows(
-                            identity.tool_id().as_str(),
-                            definition.name().as_str(),
-                            definition.effect(),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                assert!(!direct.is_empty(), "{presentation:?} {exposed}");
-                let cell = direct.iter().all(|allowed| *allowed);
-                assert!(
-                    direct.iter().all(|allowed| *allowed == cell),
-                    "{presentation:?} {exposed} lowers to operations the fence answers apart"
-                );
-                if cell {
-                    runs.push(format!("{presentation:?} {exposed}"));
-                }
+        for exposed in surface.exposed_names() {
+            let Some(entry) = surface.projection().by_exposed(exposed) else {
+                continue;
+            };
+            // Each canonical operation's answer, as a direct call whose
+            // input lowers to it is admitted.
+            let direct = entry
+                .canonical_operations()
+                .values()
+                .map(|identity| {
+                    let definition = registry.definition(identity.name()).unwrap();
+                    occupancy_allows(
+                        identity.tool_id().as_str(),
+                        definition.name().as_str(),
+                        definition.effect(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert!(!direct.is_empty(), "{exposed}");
+            let cell = direct.iter().all(|allowed| *allowed);
+            assert!(
+                direct.iter().all(|allowed| *allowed == cell),
+                "{exposed} lowers to operations the fence answers apart"
+            );
+            if cell {
+                runs.push(exposed.to_string());
             }
         }
-        for allowed in [
-            "Pi bash",
-            "Codex exec_command",
-            "Codex write_stdin",
-            "Claude Bash",
-            "Grok run_terminal_command",
-            "Grok todo_write",
-        ] {
-            assert!(runs.iter().any(|run| run == allowed), "{allowed}: {runs:?}");
-        }
-        assert!(!runs.iter().any(|run| run == "Pi write"), "{runs:?}");
+        assert_eq!(runs, ["bash", "process_stop", "process_wait", "read"]);
     }
 
     #[test]
@@ -366,21 +316,5 @@ mod tests {
             AlwaysAllowPolicy.revision().policy_id(),
             "mutate keeps the unfenced policy"
         );
-    }
-
-    #[test]
-    fn verticals_wear_their_native_vocabulary() {
-        for (vertical, presentation) in [
-            (Vertical::Codex, CodingPresentation::Codex),
-            (Vertical::OpenAi, CodingPresentation::Codex),
-            (Vertical::Claude, CodingPresentation::Claude),
-            (Vertical::Anthropic, CodingPresentation::Claude),
-            (Vertical::Grok, CodingPresentation::Grok),
-            (Vertical::XaiApi, CodingPresentation::Grok),
-            (Vertical::OpenRouter, CodingPresentation::Pi),
-            (Vertical::OpenAiCompat, CodingPresentation::Pi),
-        ] {
-            assert_eq!(presentation_for(vertical), presentation, "{vertical:?}");
-        }
     }
 }

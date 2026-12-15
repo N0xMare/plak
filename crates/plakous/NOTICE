@@ -1,14 +1,7 @@
 Plakous includes third-party material:
 
-Tool schemas adapted from xAI's Grok Build 1.0.46
-(https://github.com/xai-org/grok-build), under Apache License 2.0.
-The license text is in vendor/codex-prompt/LICENSE.
-
-Prompt text, tool descriptions and schemas adapted from pi
+File and shell tool descriptions and schemas adapted from pi
 (https://github.com/earendil-works/pi), under the MIT License:
-- pi 1.10.0 (current prompt and descriptions): Copyright (c) 2026 Earendil Inc.
-- pi 1.1.0 (preceding descriptions and schemas): Copyright (c) 2025 Mario Zechner.
+- pi 1.10.0 (condensed descriptions): Copyright (c) 2026 Earendil Inc.
+- pi 1.1.0 (file and shell tool schemas): Copyright (c) 2025 Mario Zechner.
 The MIT terms are in LICENSE.
-
-OpenAI Codex excerpts carry their upstream license and attribution in
-vendor/codex-prompt/LICENSE and vendor/codex-prompt/NOTICE.

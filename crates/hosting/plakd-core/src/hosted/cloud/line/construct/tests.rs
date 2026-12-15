@@ -328,81 +328,49 @@ fn tool_settings(
     serde_json::from_value(value)
 }
 
-/// The xAI routes and `OpenRouter`'s Responses wire refuse a request that
-/// carries a freeform tool its projection does not cover, so a line on one
-/// registers none. Every other line keeps the full pack registry its
-/// sessions froze.
+/// A fenced tier's line compiles its coding surface without `edit` and
+/// `write`, so neither its Direct catalog nor its cells offer them; the
+/// process tools stay. A `mutate` line presents all six.
 #[test]
-fn a_route_that_refuses_freeform_tools_registers_none_it_does_not_present() -> TestResult {
-    use ResolvedProtocol::{Chat, Messages, Responses};
-
-    use crate::hosted::account::Vertical;
-    use crate::hosted::cloud::line::policy::{presentation_for, registers_patch_envelope};
-    let uncovered = |vertical, protocol| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let presentation = presentation_for(vertical);
-        let mut builder = ToolRegistryBuilder::default();
-        register_coding(
-            registers_patch_envelope(vertical, protocol),
-            plakous::tools::FilesToolPack::default(),
-            &mut builder,
-        )?;
-        let registry = builder.freeze();
+fn a_read_only_line_compiles_no_file_mutation() -> TestResult {
+    let mut builder = ToolRegistryBuilder::default();
+    register_coding(plakous::tools::FilesToolPack::default(), &mut builder)?;
+    let registry = builder.freeze();
+    let names = |role| -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let surface = prompt_surface(
             &registry,
             target()?,
             false,
             Some(Coding {
-                presentation,
+                role,
                 sources: &[],
                 job_config: JobConfig::default(),
             }),
         )?;
-        let view = surface.projection().compile_request_view_v2()?;
-        Ok(registry
-            .definitions()
+        Ok(surface
+            .exposed_names()
             .iter()
-            .filter(|definition| {
-                matches!(
-                    definition.input(),
-                    plakous::model::ToolInputContract::Utf8(_)
-                )
-            })
-            .map(plakous::model::ToolDefinition::name)
-            .filter(|name| {
-                !view
-                    .definitions()
-                    .iter()
-                    .any(|entry| entry.covers_canonical_name(name))
-            })
             .map(|name| name.as_str().to_owned())
             .collect())
     };
-    let none: Vec<String> = Vec::new();
-    let frozen = vec!["patch_envelope".to_owned()];
-    for (vertical, protocol, expected) in [
-        (Vertical::Grok, Responses, &none),
-        (Vertical::XaiApi, Responses, &none),
-        (Vertical::OpenRouter, Responses, &none),
-        (Vertical::Codex, Responses, &none),
-        (Vertical::OpenAi, Responses, &none),
-        (Vertical::OpenRouter, Chat, &frozen),
-        (Vertical::OpenRouter, Messages, &frozen),
-        (Vertical::OpenAiCompat, Chat, &frozen),
-        (Vertical::Claude, Messages, &frozen),
-        (Vertical::Anthropic, Messages, &frozen),
-    ] {
-        assert_eq!(
-            &uncovered(vertical, protocol)?,
-            expected,
-            "{vertical:?} {protocol:?}"
-        );
-    }
+    assert_eq!(
+        names(CodingRole::Mutate)?,
+        [
+            "bash",
+            "edit",
+            "process_stop",
+            "process_wait",
+            "read",
+            "write"
+        ]
+    );
+    assert_eq!(
+        names(CodingRole::ReadOnly)?,
+        ["bash", "process_stop", "process_wait", "read"]
+    );
     Ok(())
 }
 
-/// What a hosted line on each route resolves for each optional tool, as the
-/// native host served it, written out here rather than read from the tables
-/// under test. A tool the route does not serve refuses the line by name.
 #[test]
 fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
     // web_search, web_fetch, x_search, fetch_url, image_gen
@@ -495,57 +463,19 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
     Ok(())
 }
 
-/// A Codex Code Mode line's prompt is its family's Code Mode base, naming
-/// the nested tools its cells call; a Direct line's is the Direct base. The
-/// GPT-6 and GPT-6.3 families each have their own, on the subscription and
-/// the API route alike.
+/// A line that follows a Code Mode row compiles as `code-mode-js` and its
+/// prompt carries the JavaScript cell lines; a Direct line does not. The
+/// nested tools are declared in `exec`'s description, not in the prompt. Every route and family gets
+/// the same text.
 #[test]
 fn a_line_prompt_follows_its_composition() -> TestResult {
     let registry = registry(&["list_agents"], true)?;
     let surface = prompt_surface(&registry, target()?, true, None)?;
-    for (account, model, code_mode) in [
-        (
-            "codex",
-            "gpt-6.2-sol",
-            "The provider-visible tools are exec and wait.",
-        ),
-        (
-            "openai",
-            "gpt-6.2-sol",
-            "The provider-visible tools are exec and wait.",
-        ),
-        (
-            "codex",
-            "gpt-6.3-astra",
-            "The complete provider-visible tool set is exec and wait.",
-        ),
-        (
-            "openai",
-            "gpt-6.3-astra",
-            "The complete provider-visible tool set is exec and wait.",
-        ),
-        (
-            "codex",
-            "gpt-6-luna",
-            "The provider-visible tools are exec and wait.",
-        ),
-        // GPT-5.6 keeps the earlier Codex parity base and its Code Mode
-        // paragraph.
-        (
-            "codex",
-            "gpt-5.6-luna",
-            "The complete provider-visible tool set is exec and wait.",
-        ),
-        (
-            "codex",
-            "gpt-5.6-sol",
-            "The complete provider-visible tool set is exec and wait.",
-        ),
-        (
-            "openai",
-            "gpt-5.6-terra",
-            "The complete provider-visible tool set is exec and wait.",
-        ),
+    for (account, model) in [
+        ("codex", "gpt-6.3-astra"),
+        ("codex", "gpt-6-luna"),
+        ("openai", "gpt-6.2-sol"),
+        ("openai", "gpt-5.6-terra"),
     ] {
         let mut settings = settings(true)?;
         let lead = settings.templates.get_mut("lead").ok_or("lead")?;
@@ -556,7 +486,7 @@ fn a_line_prompt_follows_its_composition() -> TestResult {
         for (followed, expected) in [
             (
                 Followed::Row(NativeToolMode::CodeModeOnly),
-                CompositionSelection::NativePtc,
+                CompositionSelection::CodeModeJs,
             ),
             (
                 Followed::Pinned(CompositionSelection::Direct),
@@ -581,21 +511,12 @@ fn a_line_prompt_follows_its_composition() -> TestResult {
                 )?
                 .base_instructions()
                 .to_owned();
-            if expected == CompositionSelection::NativePtc {
-                assert!(
-                    instructions.contains(code_mode),
-                    "{account} {model}: {instructions}"
-                );
-                assert!(
-                    instructions.contains("list_agents") && instructions.contains("docs_search"),
-                    "{account} {model}"
-                );
-            } else {
-                assert!(
-                    !instructions.contains("exec and wait"),
-                    "{account} {model}: {instructions}"
-                );
-            }
+            let code_mode = instructions.contains("Your only tools are exec and wait.");
+            assert_eq!(
+                code_mode,
+                expected == CompositionSelection::CodeModeJs,
+                "{account} {model}: {instructions}"
+            );
         }
     }
     Ok(())

@@ -171,9 +171,8 @@ pub struct NestedTool {
 
 impl NestedTool {
     /// A tool presented as `definition` and run by `target`; a free-text
-    /// input is a string. It is not replay-safe, and its result is
-    /// undeclared: JSON text reaches the cell as a value, other text as a
-    /// string.
+    /// input is a string. It is not replay-safe, and its declared result is
+    /// its output contract's ([`returns_of`]); `target` must resolve to it.
     #[must_use]
     pub fn from_definition(definition: &ToolDefinition, target: Arc<dyn NestedCall>) -> Self {
         let schema = match definition.input() {
@@ -186,8 +185,17 @@ impl NestedTool {
             schema,
             target,
             replay_safe: false,
-            returns: CatalogReturns::Unknown,
+            returns: returns_of(definition),
         }
+    }
+
+    /// Declares that the target resolves to the JSON value its text holds,
+    /// for a tool whose contract is model content but whose text is always
+    /// one JSON object, such as a topology tool.
+    #[must_use]
+    pub fn returning_json(mut self) -> Self {
+        self.returns = CatalogReturns::Json(None);
+        self
     }
 
     /// The tool a presentation exposes as `exposed` in `projection`, run by
@@ -196,8 +204,8 @@ impl NestedTool {
     /// and input; the session's policy admits the call under the canonical
     /// definitions, as it admits a direct call of the exposed name, and
     /// only when it allows every canonical operation the name lowers to.
-    /// Its result is the raised text, or an object where the projection
-    /// returns one to programmatic callers.
+    /// A process tool resolves to its raised object, `read` to its page
+    /// text or its image, and every other tool to its canonical result.
     ///
     /// # Errors
     ///
@@ -254,23 +262,41 @@ impl NestedTool {
             },
         )
         .map_err(invalid)?;
+        // A process tool resolves to its raised object; `read` to its raised
+        // text or image; every other tool to its canonical result, as its
+        // own output contract declares it.
+        let (raising, returns) = match entry.raising() {
+            plakous_tools::ToolProjectionRaisingV2::ProcessResult
+            | plakous_tools::ToolProjectionRaisingV2::Identity => (
+                Raising::Raise,
+                CatalogReturns::Json(Some(entry.output_schema().wire_document())),
+            ),
+            plakous_tools::ToolProjectionRaisingV2::ModelContentIdentityV1 => {
+                (Raising::Raise, CatalogReturns::Content)
+            }
+            _ if entry.lowering() == plakous_tools::ToolProjectionLoweringV2::Read => {
+                (Raising::ResultText, CatalogReturns::Content)
+            }
+            _ => (
+                Raising::Canonical,
+                match admitted.as_slice() {
+                    [canonical] => returns_of(canonical),
+                    _ => CatalogReturns::Content,
+                },
+            ),
+        };
         let mut tool = Self::from_definition(
             &definition,
             Arc::new(ProjectedNested {
                 projection: projection.clone(),
                 registry: registry.clone(),
                 exposed: exposed.clone(),
-                object: entry.local_programmatic_returns_object(),
-                content: entry.raising()
-                    == plakous_tools::ToolProjectionRaisingV2::ModelContentIdentityV1,
+                raising,
+                returns: returns.clone(),
             }),
         );
         tool.admitted = admitted;
-        tool.returns = if entry.local_programmatic_returns_object() {
-            CatalogReturns::Object
-        } else {
-            CatalogReturns::Text
-        };
+        tool.returns = returns;
         Ok(tool)
     }
 
@@ -306,7 +332,8 @@ impl NestedTool {
                 client: Arc::clone(client),
                 record: record.clone(),
             }),
-        ))
+        )
+        .returning_json())
     }
 
     /// A registered tool, run by its own executor under the nested call's
@@ -319,14 +346,36 @@ impl NestedTool {
     ///
     /// Returns a registration error when the tool forms no valid registry.
     pub fn from_registration(registration: &ToolRegistration) -> Result<Self, ToolRuntimeError> {
+        Self::registered(registration, returns_of(registration.definition()))
+    }
+
+    /// [`Self::from_registration`] for a tool whose text is always one JSON
+    /// object, such as an external agent tool: it resolves to that value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registration error when the tool forms no valid registry.
+    pub fn from_json_registration(
+        registration: &ToolRegistration,
+    ) -> Result<Self, ToolRuntimeError> {
+        Self::registered(registration, CatalogReturns::Json(None))
+    }
+
+    fn registered(
+        registration: &ToolRegistration,
+        returns: CatalogReturns,
+    ) -> Result<Self, ToolRuntimeError> {
         let mut registry = plakous_tools::ToolRegistryBuilder::default();
         registry.register(registration.clone())?;
-        Ok(Self::from_definition(
+        let mut tool = Self::from_definition(
             registration.definition(),
             Arc::new(RegisteredNested {
                 registry: registry.freeze(),
+                returns: returns.clone(),
             }),
-        ))
+        );
+        tool.returns = returns;
+        Ok(tool)
     }
 
     /// The tool's name.
@@ -350,8 +399,22 @@ impl NestedTool {
                 ToolInputContract::Utf8(_) => CatalogInput::Text,
                 _ => CatalogInput::Structured(self.schema.clone()),
             },
-            returns: self.returns,
+            returns: self.returns.clone(),
         }
+    }
+}
+
+/// What a tool's output contract says a cell receives: `Utf8` text is a
+/// string, a `Structured` result the value it holds, and model content a
+/// string or its images.
+#[must_use]
+pub fn returns_of(definition: &ToolDefinition) -> CatalogReturns {
+    match definition.output() {
+        ToolOutputContract::Utf8(_) => CatalogReturns::Text,
+        ToolOutputContract::Structured(schema) => {
+            CatalogReturns::Json(Some(schema.document().value().as_ref().clone()))
+        }
+        _ => CatalogReturns::Content,
     }
 }
 
@@ -375,12 +438,13 @@ pub fn cell_value(outcome: &ToolOutcome, json: bool) -> Result<CellValue, String
     Ok(CellValue::Str(text))
 }
 
-/// A nested call's `outcome` as a cell value: [`cell_value`] of its text,
-/// or, when it carries images and no text, as `view_image` does, each image
-/// as `{image_url, detail}`, one image as the object itself. Images beside
-/// text, as `image_gen` returns, are dropped, so their bytes never reach
-/// the cell's heap or its snapshots.
-fn nested_value(outcome: &ToolOutcome, json: bool) -> Result<CellValue, String> {
+/// A nested call's `outcome` as the cell value `returns` declares: the text
+/// as a string, the JSON value the text holds, or for model content its
+/// text, or when it carries images and no text each image as
+/// `{image_url, detail}` (one image as the object itself). Images beside
+/// text, as `image_gen` returns, are dropped, so their bytes never reach the
+/// cell's heap or its snapshots.
+fn nested_value(outcome: &ToolOutcome, returns: &CatalogReturns) -> Result<CellValue, String> {
     let images = outcome
         .parts()
         .iter()
@@ -389,11 +453,12 @@ fn nested_value(outcome: &ToolOutcome, json: bool) -> Result<CellValue, String> 
             _ => None,
         })
         .collect::<Vec<_>>();
-    if images.is_empty()
+    if *returns != CatalogReturns::Content
+        || images.is_empty()
         || outcome.kind() != plakous_tools::ToolOutcomeKind::Success
         || !outcome.joined_text().is_empty()
     {
-        return cell_value(outcome, json);
+        return cell_value(outcome, matches!(returns, CatalogReturns::Json(_)));
     }
     let mut values = images
         .into_iter()
@@ -451,14 +516,43 @@ pub(super) fn cell_result(text: String, failed: bool) -> Result<ToolOutcome, Too
     }
 }
 
-/// A presented tool lowered through its projection to the canonical tool
-/// that runs it.
+/// How a projected nested call turns its canonical outcome into its result.
+#[derive(Clone, Copy)]
+enum Raising {
+    /// The canonical outcome is the result.
+    Canonical,
+    /// The projection raises it, as for a direct call.
+    Raise,
+    /// The projection raises it into `{"result": text}`, and the cell gets
+    /// the text; an image passes through.
+    ResultText,
+}
+
+/// The `result` string of a raised `{"result": text}` envelope.
+fn result_text(outcome: ToolOutcome) -> Result<ToolOutcome, String> {
+    if outcome.kind() != plakous_tools::ToolOutcomeKind::Success {
+        return Ok(outcome);
+    }
+    let [ToolResultPart::Text(text)] = outcome.parts() else {
+        return Ok(outcome);
+    };
+    let Ok(Value::Object(mut envelope)) = serde_json::from_str::<Value>(text.text()) else {
+        return Ok(outcome);
+    };
+    match envelope.remove("result") {
+        Some(Value::String(result)) if !result.is_empty() => {
+            ToolOutcome::success_text(result).map_err(|error| error.to_string())
+        }
+        _ => ToolOutcome::success_text("\n").map_err(|error| error.to_string()),
+    }
+}
+
 struct ProjectedNested {
     projection: ToolProjectionMap,
     registry: FrozenToolRegistry,
     exposed: ToolName,
-    object: bool,
-    content: bool,
+    raising: Raising,
+    returns: CatalogReturns,
 }
 
 impl NestedCall for ProjectedNested {
@@ -496,18 +590,19 @@ impl NestedCall for ProjectedNested {
                 .execute(invocation, context.clone())
                 .await
                 .map_err(|error| error.to_string())?;
-            // The canonical text, which a cell need not unwrap from a
-            // `{"result": ...}` envelope; an object where the projection
-            // returns one to programs, and model content as a direct call
-            // raises it.
-            let outcome = match receipt {
-                Some(receipt) if self.object || self.content => self
+            let outcome = match (receipt, self.raising) {
+                (Some(receipt), Raising::Raise) => self
                     .projection
                     .raise(&receipt, outcome)
                     .map_err(|error| error.to_string())?,
+                (Some(receipt), Raising::ResultText) => result_text(
+                    self.projection
+                        .raise(&receipt, outcome)
+                        .map_err(|error| error.to_string())?,
+                )?,
                 _ => outcome,
             };
-            nested_value(&outcome, self.object)
+            nested_value(&outcome, &self.returns)
         })
     }
 }
@@ -515,6 +610,7 @@ impl NestedCall for ProjectedNested {
 /// A registered tool's executor, over a registry of that one tool.
 struct RegisteredNested {
     registry: FrozenToolRegistry,
+    returns: CatalogReturns,
 }
 
 impl NestedCall for RegisteredNested {
@@ -553,7 +649,7 @@ impl NestedCall for RegisteredNested {
                 .execute(invocation, context.clone())
                 .await
                 .map_err(|error| error.to_string())?;
-            nested_value(&outcome, true)
+            nested_value(&outcome, &self.returns)
         })
     }
 }

@@ -1,5 +1,0 @@
-# Template luna for the comp-native-ptc scenario.
-account = "codex"
-model = "gpt-5.6-luna"
-effort = "low"
-composition = "native-ptc"

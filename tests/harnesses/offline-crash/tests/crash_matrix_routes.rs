@@ -2105,19 +2105,19 @@ fn a_cut_inside_an_effect_decision_frame_has_one_contract() -> TestResult {
 }
 
 // ---------------------------------------------------------------------------
-// pi's aliases of one canonical tool
+// Two file tools in one round
 // ---------------------------------------------------------------------------
 
-/// pi's `edit` and `write` called in one round. Both are `apply_patch` under
-/// pi's presentation.
-fn pi_alias_script() -> Value {
+/// `edit` and `write` called in one round.
+fn edit_and_write_script() -> Value {
     json!({
         "version": 1,
         "steps": [
             {"output": {"tools": [
                 {"name": "edit", "arguments": {
                     "path": "edited.txt",
-                    "edits": [{"oldText": "before", "newText": "after"}]
+                    "old_text": "before",
+                    "new_text": "after"
                 }},
                 {"name": "write", "arguments": {"path": "written.txt", "content": "written\n"}}
             ]}, "finish": "tool_calls"},
@@ -2126,10 +2126,10 @@ fn pi_alias_script() -> Value {
     })
 }
 
-/// Runs the pi alias script as one turn on a fresh durable session and
+/// Runs the edit-and-write script as one turn on a fresh durable session and
 /// returns the committed history.
-async fn run_pi_alias_turn(root: &Path, workspace: &Path) -> ChildResult<Vec<Value>> {
-    let plan: ScriptPlan = serde_json::from_value(pi_alias_script())?;
+async fn run_edit_and_write_turn(root: &Path, workspace: &Path) -> ChildResult<Vec<Value>> {
+    let plan: ScriptPlan = serde_json::from_value(edit_and_write_script())?;
     plan.validate()?;
     let script = Arc::new(plan);
     let controller = BoundaryController::quiet_from_evidence_path(
@@ -2141,7 +2141,7 @@ async fn run_pi_alias_turn(root: &Path, workspace: &Path) -> ChildResult<Vec<Val
     let sessions = AgentSessions::new(backend)
         .map_err(|error| format!("service create failed with {:?}", error.kind()))?;
     let created = Box::pin(sessions.create(CreateSessionRequest::new(
-        SessionOperationId::new("pi-alias:create")?,
+        SessionOperationId::new("edit-and-write:create")?,
         scripted_pi_runtime_binding(workspace, controller, &script)?,
     )))
     .await
@@ -2158,7 +2158,7 @@ async fn run_pi_alias_turn(root: &Path, workspace: &Path) -> ChildResult<Vec<Val
         || result.response().map(ModelResponse::output_text).as_deref() != Some(FINAL_TEXT)
     {
         return Err(format!(
-            "the pi alias turn did not complete with the exact final text: outcome={:?}, \
+            "the edit-and-write turn did not complete with the exact final text: outcome={:?}, \
              text={:?}",
             result.outcome(),
             result.response().map(ModelResponse::output_text)
@@ -2170,18 +2170,17 @@ async fn run_pi_alias_turn(root: &Path, workspace: &Path) -> ChildResult<Vec<Val
     Ok(items)
 }
 
-/// pi's `edit` and `write` in one turn commit two calls of the one canonical
-/// `apply_patch`, each under the name the model called, and every wire's next
-/// request names them as the model did, never by the canonical name.
+/// `edit` and `write` in one turn commit two calls in one assistant round,
+/// each under its own canonical name, and every wire's next request names
+/// them as the model called them.
 #[test]
-fn pi_edit_and_write_in_one_turn_commit_canonical_apply_patch_and_lower_by_exposed_name()
--> TestResult {
+fn edit_and_write_in_one_turn_commit_in_one_round_and_lower_by_name() -> TestResult {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
     std::fs::create_dir_all(&workspace)?;
     std::fs::write(workspace.join("edited.txt"), "before\n")?;
     let items = tokio::runtime::Runtime::new()?
-        .block_on(run_pi_alias_turn(root.path(), &workspace))
+        .block_on(run_edit_and_write_turn(root.path(), &workspace))
         .map_err(|error| error.to_string())?;
 
     assert_eq!(
@@ -2207,7 +2206,7 @@ fn pi_edit_and_write_in_one_turn_commit_canonical_apply_patch_and_lower_by_expos
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(calls, [("apply_patch", "edit"), ("apply_patch", "write")]);
+    assert_eq!(calls, [("edit", "edit"), ("write", "write")]);
     let rounds = items
         .iter()
         .filter(|item| {
@@ -2228,10 +2227,6 @@ fn pi_edit_and_write_in_one_turn_commit_canonical_apply_patch_and_lower_by_expos
                 "{wire:?} body does not name {name}:\n{encoded}"
             );
         }
-        assert!(
-            !encoded.contains("apply_patch"),
-            "{wire:?} body names the canonical apply_patch:\n{encoded}"
-        );
     }
     Ok(())
 }

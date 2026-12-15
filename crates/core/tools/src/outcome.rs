@@ -118,7 +118,7 @@ pub struct ToolOutcome {
     /// observation cut can keep it head-first.
     /// Boxed so the mark does not widen every outcome and every `Result` that
     /// carries one.
-    file_read: Option<Box<crate::internal::RaisedFileRead>>,
+    file_read: Option<Box<crate::internal::RaisedReadPage>>,
 }
 
 impl fmt::Debug for ToolOutcome {
@@ -203,12 +203,12 @@ impl ToolOutcome {
 
     /// Marks this raised outcome as the file read its raising program rendered.
     #[must_use]
-    pub(crate) fn into_file_read(mut self, read: crate::internal::RaisedFileRead) -> Self {
+    pub(crate) fn into_file_read(mut self, read: crate::internal::RaisedReadPage) -> Self {
         self.file_read = Some(Box::new(read));
         self
     }
 
-    pub(crate) fn file_read(&self) -> Option<&crate::internal::RaisedFileRead> {
+    pub(crate) fn file_read(&self) -> Option<&crate::internal::RaisedReadPage> {
         self.file_read.as_deref()
     }
 

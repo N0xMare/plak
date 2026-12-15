@@ -1,23 +1,18 @@
-//! Raising of canonical tool results into each projection's result shape.
+//! Raising of canonical tool results into the unified result shapes.
 
 use plakous_model::ToolResultPart;
 use serde::{Deserialize, Serialize};
 
-use self::claude::{claude_background_notice, claude_cat_n_from_canonical_read};
-use self::grok::grok_text_from_canonical_read;
-use self::pi::{pi_background_notice, pi_text_from_canonical_read};
+use self::read::{background_notice, text_from_canonical_read};
 use super::projection::{
     ToolProjectionExposureV2, ToolProjectionLoweringV2, ToolProjectionRaisingV2,
 };
-use crate::internal::RaisedFileRead;
 use crate::{
     FrozenToolRegistry, PortableToolSchemaV2, RegisteredToolIdentity, ToolOutcome,
     ToolRuntimeError, ToolRuntimeErrorKind,
 };
 
-mod claude;
-mod grok;
-mod pi;
+mod read;
 
 /// Raises one canonical process result into the projection's shared shape.
 pub(super) fn raise_process_result(
@@ -42,53 +37,25 @@ pub(super) fn raise_process_result(
     let status = raised_process_status(&canonical.status);
     let mut output = canonical.output;
     if canonical.status == "leftover" {
-        let stop = match entry.lowering {
-            ToolProjectionLoweringV2::CodexExecCommand
-            | ToolProjectionLoweringV2::CodexWriteStdin => {
-                "Stop with write_stdin using chars exactly \\u0003."
-            }
-            ToolProjectionLoweringV2::ClaudeBash => "Stop with TaskStop using task_id.",
-            ToolProjectionLoweringV2::PiBash => "Stop with stop using the id.",
-            _ => "Stop with kill_command_or_subagent using task_id.",
-        };
         output.push('\n');
-        output.push_str(stop);
+        output.push_str("Stop with process_stop using the id.");
     }
-    if entry.lowering == ToolProjectionLoweringV2::PiBash
+    if entry.lowering == ToolProjectionLoweringV2::Bash
         && let Some(id) = canonical.session_id
         && let Some(hint) = canonical.foreground_hint_ms
     {
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
-        output.push_str(&pi_background_notice(
+        output.push_str(&background_notice(
             canonical.backgrounded_by_user.unwrap_or(false),
             canonical.preempted.unwrap_or(false),
             id,
             hint,
         ));
     }
-    if entry.lowering == ToolProjectionLoweringV2::ClaudeBash
-        && let Some(id) = canonical.session_id
-        && let Some(hint) = canonical.foreground_hint_ms
-    {
-        if !output.is_empty() && !output.ends_with('\n') {
-            output.push('\n');
-        }
-        output.push_str(&claude_background_notice(
-            canonical.backgrounded_by_user.unwrap_or(false),
-            canonical.preempted.unwrap_or(false),
-            id,
-            hint,
-        ));
-    }
-    if matches!(
-        entry.lowering,
-        ToolProjectionLoweringV2::GrokRunTerminalCommand
-            | ToolProjectionLoweringV2::ClaudeBash
-            | ToolProjectionLoweringV2::ClaudeTaskStop
-            | ToolProjectionLoweringV2::PiBash
-    ) && let Some(trailer) = process_status_trailer(&canonical.status, canonical.exit_code)
+    if entry.lowering == ToolProjectionLoweringV2::Bash
+        && let Some(trailer) = process_status_trailer(&canonical.status, canonical.exit_code)
     {
         // Vendor models read the text, not the JSON fields: a failed
         // or killed command says so where they look.
@@ -99,16 +66,7 @@ pub(super) fn raise_process_result(
     }
     let raised = serde_json::to_string(&RaisedProcessResultWireV2 {
         exit_code: canonical.exit_code,
-        session_id: if entry.lowering == ToolProjectionLoweringV2::GrokRunTerminalCommand {
-            None
-        } else {
-            canonical.session_id
-        },
-        task_id: if entry.lowering == ToolProjectionLoweringV2::GrokRunTerminalCommand {
-            canonical.session_id.map(|id| format!("p{id}"))
-        } else {
-            None
-        },
+        session_id: canonical.session_id,
         status,
         output,
     })
@@ -154,10 +112,10 @@ pub(super) fn validate_model_content_identity(
     outcome.validate_contract(definition.output())
 }
 
-/// Raises one canonical read result into the presentation's text (Claude's
-/// `cat -n` lines, pi's plain text with a continuation line, or Grok's plain
-/// text with a metadata line) and marks how it rendered it, so the runtime's
-/// observation cut keeps the read head-first.
+/// Raises one canonical read result into the read text: the selected lines,
+/// then the clipping and decoding notes, then where to continue. It marks
+/// how it rendered the text, so the runtime's observation cut keeps the read
+/// head-first.
 pub(super) fn raise_read_observation(
     entry: &ToolProjectionExposureV2,
     outcome: &ToolOutcome,
@@ -168,26 +126,8 @@ pub(super) fn raise_read_observation(
             "read observation is not one text value",
         ));
     };
-    let (numbered, read) = match entry.lowering {
-        ToolProjectionLoweringV2::PiRead => {
-            let (rendered, page) = pi_text_from_canonical_read(text.text())?;
-            (rendered, RaisedFileRead::Page(page))
-        }
-        ToolProjectionLoweringV2::GrokReadFile => (
-            grok_text_from_canonical_read(text.text())?,
-            RaisedFileRead::PlainWithMetadata,
-        ),
-        ToolProjectionLoweringV2::ClaudeReadFile => {
-            let (rendered, page) = claude_cat_n_from_canonical_read(text.text())?;
-            (rendered, RaisedFileRead::Page(page))
-        }
-        _ => {
-            return Err(ToolRuntimeError::new(
-                ToolRuntimeErrorKind::Execution,
-                "read observation raising is not enrolled",
-            ));
-        }
-    };
+    let (numbered, page) = text_from_canonical_read(text.text())?;
+    let read = page;
     let update = outcome.process_session_update();
     if entry.raising() == ToolProjectionRaisingV2::TextResultObjectV1 {
         return Ok(raise_text_result_object_from_result(&numbered, update)?.into_file_read(read));
@@ -216,28 +156,10 @@ pub(super) fn raise_read_observation(
     ))
 }
 
-/// The presentation a raised read page renders its notes and continuation in.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReadPageStyle {
-    /// Claude's `cat -n` lines.
-    CatN,
-    /// Pi's plain lines.
-    Pi,
-}
-
 /// A raised read page cut after `shown` lines; see
 /// [`crate::internal::RaisedReadPage::cut`].
-pub(crate) fn cut_read_page(
-    style: ReadPageStyle,
-    head: &str,
-    notes: &[String],
-    offset: u64,
-    shown: u64,
-) -> String {
-    match style {
-        ReadPageStyle::CatN => claude::cut_cat_n(head, notes, offset.saturating_add(shown)),
-        ReadPageStyle::Pi => pi::cut_pi(head, notes, offset, shown),
-    }
+pub(crate) fn cut_read_page(head: &str, notes: &[String], offset: u64, shown: u64) -> String {
+    read::cut(head, notes, offset, shown)
 }
 
 pub(super) fn raise_identity(
@@ -377,8 +299,6 @@ struct RaisedProcessResultWireV2 {
     exit_code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_id: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    task_id: Option<String>,
     /// Set only when the process did not run to its own exit.
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<&'static str>,

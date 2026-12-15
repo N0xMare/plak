@@ -202,7 +202,6 @@ correctness.
 | `tools/perf/perf-check.sh` (`just perf check`) | A performance question is live. It runs the checked-in offline benchmark workloads (§2.7); informational |
 | `cargo bench` for `perf_core`, `perf_project`, `perf_store` | A performance claim needs numbers. There is no portable numeric baseline; every claim carries its emitted host, feature, and toolchain metadata |
 | `cargo nextest run -p plakous-offline-crash-harness` | Process-crash matrices are wanted on demand. Unix only |
-| `just prompts native-compare` | Comparing plakd's prompts against installed vendor CLIs using isolated synthetic credentials and local mock responses |
 | Live scenarios (§3.2); the pre-release bar (§3.4) | A claim needs live evidence. Paid and opt-in. The bar is not a gate tier |
 | `just live census` (`tools/dev/api_model_census.py`) | Before an install, to diff the bundled API model tables against the providers' lists and docs. Opt-in, networked, never a gate tier. See spec 01 §6.3 |
 
@@ -321,18 +320,19 @@ The contracts gate's public compile contracts verify that external
 callers can use the supported facade APIs. The standalone Worker build
 checks the `sessions-wasm-sql` Durable Object store.
 
-### 2.5 Prompt renders are pinned in code, not in files
+### 2.5 Prompt renders are checked structurally, not pinned
 
-Pin in-memory route instructions, tool definitions, request and compaction
-wire; never read a generated render in a gate. Assert UA format separately
-and normalize only its release version. Require canonical kernel-lowered
-JSON, native costume and verbatim admitted descriptions. Footprint counts
-harness-only text/tools, excluding enrolled workspace, skill and user
-inputs. Apply chapter 02 §6.7 budgets and Codex headroom, report every
-route's split and fail above budget. Preserve unaffected pins.
-
-Review actual model-visible changes, regenerate in-code digests and run
-comparison mode; exclude print/update modes from gates. Local human
+The coding matrix test (`crates/plakous/src/coding/tests.rs`) compiles every
+protocol, composition and role and asserts invariants rather than golden
+prose: every tool the instructions name is in the compiled surface, every
+parameter a description names is in its schema, a `read_only` role compiles
+no mutating tool, Code Mode presents exactly `exec` and `wait` and declares
+each nested tool with the type its output contract gives, and the base and
+Direct coding core stay within their token budgets (chapter 02 §6.7). Request
+and compaction wire stay pinned in code; never read a generated render in a
+gate. Assert UA format separately and normalize only its release version.
+Footprint counts harness-only text/tools, excluding enrolled workspace, skill
+and user inputs. Local human
 renders never become fixtures. Exchange capture is distinct evidence:
 bounded response, explicit required capture fails closed if unwritable,
 passive maintainer capture cannot stop inference. A production fixture

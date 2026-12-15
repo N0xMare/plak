@@ -5,7 +5,6 @@
 
 use crate::hosted::account::VerticalRoute as _;
 use plakous::subscriptions::NativeProvider;
-use plakous::tools::CodingPresentation;
 
 use crate::hosted::binding::{PlatformProvider, ResolvedProtocol};
 
@@ -34,9 +33,7 @@ pub static OPENAI_COMPAT: RouteCapability = RouteCapability {
     account: "openai-compat",
     aliases: &["openai-compat"],
     kind: RouteKind::Platform(PlatformProvider::OpenAiCompat),
-    presentation: CodingPresentation::Pi,
     protocol: Some(ResolvedProtocol::Chat),
-    native_protocol_vocabulary: false,
     usage_label: crate::hosted::account::Vertical::OpenAiCompat.usage_label(),
 };
 
@@ -60,13 +57,8 @@ pub struct RouteCapability {
     pub(crate) aliases: &'static [&'static str],
     /// Authentication and model-construction family, never a fallback order.
     pub kind: RouteKind,
-    /// Coding vocabulary and tool names for this exact route.
-    pub presentation: CodingPresentation,
     /// `OpenRouter` resolves its wire from the explicit selection instead.
     pub(crate) protocol: Option<ResolvedProtocol>,
-    /// Whether `native-ptc` belongs to the route's binding vocabulary at all;
-    /// model enrollment is a separate admission check.
-    pub(crate) native_protocol_vocabulary: bool,
     /// Subscription-usage presentation label, absent on routes without one.
     pub usage_label: Option<&'static str>,
 }
@@ -162,14 +154,6 @@ pub fn account_ids() -> impl Iterator<Item = &'static str> {
     ROUTES
         .iter()
         .flat_map(|route| route.aliases.iter().copied())
-}
-
-/// Complete, ungated vocabulary, not a test for a model's native enrollment.
-pub fn no_native_protocol_accounts() -> impl Iterator<Item = &'static str> {
-    ROUTES
-        .iter()
-        .filter(|route| !route.native_protocol_vocabulary)
-        .map(|route| route.account)
 }
 
 pub use plakd_accounts::AccountAdmissionError;

@@ -69,7 +69,7 @@ mod tests {
             CompositionSelection::Direct
         );
         assert_eq!(
-            pin(&database, CompositionSelection::NativePtc)?,
+            pin(&database, CompositionSelection::CodeModeJs)?,
             CompositionSelection::Direct
         );
         assert_eq!(pinned(&database)?, Some(CompositionSelection::Direct));

@@ -25,7 +25,6 @@ pub use jobs::{
 
 mod admission;
 mod capabilities;
-mod coding_presentation;
 mod composition_markers;
 mod context;
 mod durable;
@@ -51,7 +50,6 @@ mod workspace_probe;
 
 pub use admission::*;
 pub use capabilities::*;
-pub use coding_presentation::*;
 pub use composition_markers::*;
 pub use context::*;
 pub use durable::*;

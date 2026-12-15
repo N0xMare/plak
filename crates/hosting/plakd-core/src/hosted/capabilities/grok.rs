@@ -1,4 +1,4 @@
-use super::{CodingPresentation, RouteCapability, RouteKind};
+use super::{RouteCapability, RouteKind};
 use crate::hosted::binding::ResolvedProtocol;
 use plakous::subscriptions::NativeProvider;
 
@@ -8,9 +8,7 @@ pub static GROK: RouteCapability = RouteCapability {
     account: "grok",
     aliases: &["grok", "supergrok", "xai-oauth"],
     kind: RouteKind::Native(NativeProvider::Xai),
-    presentation: CodingPresentation::Grok,
     protocol: Some(ResolvedProtocol::Responses),
-    native_protocol_vocabulary: true,
     usage_label: crate::hosted::account::Vertical::Grok.usage_label(),
 };
 

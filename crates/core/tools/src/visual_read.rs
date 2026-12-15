@@ -44,20 +44,11 @@ impl VisualReadSession {
         self.normalizer.clone()
     }
 
-    /// Codex `view_image` on a model that does not accept images.
+    /// `read` of an image on a model that does not accept images.
     #[must_use]
-    pub fn view_image_refusal(&self) -> String {
+    pub fn image_refusal(&self) -> String {
         format!(
-            "view_image is not allowed because you do not support image inputs; route {} model {}",
-            self.route, self.model
-        )
-    }
-
-    /// Claude `Read` on a model that does not accept images.
-    #[must_use]
-    pub fn claude_image_refusal(&self) -> String {
-        format!(
-            "route {} model {} does not accept image input; Read cannot return images on this model",
+            "route {} model {} does not accept image input; read cannot return images on this model",
             self.route, self.model
         )
     }

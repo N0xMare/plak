@@ -1,31 +1,17 @@
-use std::path::Path;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use plakous_model::{
-    Digest, DigestDomain, IntegrationClass, RunId, SemanticJsonV1, ToolConcurrency, ToolDefinition,
+    Digest, DigestDomain, IntegrationClass, SemanticJsonV1, ToolConcurrency, ToolDefinition,
     ToolEffect, ToolInputContract, ToolName, ToolOutputContract, ToolResultPart,
 };
 use serde_json::{Value, json};
 
-use super::lowering::{canonical_process_workdir, unified_exec_yield_time_ms};
 use super::projection::missing_required_fields;
 use super::*;
 use crate::{
-    ExecutionEnvironment, FrozenToolRegistry, PortableToolSchemaV2, RegisteredToolId,
-    ToolExecutorId, ToolOutcome, ToolRegistration, ToolRegistryBuilder, ToolRuntimeErrorKind,
+    FrozenToolRegistry, PortableToolSchemaV2, RegisteredToolId, ToolExecutorId, ToolOutcome,
+    ToolRegistration, ToolRegistryBuilder, ToolRuntimeErrorKind,
 };
-
-#[test]
-fn unified_exec_yield_clamps_long_requests_and_zero() {
-    for (requested, expected) in [(120_000, 120_000), (900_000, 600_000), (0, 250)] {
-        let arguments = json!({"yield_time_ms": requested});
-        assert_eq!(
-            unified_exec_yield_time_ms(arguments.as_object().unwrap()),
-            expected
-        );
-    }
-}
 
 #[test]
 fn missing_required_fields_names_only_absent_schema_keys() {
@@ -103,47 +89,6 @@ fn projection_target() -> Result<ProviderModelProjectionIdentityV2, Box<dyn std:
         effective,
         1,
     )?)
-}
-
-#[test]
-fn codex_patch_lowering_rejects_a_structured_canonical_target_at_freeze()
--> Result<(), Box<dyn std::error::Error>> {
-    let registry = registry()?;
-    let identity = registry
-        .identity(&ToolName::new("read")?)
-        .ok_or("test canonical tool missing")?
-        .clone();
-    let target = projection_target()?;
-    let entry = ToolProjectionExposureV2::new(
-        [(CanonicalProcessOperationV2::Poll, identity)],
-        "apply_patch",
-        "Patch raw text",
-        PortableToolSchemaV2::new(json!({
-            "$schema":"https://json-schema.org/draft/2020-12/schema",
-            "type":"object",
-            "properties":{"patch":{"type":"string"}},
-            "required":["patch"],
-            "additionalProperties":false
-        }))?,
-        SemanticJsonV1::from_value(json!({}))?,
-        ToolProjectionLoweringV2::CodexApplyPatch,
-        PortableToolSchemaV2::new(json!({
-            "$schema":"https://json-schema.org/draft/2020-12/schema",
-            "type":"object",
-            "properties":{},
-            "required":[],
-            "additionalProperties":false
-        }))?,
-        ToolProjectionRaisingV2::Identity,
-        target.clone(),
-    )?;
-    assert_eq!(
-        ToolProjectionMap::new(registry, target, [entry])
-            .err()
-            .map(|error| error.kind()),
-        Some(ToolRuntimeErrorKind::Registration)
-    );
-    Ok(())
 }
 
 fn text_projection(
@@ -470,36 +415,5 @@ fn description_override_is_model_facing_and_digest_bound() -> Result<(), Box<dyn
         overridden.entries()[0].description_override(),
         Some("provider-facing description")
     );
-    Ok(())
-}
-
-#[test]
-fn codex_absolute_workdir_is_canonicalized_only_beneath_the_active_cwd()
--> Result<(), Box<dyn std::error::Error>> {
-    let workspace = tempfile::tempdir()?;
-    std::fs::create_dir(workspace.path().join("nested"))?;
-    let environment = ExecutionEnvironment::host(
-        crate::ExecutionEnvironmentScope::Run(RunId::from_str(
-            "00000000-0000-0000-0000-000000000091",
-        )?),
-        workspace.path(),
-        ".",
-        crate::ExecutionEnvironmentConfig::default(),
-    )?;
-
-    assert_eq!(
-        canonical_process_workdir(&environment, environment.cwd())?,
-        Path::new(".")
-    );
-    assert_eq!(
-        canonical_process_workdir(&environment, &environment.cwd().join("nested"))?,
-        Path::new("nested")
-    );
-    assert_eq!(
-        canonical_process_workdir(&environment, Path::new("nested"))?,
-        Path::new("nested")
-    );
-    assert!(canonical_process_workdir(&environment, Path::new("../outside")).is_err());
-    assert!(canonical_process_workdir(&environment, Path::new("/tmp/outside")).is_err());
     Ok(())
 }

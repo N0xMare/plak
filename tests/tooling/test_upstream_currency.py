@@ -1,12 +1,9 @@
-import json
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/dev"))
 
-import upstream_capture
 import upstream_currency as currency
 
 PUBLISHED = "2026-01-01T12:00:00Z"
@@ -106,44 +103,6 @@ class UpstreamCurrencyTests(unittest.TestCase):
 
     def test_selector_no_longer_matches_source(self):
         manifest = currency.load(currency.MANIFEST)
-        manifest["pi"]["binding"]["selector"] = "//! A missing prompt reference: "
+        manifest["claude"]["binding"]["selector"] = "const A_MISSING_REFERENCE"
         with self.assertRaisesRegex(ValueError, "cannot read binding"):
             list(currency.binding_errors(manifest))
-
-    def test_native_diff_preserves_changed_headers_system_and_tool_schema(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            capture = Path(tmp)
-            pin = {
-                "version": "cli 1.10.0",
-                "credential_source": "synthetic isolated config; no existing login read",
-                "request_method": "POST",
-                "request_path": "/v1/chat/completions",
-            }
-            (capture / "pin.json").write_text(json.dumps(pin))
-
-            def surface(description, custom, port):
-                headers = [
-                    {"name": "Host", "value": f"localhost:{port}"},
-                    {"name": "Content-Length", "value": str(port)},
-                    {"name": "X-Client", "value": custom},
-                ]
-                body = {
-                    "messages": [
-                        {"role": "developer", "content": description},
-                        {"role": "user", "content": "hi"},
-                    ],
-                    "tools": [{"name": "read", "parameters": {"description": description}}],
-                }
-                (capture / "hello.headers.json").write_text(json.dumps({"headers": headers}))
-                (capture / "hello.request.json").write_text(json.dumps(body))
-                return upstream_capture.capture_surface(capture, "1.10.0")
-
-            before = surface("previous text", "previous header", 1000)
-            after = surface("revised text", "revised header", 2000)
-            diff = upstream_capture.surface_diff(before, after, "pinned", "latest")
-            self.assertIn("revised header", diff)
-            self.assertIn('"content": "revised text"', diff)
-            self.assertIn('"description": "revised text"', diff)
-            self.assertNotIn("2000", diff)
-            with self.assertRaisesRegex(ValueError, "expected native CLI"):
-                upstream_capture.capture_surface(capture, "1.1.0")

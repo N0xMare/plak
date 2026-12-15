@@ -340,10 +340,12 @@ fn outer_call_in(
     let attempt = AttemptId::from_str(ids.attempt)?;
     let call = CallId::from_str(ids.call)?;
     let mut builder = ToolRegistryBuilder::default();
-    for registration in super::super::ptc_registrations(
-        super::super::Ptc::JavaScript,
-        false,
-        &super::super::PtcCells::default(),
+    for registration in super::super::code_mode_registrations(
+        super::super::CodeModeTools {
+            mode: super::super::CodeMode::Js,
+            custom: false,
+        },
+        &super::super::CodeModeCells::default(),
         "plakous.test",
         b"session-test",
     )? {
@@ -355,9 +357,9 @@ fn outer_call_in(
         turn,
         attempt,
         call,
-        ToolName::new("exec_js")?,
+        ToolName::new("exec")?,
         ToolCorrelation::default(),
-        Arc::<str>::from(r#"{"source":"text(1)"}"#),
+        Arc::<str>::from(r#"{"code":"text(1)"}"#),
     ))?;
     let intent = Digest::sha256(DigestDomain::Snapshot, 1, &[b"session-intent"])?;
     let claim = Digest::sha256(DigestDomain::Snapshot, 1, &[b"session-claim", &[ids.tag]])?;
@@ -1303,7 +1305,7 @@ async fn a_registered_tool_runs_each_nested_call_under_its_own_id_and_the_claim(
     );
     let session = session_with(
         &store,
-        vec![NestedTool::from_registration(&registration)?],
+        vec![NestedTool::from_json_registration(&registration)?],
         Arc::new(AlwaysAllowPolicy),
         CellSessionOptions::default(),
     )?;
@@ -1395,15 +1397,15 @@ async fn a_spent_nested_runner_call_tells_the_cell_it_ran_and_was_not_kept() -> 
         ExecutionEnvironmentConfig::default(),
         Arc::new(backend),
     )?);
-    let patch = crate::packs::files::FilesToolPack::default()
+    let write = crate::packs::files::FilesToolPack::default()
         .registrations()?
         .into_iter()
-        .find(|registration| registration.name().as_str() == "apply_patch")
-        .ok_or("no apply_patch")?;
+        .find(|registration| registration.name().as_str() == "write")
+        .ok_or("no write")?;
     let store = Arc::new(Rows::default());
     let session = session_with(
         &store,
-        vec![NestedTool::from_registration(&patch)?.replay_safe()],
+        vec![NestedTool::from_registration(&write)?.replay_safe()],
         Arc::new(AlwaysAllowPolicy),
         CellSessionOptions::default(),
     )?;
@@ -1411,8 +1413,7 @@ async fn a_spent_nested_runner_call_tells_the_cell_it_ran_and_was_not_kept() -> 
     let observed = session
         .exec(
             Language::JavaScript,
-            "try { await tools.apply_patch({ file_path: \"a.txt\", old_string: \"\", \
-             new_string: \"hi\" }); text(\"applied\"); } \
+            "try { await tools.write({ path: \"a.txt\", content: \"hi\" }); text(\"wrote\"); } \
              catch (error) { text(`refused ${error?.message ?? error}`); }",
             None,
             &outer.context,
@@ -1428,84 +1429,83 @@ async fn a_spent_nested_runner_call_tells_the_cell_it_ran_and_was_not_kept() -> 
     Ok(())
 }
 
-/// A Pi-vocabulary composition's cells over `store`: every coding tool the
-/// Pi menu presents, lowered through the surface's projection to the
-/// canonical tool that runs it, and the `exec`/`wait` registrations of `ptc`
-/// with the catalog the model would see.
+/// A composition's cells over `store`: every standard coding tool, lowered
+/// through the surface's projection to the canonical tool that runs it, and
+/// the `exec`/`wait` registrations of `mode` with the catalog the model
+/// would see.
 #[cfg(feature = "coding-tools")]
-fn pi_cells(
+fn coding_cells(
     store: &Arc<Rows>,
-    ptc: super::super::Ptc,
+    mode: super::super::CodeMode,
     custom: bool,
 ) -> TestResult<(
     FrozenToolRegistry,
     Vec<super::super::presentation::CatalogTool>,
 )> {
-    pi_cells_under(store, ptc, custom, Arc::new(AlwaysAllowPolicy))
+    coding_cells_under(store, mode, custom, Arc::new(AlwaysAllowPolicy))
 }
 
-/// [`pi_cells`] whose nested calls `policy` admits.
+/// [`coding_cells`] whose nested calls `policy` admits.
 #[cfg(feature = "coding-tools")]
-fn pi_cells_under(
+fn coding_cells_under(
     store: &Arc<Rows>,
-    ptc: super::super::Ptc,
+    mode: super::super::CodeMode,
     custom: bool,
     policy: Arc<dyn ToolPolicy>,
 ) -> TestResult<(
     FrozenToolRegistry,
     Vec<super::super::presentation::CatalogTool>,
 )> {
-    cells_in(
-        store,
-        ptc,
-        custom,
-        policy,
-        plakous_tools::CodingPresentation::Pi,
-        Vec::new(),
-    )
+    cells_in(store, mode, custom, policy, Vec::new())
 }
 
-/// The cells of `ptc` over the standard coding tools in `vocabulary`, and
-/// the tools of `extra`.
+/// The projection target the cell tests compile for.
 #[cfg(feature = "coding-tools")]
-fn cells_in(
-    store: &Arc<Rows>,
-    ptc: super::super::Ptc,
-    custom: bool,
-    policy: Arc<dyn ToolPolicy>,
-    vocabulary: plakous_tools::CodingPresentation,
-    extra: Vec<Arc<dyn plakous_tools::ToolPack>>,
-) -> TestResult<(
-    FrozenToolRegistry,
-    Vec<super::super::presentation::CatalogTool>,
-)> {
+fn test_target() -> TestResult<plakous_tools::ProviderModelProjectionIdentityV2> {
     use plakous_model::{EffectiveProviderConfigurationId, IntegrationClass};
-    use plakous_tools::ProviderModelProjectionIdentityV2;
-    let mut nested = ToolRegistryBuilder::default();
-    let mut packs = crate::coding::standard_coding_packs_in_memory()?;
-    packs.extend(extra.iter().cloned());
-    plakous_tools::register_packs(&packs, &mut nested)?;
-    let nested = nested.freeze();
     let effective: EffectiveProviderConfigurationId =
         serde_json::from_value(serde_json::to_value(Digest::sha256(
             DigestDomain::EffectiveProviderConfiguration,
             5,
-            &[b"ptc-test"],
+            &[b"code-mode-test"],
         )?)?)?;
-    let target = ProviderModelProjectionIdentityV2::new(
+    Ok(plakous_tools::ProviderModelProjectionIdentityV2::new(
         IntegrationClass::Standard,
         "openai.chat",
         "openrouter",
-        "pi.test",
+        "code-mode.test",
         "chat-family",
         "vendor/model",
         "vendor/model",
         effective,
         plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
-    )?;
-    let mut menus = crate::coding::standard_coding_menus(plakous_tools::JobConfig::default());
+    )?)
+}
+
+/// The cells of `mode` over the standard coding tools and the tools of
+/// `extra`.
+#[cfg(feature = "coding-tools")]
+fn cells_in(
+    store: &Arc<Rows>,
+    mode: super::super::CodeMode,
+    custom: bool,
+    policy: Arc<dyn ToolPolicy>,
+    extra: Vec<Arc<dyn plakous_tools::ToolPack>>,
+) -> TestResult<(
+    FrozenToolRegistry,
+    Vec<super::super::presentation::CatalogTool>,
+)> {
+    let mut nested = ToolRegistryBuilder::default();
+    let mut packs = crate::coding::standard_coding_packs_in_memory()?;
+    packs.extend(extra.iter().cloned());
+    plakous_tools::register_packs(&packs, &mut nested)?;
+    let nested = nested.freeze();
+    let mut menus = crate::coding::standard_coding_menus(
+        plakous_tools::JobConfig::default(),
+        crate::coding::CodingRole::Mutate,
+    );
     menus.extend(extra);
-    let surface = plakous_tools::compile_over(&menus, vocabulary, nested.clone(), target)?;
+    let surface = plakous_tools::compile_over(&menus, nested.clone(), test_target()?)?;
     let tools = surface
         .exposed_names()
         .iter()
@@ -1515,13 +1515,18 @@ fn cells_in(
         .collect::<Result<Vec<_>, _>>()?;
     let catalog = tools.iter().map(NestedTool::catalog).collect::<Vec<_>>();
     let mut session = session_with(store, tools, policy, CellSessionOptions::default())?;
-    if let Some(bootstrap) = ptc.bootstrap(&catalog)? {
+    if let Some(bootstrap) = mode.bootstrap(&catalog)? {
         session = session.with_python_bootstrap(bootstrap);
     }
-    let cells = super::super::PtcCells::default();
+    let cells = super::super::CodeModeCells::default();
     cells.bind(Arc::new(session))?;
     let mut outer = ToolRegistryBuilder::default();
-    for registration in super::super::ptc_registrations(ptc, custom, &cells, "test.ptc", b"pi")? {
+    for registration in super::super::code_mode_registrations(
+        super::super::CodeModeTools { mode, custom },
+        &cells,
+        "test.code-mode",
+        b"coding",
+    )? {
         outer.register(registration)?;
     }
     Ok((outer.freeze(), catalog))
@@ -1573,15 +1578,16 @@ fn running_cell(text: &str, prefix: &str) -> TestResult<String> {
         .to_owned())
 }
 
-/// A Pi line's `exec_js` reads a file and runs a command through the Pi
-/// names the prompt lists, yields, loses its session, and `wait_js` on a
-/// fresh session finishes the cell from the store; the results follow the
-/// product JavaScript grammar.
+/// A JavaScript `exec` reads a file and runs a command through the nested
+/// coding tools, yields, loses its session, and `wait` on a fresh session
+/// finishes the cell from the store; the results follow the product
+/// JavaScript grammar. `tools.read` resolves to the page text and
+/// `tools.bash` to its raised object, as their stubs declare.
 #[cfg(feature = "coding-tools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exec_js_nests_the_pi_vocabulary_and_wait_js_resumes_after_a_reset() -> TestResult {
+async fn exec_js_nests_the_coding_tools_and_wait_resumes_after_a_reset() -> TestResult {
     let store = Arc::new(Rows::default());
-    let (registry, catalog) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let (registry, catalog) = coding_cells(&store, super::super::CodeMode::Js, false)?;
     let names = catalog
         .iter()
         .map(|tool| tool.name.as_str())
@@ -1594,10 +1600,10 @@ async fn exec_js_nests_the_pi_vocabulary_and_wait_js_resumes_after_a_reset() -> 
     std::fs::write(outer.workspace.path().join("a.txt"), "hello from a\n")?;
     let (text, _) = call_outer(
         &registry,
-        "exec_js",
+        "exec",
         json!({
-            "source": "const page = await tools.read({path: \"a.txt\"}); text(page); \
-                       const ran = await tools.bash({command: \"echo ran\"}); text(ran);",
+            "code": "const page = await tools.read({path: \"a.txt\"}); text(`${typeof page}: ${page}`); \
+                       const ran = await tools.bash({command: \"echo ran\"}); text(`${ran.exit_code} ${ran.output}`);",
             "yield_time_ms": 0
         }),
         &outer,
@@ -1609,7 +1615,7 @@ async fn exec_js_nests_the_pi_vocabulary_and_wait_js_resumes_after_a_reset() -> 
         "{text}"
     );
     // The activation ends: a fresh session over the same store resumes it.
-    let (registry, _) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let (registry, _) = coding_cells(&store, super::super::CodeMode::Js, false)?;
     let waiter = outer_call_in(
         LATER,
         Arc::clone(outer.context.environment()),
@@ -1619,7 +1625,7 @@ async fn exec_js_nests_the_pi_vocabulary_and_wait_js_resumes_after_a_reset() -> 
     for _ in 0..50 {
         let (text, kind) = call_outer(
             &registry,
-            "wait_js",
+            "wait",
             json!({"cell_id": cell, "yield_time_ms": 10_000}),
             &waiter,
         )
@@ -1632,12 +1638,12 @@ async fn exec_js_nests_the_pi_vocabulary_and_wait_js_resumes_after_a_reset() -> 
         assert!(text.starts_with("Script running with cell ID "), "{text}");
     }
     assert!(
-        seen.contains("hello from a") && seen.contains("ran"),
+        seen.contains("string: hello from a") && seen.contains("0 ran"),
         "{seen}"
     );
     let (missing, kind) = call_outer(
         &registry,
-        "wait_js",
+        "wait",
         json!({"cell_id": cell, "yield_time_ms": 0}),
         &waiter,
     )
@@ -1677,25 +1683,25 @@ impl ToolPolicy for ProcessFence {
 }
 
 /// A cell's call of a presented name is admitted as a direct call of that
-/// name is, under the canonical definition it lowers to: Pi's `bash` runs
-/// as the process tool a name fence allows, and Pi's `write` is denied as
-/// the file write it is.
+/// name is, under the canonical definition it lowers to: `bash` runs as the
+/// process tool a name fence allows, and `write` is denied as the file
+/// write it is.
 #[cfg(feature = "coding-tools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_projected_call_is_admitted_under_its_canonical_definition() -> TestResult {
     let store = Arc::new(Rows::default());
-    let (registry, _) = pi_cells_under(
+    let (registry, _) = coding_cells_under(
         &store,
-        super::super::Ptc::JavaScript,
+        super::super::CodeMode::Js,
         false,
         Arc::new(ProcessFence),
     )?;
     let outer = outer_call(ORIGIN)?;
     let (text, _) = call_outer(
         &registry,
-        "exec_js",
+        "exec",
         json!({
-            "source": "try { text(await tools.bash({command: \"echo fenced-shell\"})); } \
+            "code": "try { text((await tools.bash({command: \"echo fenced-shell\"})).output); } \
                        catch (error) { text(`bash refused: ${error?.message ?? error}`); } \
                        try { await tools.write({path: \"b.txt\", content: \"x\"}); text(\"wrote\"); } \
                        catch (error) { text(`write refused: ${error?.message ?? error}`); }",
@@ -1723,12 +1729,12 @@ async fn a_projected_call_is_admitted_under_its_canonical_definition() -> TestRe
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_js_reports_a_failed_script_with_its_error() -> TestResult {
     let store = Arc::new(Rows::default());
-    let (registry, _) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let (registry, _) = coding_cells(&store, super::super::CodeMode::Js, false)?;
     let outer = outer_call(ORIGIN)?;
     let (text, kind) = call_outer(
         &registry,
-        "exec_js",
-        json!({"source": "text(\"before\"); throw new Error(\"boom\");"}),
+        "exec",
+        json!({"code": "text(\"before\"); throw new Error(\"boom\");"}),
         &outer,
     )
     .await?;
@@ -1761,14 +1767,14 @@ fn largest_image() -> (String, String) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_js_shows_the_largest_normalized_image_beside_long_text() -> TestResult {
     let store = Arc::new(Rows::default());
-    let (registry, _) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let (registry, _) = coding_cells(&store, super::super::CodeMode::Js, false)?;
     let outer = outer_call(ORIGIN)?;
     let (url, expression) = largest_image();
     let source = format!("text('x'.repeat(100000)); image({expression}); text('after');");
     let outcome = call_raw(
         &registry,
-        "exec_js",
-        &json!({"source": source}).to_string(),
+        "exec",
+        &json!({"code": source}).to_string(),
         &outer,
     )
     .await?;
@@ -1806,14 +1812,14 @@ async fn exec_js_shows_the_largest_normalized_image_beside_long_text() -> TestRe
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_js_refuses_images_past_the_image_bound() -> TestResult {
     let store = Arc::new(Rows::default());
-    let (registry, _) = pi_cells(&store, super::super::Ptc::JavaScript, false)?;
+    let (registry, _) = coding_cells(&store, super::super::CodeMode::Js, false)?;
     let outer = outer_call(ORIGIN)?;
     let (_, expression) = largest_image();
     let source = format!("const url = {expression}; image(url); image(url);");
     let outcome = call_raw(
         &registry,
-        "exec_js",
-        &json!({"source": source}).to_string(),
+        "exec",
+        &json!({"code": source}).to_string(),
         &outer,
     )
     .await?;
@@ -1842,12 +1848,12 @@ async fn exec_js_refuses_images_past_the_image_bound() -> TestResult {
 async fn exec_py_shows_images_as_result_parts_in_output_order() -> TestResult {
     use plakous_model::ToolResultPart;
     let store = Arc::new(Rows::default());
-    let (registry, _) = pi_cells(&store, super::super::Ptc::Python, false)?;
+    let (registry, _) = coding_cells(&store, super::super::CodeMode::Py, false)?;
     let outer = outer_call(ORIGIN)?;
     let dot = "data:image/jpeg;base64,AAAA";
     let outcome = call_raw(
         &registry,
-        "exec_py",
+        "exec",
         &json!({"code": format!("print('before')\nimage('{dot}', 'low')\nprint('after')")})
             .to_string(),
         &outer,
@@ -1883,7 +1889,7 @@ async fn exec_py_shows_images_as_result_parts_in_output_order() -> TestResult {
     );
     let outcome = call_raw(
         &registry,
-        "exec_py",
+        "exec",
         &json!({ "code": code }).to_string(),
         &outer,
     )
@@ -1921,29 +1927,29 @@ async fn exec_py_shows_images_as_result_parts_in_output_order() -> TestResult {
     Ok(())
 }
 
-/// `exec_py` calls the Pi tools with keywords through the presentation's
-/// bootstrap, yields, and `wait_py` on a fresh session finishes it; a
-/// later cell sees the globals the first one left.
+/// A Python `exec` calls the coding tools with keywords through the
+/// bootstrap, yields, and `wait` on a fresh session finishes it; a later
+/// cell sees the globals the first one left.
 #[cfg(feature = "coding-tools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exec_py_nests_the_pi_vocabulary_and_wait_py_resumes_after_a_reset() -> TestResult {
+async fn exec_py_nests_the_coding_tools_and_wait_resumes_after_a_reset() -> TestResult {
     let store = Arc::new(Rows::default());
-    let (registry, _) = pi_cells(&store, super::super::Ptc::Python, false)?;
+    let (registry, _) = coding_cells(&store, super::super::CodeMode::Py, false)?;
     let outer = outer_call(ORIGIN)?;
     std::fs::write(outer.workspace.path().join("a.txt"), "hello from a\n")?;
     let (text, _) = call_outer(
         &registry,
-        "exec_py",
+        "exec",
         json!({
             "code": "page = await read(path=\"a.txt\")\nprint(page)\n\
-                     ran = await bash({\"command\": \"echo ran\"})\nprint(ran)\nkept = 41",
+                     ran = await bash(command=\"echo ran\")\nprint(ran[\"output\"])\nkept = 41",
             "yield_time_ms": 0
         }),
         &outer,
     )
     .await?;
     let cell = running_cell(&text, "Python cell running with cell ID ")?;
-    let (registry, _) = pi_cells(&store, super::super::Ptc::Python, false)?;
+    let (registry, _) = coding_cells(&store, super::super::CodeMode::Py, false)?;
     let waiter = outer_call_in(
         LATER,
         Arc::clone(outer.context.environment()),
@@ -1953,7 +1959,7 @@ async fn exec_py_nests_the_pi_vocabulary_and_wait_py_resumes_after_a_reset() -> 
     for _ in 0..50 {
         let (text, _) = call_outer(
             &registry,
-            "wait_py",
+            "wait",
             json!({"cell_id": cell, "yield_time_ms": 10_000}),
             &waiter,
         )
@@ -1971,13 +1977,12 @@ async fn exec_py_nests_the_pi_vocabulary_and_wait_py_resumes_after_a_reset() -> 
         seen.contains("hello from a") && seen.contains("ran"),
         "{seen}"
     );
-    let (text, kind) =
-        call_outer(&registry, "exec_py", json!({"code": "kept + 1"}), &waiter).await?;
+    let (text, kind) = call_outer(&registry, "exec", json!({"code": "kept + 1"}), &waiter).await?;
     assert_eq!(kind, plakous_tools::ToolOutcomeKind::Success, "{text}");
     assert_eq!(text, "Python cell completed\n42\n");
     let (text, kind) = call_outer(
         &registry,
-        "exec_py",
+        "exec",
         json!({"code": "try:\n    await read(path=\"missing.txt\")\nexcept ToolError as error:\n    print('refused', type(error).__name__)"}),
         &waiter,
     )
@@ -1987,209 +1992,75 @@ async fn exec_py_nests_the_pi_vocabulary_and_wait_py_resumes_after_a_reset() -> 
     Ok(())
 }
 
-/// The pack presents `exec_js` with the full catalog description, past a
-/// tool definition's own bound, and on the Codex vocabulary presents
-/// `exec_py` as raw source under its grammar; a raw-source call runs.
 #[cfg(feature = "coding-tools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_ptc_pack_presents_the_full_catalog_text() -> TestResult {
-    use super::super::{Ptc, presentation};
-    use plakous_model::{EffectiveProviderConfigurationId, IntegrationClass};
-    use plakous_tools::{CodingPresentation, ProviderModelProjectionIdentityV2};
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"ptc-pack-test"],
-        )?)?)?;
-    let target = ProviderModelProjectionIdentityV2::new(
-        IntegrationClass::Standard,
-        "openai.responses",
-        "codex",
-        "codex.test",
-        "responses-family",
-        "gpt-test",
-        "gpt-test",
-        effective,
-        plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
-    )?;
-    for (ptc, presentation_kind) in [
-        (Ptc::JavaScript, CodingPresentation::Pi),
-        (Ptc::Python, CodingPresentation::Pi),
-        (Ptc::Python, CodingPresentation::Codex),
+async fn the_code_mode_pack_presents_the_full_catalog_text() -> TestResult {
+    use super::super::{CodeMode, CodeModeTools};
+    for (mode, custom) in [
+        (CodeMode::Js, false),
+        (CodeMode::Js, true),
+        (CodeMode::Py, false),
+        (CodeMode::Py, true),
     ] {
         let store = Arc::new(Rows::default());
-        let (_, catalog) = pi_cells(&store, ptc, false)?;
-        let cells = super::super::PtcCells::default();
-        let custom = super::super::ptc_custom(ptc, presentation_kind);
-        let mut builder = ToolRegistryBuilder::default();
-        for registration in super::super::ptc_registrations(ptc, custom, &cells, "test.ptc", b"pi")?
-        {
-            builder.register(registration)?;
-        }
+        let (registry, catalog) = coding_cells(&store, mode, custom)?;
         let surface = plakous_tools::compile_over(
-            &[super::super::ptc_pack(ptc, custom, catalog.clone())],
-            presentation_kind,
-            builder.freeze(),
-            target.clone(),
+            &[super::super::code_mode_pack(
+                CodeModeTools { mode, custom },
+                catalog.clone(),
+            )],
+            registry,
+            test_target()?,
         )?;
         let view = surface.projection().compile_request_view_v2()?;
-        let exec = view
+        let exposed = view
             .definitions()
             .iter()
-            .find(|definition| definition.exposed_name().as_str().starts_with("exec_"))
-            .ok_or("no exec")?;
-        let expected = match (ptc, custom) {
-            (Ptc::JavaScript, _) => presentation::javascript_exec_description(&catalog),
-            (Ptc::Python, false) => presentation::python_exec_description(&catalog),
-            (Ptc::Python, true) => presentation::python_custom_exec_description(&catalog),
-            (Ptc::Codex, _) => unreachable!("not among the compositions above"),
-        };
+            .map(|definition| definition.exposed_name().as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(exposed, ["exec", "wait"], "{mode:?}");
+        let exec = &view.definitions()[0];
+        let expected = mode.exec_description(&catalog, custom);
         assert_eq!(exec.description(), expected);
         assert!(expected.len() > 4_096, "{}", expected.len());
         assert_eq!(exec.presentation().custom_format().is_some(), custom);
+        assert_eq!(exec.input_schema().is_some(), !custom);
     }
     let store = Arc::new(Rows::default());
-    let (registry, _) = pi_cells(&store, Ptc::Python, true)?;
+    let (registry, _) = coding_cells(&store, CodeMode::Py, true)?;
     let outer = outer_call(ORIGIN)?;
-    let invocation = registry.prepare(ToolInvocationRequest::new(
-        outer.context.run_id(),
-        outer.context.turn_id(),
-        outer.context.attempt_id(),
-        outer.context.call_id(),
-        ToolName::new("exec_py")?,
-        ToolCorrelation::default(),
-        Arc::<str>::from("print(\"raw\", 6 * 7)"),
-    ))?;
-    let outcome = plakous_tools::internal::executor(&registry, &invocation)?
-        .execute(invocation, outer.context.clone())
-        .await?;
+    let outcome = call_raw(&registry, "exec", "print(\"raw\", 6 * 7)", &outer).await?;
     assert_eq!(outcome.joined_text(), "Python cell completed\nraw 42\n");
     Ok(())
 }
 
-/// A native Codex line's `exec` and `wait`: the projection carries the
-/// restored Codex `exec` text with its Lark grammar and the Codex `wait`
-/// text and schema; `exec` takes raw source under its pragma, nests the
-/// Codex coding names, yields, and `wait` on a fresh session over the same
+/// A raw-source JavaScript `exec`, as a custom-tool wire carries it,
+/// takes its pragma, yields, and `wait` on a fresh session over the same
 /// store finishes the cell.
 #[cfg(feature = "coding-tools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn codex_exec_presents_the_restored_text_and_wait_resumes_after_a_reset() -> TestResult {
-    use super::super::{Ptc, presentation};
-    use plakous_model::{
-        EffectiveProviderConfigurationId, IntegrationClass, PortableToolSchemaV2,
-        ProjectedCustomToolFormatV2,
-    };
-    use plakous_tools::{CodingPresentation, ProviderModelProjectionIdentityV2};
+async fn custom_exec_takes_its_pragma_and_wait_resumes_after_a_reset() -> TestResult {
     let store = Arc::new(Rows::default());
-    let cells_of = |store: &Arc<Rows>| {
-        cells_in(
-            store,
-            Ptc::Codex,
-            false,
-            Arc::new(AlwaysAllowPolicy),
-            CodingPresentation::Codex,
-            Vec::new(),
-        )
-    };
-    let (registry, catalog) = cells_of(&store)?;
-    let names = catalog
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect::<Vec<_>>();
-    assert!(names.contains(&"exec_command"), "{names:?}");
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"codex-test"],
-        )?)?)?;
-    let target = ProviderModelProjectionIdentityV2::new(
-        IntegrationClass::Standard,
-        "openai.responses",
-        "codex",
-        "codex.test",
-        "responses-family",
-        "gpt-test",
-        "gpt-test",
-        effective,
-        plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
-    )?;
-    let surface = plakous_tools::compile_over(
-        &[super::super::ptc_pack(Ptc::Codex, false, catalog.clone())],
-        CodingPresentation::Codex,
-        registry.clone(),
-        target,
-    )?;
-    let view = surface.projection().compile_request_view_v2()?;
-    let exposed = view
-        .definitions()
-        .iter()
-        .map(|definition| definition.exposed_name().as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(exposed, ["exec", "wait"]);
-    let exec = &view.definitions()[0];
-    assert_eq!(
-        exec.description(),
-        presentation::codex_exec_description(&catalog, presentation::CodexCatalog::Minimal)
-    );
-    assert_eq!(
-        exec.presentation().custom_format(),
-        Some(&ProjectedCustomToolFormatV2::lark(
-            presentation::CODEX_EXEC_GRAMMAR
-        )?)
-    );
-    let wait = &view.definitions()[1];
-    assert_eq!(wait.description(), presentation::CODEX_WAIT_DESCRIPTION);
-    assert_eq!(
-        wait.input_schema(),
-        Some(&PortableToolSchemaV2::new(
-            presentation::codex_wait_schema()
-        )?)
-    );
-
     let outer = outer_call(ORIGIN)?;
     std::fs::write(outer.workspace.path().join("a.txt"), "hello from a\n")?;
-    let invocation = registry.prepare(ToolInvocationRequest::new(
-        outer.context.run_id(),
-        outer.context.turn_id(),
-        outer.context.attempt_id(),
-        outer.context.call_id(),
-        ToolName::new("exec")?,
-        ToolCorrelation::default(),
-        Arc::<str>::from(
-            "// @exec: {\"yield_time_ms\": 0}\n\
-             const ran = await tools.exec_command({cmd: \"cat a.txt\"}); text(ran.output);",
-        ),
-    ))?;
-    let text = plakous_tools::internal::executor(&registry, &invocation)?
-        .execute(invocation, outer.context.clone())
-        .await?
-        .joined_text();
-    let cell = running_cell(&text, "Script running with cell ID ")?;
-    let (registry, _) = cells_of(&store)?;
     let waiter = outer_call_in(
         LATER,
         Arc::clone(outer.context.environment()),
         tempfile::tempdir()?,
     )?;
-    let mut seen = String::new();
-    for _ in 0..50 {
-        let (text, _) = call_outer(
-            &registry,
-            "wait",
-            json!({"cell_id": cell, "yield_time_ms": 10_000}),
-            &waiter,
-        )
-        .await?;
-        seen.push_str(&text);
-        if text.starts_with("Script completed") {
-            break;
-        }
-    }
-    assert!(seen.contains("Script completed"), "{seen}");
-    assert!(seen.contains("hello from a"), "{seen}");
+    let parts = exec_to_the_end(
+        &store,
+        &[],
+        "// @exec: {\"yield_time_ms\": 0}\n\
+         const ran = await tools.bash({command: \"cat a.txt\"}); text(ran.output);",
+        &outer,
+        &waiter,
+    )
+    .await?;
+    let text = text_of(&parts);
+    assert!(text.starts_with("Script running with cell ID "), "{text}");
+    assert!(text.contains("Script completed"), "{text}");
+    assert!(text.contains("hello from a"), "{text}");
     Ok(())
 }
 
@@ -2222,18 +2093,18 @@ impl plakous_tools::ImageNormalizer for AsIs {
     }
 }
 
-/// The Codex cells over the coding tools and `extra`, nested calls allowed.
+/// The raw-source JavaScript cells over the coding tools and `extra`,
+/// nested calls allowed.
 #[cfg(feature = "coding-tools")]
-fn codex_cells(
+fn custom_js_cells(
     store: &Arc<Rows>,
     extra: Vec<Arc<dyn plakous_tools::ToolPack>>,
 ) -> TestResult<FrozenToolRegistry> {
     Ok(cells_in(
         store,
-        super::super::Ptc::Codex,
-        false,
+        super::super::CodeMode::Js,
+        true,
         Arc::new(AlwaysAllowPolicy),
-        plakous_tools::CodingPresentation::Codex,
         extra,
     )?
     .0)
@@ -2249,7 +2120,13 @@ async fn exec_to_the_end(
     outer: &Outer,
     waiter: &Outer,
 ) -> TestResult<Vec<plakous_model::ToolResultPart>> {
-    let started = call_raw(&codex_cells(store, extra.to_vec())?, "exec", source, outer).await?;
+    let started = call_raw(
+        &custom_js_cells(store, extra.to_vec())?,
+        "exec",
+        source,
+        outer,
+    )
+    .await?;
     let mut parts = started.parts().to_vec();
     let mut text = started.joined_text();
     for _ in 0..50 {
@@ -2258,7 +2135,7 @@ async fn exec_to_the_end(
         }
         let cell = running_cell(&text, "Script running with cell ID ")?;
         let observed = call_raw(
-            &codex_cells(store, extra.to_vec())?,
+            &custom_js_cells(store, extra.to_vec())?,
             "wait",
             &json!({"cell_id": cell, "yield_time_ms": 10_000}).to_string(),
             waiter,
@@ -2282,7 +2159,7 @@ fn text_of(parts: &[plakous_model::ToolResultPart]) -> String {
         .collect()
 }
 
-/// A cell shows the model a workspace image: `view_image` gives the cell
+/// A cell shows the model a workspace image: `read` gives the cell
 /// `{image_url, detail}`, `image(...)` adds it to the cell's output, and
 /// the `wait` that finishes the cell on a fresh session returns it as an
 /// image part.
@@ -2313,7 +2190,7 @@ async fn a_cell_shows_the_model_an_image_it_viewed_after_a_reset() -> TestResult
         &store,
         &[],
         "// @exec: {\"yield_time_ms\": 0}\n\
-         const seen = await tools.view_image({path: \"a.png\"});\n\
+         const seen = await tools.read({path: \"a.png\"});\n\
          text(`${typeof seen.image_url} ${seen.detail}`);\n\
          image(seen);",
         &outer,
@@ -2397,15 +2274,8 @@ impl plakous_tools::ToolPack for DrawingPack {
         ])
     }
 
-    fn menu(
-        &self,
-        _presentation: plakous_tools::CodingPresentation,
-    ) -> Result<Vec<plakous_tools::MenuEntry>, ToolRuntimeError> {
+    fn menu(&self) -> Result<Vec<plakous_tools::MenuEntry>, ToolRuntimeError> {
         plakous_tools::PassthroughPack::appended_menu(&[self.0.definition.name().clone()])
-    }
-
-    fn pins(&self) -> &'static [plakous_tools::PromptPin] {
-        &[]
     }
 }
 
@@ -2434,7 +2304,7 @@ async fn a_cell_gets_the_text_of_a_tool_that_also_returns_an_image() -> TestResu
         &extra,
         "// @exec: {\"yield_time_ms\": 0}\n\
          const drawn = await tools.draw({n: 1});\n\
-         await tools.exec_command({cmd: \"true\"});\n\
+         await tools.bash({command: \"true\"});\n\
          text(`${typeof drawn}: ${drawn}`);",
         &outer,
         &waiter,

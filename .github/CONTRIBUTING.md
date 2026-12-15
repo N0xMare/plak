@@ -40,11 +40,8 @@ and on which platform. The integration batch, install and release candidate gate
 are [spec 06 §8](../docs/spec/06-build-and-support-surface.md).
 
 Run `just upstream check` weekly and open a co-design task for drift
-in tools and schemas, prompts, the wire protocol and headers, client versions,
-or model catalogs. Use `just upstream check --compare` for a local mock
-request diff under `target/upstream-currency/` (optionally reuse pinned native
-captures with `--baseline`); check upstream catalog and protocol evidence
-separately. Before tagging, update the manifest for adopted changes or record a
+in the wire protocol and headers, client versions, or model catalogs; check
+upstream catalog and protocol evidence separately. Before tagging, update the manifest for adopted changes or record a
 decision for the exact upstream version with `version`, `retained_version`,
 `reviewed_at`, and `reason`. Run the check again, copy its snapshot from
 `target/upstream-currency/` to `tools/release/`, commit it, and run

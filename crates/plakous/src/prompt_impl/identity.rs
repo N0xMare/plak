@@ -3,10 +3,7 @@
 use std::path::Path;
 
 use plakous_model::{ReasoningEffort, ToolName};
-use plakous_tools::{
-    CodingPresentation, Earned, MenuEntry, PromptContribution, PromptPin, ToolPack,
-    ToolRuntimeError,
-};
+use plakous_tools::{Earned, MenuEntry, PromptContribution, ToolPack, ToolRuntimeError};
 
 /// Genesis environment sentence template; `{root}`, `{cwd}`, `{os}`.
 pub const PLAK_PRODUCT_ENVIRONMENT_TEMPLATE: &str = "Workspace root: {root}. cwd: {cwd}. OS: {os}.";
@@ -23,12 +20,9 @@ pub const PLAK_PRODUCT_EFFORT_TEMPLATE: &str = "Selected reasoning effort: {effo
 
 /// The execution truth, in Plakous's own words.
 ///
-/// The vendored Codex sections (`vendor/codex-prompt`) were written for a
-/// harness with a sandbox and an approval flow, and they are copied without
-/// edit. This is the sentence that corrects them: it is part of the
-/// environment block, so it is stated once, after the base, wherever the base
-/// came from. It names no product: §6.2's law is that the product's own
-/// identity is chrome for the operator, not a claim made to the model.
+/// It is part of the environment block, so it is stated once, after the base.
+/// It names no product: §6.2's law is that the product's own identity is
+/// chrome for the operator, not a claim made to the model.
 ///
 /// It says only what is true on every route, on every host, at every moment of
 /// a session, because it is rendered unconditionally and a model that believes
@@ -45,31 +39,9 @@ pub const PLAK_PRODUCT_EXECUTION_POLICY: &str = "This harness runs the tools you
 /// Cross-vertical VCS policy; not git/jj/`gh`-specific and not a shell-tool recipe.
 pub const PLAK_PRODUCT_VCS_POLICY: &str = "Commit or push only when the user asks.";
 
-/// Always-on working agreements. Topology protocol is not here: the delegation contract
-/// retires the topology paragraph on nodes that cannot spawn, so the spawner
-/// and assignee paragraphs below are appended only when the node's compiled
-/// tools earn them. Do not name tools that are not on the current surface.
-pub const PLAK_PRODUCT_WORKING_AGREEMENTS: &str = "Work from tool results: do not claim an effect finished unless the returned result shows it. Do not narrate tool calls; human-facing text is the outcome. Stay inside the asked scope; do not add drive-by features or comments. Follow enrolled project instruction files and in-repo conventions when they exist. You may call independent presented tools together. Do not retry a deterministic invalid call with the same arguments; bounded retries of transient failures and supported polling are different (polling is not a repeated invalid call); after an ambiguous mutating failure, inspect the affected state before retrying. Local reversible work may proceed; hard-to-reverse or shared effects (force-push, history rewrite, broad deletes, dropping data) need an explicit user ask.";
-
-/// Codex-family agreements; the base owns commentary and parallel-call guidance.
-pub(crate) const CODEX_WORKING_AGREEMENTS: &str = "Work from tool results: do not claim an effect finished unless the returned result shows it. Stay inside the asked scope; do not add drive-by features or comments. Follow enrolled project instruction files and in-repo conventions when they exist. Do not retry a deterministic invalid call with the same arguments; bounded retries of transient failures and supported polling are different (polling is not a repeated invalid call); after an ambiguous mutating failure, inspect the affected state before retrying. Local reversible work may proceed; hard-to-reverse or shared effects (force-push, history rewrite, broad deletes, dropping data) need an explicit user ask.";
-
-/// Agreements under the GPT-6.3 base, which owns commentary but carries no
-/// parallel-call guidance: the Codex-family set plus the independent-tools
-/// sentence, in the product paragraph's order.
-pub(crate) const CODEX_GPT63_WORKING_AGREEMENTS: &str = "Work from tool results: do not claim an effect finished unless the returned result shows it. Stay inside the asked scope; do not add drive-by features or comments. Follow enrolled project instruction files and in-repo conventions when they exist. You may call independent presented tools together. Do not retry a deterministic invalid call with the same arguments; bounded retries of transient failures and supported polling are different (polling is not a repeated invalid call); after an ambiguous mutating failure, inspect the affected state before retrying. Local reversible work may proceed; hard-to-reverse or shared effects (force-push, history rewrite, broad deletes, dropping data) need an explicit user ask.";
-
 /// Spawner-only paragraph, appended when `spawn_agent` is compiled for the
 /// node (leaves get no topology paragraph at all).
-pub const PLAK_PRODUCT_TOPOLOGY_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. A plan or todo only records intentions; it does not control children. See wait_agent for outcomes.";
-
-/// The spawner paragraph on a Grok node, whose await over children is
-/// `get_command_or_subagent_output` (`wait_agent` is not presented there).
-pub const PLAK_PRODUCT_TOPOLOGY_GROK_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. A plan or todo only records intentions; it does not control children. See get_command_or_subagent_output for outcomes.";
-
-/// The spawner paragraph on a pi node, whose await over children is pi's
-/// `wait` (`wait_agent` is not presented there).
-pub const PLAK_PRODUCT_TOPOLOGY_PI_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. A plan or todo only records intentions; it does not control children. See wait for outcomes.";
+pub const PLAK_PRODUCT_TOPOLOGY_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. See wait_agent for outcomes.";
 
 /// Completion channel earned by a root whose host wakes it.
 pub const PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS: &str = "You may end your turn while children run: this attached root host wakes you when results or questions arrive while host continuation is enabled. Results and questions from children arrive as <child_message> blocks with your next turn's message. Use wait_agent when you need a result before you can continue in this turn.";
@@ -77,22 +49,8 @@ pub const PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS: &str = "You may end your turn whil
 /// Completion channel earned by a hub child; the tree host wakes every child.
 pub const PLAK_PRODUCT_HUB_WAKE_AGREEMENTS: &str = "You may end your turn while children run: their results, questions and mail start a new turn as <child_message> blocks. Use wait_agent only when you need a result to continue this turn. Do not submit_result until every child you started has reported.";
 
-/// Root wake paragraph where a pack await replaced `wait_agent` (Grok or pi).
-/// The only-when sentence is the process paragraph's, once, for children and
-/// processes; this paragraph does not repeat it.
-pub const PLAK_PRODUCT_CHILD_WAKE_PACK_AGREEMENTS: &str = "You may end your turn while children run: this attached root host wakes you when results or questions arrive while host continuation is enabled. Results and questions from children arrive as <child_message> blocks with your next turn's message.";
-
-/// Hub wake paragraph where a pack await replaced `wait_agent` (Grok or pi).
-pub const PLAK_PRODUCT_HUB_WAKE_PACK_AGREEMENTS: &str = "You may end your turn while children run: their results, questions and mail start a new turn as <child_message> blocks. Do not submit_result until every child you started has reported.";
-
 /// Completion channel for a spawner whose host does not wake it.
 pub const PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS: &str = "Call wait_agent to learn of child results. Call wait_agent until every child you started has reported before you submit_result or end your turn.";
-
-/// [`PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS`] on a Grok node.
-pub const PLAK_PRODUCT_CHILD_WAIT_GROK_AGREEMENTS: &str = "Call get_command_or_subagent_output naming child ids, with nonzero timeout_ms, to learn of child results. Call it until every child you started has reported before you submit_result or end your turn.";
-
-/// [`PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS`] on a pi node.
-pub const PLAK_PRODUCT_CHILD_WAIT_PI_AGREEMENTS: &str = "Call wait to learn of child results. Call wait until every child you started has reported before you submit_result or end your turn.";
 
 /// Contribution id of [`UNTRUSTED_TOOL_DATA_AGREEMENTS`].
 pub const UNTRUSTED_TOOL_DATA_CONTRIBUTION_ID: &str = "plak.agreements.untrusted-tool-data";
@@ -105,29 +63,16 @@ pub const UNTRUSTED_TOOL_DATA_AGREEMENTS: &str = "A result that begins with an [
 pub const PLAK_PRODUCT_ASSIGNMENT_WAKE_AGREEMENTS: &str =
     "Ending a turn to wait is not a result: call submit_result when the assignment is done.";
 
-const PROCESS_CODEX_WAKE_AGREEMENTS: &str = "When only waiting remains, end this turn; completion notices start a new turn. Use write_stdin to wait only when you need the output to continue this turn. Stop servers you no longer need before ending the turn.";
+/// Process paragraph on a node whose host wakes it on completion notices.
+const PROCESS_WAKE_AGREEMENTS: &str = "Background processes report automatically: when only waiting remains, end this turn; completion notices start a new turn. Use process_wait only when you need a result to continue this turn. Never poll or sleep; stop servers you no longer need before ending the turn.";
 
-const PROCESS_GROK_WAKE_AGREEMENTS: &str = "When only waiting remains, end this turn; completion notices start a new turn. Use get_command_or_subagent_output with nonzero timeout_ms only when you need a result to continue this turn. Never sleep-poll; stop servers you no longer need before ending the turn.";
-
-/// Claude Code 2.1.293's background wording: notified on completion, do not poll.
-const PROCESS_CLAUDE_WAKE_AGREEMENTS: &str = "When only waiting remains, end this turn: you'll be notified when a background Bash command finishes, so do not poll. Give Bash a timeout (up to 600000 ms) only when you need the output to continue this turn. Stop servers you no longer need before ending the turn.";
-
-/// The pi pack's three lines: background jobs report automatically; end the
-/// turn when only waiting remains; `wait` only when blocked inside the turn.
-const PROCESS_PI_WAKE_AGREEMENTS: &str = "Background jobs report automatically: when only waiting remains, end this turn; completion notices start a new turn. Use wait only when you need a result to continue this turn. Never poll or sleep; stop servers you no longer need before ending the turn.";
-
-const PROCESS_CODEX_WAIT_AGREEMENTS: &str = "Use write_stdin to wait. Never sleep-poll. Long commands may use longer hints; stop unneeded servers.";
-
-const PROCESS_GROK_WAIT_AGREEMENTS: &str = "Use get_command_or_subagent_output to wait, with nonzero timeout_ms. Never sleep-poll. Long commands may use longer hints; stop unneeded servers.";
-
-const PROCESS_PI_WAIT_AGREEMENTS: &str = "Background jobs report automatically. Use wait when you need a result to continue this turn. Never poll or sleep; stop unneeded servers.";
-
-const PROCESS_CLAUDE_WAIT_AGREEMENTS: &str = "Use Bash to wait: give a long command a timeout long enough to finish instead of running it in the background. Never sleep-poll; stop unneeded servers.";
+/// Process paragraph on a node whose host does not wake it.
+const PROCESS_WAIT_AGREEMENTS: &str = "Background processes report automatically. Use process_wait when you need a result to continue this turn. Never poll or sleep; stop unneeded servers.";
 
 /// Assignee-only paragraph, appended when `submit_result` is compiled for the
 /// node. The genesis Start prompt carries the full contract; this is the line
 /// that survives into later turns.
-pub const PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS: &str = "Your turn is an assignment: submit_result is the outcome, using the assignment schema. Assistant text and native plan or todo updates are not a result.";
+pub const PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS: &str = "Your turn is an assignment: submit_result is the outcome, using the assignment schema. Assistant text is not a result.";
 
 /// The first line of the identity tail. Production assembles the tail once
 /// ([`crate::prompt_impl::plan::PromptPlan::assemble`]) and never searches for it; the
@@ -203,56 +148,25 @@ pub fn product_effort_label(effort: ReasoningEffort) -> String {
 /// Stable id of the spawner paragraph.
 pub const TOPOLOGY_CONTRIBUTION_ID: &str = "plak.agreements.topology";
 
-/// Stable id of the spawner paragraph in Grok's vocabulary.
-pub const TOPOLOGY_GROK_CONTRIBUTION_ID: &str = "plak.agreements.topology-grok";
-
-/// Stable id of the spawner paragraph in pi's vocabulary.
-pub const TOPOLOGY_PI_CONTRIBUTION_ID: &str = "plak.agreements.topology-pi";
-
 /// Stable id of the assignee sentence.
 pub const ASSIGNMENT_CONTRIBUTION_ID: &str = "plak.agreements.assignment";
 
-/// The tool a node awaits its children with: `wait_agent`, or a pack's own
-/// await where it replaces `wait_agent` under the same grant (spec 03 §3).
-#[derive(Clone, Copy)]
-enum AgentAwait {
-    /// `wait_agent`.
-    Plak,
-    /// Grok's `get_command_or_subagent_output`.
-    Grok,
-    /// Pi's `wait`.
-    Pi,
-}
-
-impl AgentAwait {
-    /// Earned where `required` and this await are presented: the plain text
-    /// on `wait_agent`, a pack text on its own await without `wait_agent`.
-    /// Exactly one of the variants is earned on a node.
-    fn earned(self, required: &[&str], excluded: &[&str]) -> Earned {
-        let names = |names: &[&str]| {
-            names
-                .iter()
-                .filter_map(|name| ToolName::new(*name).ok())
-                .collect::<Vec<_>>()
-        };
-        let mut required = names(required);
-        let mut excluded = names(excluded);
-        match self {
-            Self::Plak => required.extend(names(&["wait_agent"])),
-            Self::Grok => {
-                required.extend(names(&["get_command_or_subagent_output"]));
-                excluded.extend(names(&["wait_agent"]));
-            }
-            Self::Pi => {
-                required.extend(names(&["wait"]));
-                excluded.extend(names(&["wait_agent"]));
-            }
-        }
-        if excluded.is_empty() {
-            Earned::AllPresented(required)
-        } else {
-            Earned::PresentedWithout { required, excluded }
-        }
+/// Earned where `required` and `wait_agent` are presented and none of
+/// `excluded` is.
+fn earned_with_wait_agent(required: &[&str], excluded: &[&str]) -> Earned {
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .filter_map(|name| ToolName::new(*name).ok())
+            .collect::<Vec<_>>()
+    };
+    let mut required = names(required);
+    required.extend(names(&["wait_agent"]));
+    let excluded = names(excluded);
+    if excluded.is_empty() {
+        Earned::AllPresented(required)
+    } else {
+        Earned::PresentedWithout { required, excluded }
     }
 }
 
@@ -265,8 +179,8 @@ fn earned_assignment() -> Earned {
 ///
 /// `compile` judges those conditions against the whole callable surface — the
 /// presentation's core names plus every product extension, the same set a
-/// js-ptc / py-ptc nested catalog lists — so a PTC hub, whose `spawn_agent` is
-/// callable only inside a cell, earns the topology paragraph exactly as a
+/// Code Mode nested catalog lists — so a Code Mode hub, whose `spawn_agent`
+/// is callable only inside a cell, earns the topology paragraph exactly as a
 /// Direct hub does. There is no second evaluator: the host
 /// never reads tool names to decide a paragraph.
 ///
@@ -309,7 +223,7 @@ impl ProductAgreementPack {
                 PLAK_PRODUCT_ASSIGNMENT_WAKE_AGREEMENTS,
             ));
         }
-        contributions.extend(process_agreements(host_wakes));
+        contributions.push(process_agreements(host_wakes));
         Self { contributions }
     }
 
@@ -327,145 +241,48 @@ impl ProductAgreementPack {
     }
 }
 
-/// The spawner paragraphs: the topology paragraph and the completion channel,
-/// each a plain/Grok/pi set earned on the presented agent await, so exactly
-/// one of each set renders on a spawner.
+/// The spawner paragraphs: the topology paragraph and the completion
+/// channel, earned on the presented `wait_agent`.
 fn spawner_agreements(host_wakes: bool) -> Vec<PromptContribution> {
-    use AgentAwait::{Grok, Pi, Plak};
-    let topology = [
-        (
-            TOPOLOGY_CONTRIBUTION_ID,
-            Plak,
-            PLAK_PRODUCT_TOPOLOGY_AGREEMENTS,
-        ),
-        (
-            TOPOLOGY_GROK_CONTRIBUTION_ID,
-            Grok,
-            PLAK_PRODUCT_TOPOLOGY_GROK_AGREEMENTS,
-        ),
-        (
-            TOPOLOGY_PI_CONTRIBUTION_ID,
-            Pi,
-            PLAK_PRODUCT_TOPOLOGY_PI_AGREEMENTS,
-        ),
-    ]
-    .map(|(id, await_tool, text)| (id, await_tool.earned(&["spawn_agent"], &[]), text));
-    let mut contributions = topology
-        .into_iter()
-        .map(|(id, earned, text)| PromptContribution::new(id, earned, text))
-        .collect::<Vec<_>>();
-    let channels: Vec<(&'static str, Earned, &'static str)> = if host_wakes {
-        vec![
-            (
-                "plak.agreements.child-wake",
-                Plak.earned(&["spawn_agent"], &["submit_result"]),
-                PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS,
-            ),
-            (
-                "plak.agreements.child-wake-grok",
-                Grok.earned(&["spawn_agent"], &["submit_result"]),
-                PLAK_PRODUCT_CHILD_WAKE_PACK_AGREEMENTS,
-            ),
-            (
-                "plak.agreements.child-wake-pi",
-                Pi.earned(&["spawn_agent"], &["submit_result"]),
-                PLAK_PRODUCT_CHILD_WAKE_PACK_AGREEMENTS,
-            ),
-            (
-                "plak.agreements.hub-wake",
-                Plak.earned(&["spawn_agent", "submit_result"], &[]),
-                PLAK_PRODUCT_HUB_WAKE_AGREEMENTS,
-            ),
-            (
-                "plak.agreements.hub-wake-grok",
-                Grok.earned(&["spawn_agent", "submit_result"], &[]),
-                PLAK_PRODUCT_HUB_WAKE_PACK_AGREEMENTS,
-            ),
-            (
-                "plak.agreements.hub-wake-pi",
-                Pi.earned(&["spawn_agent", "submit_result"], &[]),
-                PLAK_PRODUCT_HUB_WAKE_PACK_AGREEMENTS,
-            ),
-        ]
-    } else {
-        vec![
-            (
-                "plak.agreements.child-wait",
-                Plak.earned(&["spawn_agent"], &[]),
-                PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS,
-            ),
-            (
-                "plak.agreements.child-wait-grok",
-                Grok.earned(&["spawn_agent"], &[]),
-                PLAK_PRODUCT_CHILD_WAIT_GROK_AGREEMENTS,
-            ),
-            (
-                "plak.agreements.child-wait-pi",
-                Pi.earned(&["spawn_agent"], &[]),
-                PLAK_PRODUCT_CHILD_WAIT_PI_AGREEMENTS,
-            ),
-        ]
-    };
-    contributions.extend(
-        channels
-            .into_iter()
-            .map(|(id, earned, text)| PromptContribution::new(id, earned, text)),
-    );
-    contributions
-}
-
-/// One process wait or wake paragraph per presented process vocabulary.
-fn process_agreements(host_wakes: bool) -> Vec<PromptContribution> {
-    let mut contributions = Vec::new();
-    for (tool, wake_id, wait_id, wake_text, wait_text) in [
-        (
-            "write_stdin",
-            "plak.agreements.process-codex-wake",
-            "plak.agreements.process-codex-wait",
-            PROCESS_CODEX_WAKE_AGREEMENTS,
-            PROCESS_CODEX_WAIT_AGREEMENTS,
-        ),
-        (
-            "get_command_or_subagent_output",
-            "plak.agreements.process-grok-wake",
-            "plak.agreements.process-grok-wait",
-            PROCESS_GROK_WAKE_AGREEMENTS,
-            PROCESS_GROK_WAIT_AGREEMENTS,
-        ),
-        (
-            "Bash",
-            "plak.agreements.process-claude-wake",
-            "plak.agreements.process-claude-wait",
-            PROCESS_CLAUDE_WAKE_AGREEMENTS,
-            PROCESS_CLAUDE_WAIT_AGREEMENTS,
-        ),
-        (
-            "wait",
-            "plak.agreements.process-pi-wake",
-            "plak.agreements.process-pi-wait",
-            PROCESS_PI_WAKE_AGREEMENTS,
-            PROCESS_PI_WAIT_AGREEMENTS,
-        ),
-        (
-            "process_session_poll",
-            "plak.agreements.process-sdk-wake",
-            "plak.agreements.process-sdk-wait",
-            crate::prompt_impl::bases::python_sdk::WAKE,
-            crate::prompt_impl::bases::python_sdk::WAIT,
-        ),
-    ] {
-        let (id, text) = if host_wakes {
-            (wake_id, wake_text)
-        } else {
-            (wait_id, wait_text)
-        };
+    let mut contributions = vec![PromptContribution::new(
+        TOPOLOGY_CONTRIBUTION_ID,
+        earned_with_wait_agent(&["spawn_agent"], &[]),
+        PLAK_PRODUCT_TOPOLOGY_AGREEMENTS,
+    )];
+    if host_wakes {
         contributions.push(PromptContribution::new(
-            id,
-            ToolName::new(tool).map_or(Earned::Always, Earned::ToolPresented),
-            text,
+            "plak.agreements.child-wake",
+            earned_with_wait_agent(&["spawn_agent"], &["submit_result"]),
+            PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS,
+        ));
+        contributions.push(PromptContribution::new(
+            "plak.agreements.hub-wake",
+            earned_with_wait_agent(&["spawn_agent", "submit_result"], &[]),
+            PLAK_PRODUCT_HUB_WAKE_AGREEMENTS,
+        ));
+    } else {
+        contributions.push(PromptContribution::new(
+            "plak.agreements.child-wait",
+            earned_with_wait_agent(&["spawn_agent"], &[]),
+            PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS,
         ));
     }
     contributions
+}
+
+/// The process wait or wake paragraph, earned by `process_wait`.
+fn process_agreements(host_wakes: bool) -> PromptContribution {
+    let (id, text) = if host_wakes {
+        ("plak.agreements.process-wake", PROCESS_WAKE_AGREEMENTS)
+    } else {
+        ("plak.agreements.process-wait", PROCESS_WAIT_AGREEMENTS)
+    };
+    PromptContribution::new(
+        id,
+        ToolName::new(plakous_tools::PROCESS_WAIT_TOOL_NAME)
+            .map_or(Earned::Always, Earned::ToolPresented),
+        text,
+    )
 }
 
 impl ToolPack for ProductAgreementPack {
@@ -474,18 +291,12 @@ impl ToolPack for ProductAgreementPack {
     }
 
     /// No tool: the paragraphs explain tools other packs present.
-    fn menu(&self, _presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+    fn menu(&self) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
         Ok(Vec::new())
     }
 
     fn contributions(&self) -> &[PromptContribution] {
         &self.contributions
-    }
-
-    /// The paragraphs are pinned with the rest of this module's text in
-    /// `IDENTITY_PROMPT_PINS` and by every route render.
-    fn pins(&self) -> &'static [PromptPin] {
-        &[]
     }
 }
 
@@ -514,181 +325,3 @@ pub fn product_identity_tail(
     tail.push_str(PLAK_PRODUCT_VCS_POLICY);
     tail
 }
-
-/// Environment plus model identity block appended after the family/PTC base.
-///
-/// The retired two-step order; the pins compare `PromptPlan::assemble` against
-/// it so the one-step assembly is proven to write the same bytes.
-#[cfg(test)]
-#[must_use]
-pub fn product_target_identity_block(
-    workspace: PromptWorkspace<'_>,
-    selected_model: &str,
-    selected_effort: Option<&str>,
-    contributions: &[PromptContribution],
-) -> String {
-    let mut block = format!(
-        "{}\n\n{}",
-        product_identity_tail(workspace, selected_model, selected_effort),
-        PLAK_PRODUCT_WORKING_AGREEMENTS
-    );
-    for contribution in contributions {
-        block.push_str("\n\n");
-        block.push_str(contribution.text());
-    }
-    block
-}
-
-/// Every model-visible string this module owns.
-#[cfg(test)]
-pub static IDENTITY_PROMPT_PINS: &[PromptPin] = &[
-    PromptPin::new(
-        "identity.untrusted_tool_data_agreements",
-        UNTRUSTED_TOOL_DATA_AGREEMENTS,
-        "52e092598bc14bf2f9b80c5fd917e6239831dc85aa2da2d33f71cb59d55f1775",
-    ),
-    PromptPin::new(
-        "identity.process_codex_wake_agreements",
-        PROCESS_CODEX_WAKE_AGREEMENTS,
-        "dcd45d58cd1180e3d47e0d63e9d52236d6bbf607b600b2e2ec31dffb9f0ce91e",
-    ),
-    PromptPin::new(
-        "identity.process_grok_wake_agreements",
-        PROCESS_GROK_WAKE_AGREEMENTS,
-        "dd71ab85502dd6a903ab34bd8ab6e75d30aa1f2c77d21a084ac5989c41abfce6",
-    ),
-    PromptPin::new(
-        "identity.process_claude_wake_agreements",
-        PROCESS_CLAUDE_WAKE_AGREEMENTS,
-        "17025fa103bc79ae65564059c8c864d904062eae132b59f87f178c03ef27811c",
-    ),
-    PromptPin::new(
-        "identity.process_codex_wait_agreements",
-        PROCESS_CODEX_WAIT_AGREEMENTS,
-        "2e026f7d3d06ebc4d7ca587a5848c57f936fe68796e94d48cda369c140d42322",
-    ),
-    PromptPin::new(
-        "identity.process_grok_wait_agreements",
-        PROCESS_GROK_WAIT_AGREEMENTS,
-        "dc7cf7506caee6839b8dc27d701eaea4995cf0bbfaa301167ca6519b36a12389",
-    ),
-    PromptPin::new(
-        "identity.process_claude_wait_agreements",
-        PROCESS_CLAUDE_WAIT_AGREEMENTS,
-        "b434dca041a3fedb35bb4f0b3b8dd1ffa0eefbd98a9d8d19ed78a17a5b2623cd",
-    ),
-    PromptPin::new(
-        "identity.process_pi_wake_agreements",
-        PROCESS_PI_WAKE_AGREEMENTS,
-        "f1f0072f6395c3a12e1f05729e8c716d42d8ed25b926219dd6dc48c9b71ca26f",
-    ),
-    PromptPin::new(
-        "identity.process_pi_wait_agreements",
-        PROCESS_PI_WAIT_AGREEMENTS,
-        "3736078cdeede42496ba9044be95859ee87af2917a380755a0abfdec5648fe42",
-    ),
-    PromptPin::new(
-        "identity.product_environment_template",
-        PLAK_PRODUCT_ENVIRONMENT_TEMPLATE,
-        "3d61e11cfdf329f296b0d4f5f852839f83475c6952d497f83ccbb328567e6679",
-    ),
-    PromptPin::new(
-        "identity.product_model_identity_template",
-        PLAK_PRODUCT_MODEL_IDENTITY_TEMPLATE,
-        "4a939b1689cbe31ac72cb4b876217eacb4c418add8974d29134dfce0c848155a",
-    ),
-    PromptPin::new(
-        "identity.product_effort_template",
-        PLAK_PRODUCT_EFFORT_TEMPLATE,
-        "dab64b2dd79b437e84d76942281dc36617a59d31989dc53443f7e0d2577eab88",
-    ),
-    PromptPin::new(
-        "identity.product_execution_policy",
-        PLAK_PRODUCT_EXECUTION_POLICY,
-        "bf98ce0dacbd179be05381ca734fcfd6465fefcab9e2504ac373055d352bcd34",
-    ),
-    PromptPin::new(
-        "identity.product_vcs_policy",
-        PLAK_PRODUCT_VCS_POLICY,
-        "c15e58dceddec14657265bc5e4dd1da3e83851e2140e8885b768107c99acc2b1",
-    ),
-    PromptPin::new(
-        "identity.codex_working_agreements",
-        CODEX_WORKING_AGREEMENTS,
-        "1f45e05ce98c7a4cc9cb042f7e2c011ec3cebae17b0b5d50e4b790b91577ed75",
-    ),
-    PromptPin::new(
-        "identity.codex_gpt63_working_agreements",
-        CODEX_GPT63_WORKING_AGREEMENTS,
-        "692235a5b9cb944eaa06587f64e98b0875c3bf240e5df20cbed3c3added4ea45",
-    ),
-    PromptPin::new(
-        "identity.product_working_agreements",
-        PLAK_PRODUCT_WORKING_AGREEMENTS,
-        "76efc1fa953e4b4115e756bf19a581de31a2006f9c3711271450804faa8df212",
-    ),
-    PromptPin::new(
-        "identity.product_topology_agreements",
-        PLAK_PRODUCT_TOPOLOGY_AGREEMENTS,
-        "09e1b53e173f6f6be50c3b2c950f2410c4f330111e0a0ccce7ac91064965e992",
-    ),
-    PromptPin::new(
-        "identity.product_topology_grok_agreements",
-        PLAK_PRODUCT_TOPOLOGY_GROK_AGREEMENTS,
-        "44fa0fef3ae6c750d1d7eba6dc47260d46de2d56c1784e02b671a72dbf7dfdf5",
-    ),
-    PromptPin::new(
-        "identity.product_topology_pi_agreements",
-        PLAK_PRODUCT_TOPOLOGY_PI_AGREEMENTS,
-        "6e0ff9b594628bda84d2da5af9deaeb68aef90ee00ded63b586465d76f170dcd",
-    ),
-    PromptPin::new(
-        "identity.product_child_wake_agreements",
-        PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS,
-        "9dfcfe8e84c287bc6d05075fe3a3cb487cb4d3c91bf246c964ccdd73200805b9",
-    ),
-    PromptPin::new(
-        "identity.product_child_wake_pack_agreements",
-        PLAK_PRODUCT_CHILD_WAKE_PACK_AGREEMENTS,
-        "1c5a79a79ee0c6dd7736423ddd6d4f33c3f3275720f61b19fb790729cbd69a64",
-    ),
-    PromptPin::new(
-        "identity.product_hub_wake_pack_agreements",
-        PLAK_PRODUCT_HUB_WAKE_PACK_AGREEMENTS,
-        "416e3cb1cb2a726373d10c8b47562a4fd67a66b8d753f1e198dcfbd32e54e87d",
-    ),
-    PromptPin::new(
-        "identity.product_hub_wake_agreements",
-        PLAK_PRODUCT_HUB_WAKE_AGREEMENTS,
-        "274f91f3a27a26814be9f2e4c4a9ffb3c7de0e8fae2f45eb3938bad090255f70",
-    ),
-    PromptPin::new(
-        "identity.product_assignment_wake_agreements",
-        PLAK_PRODUCT_ASSIGNMENT_WAKE_AGREEMENTS,
-        "e76709f089bb4365c31adb6d3358387795f7ea26b407d1009e2a2f3083d4dbfb",
-    ),
-    PromptPin::new(
-        "identity.product_child_wait_agreements",
-        PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS,
-        "75909c1ac5a3d4bd2cf0140f28c334a8be578173fb0b5148e3edb6e5b860af83",
-    ),
-    PromptPin::new(
-        "identity.product_child_wait_grok_agreements",
-        PLAK_PRODUCT_CHILD_WAIT_GROK_AGREEMENTS,
-        "e60ed0218615ea500fefd064d24ca0e87d53eccf3a9e1e5b4a9eab52c195b213",
-    ),
-    PromptPin::new(
-        "identity.product_child_wait_pi_agreements",
-        PLAK_PRODUCT_CHILD_WAIT_PI_AGREEMENTS,
-        "267d0c11559f1832279453d9f06ed966bf8324626af130023bba497a5e27af4b",
-    ),
-    PromptPin::new(
-        "identity.product_assignment_agreements",
-        PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS,
-        "63f163bb37606ed7aefb11398ad431db0ed56babb4c3516eb7ed7d94c5410a97",
-    ),
-];
-
-#[cfg(all(test, feature = "coding-tools"))]
-#[allow(clippy::expect_used, reason = "unit tests may assert with expect")]
-mod tests;

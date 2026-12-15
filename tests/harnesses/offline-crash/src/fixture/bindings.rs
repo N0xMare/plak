@@ -3,15 +3,14 @@ use super::{
     CapabilityConstraints, CapabilitySet, CapacityCertificate, CapacityRule, ContextContract,
     ContextEvidenceSource, CountCertificateKind, DecisionRequiredPolicy, Digest, DigestDomain,
     EvidenceFreshness, FactProvenance, FactSource, FeatureSupport, FixedClock, HarnessResult,
-    InMemoryPlanState, LOOPBACK_PROTOCOL, LanguageModel, LoopbackEffect, LoopbackModel,
-    LoopbackScenario, MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId, ModelId,
-    NamespaceId, Path, PlanStateIdentity, ProcessSessionTools, ProtocolId, RegisteredToolId,
-    ResolvedModelDescriptor, RouteId, RuntimeModelAuthority, ScriptPlan, ScriptToolPolicy,
-    ScriptedOperation, SessionRuntimeBinding, Support, SystemIdGenerator, ToolConcurrency,
-    ToolDefinition, ToolEffect, ToolExecutorId, ToolExposure, ToolExposureMap, ToolInputContract,
-    ToolName, ToolOutputContract, ToolPolicy, ToolRegistration, ToolRegistryBuilder,
-    WorkspacePolicy, artifact_fixture_descriptor, configured_model,
-    configured_model_with_configured_tools, configured_model_with_tools,
+    LOOPBACK_PROTOCOL, LanguageModel, LoopbackEffect, LoopbackModel, LoopbackScenario,
+    MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId, ModelId, NamespaceId, Path,
+    ProcessSessionTools, ProtocolId, RegisteredToolId, ResolvedModelDescriptor, RouteId,
+    RuntimeModelAuthority, ScriptPlan, ScriptToolPolicy, ScriptedOperation, SessionRuntimeBinding,
+    Support, SystemIdGenerator, ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutorId,
+    ToolExposure, ToolExposureMap, ToolInputContract, ToolName, ToolOutputContract, ToolPolicy,
+    ToolRegistration, ToolRegistryBuilder, WorkspacePolicy, artifact_fixture_descriptor,
+    configured_model, configured_model_with_configured_tools, configured_model_with_tools,
     descriptor_with_projected_input, direct_configured_tools, fixture_time, json,
 };
 
@@ -346,13 +345,9 @@ pub fn exited_child_process_runtime_binding(
         controller, account,
     )?);
     let process = Arc::new(ProcessSessionTools::posix_sh()?);
-    let plan_state = Arc::new(InMemoryPlanState::with_identity(PlanStateIdentity::new(
-        "offline.process.fixture.plan-state",
-        1,
-    )?));
     let mut registry = ToolRegistryBuilder::default();
     plakous::tools::register_packs(
-        &plakous::tools::standard_coding_packs(plan_state, process),
+        &plakous::tools::standard_coding_packs(process),
         &mut registry,
     )?;
     let registry = registry.freeze();
@@ -543,12 +538,8 @@ pub(super) fn scripted_topology_runtime_binding_inner(
     }
     if script.tree_process_tools {
         let process = Arc::new(ProcessSessionTools::posix_sh()?);
-        let plan_state = Arc::new(InMemoryPlanState::with_identity(PlanStateIdentity::new(
-            "offline.topology.process.plan-state",
-            1,
-        )?));
         plakous::tools::register_packs(
-            &plakous::tools::standard_coding_packs(plan_state, process),
+            &plakous::tools::standard_coding_packs(process),
             &mut registry,
         )?;
     }
@@ -1181,13 +1172,9 @@ fn scripted_process_runtime_binding(
     telemetry: Option<Arc<plakous::agent::TelemetryEmitter>>,
 ) -> HarnessResult<SessionRuntimeBinding> {
     let process = Arc::new(ProcessSessionTools::posix_sh()?);
-    let plan_state = Arc::new(InMemoryPlanState::with_identity(PlanStateIdentity::new(
-        "offline.scripted.process.plan-state",
-        1,
-    )?));
     let mut registry = ToolRegistryBuilder::default();
     plakous::tools::register_packs(
-        &plakous::tools::standard_coding_packs(plan_state, process),
+        &plakous::tools::standard_coding_packs(process),
         &mut registry,
     )?;
     let registry = registry.freeze();

@@ -1,0 +1,5 @@
+# Scenario: comp-code-mode-js.
+# Codex Luna with code-mode-js composition.
+
+[root]
+agent = "luna"

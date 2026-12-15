@@ -736,9 +736,9 @@ effort, the settings prompt is compiled into the harness plan, and
 topology tools with the create; the line presents them directly and each call travels to the tree through the outbox
 (section 4.3).
 
-A hosted line compiles the Direct composition, or a template's `js-ptc`,
-`py-ptc` or `native-ptc` composition (section 6.5); `plakous-default`
-follows the model's row, and `py-sdk` refuses line settings. Template tool
+A hosted line compiles the Direct composition, or a template's
+`code-mode-js` or `code-mode-py` composition (section 6.5);
+`plakous-default` follows the model's row. Template tool
 selections the route or deployment does not support, a template without a
 paired runner, an `openai-compat` template in a home whose settings name no
 endpoint, and native mint configuration on a spawned
@@ -1430,10 +1430,10 @@ actors and is not a second runtime.
   only the answer of an edit across very many files can be reported as not
   kept, because reads are never journaled and every other keyed answer is
   small. External agent tools are offered only on a root line
-  and relay through the gateway (section 4.7); a PTC line's cells call them
+  and relay through the gateway (section 4.7); a Code Mode line's cells call them
   and `image_gen` as section 6.5 says. The deployment variable `CODE_MODE_HEAP_MIB`, a JSON object such
   as `{"javascript": 16, "python": 32}`, sets the heap bound of each
-  JavaScript cell and each Python session of a `js-ptc` or `py-ptc` line in
+  JavaScript cell and each Python session of a Code Mode line in
   MiB, from 1 to 4096; the defaults, 16 and 32, fit Cloudflare's isolate, and
   a self-hosted workerd may raise them. The bounds and reserved names are
   owned by `plakd_core::hosted::cloud::line::cell_heap`; a value that is
@@ -1549,9 +1549,8 @@ text, and never present it as a typed prompt.
 Everything in this section is model-visible text: it is part of the
 product's behavior and changes only deliberately. The facade's prompt
 module (`crates/plakous/src/prompt_impl/`) and the hosted child prompts
-(`crates/hosting/plakd-core/src/hosted/child_prompts.rs`) own the renders and
-their sha256 pin tables in code; `just prompts render` and `just prompts
-pins` run them (chapter 05 section 2.5).
+(`crates/hosting/plakd-core/src/hosted/child_prompts.rs`) own the renders;
+the coding matrix test checks them structurally (chapter 05 section 2.5).
 
 ### 6.1 The composition of a first turn
 
@@ -1561,27 +1560,26 @@ A first turn is built in one fixed order, and each layer has one owner:
    that expects its own client -- where the enrolled envelope has one. Only
    Claude OAuth carries a model-visible costume block; section 6.4 states
    the costume law.
-2. **The family and composition base instruction**, owned by the facade's
-   prompt module, for the three OAuth verticals' Direct and native Code Mode
-   profiles, for the JavaScript and Python PTC harnesses, the typed Python
-   SDK and the pi base that OpenRouter Direct wears (section 6.3). A
-   JavaScript, Python PTC or Python SDK composition replaces the family base
-   outright.
+2. **The base instruction**, owned by the facade's prompt module
+   (`crates/plakous/src/prompt_impl/bases/mod.rs`): one Plak base on every
+   route and composition, then the three Code Mode lines of a
+   `code-mode-js` or `code-mode-py` node, then the file-tools line, which
+   names only the compiled `read`, `edit` and `write` (section 6.2.1).
 3. **The identity tail**, owned by the facade's prompt module: workspace
    root, cwd, OS, `You are {model}.`, the current-turn-wins sentence, the
    selected reasoning effort where the profile names one, the execution
    sentence and the commit rule.
-4. **The working-agreements paragraph**, owned by the facade's prompt
-   module, plus the topology, completion-channel or assignment paragraph
-   when the node's compiled tools and host facts earn one. The tools
-   themselves are owned by orchestration.
+4. **The agreement paragraphs** the node's compiled tools and host facts
+   earn: topology, completion channel, assignment and untrusted tool data.
+   The tools themselves are owned by orchestration.
 5. **Enrolled `AGENTS.md`**, identified separately as a context source.
 6. **The skills listing**, one context source (`plak.skills.v1`) after the
    `AGENTS.md` files, only when skills were found (section 6.1.1).
 7. **The user or assignment message.**
 
-A hosted line compiles only the Direct composition (section 4.1) and passes
-no instruction sources of its own, so items 5 and 6 are empty there.
+Items 5 and 6 come last so the prefix before them stays cache-stable
+across workspaces. A hosted line enrolls the `AGENTS.md` files and project
+skills it discovered on its runner when the line was first configured.
 
 #### 6.1.1 Agent Skills
 
@@ -1606,19 +1604,12 @@ reports a deduplicated session notice, not session failure. Missing roots
 and exact reopen or compaction emit no discovery notice.
 
 Enablement is frozen in the sealed skill registration; exact reopen and
-compaction keep the sealed listing. Files themselves are reread on use.
-Only the Claude family presents the `Skill` tool (section 6.3); an empty
-Direct listing removes only that presentation. Codex reads listed skills
-through its shell, Claude through `Skill` and `Read`, Grok through
-`read_file`, pi through `read` and the typed SDK through `ctx.read`. The
-listing tells the model how to read the named skills. Under the GPT-6.3
-Codex base (section 6.2.1), which carries Codex's own skills usage rules,
-the Codex listing keeps its roots and entries and omits its usage block, as
-Codex does for a model whose catalog row sets
-`include_skills_usage_instructions: false`.
-
-The hosted host enables no skills: its lines discover none and present no
-`Skill` tool.
+compaction keep the sealed listing. Files themselves are reread on use. No
+route presents a `Skill` tool: the listing's one reader line names the
+compiled `read`, as `read` on Direct, `await tools.read({path})` in a
+JavaScript cell and `await read(path=...)` in a Python cell. A hosted line
+discovers project skills only, freezes the listing with the Direct reader
+line, and presents it with the reader its composition compiles.
 
 ### 6.2 The identity tail and the working agreements
 
@@ -1649,11 +1640,8 @@ The effort line renders only when the resolved profile names a reasoning
 effort, and a token budget is spelled out rather than reduced to a level it
 does not correspond to.
 
-The execution sentence exists because the Codex sections adopted in section
-6.2.1 were written for a harness with a sandbox and an approval flow: rather
-than edit a copied paragraph, the environment block states the truth once,
-after the base, wherever the base came from. It is rendered unconditionally
-on every route, so it says only what is true on every host at every moment
+The execution sentence states the harness's truth once, after the base. It
+is rendered unconditionally on every route, so it says only what is true on every host at every moment
 of a session:
 
 - It claims **no containment**. Process tools carry the runner user's full
@@ -1665,25 +1653,17 @@ of a session:
   effect can still raise a decision the operator answers. Section 3.2
   carries the same qualifier for the same reason.
 
-The working-agreements paragraph follows it on every route: work from tool
-results and do not claim an effect finished unless the result shows it; do
-not narrate tool calls; stay inside the asked scope; follow enrolled project
-instruction files; independent presented tools may be called together; do
-not retry a deterministic invalid call with identical arguments, while
-bounded transient retries and supported polling are different, and an
-ambiguous mutating failure is inspected before it is retried; local
-reversible work may proceed, but hard-to-reverse or shared effects --
-force-push, history rewrite, broad deletes, dropping data -- need an explicit
-user ask.
+The base instruction carries the working agreements on every route: work
+from tool results and do not claim an effect finished unless the result
+shows it; stay inside the asked scope; follow project instruction files;
+use only the presented tools with the parameters their schemas name, and
+independent calls may run together; do not retry a deterministic invalid
+call with identical arguments, and inspect the state before retrying an
+ambiguous failure that may have changed something; local reversible work
+may proceed, but hard-to-reverse or shared effects -- force-push, history
+rewrite, broad deletes, dropping data -- need an explicit user ask.
 
-On Codex-family packs (including OpenAI API), omit the no-narration sentence
-and the generic independent-tools sentence: the base owns commentary and
-parallelism guidance. Under the GPT-6.3 base, which owns commentary but
-carries no parallelism guidance, omit only the no-narration sentence. All
-other agreements and the identity tail are unchanged.
-
-Neither paragraph names Plak, Plakous or any integration. The product's own
-identity is chrome for the operator, not a claim made to the model.
+The identity tail and the agreement paragraphs name no integration.
 
 Agreement contributions are conditional on the tools the node compiled and
 the host facts:
@@ -1701,105 +1681,67 @@ the host facts:
   run and must not `submit_result` before every child it started has
   reported; both use the presented await only when they need a result to
   continue the turn. Without it every spawner is told to await results
-  before ending the turn. On Grok the await is
-  `get_command_or_subagent_output` with child ids and a positive
-  `timeout_ms`, on pi it is `wait`, and elsewhere `wait_agent`; exactly one
-  wording renders, earned on the presented await.
+  before ending the turn. The await is `wait_agent`.
 - The **assignment paragraph** renders when `submit_result` compiled: the
   turn's outcome is `submit_result` under the assignment schema, and
   assistant text and native plan updates are not a result. Where the host
   wakes the node it adds that ending a turn to wait is not a result.
 
-#### 6.2.1 The family base instructions
+#### 6.2.1 The base instruction
 
-The prompt variant (parity or legacy) is an explicit construction input; on
-the hosted host it is the settings document's `prompts.variant`. Library
-construction reads no environment (chapter 01 section 2.1). Exact resume
-keeps recorded instructions. Parity uses the family opening, dropping only
-the tool paragraph's opening identity; it keeps tool naming and the closing
-guardrail against inventing tools. Legacy keeps the tool opening.
-JavaScript and Python compositions replace family bases.
-
-Codex parity uses the vendored base; Direct and native Code Mode select the
-base by model family, the version token after `gpt-`. Ten models are
-reviewed: gpt-6.3-astra runs the GPT-6.3 base, the 6, 6.1 and 6.2 models the
-GPT-6 base, and the 5.6 models the earlier one. An unreviewed id in a
-reviewed family gets that family's base; any other id gets the newest
-reviewed family's base, GPT-6.3. The host reports each model's base label
-and whether it is reviewed from that same choice. That choice does not
-change provider request policy. Source
-ranges, derivations, license and exact digests are in
-`crates/plakous/vendor/codex-prompt/PROVENANCE.md` and
-`crates/plakous/src/prompt_impl/bases/codex.rs`. Keep approved vendor ranges
-byte-identical except for the documented GPT-6 and GPT-6.3 derivations. The
-GPT-6 derivation also condenses and authors guidance; the GPT-6.3 derivation
-only removes text specific to the Codex CLI or app that Plak does not have,
-replacing the asynchronous question-tool paragraph with the GPT-6 sentence
-and correcting the compaction clause, and is followed by the family tool
-paragraph. It also drops the sentence that lets the model sleep between
-checks for as long as a wait needs: Plak wakes the agent when its
-background commands finish and tells every model never to sleep-poll, so
-that way of waiting is replaced by design. The derived text describes
-actual permission, tool, commentary and terminal behavior; absent features
-are not promised. Name the compiled tools only.
-
-Claude and Grok parity use a product-authored conduct block, not copied or
-reconstructed vendor base prompts. It covers communication, autonomy within
-authorization, editing and destructive-action care without naming tools or
-vendors. The family tool paragraph follows it.
+Every route and composition carries the one Plak base
+(`PLAK_BASE_INSTRUCTIONS`). Providers differ only mechanically: wire
+protocol, cache keys, the Claude OAuth identity blocks (section 6.4) and how
+`exec` takes its source (section 6.5); none of that is prose. The lines
+after the base derive from compiled facts, so they never name a tool the
+node cannot call: the three Code Mode lines only for a Code Mode node, the
+file-tools line only for the file tools that compiled, and the agreement
+paragraphs only for the tools and host facts that earn them. The settings
+document's `prompts.variant` is still accepted and selects nothing. Exact
+resume keeps recorded instructions.
 
 ### 6.3 The coding packs and how they lower
 
-The facade's coding packs (`crates/plakous/src/packs/`) present each
-family's vocabulary and lower it per name to canonical tools. Exact schemas
-and lowering live in `crates/core/tools/src/coding_presentation.rs` and the
-packs. API routes use the native vocabulary without subscription costume;
-OpenRouter and Compatible Chat use pi. A hosted line on a runner registers
-the coding packs in its route's vocabulary. Every hosted line presents its
-retrieval wrappers in its route's vocabulary, as native sessions did, and its
-other tools (topology, MCP, Code Mode, history, `fetch_url` and `image_gen`)
-under their canonical names
-(`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`). A
-line created before its runner facts were frozen keeps the one-command
-`shell` its session froze, under its exact executor binding, and no coding
-packs (`crates/hosting/plakd-core/src/hosted/cloud/line/shell.rs`).
+The facade's coding packs (`crates/plakous/src/packs/`) present one core
+on every route: `read`, `edit`, `write`, `bash`, `process_wait` and
+`process_stop`. `read`, `edit` and `write` are canonical tools presented
+under their own names; the three process tools lower to the canonical
+process-session operations. Each tool's name, schema, effect and output
+contract live on its definition, and the prompt lines and Code Mode
+declarations derive from it. A `read_only` or `execute` node compiles
+without `edit` and `write` (`CodingRole::ReadOnly`), so neither its Direct
+catalog nor its cells offer them; the occupancy fence still denies them.
+A hosted line on a runner registers the coding packs; its other tools
+(topology, MCP, Code Mode, history, retrieval, `fetch_url` and `image_gen`)
+are presented under their canonical names
+(`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`). A line
+created before its runner facts were frozen keeps the one-command `shell`
+its session froze, under its exact executor binding, and no coding packs
+(`crates/hosting/plakd-core/src/hosted/cloud/line/shell.rs`).
 
-**File mutation.** Every vocabulary returns a typed FileChanges result
-listing every changed relative path in lexical order as A, M or D plus a
-JSON-quoted path. Omit unchanged files, name both sides of moves and
-preflight the full result before mutation. Whole-file overwrite requires an
-explicit successful attachment-local text read of the unchanged file,
-including paged reads, comparing whole-file content rather than mtime.
-Context-checked patches and creation do not. Claude Direct Write on enrolled
-Claude 5 models may omit the Read for a fully readable non-notebook text
-file (chapter 01 section 8.5); a stale read still refuses. A file created in
-the same transaction does not need a prior read. Successful mutations,
-including no-ops and both sides of moves, consume observations. Resume,
-fork and other agents have none. Search, shell, images, process output and
-implicit patch reads do not count. Other unread writes, stale writes and
-races fail before effects. Binary files have no text observation.
-Ambiguous publication is recovery-required, not success. This guard does
-not sandbox patches or shell. Git patch hunk body lines must be
-LF-terminated unless explicitly marked as lacking a final newline; refuse
-the whole patch rather than repair it.
+**File mutation.** `edit` and `write` return text listing every changed
+relative path in lexical order as A, M or D plus a JSON-quoted path,
+preflighted before mutation. `write` needs no earlier
+read: it records the file's current content and refuses only when the file
+changes while the write is prepared, or when the file is binary. `edit`
+replaces exact text that occurs once, or every occurrence with
+`replace_all`. Paths are relative to the workspace root or absolute under
+it; a path that escapes the root is refused. Ambiguous publication is
+recovery-required, not success. This guard does not sandbox shell.
 
-**Images and reads.** Codex Direct registers `view_image` even for an
-unsupported model and refuses at call. Native Code Mode nests `view_image`;
-only `image()` returns its result. Claude Direct Read emits an image only on
-an admitted model and otherwise refuses rather than returning it as text,
-as do cell Read and pi read. Apply the workspace file bound before
-sniffing. Keep fitting valid image bytes, convert the first GIF frame and
-downscale oversized images; reject malformed input. A hosted line reads an
-image from its runner in `workspace.read` slices under the 16 MiB workspace
-file bound and decodes it in the isolate (chapter 01 section 8.2) within
-60 MiB of decoded pixels and a 16,384-pixel edge, fixed in
-`deploy/cloudflare/host/src/line.rs`; a larger image is refused with its
-size and the limit. Its images reach the model only on a route whose model
-takes image input; elsewhere they are omitted with a count.
-
-Grok keeps the Grok Build file and process vocabulary. Do not adopt another
-harness's tool names or add synonyms without evidence of model calls using
-them.
+**Images and reads.** `read` returns a page of a text file, or a PNG, JPEG,
+GIF or WebP image; there is no separate image tool. An image reaches the
+model only on a route whose model takes image input, and is refused rather
+than returned as text elsewhere; in a cell, `tools.read` resolves to the
+page text or the image, and `image()` shows the image. Apply the workspace
+file bound before sniffing. Keep fitting valid image bytes, convert the
+first GIF frame and downscale oversized images; reject malformed input. A
+hosted line reads an image from its runner in `workspace.read` slices under
+the 16 MiB workspace file bound and decodes it in the isolate (chapter 01
+section 8.2) within 60 MiB of decoded pixels and a 16,384-pixel edge, fixed
+in `deploy/cloudflare/host/src/line.rs`; a larger image is refused with its
+size and the limit. A cell's images reach the model only on a route whose
+model takes image input; elsewhere they are omitted with a count.
 
 **Output bounds.** Claude requests the lesser of the admitted output and
 the row default; SuperGrok applies the product ceiling; Codex OAuth sends no
@@ -1811,8 +1753,10 @@ deadline, tool names, omitted output and nonzero exits. A start yield hint
 is clamped to its presented range and never kills the job. Wait yields on
 steer and consumes only terminal notices. Exact reopen of a session sealed
 with earlier process schemas reconstructs those schemas and admits them only
-when the reconstruction reproduces the recorded projection. Compile only
-the route's presented wait tool. Nodes whose host wakes them end a turn when
+when the reconstruction reproduces the recorded projection. `bash` starts a
+command with an observation-only `timeout` of up to 600 seconds, `0`
+starting it in the background; the await is
+`process_wait`. Nodes whose host wakes them end a turn when
 just waiting; completion wakes them. Wait in-turn only when needed to
 continue. No role sleep-polls.
 
@@ -1848,63 +1792,68 @@ model-visible costume. Codex session identity matches the prompt cache key,
 including paid compaction. Claude OAuth alone sends the leading billing and
 client system blocks; a spawned child additionally sends the subagent
 marker, and child detection uses only the explicit session lineage. API-key
-routes send no subscription identity. OpenRouter uses pi without a costume.
+routes send no subscription identity, and the OpenAI API route sends
+`prompt_cache_key` from the session's cache affinity. OpenRouter sends no
+costume.
 
 ### 6.5 Composition presentations
 
 The composition selector is closed: `direct`, `plakous-default`,
-`native-ptc`, `js-ptc`, `py-ptc` and `py-sdk`, with omission meaning
-`plakous-default`. Chapter 01 section 9 defines the axis: `native-ptc` is
-the vertical's own programmatic tool calling, `js-ptc` and `py-ptc` are
-harness PTC on every vertical, and `plakous-default` is the per-model
-recommendation. Direct exposes the pack as functions. Code Mode exposes only
-exec and wait, with no direct call to nested names. A native request on a
-row without a Code Mode tool mode refuses before inference. The selector values stay saved
-vocabulary in Home settings and templates, but the native agent runs only
-Direct tools (chapter 01 section 9.2); the facade keeps the PTC instruction
-text the hosted prompt assembly reads, not a local PTC driver.
+`code-mode-js` and `code-mode-py`, with omission meaning `plakous-default`.
+Settings written before the collapse load unchanged: `native-ptc` and
+`js-ptc` read as `code-mode-js`, and `py-ptc` and `py-sdk` as
+`code-mode-py` (`crates/hosting/plakd-wire-types/src/selection.rs`).
+Direct exposes the tools as functions. Code Mode exposes exactly `exec` and
+`wait`, with no direct call to nested names, on either runtime: JavaScript
+cells on djs or Python cells on micro-monty. How `exec` takes its source is
+a wire switch, not a presentation: on the Codex and OpenAI API Responses
+wires it is a custom tool on raw source under a Lark grammar, with an
+optional `// @exec:` pragma in JavaScript; everywhere else it takes a JSON
+object with a `code` field. The cells, catalog and declarations are the
+same either way.
 
-The hosted host binds Direct, `js-ptc`, `py-ptc` and `native-ptc`
-(section 4.1); a template that selects `py-sdk` refuses line settings.
-`native-ptc` is Codex Code Mode: the restored Codex `exec` and `wait` over
-JavaScript cells, which only a `CodeModeOnly` row admits. A Codex row's
-tool mode is its account's live catalog row, from the one catalog read the
-line's configure also configures its route from; an `openai` row is
-`CodeModeOnly` when the reviewed OpenAI API model is in the hosted table
-(`OPENAI_API_CODE_MODE_ONLY` in
+The hosted host binds Direct, `code-mode-js` and `code-mode-py` on every
+row (section 4.1). A Codex row's tool mode is its account's live catalog
+row, from the one catalog read the line's configure also configures its
+route from; an `openai` row is `CodeModeOnly` when the reviewed OpenAI API
+model is in the hosted table (`OPENAI_API_CODE_MODE_ONLY` in
 `crates/hosting/plakd-core/src/hosted/line_settings.rs`), and every other
-row is Direct. `native-ptc` named on any other row refuses line settings.
-`plakous-default` binds `native-ptc` on a `CodeModeOnly` row and Direct
-otherwise; on `openai-compat` it binds Direct.
+row is Direct. `plakous-default` binds `code-mode-js` on a `CodeModeOnly`
+row and Direct otherwise; on `openai-compat`, which accepts only `direct` or
+`plakous-default`, it binds Direct.
 A line records the composition it first resolves and binds that record for
 its life, so a catalog, settings or build change never changes a live
 line's tools; a line whose session predates the record keeps Direct. A line
 binds its template at the settings revision its tree was created under; a
 root line's profile composition is not read. A child's composition is its
-own template's. A `js-ptc`, `py-ptc` or `native-ptc` line presents only its
-cells' `exec` and `wait` tools
+own template's. A Code Mode line presents only its cells' `exec` and `wait`
 (`plakous::codemode`, chapter 01 section 9.1) and registers every other tool
-it has, the runner coding tools in the route's vocabulary among them, as the
-cells' nested catalog, which the PTC base instruction lists. A `py-ptc`
-catalog holds at most 64 tools, and two tool names that map to one Python
-identifier refuse the line with both names. A Codex model's
-catalog row admits that Direct presentation when the route configures:
-`direct` and `code_mode_only` rows admit it, a `code_mode` row refuses it,
-and only a `code_mode_only` row admits exactly `exec` and `wait`.
+it has, the runner coding tools among them, as the cells' nested catalog,
+which `exec`'s description declares. Each nested tool's declared result
+derives from its output contract: a text result is a `string`, a structured
+result the object it holds, and model content a `string` or an image.
+`tools.read` therefore resolves to a plain string for a text page, never
+JSON to parse. A Python catalog holds at most 64 tools, and two tool names
+that map to one Python identifier refuse the line with both names. A Codex
+model's catalog row admits the Direct presentation when the route
+configures: `direct` and `code_mode_only` rows admit it, a `code_mode` row
+refuses it, and only a `code_mode_only` row or a Direct row admits exactly
+`exec` and `wait`.
 A cell calls the topology and MCP tools by their own names and gets their
-results as values, calls a root line's six external agent tools by
-their own names and gets their JSON results as values, and calls every other
-tool through the route's projection and gets its canonical result text
-(chapter 01 section 9.1); `image_gen` gives the cell its text, and is
-never sent again after a reset, since its effect is not replay-safe. The
-cells' session and nested calls behave as section 4.8 says, and a cell
-outlives the call that started it: the model observes it with `wait` in a
-later call or turn. Amp's Threads API takes no idempotency key, so the line's record
-alone keeps `external_agent_spawn` and `external_agent_send` single: a cell
-restored after a reset gets a call's recorded answer, and for one sent and
-never answered it gets that the outcome is unknown, and nothing is sent
-again. The four reading tools are sent again. A topology call such
-a cell makes belongs to the turn driving the cell, and its receipt follows chapter 03 section 4.4.
+results as values, calls a root line's six external agent tools by their
+own names and gets their JSON results as values, and calls the coding tools
+through their projection: the process tools resolve to their result
+objects and `read` to its text or image. `image_gen` gives the cell its
+text, and is never sent again after a reset, since its effect is not
+replay-safe. The cells' session and nested calls behave as section 4.8
+says, and a cell outlives the call that started it: the model observes it
+with `wait` in a later call or turn. Amp's Threads API takes no idempotency
+key, so the line's record alone keeps `external_agent_spawn` and
+`external_agent_send` single: a cell restored after a reset gets a call's
+recorded answer, and for one sent and never answered it gets that the
+outcome is unknown, and nothing is sent again. The four reading tools are
+sent again. A topology call such a cell makes belongs to the turn driving
+the cell, and its receipt follows chapter 03 section 4.4.
 
 ### 6.6 The template card
 
@@ -1920,7 +1869,8 @@ ceilings, so a refusal is predictable.
 ### 6.7 The first-turn footprint
 
 The **harness environment** of a route is the dialect costume plus the
-family, product and PTC instruction text plus the compact `tools[]` JSON. It
+base, Code Mode and product instruction text plus the compact `tools[]`
+JSON. It
 excludes enrolled `AGENTS.md`, the skills listing and the user or assignment
 message. Token figures are UTF-8 bytes divided by four; the workspace
 carries no tiktoken-compatible tokenizer.
@@ -1933,12 +1883,11 @@ harness environment:
 - the **fullest surface** -- a tree root or a nested parent, and a leaf
   child -- MUST stay at or under **8,000**.
 
-For the GPT-6 Codex family on Direct and native Code Mode, the family
-budgets are **under 5,500** for a basic single node and **at most 8,000**
-for orchestration and children. The Codex native-PTC single-agent default
-additionally leaves at least 150 approximate tokens below its family budget.
-Family editing sentences appear only when their named tools are in the
-compiled catalog. Mutation descriptions are part of compiled tool identities;
+The coding matrix test (`crates/plakous/src/coding/tests.rs`) also holds
+the base instruction at or under 350 approximate tokens and the Direct
+coding core, the base plus the six coding tools' descriptions and schemas,
+at or under 1,600, on every protocol, composition and role.
+Mutation descriptions are part of compiled tool identities;
 exact reopen refuses a plan whose descriptors disagree with the sealed ones
 and never rewrites them. Chapter 05 section 2.5 owns how a gate applies
 these budgets. A wording change that would exceed a budget does not ship.

@@ -34,7 +34,7 @@ use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentRequestPolicy, ModelReresolver};
 use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
 use plakous::api_key::CredentialProviderTag;
-use plakous::codemode::Ptc;
+use plakous::codemode::{CodeMode, CodeModeTools};
 use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::mcp::{McpError, McpErrorKind};
@@ -700,7 +700,7 @@ async fn configure(
         .is_some_and(|template| {
             matches!(
                 template.composition.into(),
-                CompositionSelection::FollowCatalog | CompositionSelection::NativePtc
+                CompositionSelection::FollowCatalog
             )
         });
     // The Codex route configures from the catalog read for the row, so one
@@ -740,15 +740,18 @@ async fn configure(
             "this route requires a template effort the model publishes",
         ));
     }
-    // A `js-ptc`, `py-ptc` or `native-ptc` line presents only its cells'
+    // A `code-mode-js` or `code-mode-py` line presents only its cells'
     // `exec` and `wait`; every tool its cells call registers apart, in
     // `cell_tools`.
-    let ptc = match line.composition {
-        CompositionSelection::JsPtc => Some(Ptc::JavaScript),
-        CompositionSelection::PyPtc => Some(Ptc::Python),
-        CompositionSelection::NativePtc => Some(Ptc::Codex),
-        _ => None,
+    let mode = match line.composition {
+        CompositionSelection::CodeModeJs => Some(CodeMode::Js),
+        CompositionSelection::CodeModePy => Some(CodeMode::Py),
+        CompositionSelection::Direct | CompositionSelection::FollowCatalog => None,
     };
+    let ptc = mode.map(|mode| CodeModeTools {
+        mode,
+        custom: policy::custom_exec(account.vertical()),
+    });
     let mut tools = ToolRegistryBuilder::default();
     let mut cell_tools = ToolRegistryBuilder::default();
     let mut nested = Vec::new();
@@ -810,21 +813,13 @@ async fn configure(
             .map_err(transient)?;
     }
     let optional: &[OptionalTool] = if legacy { &[] } else { &line.optional_tools };
-    // A line on its runner gets the native coding tools, which run there,
-    // in its route's vocabulary.
-    let presentation = runner
-        .runner
-        .as_ref()
-        .map(|_| policy::presentation_for(account.vertical()));
-    if presentation.is_some() {
+    // A line on its runner gets the coding tools, which run there.
+    let on_runner = runner.runner.is_some();
+    if on_runner {
         // A cell calls them too; the line's runner journal answers a call id
         // it already ran with that run's answer.
-        for registration in construct::register_coding(
-            policy::registers_patch_envelope(account.vertical(), line.protocol),
-            FilesToolPack::default(),
-            line_registry,
-        )
-        .map_err(refused)?
+        for registration in
+            construct::register_coding(FilesToolPack::default(), line_registry).map_err(refused)?
         {
             replay_safe.insert(registration.name().as_str().to_owned());
             coding.insert(registration.name().as_str().to_owned());
@@ -864,9 +859,8 @@ async fn configure(
             .filter(|tool| !coding.contains(tool.name()))
             .chain(agents)
             .collect();
-        let cells = crate::codemode::PtcLine::new(
+        let cells = crate::codemode::CodeModeLine::new(
             ptc,
-            policy::presentation_for(account.vertical()),
             CellJournal::new(sql.clone()).map_err(transient)?,
             &utc,
             &tool_policy,
@@ -974,8 +968,12 @@ async fn configure(
         runner.placement(),
         os.as_deref(),
         !binding.spawned_child,
-        presentation.map(|presentation| construct::Coding {
-            presentation,
+        on_runner.then(|| construct::Coding {
+            role: if binding.spawned_child {
+                policy::coding_role(binding.tier)
+            } else {
+                plakous::tools::CodingRole::Mutate
+            },
             sources: &sources,
             job_config,
         }),
@@ -1105,7 +1103,7 @@ fn register_optional_tools(
             blocked_domains: settings.tools.web_search_blocked_domains.clone(),
             allowed_x_handles: settings.tools.x_search_allowed_handles.clone(),
         };
-        let pack = WebToolPack::new(policy::presentation_for(vertical), wrappers, port.clone())
+        let pack = WebToolPack::new(wrappers, port.clone())
             .map_err(refused)?
             .with_options(options);
         for registration in pack.registrations().map_err(refused)? {

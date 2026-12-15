@@ -8,9 +8,8 @@
 use std::time::Duration;
 
 use plakous_tools::{
-    ExecutionValue, LIST_ENTRIES_CAPABILITY_NAME, PROCESS_SESSION_CAPABILITY_NAME,
-    PROCESS_SESSION_POLL_NAME, PROCESS_SESSION_WRITE_NAME, READ_FILE_CAPABILITY_NAME,
-    SEARCH_REPOSITORY_CAPABILITY_NAME, ToolOutcome, WaitFact, WaitWake,
+    ExecutionValue, PROCESS_SESSION_CAPABILITY_NAME, PROCESS_SESSION_POLL_NAME,
+    PROCESS_SESSION_WRITE_NAME, READ_CAPABILITY_NAME, ToolOutcome, WaitFact, WaitWake,
 };
 
 use super::TelemetryTerminalStatus;
@@ -322,9 +321,7 @@ impl CompactionMeasurement {
 pub(crate) fn measures_capability(canonical: &str) -> bool {
     matches!(
         canonical,
-        READ_FILE_CAPABILITY_NAME
-            | SEARCH_REPOSITORY_CAPABILITY_NAME
-            | LIST_ENTRIES_CAPABILITY_NAME
+        READ_CAPABILITY_NAME
             | PROCESS_SESSION_CAPABILITY_NAME
             | PROCESS_SESSION_POLL_NAME
             | PROCESS_SESSION_WRITE_NAME
@@ -351,23 +348,13 @@ pub(crate) fn measure_tool_call(
     }
     let digest = |text: &str| salt.map(|salt| access_digest(salt, &normalize_identity(text)));
     match value {
-        Some(ExecutionValue::FileRead(read)) if canonical == READ_FILE_CAPABILITY_NAME => {
+        Some(ExecutionValue::FileRead(read)) if canonical == READ_CAPABILITY_NAME => {
             ToolMeasurement::access(
                 digest(&read.path),
                 Some((read.first_line, read.lines)),
                 !read.eof || read.lines_cut > 0 || read.clipped_lines > 0,
             )
         }
-        Some(ExecutionValue::SearchHits(search)) => ToolMeasurement::access(
-            digest(&search.query),
-            None,
-            search.hits_cut > 0 || search.incomplete,
-        ),
-        Some(ExecutionValue::Listing(listing)) => ToolMeasurement::access(
-            digest(&listing.path),
-            None,
-            listing.entries_cut > 0 || listing.incomplete,
-        ),
         Some(ExecutionValue::Process(process)) if canonical == PROCESS_SESSION_CAPABILITY_NAME => {
             ToolMeasurement::command(
                 process

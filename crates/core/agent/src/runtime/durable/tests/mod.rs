@@ -92,7 +92,6 @@ mod compaction_recovery_cases;
 mod continuation_refusal;
 mod continuation_reopen;
 mod descriptor_fixtures;
-mod direct_patch;
 mod dispatch_parking;
 mod fence_compaction;
 mod historical_compaction;
@@ -202,7 +201,7 @@ use crate::{
     ViewError, ViewRequest, WorkingRecoveryPhase,
 };
 use futures_util::StreamExt;
-use plakous::tools::{CodingPresentationExt, ProcessSessionTools, ProcessToolProjectionKind};
+use plakous::tools::ProcessSessionTools;
 use plakous_model::{
     ActiveFamilyArtifact, Actor, AttemptId, BlockStart, BlockStarted, BranchId, CachePolicy,
     CallId, CancellationToken, CanonicalHistory, Capability, CapabilityConstraints,
@@ -237,15 +236,14 @@ use plakous_model::{
     WorkingProjection,
 };
 use plakous_tools::{
-    AlwaysAllowPolicy, CodingPresentation, EffectDecisionAuditId, EffectDecisionPrompt,
-    ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
-    FrozenToolProjectionDescriptorV2, FrozenToolRegistry, FrozenToolRegistryDescriptor,
-    PROCESS_SESSION_CAPABILITY_NAME, ProjectionCandidateAdmission,
-    ProviderModelProjectionIdentityV2, RegisteredToolId, ToolExecutorBindings,
-    ToolExecutorBindingsBuilder, ToolExecutorId, ToolInvocation, ToolInvocationRequest,
-    ToolOutcome, ToolOutcomeKind, ToolPolicy, ToolPolicyDecision, ToolPolicyDenial,
-    ToolPolicyFuture, ToolPolicyRequest, ToolPolicyRevision, ToolProjectionMap, ToolRegistration,
-    ToolRegistryBuilder, ToolRuntimeError, ToolRuntimeErrorKind, WorkspacePolicy,
+    AlwaysAllowPolicy, EffectDecisionAuditId, EffectDecisionPrompt, ExecutionEnvironment,
+    ExecutionEnvironmentConfig, ExecutionEnvironmentScope, FrozenToolProjectionDescriptorV2,
+    FrozenToolRegistry, FrozenToolRegistryDescriptor, PROCESS_SESSION_CAPABILITY_NAME,
+    ProjectionCandidateAdmission, ProviderModelProjectionIdentityV2, RegisteredToolId,
+    ToolExecutorBindings, ToolExecutorBindingsBuilder, ToolExecutorId, ToolInvocation,
+    ToolInvocationRequest, ToolOutcome, ToolOutcomeKind, ToolPolicy, ToolPolicyDecision,
+    ToolPolicyDenial, ToolPolicyFuture, ToolPolicyRequest, ToolPolicyRevision, ToolProjectionMap,
+    ToolRegistration, ToolRegistryBuilder, ToolRuntimeError, ToolRuntimeErrorKind, WorkspacePolicy,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -304,4 +302,31 @@ const TEST_LEASE_DOMAIN: LeaseDomain = LeaseDomain::new([1; 16], [2; 32]);
 
 fn lease_instant(seconds: u64, nanoseconds: u32) -> Result<LeaseInstant, SessionStoreError> {
     LeaseInstant::new(TEST_LEASE_DOMAIN, seconds, nanoseconds)
+}
+
+/// The unified coding surface's projection over `registry` for `target`.
+fn coding_projection(
+    registry: FrozenToolRegistry,
+    target: ProviderModelProjectionIdentityV2,
+) -> Result<ToolProjectionMap, ToolRuntimeError> {
+    Ok(plakous::tools::compile_surface(
+        plakous_tools::JobConfig::default(),
+        plakous::tools::CodingRole::Mutate,
+        registry,
+        target,
+        &[],
+    )?
+    .into_projection())
+}
+
+/// The process menu's projection over `registry` for `target`.
+fn process_projection(
+    registry: FrozenToolRegistry,
+    target: ProviderModelProjectionIdentityV2,
+    job_config: plakous_tools::JobConfig,
+) -> Result<ToolProjectionMap, ToolRuntimeError> {
+    let packs: Vec<Arc<dyn plakous_tools::ToolPack>> = vec![Arc::new(
+        plakous::tools::ProcessToolPack::menu_only(job_config),
+    )];
+    Ok(plakous_tools::compile_over(&packs, registry, target)?.into_projection())
 }

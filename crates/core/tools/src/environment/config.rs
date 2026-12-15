@@ -670,7 +670,6 @@ pub struct ExecutionEnvironment {
     pub(super) operation_backend: Arc<dyn ExecutionBackend>,
     pub(super) joined_process_sessions: Arc<JoinedProcessServiceCache>,
     pub(super) host_process: Option<Arc<HostProcessContext>>,
-    pub(super) read_observations: Arc<super::read_observations::ReadObservations>,
     /// Live image-read facts. Absent from the descriptor digest.
     pub(super) visual_read: Option<Arc<crate::internal::VisualReadSession>>,
     pub(super) tool_result_images: bool,
@@ -892,7 +891,6 @@ impl ExecutionEnvironment {
             operation_backend,
             joined_process_sessions: Arc::new(JoinedProcessServiceCache::default()),
             host_process: None,
-            read_observations: Arc::default(),
             visual_read: None,
             tool_result_images: true,
             line_owner: None,

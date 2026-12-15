@@ -5,19 +5,14 @@
 //! text — who the agent is, how it works, how an assignment starts — and the
 //! one assembler that writes it in spec 02 §6.1 order.
 //!
-//! - [`bases`] — the per-family Direct base instruction each recommended
-//!   profile carries, and the Code Mode template.
-//! - [`profiles`] — the recommended harness profiles that name those bases.
-//! - [`identity`] — the identity tail, the always-on working agreements, and
-//!   the agreement paragraphs a surface earns.
-//! - [`ptc`] — the harness-PTC base instructions and the OpenRouter Direct base.
-//! - [`plan`] — [`plan::PromptPlan`], the one assembly and base-selection site.
-//! - [`vocabulary`] — the three facts the text names, and nothing else.
+//! - [`bases`] — the one Plak base instruction and the derived runtime lines.
+//! - [`profiles`] — the recommended harness profile that carries it.
+//! - [`identity`] — the identity tail and the agreement paragraphs a surface
+//!   earns.
+//! - [`plan`] — the one assembly site.
+//! - [`vocabulary`] — the facts the text names, and nothing else.
 //! - `instructions` — bounded `AGENTS.md` discovery (native).
-//! - `skills` — bounded Agent Skills discovery and the per-family listing (native).
-//!
-//! The pin tables live with their text; the test-only `pins` walker is the
-//! only thing that hashes them.
+//! - `skills` — bounded Agent Skills discovery and its listing (native).
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -29,17 +24,11 @@ pub mod bases;
 pub mod content_filter;
 pub mod identity;
 pub mod instructions;
-#[cfg(test)]
-mod pins;
 pub mod plan;
 pub mod profiles;
-pub mod ptc;
 pub mod skills;
 pub mod vocabulary;
 
-#[cfg(all(test, feature = "coding-tools"))]
-#[path = "surface_fixture_tests.rs"]
-mod surface_fixture;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test fixture")]
 mod test_readers;

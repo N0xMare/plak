@@ -70,30 +70,6 @@
           "artifact_at": "2026-12-06T17:09:05+00:00"
         }
       ]
-    },
-    "pi": {
-      "source": {
-        "kind": "npm",
-        "package": "@earendil-works/pi-coding-agent"
-      },
-      "releases": [
-        {
-          "version": "1.10.0",
-          "published_at": "2026-12-11T22:25:19.042000+00:00"
-        },
-        {
-          "version": "1.9.1",
-          "published_at": "2026-12-10T21:52:16.716000+00:00"
-        },
-        {
-          "version": "1.9.0",
-          "published_at": "2026-12-09T21:09:27.838000+00:00"
-        },
-        {
-          "version": "1.8.0",
-          "published_at": "2026-12-03T12:40:45.354000+00:00"
-        }
-      ]
     }
   }
 }

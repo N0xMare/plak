@@ -357,7 +357,7 @@ pub mod agent {
 ///
 /// The profiles carry the base instructions they name.
 pub mod profiles {
-    pub use crate::prompt_impl::profiles::{claude, codex, grok, neutral_coding};
+    pub use crate::prompt_impl::profiles::{neutral_coding, plak};
 }
 
 /// Model-visible instruction text and the first-turn assembler.
@@ -367,7 +367,7 @@ pub mod profiles {
 /// and bounded `AGENTS.md` and Agent Skills discovery (spec 01 §12).
 pub mod prompts {
     pub use crate::prompt_impl::{
-        bases, content_filter, identity, instructions, plan, ptc, skills, vocabulary,
+        bases, content_filter, identity, instructions, plan, skills, vocabulary,
     };
 }
 
@@ -1646,23 +1646,15 @@ pub mod openrouter {
 pub mod tools {
     #[cfg(feature = "coding-tools")]
     pub use crate::coding::{
-        CodingPresentationExt, process_presentation_candidate_v2,
-        process_presentation_candidate_with_extensions_v2, standard_coding_menus,
-        standard_coding_packs, standard_coding_packs_in_memory, standard_coding_packs_with_files,
-        validate_process_presentation_candidate_v2,
+        CodingRole, compile_surface, standard_coding_menus, standard_coding_packs,
+        standard_coding_packs_in_memory, standard_coding_packs_with_files,
     };
     #[cfg(feature = "image-decode")]
     pub use crate::image_decode::ToolImageDecoder;
     #[cfg(feature = "coding-tools")]
-    pub use crate::packs::files::{
-        FilesToolPack, InMemoryPlanState, PlanItem, PlanItemStatus, PlanReplacement, PlanSnapshot,
-        PlanState, PlanStateFuture, PlanToolPack, SearchToolPack, plan_restoration_note,
-    };
+    pub use crate::packs::files::FilesToolPack;
     #[cfg(feature = "coding-tools")]
-    pub use crate::packs::process::{
-        PROCESS_PROJECTION_FAMILY, ProcessPackConfig, ProcessSessionTools, ProcessToolPack,
-        ProcessToolProjectionKind,
-    };
+    pub use crate::packs::process::{ProcessPackConfig, ProcessSessionTools, ProcessToolPack};
     /// What decoding one tool-result image may cost (`image-decode`).
     #[cfg(feature = "image-decode")]
     pub use plakous_image::{DecodeLimits, MAX_TOOL_IMAGE_BYTES, MAX_TOOL_IMAGE_EDGE};
@@ -1729,10 +1721,10 @@ pub mod tools {
     #[doc(hidden)]
     pub use plakous_tools::internal::runner;
     pub use plakous_tools::{
-        AlwaysAllowPolicy, ArgumentLimits, CodingPresentation, CompiledSurface,
-        DelegationSourceRevision, Earned, EffectAuthorizationBinding, EffectDecision,
-        EffectDecisionAuditId, EffectDecisionDisposition, EffectDecisionPrompt,
-        EnvironmentDelegation, EnvironmentVariableName, EnvironmentVariableValue, ExecutionBackend,
+        AlwaysAllowPolicy, ArgumentLimits, CompiledSurface, DelegationSourceRevision, Earned,
+        EffectAuthorizationBinding, EffectDecision, EffectDecisionAuditId,
+        EffectDecisionDisposition, EffectDecisionPrompt, EnvironmentDelegation,
+        EnvironmentVariableName, EnvironmentVariableValue, ExecutionBackend,
         ExecutionBackendAuthorityId, ExecutionBackendAuthorityRevision, ExecutionBackendDescriptor,
         ExecutionBackendError, ExecutionBackendErrorKind, ExecutionBackendFuture,
         ExecutionBackendIdentity, ExecutionBackendKind, ExecutionBackendSemanticRevision,
@@ -1750,24 +1742,23 @@ pub mod tools {
         MenuOperation, MenuOrdinal, MenuOutput, MenuShape, NamespaceClash, NamespaceClashReason,
         NamespacePresentation, NetworkContainment, OperationClass, OperationContext,
         PROCESS_OBSERVATION_BYTES, PROCESS_SESSION_CAPABILITY_NAME,
-        PROCESS_TOOL_PROJECTION_REVISION, PassthroughPack, PlanStateIdentity,
-        PreparedLiteralProcess, PresentationProvider, PresentationRoute, PresentationRouteTuple,
-        PresentationRoutes, ProbeError, ProcessContainment, ProductPaths,
-        ProjectionCandidateAdmission, PromptContribution, PromptDigest, PromptPin,
-        ProviderModelProjectionIdentityV2, ReadOnlyToolPolicy, RegisteredToolId,
-        RegisteredToolIdentity, RepositoryMatchCase, RepositoryQuery, RepositoryQueryLimits,
-        RepositoryQueryMatch, RepositoryQueryResult, RepositoryQueryStopReason, RunnerId,
-        SafeErrorMessage, SchemaLimits, SemanticToolRegistration, ToolBindingError, ToolContext,
-        ToolDescriptorError, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorBindings,
-        ToolExecutorBindingsBuilder, ToolExecutorId, ToolExposure, ToolExposureBinding,
-        ToolExposureMap, ToolFuture, ToolInvocation, ToolInvocationRequest, ToolOutcome,
-        ToolOutcomeKind, ToolOutcomeLimits, ToolOwnerClass, ToolPack, ToolPolicy,
-        ToolPolicyDecision, ToolPolicyDenial, ToolPolicyFuture, ToolPolicyRequest,
-        ToolPolicyRevision, ToolPreempt, ToolProgress, ToolProjectionLoweringV2, ToolProjectionMap,
-        ToolRegistration, ToolRegistryBuilder, ToolRegistryLimits, ToolRuntimeError,
-        ToolRuntimeErrorKind, ValidatedArguments, ValidatedToolSchema, WaitFact, WaitWake,
-        WorkspaceContentIdentity, WorkspaceExpectedFileState, WorkspaceMutation,
-        WorkspaceMutationDisposition, WorkspaceMutationResultItem, WorkspaceMutationTransaction,
+        PROCESS_TOOL_PROJECTION_REVISION, PassthroughPack, PreparedLiteralProcess,
+        PresentationProvider, ProbeError, ProcessContainment, ProductPaths,
+        ProjectionCandidateAdmission, PromptContribution, ProviderModelProjectionIdentityV2,
+        ReadOnlyToolPolicy, RegisteredToolId, RegisteredToolIdentity, RepositoryMatchCase,
+        RepositoryQuery, RepositoryQueryLimits, RepositoryQueryMatch, RepositoryQueryResult,
+        RepositoryQueryStopReason, RunnerId, SafeErrorMessage, SchemaLimits,
+        SemanticToolRegistration, ToolBindingError, ToolContext, ToolDescriptorError, ToolExecutor,
+        ToolExecutorBindingIdentity, ToolExecutorBindings, ToolExecutorBindingsBuilder,
+        ToolExecutorId, ToolExposure, ToolExposureBinding, ToolExposureMap, ToolFuture,
+        ToolInvocation, ToolInvocationRequest, ToolOutcome, ToolOutcomeKind, ToolOutcomeLimits,
+        ToolOwnerClass, ToolPack, ToolPolicy, ToolPolicyDecision, ToolPolicyDenial,
+        ToolPolicyFuture, ToolPolicyRequest, ToolPolicyRevision, ToolPreempt, ToolProgress,
+        ToolProjectionLoweringV2, ToolProjectionMap, ToolRegistration, ToolRegistryBuilder,
+        ToolRegistryLimits, ToolRuntimeError, ToolRuntimeErrorKind, ValidatedArguments,
+        ValidatedToolSchema, WaitFact, WaitWake, WorkspaceContentIdentity,
+        WorkspaceExpectedFileState, WorkspaceMutation, WorkspaceMutationDisposition,
+        WorkspaceMutationResultItem, WorkspaceMutationTransaction,
         WorkspaceMutationTransactionResult, WorkspacePolicy, WorkspaceProbe, WorkspaceReadCursor,
         WorkspaceReadSlice, WorkspaceReadSliceRequest, WorkspaceReplacement, compile, compile_over,
         drifted_pins, menu_names, operation_context, register_packs,

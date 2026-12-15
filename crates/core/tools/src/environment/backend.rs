@@ -19,8 +19,6 @@ pub use workspace_types::{
 };
 #[cfg(any(test, feature = "test-support"))]
 mod deterministic;
-#[cfg(test)]
-mod read_observation_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use deterministic::{
     DeterministicBackendStatus, DeterministicExecutionBackend, DeterministicProcessPolicy,
@@ -637,30 +635,11 @@ impl ExecutionEnvironment {
         if let Err(error) = transaction.enforce_limit(self.config().limits().max_artifact_bytes()) {
             return ready_error(error);
         }
-        let environment = self.clone();
-        Box::pin(async move {
-            let run = environment.descriptor().scope().run_id();
-            // Resolve aliases before deletes, and conservatively lose permission
-            // on an attempted mutation even if publication later fails.
-            for mutation in transaction.mutations() {
-                environment.invalidate_text_read(run, mutation.path());
-            }
-            let result = environment
-                .operation_backend
-                .mutate_workspace(
-                    ExecutionWorkspace::from_environment(&environment),
-                    transaction,
-                    control,
-                )
-                .await;
-            if let Ok(result) = &result {
-                // Also consume observations recorded concurrently during staging.
-                for item in result.items() {
-                    environment.invalidate_text_read(run, item.path());
-                }
-            }
-            result
-        })
+        self.operation_backend.mutate_workspace(
+            ExecutionWorkspace::from_environment(self),
+            transaction,
+            control,
+        )
     }
 
     /// Executes one literal process request through the exact live backend.
