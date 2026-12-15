@@ -18,20 +18,22 @@ bindgen_version=$(awk '$1 == "wasm-bindgen-cli" { print $2 }' tools/gate/dev-too
 triple=wasm32-unknown-unknown
 target_dir=${CARGO_TARGET_DIR:-"$root/target"}
 # A release-flavored build (what deploy.py ships) optimizes the module for
-# size; any other build keeps the faster thin-LTO `release` profile.
+# size to fit the platform's limit; any other build (the offline workerd
+# smoke and harness runs, which have no size cap) keeps the faster thin-LTO
+# `release` profile and skips wasm-opt.
 if [ "${PLAK_HOSTED_FLAVOR:-}" = release ]; then
     profile=wasm-release
-    opt=-Oz
 else
     profile=release
-    opt=-Os
 fi
 cargo rustc --locked -p plakd-cloudflare --lib --target "$triple" --target-dir "$target_dir" --profile "$profile" \
     ${PLAK_CLOUDFLARE_FEATURES:+--features "$PLAK_CLOUDFLARE_FEATURES"} -- -D warnings
 wasm-bindgen --target web --omit-default-module-path --out-dir "$bundle" \
     "$target_dir/$triple/$profile/plakd_cloudflare.wasm"
-wasm-opt "$opt" --all-features "$bundle/plakd_cloudflare_bg.wasm" \
-    -o "$bundle/plakd_cloudflare_bg.wasm"
+if [ "$profile" = wasm-release ]; then
+    wasm-opt -Oz --all-features "$bundle/plakd_cloudflare_bg.wasm" \
+        -o "$bundle/plakd_cloudflare_bg.wasm"
+fi
 cp "$host/worker.mjs" "$host/adapters.mjs" "$host/gateway.mjs" "$bundle/"
 mkdir -p "$bundle/src"
 cp "$host/src/ingress.mjs" "$host/src/access.mjs" "$host/src/home.mjs" "$host/src/wire.mjs" "$bundle/src/"
