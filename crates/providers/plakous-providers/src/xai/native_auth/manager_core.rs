@@ -2,16 +2,16 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::{
-    ACCESS_REFRESH_LEAD_SECONDS, Arc, AuthTransportError, CredentialGeneration,
-    CredentialRefreshDetail, ExchangeControl, LoginHttpStage, MAX_TOKEN_BYTES, PkceS256,
-    PrivateCredentialStore, ReadyCredentialLease, SecretBytes, SecretString, SensitiveBytes,
-    StoredTokens, TokenResponse, XAI_PUBLIC_CLIENT_ID, XaiRefreshCancelGuard, XaiRefreshHooks,
-    XaiRevokeHooks, XaiSubscriptionStatus, access_needs_refresh, authorization_code_token_form,
-    credential_record, run_claimed_refresh, run_claimed_revoke, urlencoded_form,
+    ACCESS_REFRESH_LEAD_SECONDS, AuthTransportError, CredentialGeneration, CredentialRefreshDetail,
+    ExchangeControl, LoginHttpStage, MAX_TOKEN_BYTES, PkceS256, PrivateCredentialStore,
+    ReadyCredentialLease, SecretBytes, SecretString, SensitiveBytes, StoredTokens, TokenResponse,
+    XAI_PUBLIC_CLIENT_ID, XaiRefreshCancelGuard, XaiRefreshHooks, XaiRevokeHooks,
+    XaiSubscriptionStatus, access_needs_refresh, authorization_code_token_form, credential_record,
+    run_claimed_refresh, run_claimed_revoke, urlencoded_form,
 };
 use super::{
-    AccountBinding, Bytes, CATALOG_PATH, CATALOG_TTL_SECONDS, CatalogReceiptCore, CatalogResponse,
-    CredentialFence, CredentialStatus, Duration, Endpoint, Failure, HEADER_ACCEPT,
+    AccountBinding, Arc, Bytes, CATALOG_PATH, CATALOG_TTL_SECONDS, CatalogReceiptCore,
+    CatalogResponse, CredentialFence, CredentialStatus, Duration, Endpoint, Failure, HEADER_ACCEPT,
     HEADER_AUTHORIZATION, HeaderValue, Instant, MAX_AUTH_BODY_BYTES, ManagerCore, Method, Origin,
     REQUEST_TIMEOUT, Request, StatusCode, Timestamp, XAI_GROK_COMPATIBILITY_PROFILE,
     XaiNativeAuthError, XaiNativeCatalogReceipt, Zeroizing, catalog_subject_header, decode_json,
@@ -215,10 +215,27 @@ impl ManagerCore {
         selection_epoch: String,
         authority_id: String,
     ) -> Result<CatalogReceiptCore, XaiNativeAuthError> {
+        let observed = match renewal {
+            Some(renewal) => renewal.observed_seconds(requested_at),
+            None => system_unix_seconds()?,
+        };
+        self.admit_observed(response, observed, fence, selection_epoch, authority_id)
+    }
+
+    /// Admits one catalog document observed at `observed` (Unix seconds),
+    /// for a fence, login selection and authority already checked, and
+    /// keeps it as the current receipt. Its window runs from `observed`.
+    pub(super) fn admit_observed(
+        &self,
+        response: &[u8],
+        observed: u64,
+        fence: CredentialFence,
+        selection_epoch: String,
+        authority_id: String,
+    ) -> Result<CatalogReceiptCore, XaiNativeAuthError> {
         let catalog: CatalogResponse = decode_json(response, MAX_AUTH_BODY_BYTES)?;
         let admitted_entries = catalog.admitted_coding_entries()?;
         let now = system_unix_seconds()?;
-        let observed = renewal.map_or(now, |renewal| renewal.observed_seconds(requested_at));
         let expires = observed
             .checked_add(CATALOG_TTL_SECONDS)
             .ok_or(XaiNativeAuthError::CatalogUnavailable)?;
@@ -236,6 +253,7 @@ impl ManagerCore {
             fence,
             selection_epoch,
             authority_id,
+            document: Arc::from(response),
         };
         *self
             .catalog

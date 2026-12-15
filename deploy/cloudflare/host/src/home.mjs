@@ -137,23 +137,25 @@ async function readBody(body, limit) {
     }
 }
 
-/** How many shared Codex catalog documents Home keeps, and how large each may be. */
-const CODEX_CATALOGS = 32;
-const CODEX_CATALOG_BYTES = 1024 * 1024;
+/** How many shared catalog documents Home keeps, of every kind, and how large each may be. */
+const SHARED_CATALOGS = 32;
+const SHARED_CATALOG_BYTES = 1024 * 1024;
 
 /**
- * The Codex catalog documents Home's lines share (spec 02 §4.7), in memory
- * only: an evicted Home or a dropped document only means a live read. The
- * key names the gateway account, account binding, login selection and
- * catalog revision; each document lasts until its catalog window ends.
- * The line that reads one admits it again under its own Ready login.
+ * The Codex and SuperGrok catalog documents Home's lines share (spec 02
+ * §4.7), in memory only: an evicted Home or a dropped document only means a
+ * live read. The key names the catalog kind, gateway account, account
+ * binding, login selection and catalog revision; each document lasts until
+ * its catalog window ends. The line that reads one admits it again under
+ * its own Ready login.
  */
-export class CodexCatalogs {
+export class SharedCatalogs {
     #entries = new Map();
 
-    /** The document kept under `key` while its window lasts, else null. */
-    get(key) {
+    /** The `kind` document kept under `key` while its window lasts, else null. */
+    get(kind, key) {
         if (typeof key !== "string") return null;
+        key = `${kind}\n${key}`;
         const entry = this.#entries.get(key);
         if (!entry) return null;
         if (entry.expiresAtMs <= Date.now()) {
@@ -163,10 +165,11 @@ export class CodexCatalogs {
         return entry.snapshot;
     }
 
-    /** Keeps `snapshot` under `key`, the oldest giving way past the bound. */
-    put(key, snapshot) {
+    /** Keeps the `kind` document `snapshot` under `key`, the oldest giving way past the bound. */
+    put(kind, key, snapshot) {
         if (typeof key !== "string" || typeof snapshot !== "string") return;
-        if (key.length > 1024 || snapshot.length > CODEX_CATALOG_BYTES) return;
+        if (key.length > 1024 || snapshot.length > SHARED_CATALOG_BYTES) return;
+        key = `${kind}\n${key}`;
         let expiresAt;
         try {
             expiresAt = JSON.parse(snapshot).expires_at;
@@ -175,7 +178,7 @@ export class CodexCatalogs {
         }
         if (!Number.isSafeInteger(expiresAt) || expiresAt * 1000 <= Date.now()) return;
         this.#entries.delete(key);
-        if (this.#entries.size >= CODEX_CATALOGS) this.#entries.delete(this.#entries.keys().next().value);
+        if (this.#entries.size >= SHARED_CATALOGS) this.#entries.delete(this.#entries.keys().next().value);
         this.#entries.set(key, { snapshot, expiresAtMs: expiresAt * 1000 });
     }
 
@@ -191,7 +194,7 @@ export class Home extends DurableObject {
     #liveDeltas = new Map();
     #liveWaits = new Map();
     #lineOwners = new Map();
-    #codexCatalogs = new CodexCatalogs();
+    #catalogs = new SharedCatalogs();
     #failures;
 
     constructor(ctx, env) {
@@ -799,13 +802,25 @@ export class Home extends DurableObject {
     /** Internal Line RPC: the Codex catalog another line of the same login shared under `key`, or null. */
     async codexCatalog(key) {
         const admission = await this.#ready;
-        return admission.kind === "admitted" ? this.#codexCatalogs.get(key) : null;
+        return admission.kind === "admitted" ? this.#catalogs.get("codex", key) : null;
     }
 
     /** Internal Line RPC: keeps one line's live Codex catalog for the other lines of its login. */
     async shareCodexCatalog(key, snapshot) {
         const admission = await this.#ready;
-        if (admission.kind === "admitted") this.#codexCatalogs.put(key, snapshot);
+        if (admission.kind === "admitted") this.#catalogs.put("codex", key, snapshot);
+    }
+
+    /** Internal Line RPC: the SuperGrok catalog another line of the same login shared under `key`, or null. */
+    async grokCatalog(key) {
+        const admission = await this.#ready;
+        return admission.kind === "admitted" ? this.#catalogs.get("grok", key) : null;
+    }
+
+    /** Internal Line RPC: keeps one line's live SuperGrok catalog for the other lines of its login. */
+    async shareGrokCatalog(key, snapshot) {
+        const admission = await this.#ready;
+        if (admission.kind === "admitted") this.#catalogs.put("grok", key, snapshot);
     }
 
     /** Internal Line RPC: read staged image attachments for a submitted command. */

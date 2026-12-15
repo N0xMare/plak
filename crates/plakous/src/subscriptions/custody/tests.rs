@@ -387,6 +387,8 @@ mod claude;
 mod durability;
 #[cfg(feature = "grok")]
 mod grok;
+#[cfg(feature = "grok")]
+mod grok_catalog_share;
 #[cfg(feature = "openrouter")]
 mod openrouter;
 #[cfg(feature = "xai")]

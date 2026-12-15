@@ -5,9 +5,9 @@ use super::custodied::CustodiedLogin;
 use super::{
     Arc, AsyncMutex, AuthEndpoints, CatalogReceiptCore, Client, GrokCodingProfile, LanguageModel,
     ManagerCore, ModelFamilyId, ModelId, Mutex, StandardXaiHttpConfig, SubscriptionRequestGate,
-    XAI_GROK_COMPATIBILITY_PROFILE, XAI_RESPONSES_ADAPTER_REVISION, XaiCompatibilityAcceptance,
-    XaiDialect, XaiGrokSubscriptionRoute, XaiLanguageModel, XaiModel, XaiModelResolutionEvidence,
-    XaiNativeAuthError, XaiNativeCatalogReceipt, XaiResolvedModel,
+    XAI_GROK_COMPATIBILITY_PROFILE, XAI_RESPONSES_ADAPTER_REVISION, XaiCatalogSnapshot,
+    XaiCompatibilityAcceptance, XaiDialect, XaiGrokSubscriptionRoute, XaiLanguageModel, XaiModel,
+    XaiModelResolutionEvidence, XaiNativeAuthError, XaiNativeCatalogReceipt, XaiResolvedModel,
     XaiSubscriptionIntegrationProfile, XaiSubscriptionStatus, fmt, is_subscription_coding_model_id,
     native_route_authority, system_unix_seconds, validate_acceptance,
 };
@@ -42,6 +42,14 @@ use crate::auth::custody::CredentialField;
 /// ```
 pub struct XaiNativeAuthManager {
     pub(super) core: Arc<ManagerCore>,
+}
+
+/// Which catalog a resolution reads: a new catalog request, or the receipt
+/// the manager already admitted.
+#[derive(Clone, Copy)]
+enum CatalogRead {
+    Live,
+    Admitted,
 }
 
 impl XaiNativeAuthManager {
@@ -627,15 +635,21 @@ impl XaiNativeAuthManager {
     ///
     /// Requires a current Ready selected login and active compatibility profile.
     pub fn subscription_route(&self) -> Result<XaiGrokSubscriptionRoute, XaiNativeAuthError> {
+        let receipt = self.current_receipt()?;
+        self.subscription_route_from_receipt(&receipt)
+    }
+
+    /// The kept catalog receipt, while it is current for the selected Ready
+    /// login.
+    fn current_receipt(&self) -> Result<CatalogReceiptCore, XaiNativeAuthError> {
         self.core.ensure_active()?;
         if let Some(login) = &self.core.custodied {
             let ready = login.ready()?;
-            let receipt = self.core.active_catalog_receipt(
+            return self.core.active_catalog_receipt(
                 &ready.fence,
                 &ready.selection_epoch,
                 system_unix_seconds()?,
-            )?;
-            return self.subscription_route_from_receipt(&receipt);
+            );
         }
         #[cfg(target_arch = "wasm32")]
         return Err(XaiNativeAuthError::Custodied);
@@ -650,12 +664,11 @@ impl XaiNativeAuthManager {
                 return Err(XaiNativeAuthError::NotReady);
             }
             let stored = self.core.read_stored(&fence)?;
-            let receipt = self.core.active_catalog_receipt(
+            self.core.active_catalog_receipt(
                 &fence,
                 &stored.selection_epoch,
                 system_unix_seconds()?,
-            )?;
-            self.subscription_route_from_receipt(&receipt)
+            )
         }
     }
 
@@ -676,6 +689,43 @@ impl XaiNativeAuthManager {
     /// admits at least one SuperGrok coding model identity.
     pub async fn refresh_catalog(&self) -> Result<XaiNativeCatalogReceipt, XaiNativeAuthError> {
         Ok(self.core.refresh_catalog_core().await?.public)
+    }
+
+    /// The catalog document this manager admitted, for a host to share with
+    /// its other lines of the same custodied login; `None` before a catalog
+    /// is read.
+    #[must_use]
+    pub fn catalog_snapshot(&self) -> Option<XaiCatalogSnapshot> {
+        let catalog = self.core.catalog.lock().ok()?;
+        let receipt = catalog.as_ref()?;
+        Some(XaiCatalogSnapshot {
+            account_binding: receipt.public.account.as_str().to_owned(),
+            selection_epoch: receipt.selection_epoch.clone(),
+            authority_id: receipt.authority_id.clone(),
+            source_revision: XaiCatalogSnapshot::revision(),
+            observed_at: receipt.public.observed_at.seconds(),
+            expires_at: receipt.public.expires_at.seconds(),
+            document: String::from_utf8(receipt.document.to_vec()).ok()?,
+        })
+    }
+
+    /// Admits `snapshot`, a catalog another manager of the same custodied
+    /// login read, as [`Self::refresh_catalog`] admits a fetched one, without
+    /// a catalog request. The login's due refresh runs first; its current
+    /// Ready state must name the snapshot's account, login selection and
+    /// credential authority, and the snapshot's window must not have ended.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a login under local custody, a login that is not Ready, a
+    /// changed account or selection, a snapshot of another revision or past
+    /// its window, and a document this build does not admit. A refused
+    /// snapshot leaves the manager's catalog as it was.
+    pub async fn adopt_catalog(
+        &self,
+        snapshot: &XaiCatalogSnapshot,
+    ) -> Result<XaiNativeCatalogReceipt, XaiNativeAuthError> {
+        Ok(self.core.adopt_catalog(snapshot).await?.public)
     }
 
     /// Resolves the caller's exact admitted direct Responses model.
@@ -734,6 +784,38 @@ impl XaiNativeAuthManager {
             .await
     }
 
+    /// As [`Self::resolve_model_with_gateway`], against the catalog this
+    /// manager already admitted ([`Self::refresh_catalog`] or
+    /// [`Self::adopt_catalog`]) instead of a new catalog request.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve_admitted_model_with_retrieval`], and for a
+    /// transport that is not a gateway's.
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub async fn resolve_admitted_model_with_gateway(
+        &self,
+        requested_model: &str,
+        transport: &crate::transport::RouteTransport,
+        config: StandardXaiHttpConfig,
+    ) -> Result<
+        (
+            Arc<dyn LanguageModel>,
+            XaiModelResolutionEvidence,
+            crate::xai::XaiRetrieval,
+            crate::xai::XaiImages,
+        ),
+        XaiNativeAuthError,
+    > {
+        let client = Client::relayed_route(
+            transport,
+            crate::transport::Limits::for_streaming_inference(),
+        )
+        .ok_or(XaiNativeAuthError::Custodied)?;
+        self.resolve_admitted_model_with_retrieval(requested_model, client, config)
+            .await
+    }
+
     /// Resolves one exact model and its atomically corresponding evidence.
     ///
     /// The returned model and evidence are constructed while retaining a shared
@@ -755,7 +837,7 @@ impl XaiNativeAuthManager {
         config: StandardXaiHttpConfig,
     ) -> Result<(Arc<dyn LanguageModel>, XaiModelResolutionEvidence), XaiNativeAuthError> {
         let (model, evidence) = self
-            .resolve_exact_model(requested_model, client, config)
+            .resolve_exact_model(requested_model, client, config, CatalogRead::Live)
             .await?;
         let model: Arc<dyn LanguageModel> = model;
         Ok((model, evidence))
@@ -782,8 +864,53 @@ impl XaiNativeAuthManager {
         ),
         XaiNativeAuthError,
     > {
+        self.resolve_with_ports(requested_model, client, config, CatalogRead::Live)
+            .await
+    }
+
+    /// As [`Self::resolve_model_with_retrieval`], against the catalog this
+    /// manager already admitted ([`Self::refresh_catalog`] or
+    /// [`Self::adopt_catalog`]) instead of a new catalog request.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve_model_with_evidence`], and `CatalogUnavailable`
+    /// when no admitted catalog is current for the selected Ready login.
+    pub async fn resolve_admitted_model_with_retrieval(
+        &self,
+        requested_model: &str,
+        client: Client,
+        config: StandardXaiHttpConfig,
+    ) -> Result<
+        (
+            Arc<dyn LanguageModel>,
+            XaiModelResolutionEvidence,
+            crate::xai::XaiRetrieval,
+            crate::xai::XaiImages,
+        ),
+        XaiNativeAuthError,
+    > {
+        self.resolve_with_ports(requested_model, client, config, CatalogRead::Admitted)
+            .await
+    }
+
+    async fn resolve_with_ports(
+        &self,
+        requested_model: &str,
+        client: Client,
+        config: StandardXaiHttpConfig,
+        read: CatalogRead,
+    ) -> Result<
+        (
+            Arc<dyn LanguageModel>,
+            XaiModelResolutionEvidence,
+            crate::xai::XaiRetrieval,
+            crate::xai::XaiImages,
+        ),
+        XaiNativeAuthError,
+    > {
         let (model, evidence) = self
-            .resolve_exact_model(requested_model, client, config)
+            .resolve_exact_model(requested_model, client, config, read)
             .await?;
         let retrieval = model.retrieval();
         let images = model.images();
@@ -796,13 +923,17 @@ impl XaiNativeAuthManager {
         requested_model: &str,
         client: Client,
         config: StandardXaiHttpConfig,
+        read: CatalogRead,
     ) -> Result<(Arc<XaiLanguageModel>, XaiModelResolutionEvidence), XaiNativeAuthError> {
         let requested = ModelId::new(requested_model)?;
         if !is_subscription_coding_model_id(requested.as_str()) {
             return Err(XaiNativeAuthError::RequestedModelNotAdmitted);
         }
         self.core.ensure_active()?;
-        let receipt = self.core.refresh_catalog_core().await?;
+        let receipt = match read {
+            CatalogRead::Live => self.core.refresh_catalog_core().await?,
+            CatalogRead::Admitted => self.current_receipt()?,
+        };
         #[cfg(test)]
         self.core.pause_resolution_after_catalog().await?;
         let catalog_entry = receipt

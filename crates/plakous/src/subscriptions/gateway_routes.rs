@@ -407,7 +407,7 @@ impl GatewayCodexCatalog {
     /// As [`Self::read`], except that a current document another line of
     /// the login read and `share` keeps is adopted without a catalog
     /// request, and a live read is offered back to `share` (see
-    /// [`CodexCatalogShare`](super::catalog_share::CodexCatalogShare)).
+    /// [`CatalogShare`](super::catalog_share::CatalogShare)).
     ///
     /// # Errors
     /// As [`Self::read`]; a refused adoption reads live instead.
@@ -416,7 +416,7 @@ impl GatewayCodexCatalog {
         clock: Arc<dyn Clock>,
         account: &str,
         request_gate: Arc<TurnScopedSubscriptionRequestGate>,
-        share: &dyn super::catalog_share::CodexCatalogShare,
+        share: &dyn super::catalog_share::CatalogShare<plakous_providers::openai::CodexCatalogSnapshot>,
     ) -> Result<Self> {
         let (catalog, slot, facts) = Self::open(gateway, clock, account, request_gate).await?;
         super::catalog_share::read_codex_catalog(
@@ -600,13 +600,17 @@ fn codex_tool_mode(
 /// Configures `selected`, the catalog-admitted SuperGrok subscription route
 /// of [`gateway_route_selection`], for the gateway-held `account`: Responses
 /// dispatch over the gateway, every catalog permit from `request_gate` and
-/// each turn's inference permits from its own scope of it. Its
-/// re-resolution reads the catalog again and configures `selected`.
+/// each turn's inference permits from its own scope of it. A current
+/// catalog another line of the login read and `share` keeps is adopted
+/// without a catalog request, and a live read is offered back to `share`
+/// (see [`CatalogShare`](super::catalog_share::CatalogShare)). Its
+/// re-resolution reads the catalog again live and configures `selected`.
 ///
 /// # Errors
 /// Refuses a login whose gateway consent is not current, a login the
 /// custodian does not hold Ready, a catalog that does not admit the model,
-/// a behavior the route does not admit, and relay failures.
+/// a behavior the route does not admit, and relay failures. A refused
+/// adoption reads live instead.
 #[cfg(feature = "grok")]
 pub async fn grok_with_gateway(
     gateway: &GatewayCustody,
@@ -614,13 +618,15 @@ pub async fn grok_with_gateway(
     account: &str,
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
+    share: &dyn super::catalog_share::CatalogShare<plakous_providers::xai::XaiCatalogSnapshot>,
 ) -> Result<GatewaySubscriptionRoute> {
-    let route = grok_windowed(
+    let route = grok_windowed_shared(
         gateway,
         clock.clone(),
         account,
         request_gate.clone(),
         selected,
+        share,
     )
     .await?;
     let (gateway, owned_account, selected) =
@@ -634,6 +640,7 @@ pub async fn grok_with_gateway(
             selected.clone(),
         );
         Box::pin(async move {
+            // Past its window a route reads the catalog live.
             grok_windowed(&gateway, clock, &account, gate, &selected)
                 .await
                 .map_err(route_failure)
@@ -642,9 +649,9 @@ pub async fn grok_with_gateway(
     Ok(super::gateway_reresolve::reresolution(NativeProvider::Xai, account, route, resolve).into())
 }
 
-/// One gateway resolution of the SuperGrok route `selected`, with its
-/// catalog window, the binding a fresh resolution must keep, and its
-/// side-request ports.
+/// One gateway resolution of the SuperGrok route `selected` with a live
+/// catalog read, with its catalog window, the binding a fresh resolution
+/// must keep, and its side-request ports.
 #[cfg(feature = "grok")]
 async fn grok_windowed(
     gateway: &GatewayCustody,
@@ -653,12 +660,68 @@ async fn grok_windowed(
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
 ) -> Result<super::gateway_reresolve::WindowedRoute> {
+    let (manager, _, _) = grok_manager(gateway, clock.clone(), account, &request_gate).await?;
+    let resolved = manager
+        .resolve_model_with_gateway(
+            selected.route().requested_model().as_str(),
+            &gateway.transport(),
+            plakous_providers::xai::StandardXaiHttpConfig::default(),
+        )
+        .await?;
+    grok_route(resolved, clock, request_gate, selected).await
+}
+
+/// As [`grok_windowed`], its catalog adopted from `share` where it can be
+/// and a live read offered back.
+#[cfg(feature = "grok")]
+async fn grok_windowed_shared(
+    gateway: &GatewayCustody,
+    clock: Arc<dyn Clock>,
+    account: &str,
+    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
+    selected: &SelectedProviderConfiguration,
+    share: &dyn super::catalog_share::CatalogShare<plakous_providers::xai::XaiCatalogSnapshot>,
+) -> Result<super::gateway_reresolve::WindowedRoute> {
+    let (manager, slot, facts) =
+        grok_manager(gateway, clock.clone(), account, &request_gate).await?;
+    super::catalog_share::read_grok_catalog(
+        &manager,
+        gateway.custodian().as_ref(),
+        &slot,
+        &facts,
+        Some(share),
+        clock.now(),
+    )
+    .await?;
+    let resolved = manager
+        .resolve_admitted_model_with_gateway(
+            selected.route().requested_model().as_str(),
+            &gateway.transport(),
+            plakous_providers::xai::StandardXaiHttpConfig::default(),
+        )
+        .await?;
+    grok_route(resolved, clock, request_gate, selected).await
+}
+
+/// The custodied SuperGrok login of `account` under `request_gate`, no
+/// catalog read yet, with the slot and the facts that showed current
+/// consent.
+#[cfg(feature = "grok")]
+async fn grok_manager(
+    gateway: &GatewayCustody,
+    clock: Arc<dyn Clock>,
+    account: &str,
+    request_gate: &Arc<TurnScopedSubscriptionRequestGate>,
+) -> Result<(
+    plakous_providers::xai::XaiNativeAuthManager,
+    CustodySlot,
+    AccountFacts,
+)> {
     use plakous_providers::xai::{
-        StandardXaiHttpConfig, XaiCompatibilityAcceptance, XaiNativeAuthManager,
-        XaiSubscriptionIntegrationProfile, compile_supergrok_subscription_configuration,
+        XaiCompatibilityAcceptance, XaiNativeAuthManager, XaiSubscriptionIntegrationProfile,
     };
     let profile = XaiSubscriptionIntegrationProfile;
-    let (slot, accepted_at, _) = accepted(
+    let (slot, accepted_at, facts) = accepted(
         gateway,
         clock.as_ref(),
         account,
@@ -674,26 +737,36 @@ async fn grok_windowed(
         profile.kill_switch_revision(),
         accepted_at,
     )?;
-    let transport = gateway.transport();
-    let (model, evidence, retrieval, images) = XaiNativeAuthManager::custodied(
+    let manager = XaiNativeAuthManager::custodied(
         gateway.custodian().clone(),
-        slot,
-        &transport,
+        slot.clone(),
+        &gateway.transport(),
         acceptance,
-        clock.clone(),
+        clock,
     )
     .await?
-    .with_subscription_request_gate(request_gate.clone())?
-    .resolve_model_with_gateway(
-        selected.route().requested_model().as_str(),
-        &transport,
-        StandardXaiHttpConfig::default(),
-    )
-    .await?;
+    .with_subscription_request_gate(request_gate.clone())?;
+    Ok((manager, slot, facts))
+}
+
+/// The windowed route of one SuperGrok resolution of `selected`.
+#[cfg(feature = "grok")]
+async fn grok_route(
+    (model, evidence, retrieval, images): (
+        Arc<dyn LanguageModel>,
+        plakous_providers::xai::XaiModelResolutionEvidence,
+        plakous_providers::xai::XaiRetrieval,
+        plakous_providers::xai::XaiImages,
+    ),
+    clock: Arc<dyn Clock>,
+    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
+    selected: &SelectedProviderConfiguration,
+) -> Result<super::gateway_reresolve::WindowedRoute> {
     let authority = authority(&model, clock.as_ref()).await?;
-    let configuration =
-        compile_supergrok_subscription_configuration(selected, &authority, &evidence)
-            .map_err(responses_configuration)?;
+    let configuration = plakous_providers::xai::compile_supergrok_subscription_configuration(
+        selected, &authority, &evidence,
+    )
+    .map_err(responses_configuration)?;
     let route = super::gateway_reresolve::WindowedRoute {
         configured: configured(model, configuration, authority, request_gate)?,
         admitted_until: evidence.catalog_expires_at(),

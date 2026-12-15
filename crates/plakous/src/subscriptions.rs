@@ -8,7 +8,7 @@ pub const USAGE_OBSERVATION_FRESHNESS: Duration = Duration::from_secs(30);
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod catalog;
 // Hosted lines share catalogs (wasm32); native builds test the share alone.
-#[cfg(all(test, feature = "codex", feature = "gateway"))]
+#[cfg(all(test, any(feature = "codex", feature = "grok"), feature = "gateway"))]
 mod catalog_share;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod child;

@@ -61,9 +61,9 @@ use plakous::sessions::{
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::subscriptions::{
-    CodexCatalogKey, CodexCatalogShare, CodexCatalogSnapshot, GatewayCodexCatalog,
-    GatewaySubscriptionError, GatewaySubscriptionRoute, NativeProvider, NativeToolMode,
-    ShareFuture, TurnScopedSubscriptionRequestGate, gateway_route_selection,
+    CatalogKey, CatalogShare, CodexCatalogSnapshot, GatewayCodexCatalog, GatewaySubscriptionError,
+    GatewaySubscriptionRoute, NativeProvider, NativeToolMode, ShareFuture,
+    TurnScopedSubscriptionRequestGate, XaiCatalogSnapshot, gateway_route_selection,
 };
 use plakous::tools::web::{
     FetchUrlLimits, FetchUrlPack, ImageGenFuture, ImageGenPack, ImageGenPort, ImageGenRequest,
@@ -127,6 +127,12 @@ extern "C" {
     /// Offers Home a Codex catalog to share under `key`, in the background.
     #[wasm_bindgen(method, js_name = shareCodexCatalog)]
     fn share_codex_catalog(this: &LinePlatform, key: &str, snapshot: &str);
+    /// The SuperGrok catalog Home shares under `key`, as JSON text or null.
+    #[wasm_bindgen(method, catch, js_name = grokCatalog)]
+    fn grok_catalog(this: &LinePlatform, key: &str) -> Result<Promise, JsValue>;
+    /// Offers Home a SuperGrok catalog to share under `key`, in the background.
+    #[wasm_bindgen(method, js_name = shareGrokCatalog)]
+    fn share_grok_catalog(this: &LinePlatform, key: &str, snapshot: &str);
     /// Background work ended and nothing else holds the actor; the object
     /// checks `idle` before it releases this activation.
     #[wasm_bindgen(method)]
@@ -222,35 +228,68 @@ impl Host {
     }
 }
 
-/// The Codex catalogs Home shares among its lines (spec 02 §4.7). A failed
-/// read or offer only means a live catalog read.
+/// The Codex and SuperGrok catalogs Home shares among its lines (spec 02
+/// §4.7). A failed read or offer only means a live catalog read.
 struct HomeCatalogShare<'a>(&'a LinePlatform);
 
-impl CodexCatalogShare for HomeCatalogShare<'_> {
-    fn get<'a>(
+/// A platform read of Home's shared catalog under a key.
+type ShareRead = fn(&LinePlatform, &str) -> Result<Promise, JsValue>;
+/// A platform offer of a catalog to Home under a key.
+type ShareOffer = fn(&LinePlatform, &str, &str);
+
+impl HomeCatalogShare<'_> {
+    fn read<'a, S: serde::de::DeserializeOwned>(
         &'a self,
-        key: &'a CodexCatalogKey,
-    ) -> ShareFuture<'a, Option<CodexCatalogSnapshot>> {
+        key: &'a CatalogKey,
+        read: ShareRead,
+    ) -> ShareFuture<'a, Option<S>> {
         Box::pin(async move {
             let key = serde_json::to_string(key).ok()?;
-            let reply = JsFuture::from(self.0.codex_catalog(&key).ok()?)
-                .await
-                .ok()?;
+            let reply = JsFuture::from(read(self.0, &key).ok()?).await.ok()?;
             serde_json::from_str(&reply.as_string()?).ok()
         })
     }
 
-    fn put<'a>(
-        &'a self,
-        key: &'a CodexCatalogKey,
-        snapshot: &'a CodexCatalogSnapshot,
-    ) -> ShareFuture<'a, ()> {
+    fn offer<S: serde::Serialize>(
+        &self,
+        key: &CatalogKey,
+        snapshot: &S,
+        offer: ShareOffer,
+    ) -> ShareFuture<'static, ()> {
         if let (Ok(key), Ok(snapshot)) =
             (serde_json::to_string(key), serde_json::to_string(snapshot))
         {
-            self.0.share_codex_catalog(&key, &snapshot);
+            offer(self.0, &key, &snapshot);
         }
         Box::pin(async {})
+    }
+}
+
+impl CatalogShare<CodexCatalogSnapshot> for HomeCatalogShare<'_> {
+    fn get<'a>(&'a self, key: &'a CatalogKey) -> ShareFuture<'a, Option<CodexCatalogSnapshot>> {
+        self.read(key, LinePlatform::codex_catalog)
+    }
+
+    fn put<'a>(
+        &'a self,
+        key: &'a CatalogKey,
+        snapshot: &'a CodexCatalogSnapshot,
+    ) -> ShareFuture<'a, ()> {
+        self.offer(key, snapshot, LinePlatform::share_codex_catalog)
+    }
+}
+
+impl CatalogShare<XaiCatalogSnapshot> for HomeCatalogShare<'_> {
+    fn get<'a>(&'a self, key: &'a CatalogKey) -> ShareFuture<'a, Option<XaiCatalogSnapshot>> {
+        self.read(key, LinePlatform::grok_catalog)
+    }
+
+    fn put<'a>(
+        &'a self,
+        key: &'a CatalogKey,
+        snapshot: &'a XaiCatalogSnapshot,
+    ) -> ShareFuture<'a, ()> {
+        self.offer(key, snapshot, LinePlatform::share_grok_catalog)
     }
 }
 
@@ -576,7 +615,7 @@ async fn configure(
     line_tools: &LineTools,
     sql: &Function,
     database: &DoDatabase,
-    codex_share: &dyn CodexCatalogShare,
+    catalog_share: &HomeCatalogShare<'_>,
     setup: &SetupTimes,
 ) -> Result<AgentBuilder, ConfigureFailure> {
     #[expect(
@@ -676,7 +715,7 @@ async fn configure(
                 utc.clone(),
                 account.as_str(),
                 subscription_gate.clone(),
-                codex_share,
+                catalog_share,
             )
             .await;
             setup.add("catalog", since, now());
@@ -870,7 +909,7 @@ async fn configure(
         tools: presented,
         subscription_gate,
         codex_catalog,
-        codex_share,
+        catalog_share,
         full_window: line.full_window,
         retrieval: ports.retrieval.is_some(),
         image_gen: ports.image_gen.is_some(),
@@ -1235,8 +1274,9 @@ struct Route<'a> {
     subscription_gate: Arc<TurnScopedSubscriptionRequestGate>,
     /// A Codex account's catalog, where configure already read it.
     codex_catalog: Option<GatewayCodexCatalog>,
-    /// Where a Codex catalog read adopts and offers Home's shared catalog.
-    codex_share: &'a dyn CodexCatalogShare,
+    /// Where a Codex or SuperGrok catalog read adopts and offers Home's
+    /// shared catalog.
+    catalog_share: &'a HomeCatalogShare<'a>,
     lineage: SessionLineage,
     /// `[api] full_window`: a direct API route binds its model's full
     /// input window instead of its working window.
@@ -1726,7 +1766,7 @@ async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         tools,
         subscription_gate,
         codex_catalog,
-        codex_share,
+        catalog_share,
         ..
     } = route;
     let build = |parallel: bool, tools: Vec<ConfiguredTool>| {
@@ -1761,7 +1801,7 @@ async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
             utc,
             account.as_str(),
             subscription_gate,
-            codex_share,
+            catalog_share,
         )
         .await
         .map_err(subscription_failure)?,
@@ -1795,6 +1835,7 @@ async fn grok(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         processing_tier,
         tools,
         subscription_gate,
+        catalog_share,
         ..
     } = route;
     let output = plakous::xai::grok_max_output_tokens(model)
@@ -1822,6 +1863,7 @@ async fn grok(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         account.as_str(),
         subscription_gate,
         &selected,
+        catalog_share,
     )
     .await
     .map(subscription_ports)

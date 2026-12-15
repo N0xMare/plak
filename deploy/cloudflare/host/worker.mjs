@@ -458,6 +458,23 @@ function treeStub(env, dst) {
     return objectStub(env.TREE, dst);
 }
 
+/** The catalog Home shares under `key` through its `method`, or null on a miss or any failure. */
+async function sharedCatalog(env, method, key) {
+    if (!env.HOME) return null;
+    try {
+        const reply = await objectStub(env.HOME, "home")[method](key);
+        return typeof reply === "string" ? reply : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Offers Home a catalog through its `method` in the background; a refusal or failure is dropped. */
+function shareCatalog(ctx, env, method, key, snapshot) {
+    if (!env.HOME) return;
+    ctx.waitUntil(objectStub(env.HOME, "home")[method](key, snapshot).catch(() => {}));
+}
+
 // An alarm activation may carry only the opaque platform id; a created line
 // recorded its own identity.
 function lineKey(ctx) {
@@ -669,23 +686,12 @@ export class Line extends DurableObject {
                     );
                 } catch { /* best-effort: the turns stay unsearchable */ }
             },
-            // Home's shared Codex catalogs: a miss or a failure only means
-            // the line reads its catalog live.
-            codexCatalog: async key => {
-                if (!env.HOME) return null;
-                try {
-                    const reply = await objectStub(env.HOME, "home").codexCatalog(key);
-                    return typeof reply === "string" ? reply : null;
-                } catch {
-                    return null;
-                }
-            },
-            shareCodexCatalog: (key, snapshot) => {
-                if (!env.HOME) return;
-                this.ctx.waitUntil(
-                    objectStub(env.HOME, "home").shareCodexCatalog(key, snapshot).catch(() => {}),
-                );
-            },
+            // Home's shared Codex and SuperGrok catalogs: a miss or a
+            // failure only means the line reads its catalog live.
+            codexCatalog: key => sharedCatalog(env, "codexCatalog", key),
+            shareCodexCatalog: (key, snapshot) => shareCatalog(this.ctx, env, "shareCodexCatalog", key, snapshot),
+            grokCatalog: key => sharedCatalog(env, "grokCatalog", key),
+            shareGrokCatalog: (key, snapshot) => shareCatalog(this.ctx, env, "shareGrokCatalog", key, snapshot),
             historyTool: async call => {
                 if (!env.HOME) throw new Error("session history is not configured");
                 const reply = await objectStub(env.HOME, "home").historyTool(JSON.parse(call));

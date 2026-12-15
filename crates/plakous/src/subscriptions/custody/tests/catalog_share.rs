@@ -23,23 +23,42 @@ use super::{
     NativeProvider, NativeSubscriptions, SubscriptionCustodian, SubscriptionPaths, TestResult,
     Upstream, new_instance, seed, upstream,
 };
-use crate::subscriptions::catalog_share::{CodexCatalogKey, CodexCatalogShare, ShareFuture};
+use crate::subscriptions::catalog_share::{CatalogKey, CatalogShare, ShareFuture};
 
 /// A share that keeps one document, or none when it fails every write.
-#[derive(Default)]
-struct Share {
-    kept: Mutex<Option<(CodexCatalogKey, CodexCatalogSnapshot)>>,
+pub(super) struct Share<S = CodexCatalogSnapshot> {
+    kept: Mutex<Option<(CatalogKey, S)>>,
     failing: bool,
     gets: AtomicUsize,
     puts: AtomicUsize,
 }
 
-impl Share {
-    fn kept(&self) -> std::sync::MutexGuard<'_, Option<(CodexCatalogKey, CodexCatalogSnapshot)>> {
+impl<S> Default for Share<S> {
+    fn default() -> Self {
+        Self {
+            kept: Mutex::new(None),
+            failing: false,
+            gets: AtomicUsize::new(0),
+            puts: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl<S> Share<S> {
+    /// A share that fails every write.
+    pub(super) fn failing() -> Self {
+        Self {
+            failing: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn kept(&self) -> std::sync::MutexGuard<'_, Option<(CatalogKey, S)>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn counts(&self) -> (usize, usize) {
+    /// The `(get, put)` calls since the last count.
+    pub(super) fn counts(&self) -> (usize, usize) {
         (
             self.gets.swap(0, Ordering::Relaxed),
             self.puts.swap(0, Ordering::Relaxed),
@@ -47,11 +66,8 @@ impl Share {
     }
 }
 
-impl CodexCatalogShare for Share {
-    fn get<'a>(
-        &'a self,
-        key: &'a CodexCatalogKey,
-    ) -> ShareFuture<'a, Option<CodexCatalogSnapshot>> {
+impl<S: Clone> CatalogShare<S> for Share<S> {
+    fn get<'a>(&'a self, key: &'a CatalogKey) -> ShareFuture<'a, Option<S>> {
         self.gets.fetch_add(1, Ordering::Relaxed);
         let found = self
             .kept()
@@ -61,11 +77,7 @@ impl CodexCatalogShare for Share {
         Box::pin(async move { found })
     }
 
-    fn put<'a>(
-        &'a self,
-        key: &'a CodexCatalogKey,
-        snapshot: &'a CodexCatalogSnapshot,
-    ) -> ShareFuture<'a, ()> {
+    fn put<'a>(&'a self, key: &'a CatalogKey, snapshot: &'a S) -> ShareFuture<'a, ()> {
         self.puts.fetch_add(1, Ordering::Relaxed);
         if !self.failing {
             *self.kept() = Some((key.clone(), snapshot.clone()));
@@ -226,7 +238,10 @@ async fn a_login_not_ready_or_without_consent_never_reads_the_share() -> TestRes
     for change in changes {
         let mut before = facts.clone();
         change(&mut before);
-        assert_eq!(CodexCatalogKey::of("codex", &before), None);
+        assert_eq!(
+            CatalogKey::of("codex", &before, CodexCatalogSnapshot::revision()),
+            None
+        );
         assert_eq!(fixture.read(&before, &share).await?, 1);
         assert_eq!(share.counts(), (0, 0));
     }
@@ -248,10 +263,7 @@ async fn a_selection_that_moved_during_the_read_is_not_published() -> TestResult
 #[tokio::test]
 async fn a_share_that_keeps_nothing_never_fails_the_read() -> TestResult {
     let fixture = Fixture::new().await?;
-    let share = Share {
-        failing: true,
-        ..Share::default()
-    };
+    let share = Share::failing();
     let facts = fixture.facts().await?;
     assert_eq!(fixture.read(&facts, &share).await?, 1);
     assert_eq!(fixture.read(&facts, &share).await?, 1);

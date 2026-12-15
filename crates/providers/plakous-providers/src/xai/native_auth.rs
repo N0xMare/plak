@@ -58,7 +58,9 @@ use route_authority::native_route_authority;
 #[cfg(test)]
 use catalog::ProxyCatalogModel;
 use catalog::{CatalogResponse, valid_admitted_catalog_entries};
-pub use catalog::{XaiCatalogDiagnosticFacts, XaiNativeCatalogEntry, XaiNativeCatalogReceipt};
+pub use catalog::{
+    XaiCatalogDiagnosticFacts, XaiCatalogSnapshot, XaiNativeCatalogEntry, XaiNativeCatalogReceipt,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use login::BrowserLoginFlow;
 #[cfg(test)]
@@ -441,6 +443,8 @@ struct CatalogReceiptCore {
     fence: CredentialFence,
     selection_epoch: String,
     authority_id: String,
+    /// The document as the backend answered it, for a host's share.
+    document: Arc<[u8]>,
 }
 
 #[cfg(test)]

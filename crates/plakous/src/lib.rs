@@ -500,7 +500,7 @@ pub mod subscriptions {
         SubscriptionRequestLimits, TurnScopedSubscriptionRequestGate,
     };
 
-    #[cfg(all(feature = "gateway-client", feature = "codex"))]
+    #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
     mod catalog_share;
     #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
     mod gateway_reresolve;
@@ -516,8 +516,8 @@ pub mod subscriptions {
         any(feature = "claude", feature = "codex", feature = "grok")
     ))]
     mod scope;
-    #[cfg(all(feature = "gateway-client", feature = "codex"))]
-    pub use catalog_share::{CodexCatalogKey, CodexCatalogShare, ShareFuture};
+    #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
+    pub use catalog_share::{CatalogKey, CatalogShare, ShareFuture};
     #[cfg(all(feature = "gateway-client", feature = "codex"))]
     pub use gateway_routes::GatewayCodexCatalog;
     #[cfg(all(feature = "gateway-client", feature = "claude"))]
@@ -533,6 +533,8 @@ pub mod subscriptions {
     };
     #[cfg(all(feature = "gateway-client", feature = "codex"))]
     pub use plakous_providers::openai::CodexCatalogSnapshot;
+    #[cfg(all(feature = "gateway-client", feature = "grok"))]
+    pub use plakous_providers::xai::XaiCatalogSnapshot;
 }
 
 /// Curated Anthropic integration configuration.

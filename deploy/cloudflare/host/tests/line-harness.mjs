@@ -7,7 +7,7 @@ import { LineTools, initSync, line_for_operation, line_seed_fixture_digest } fro
 import wasm from "./plakd_cloudflare_bg.wasm";
 
 import { Line, lineHooks } from "./worker.mjs";
-import { CodexCatalogs } from "./src/home.mjs";
+import { SharedCatalogs } from "./src/home.mjs";
 
 // The harness-only Line: resets at armed cuts and exposes committed state.
 export class TestLine extends Line {
@@ -206,27 +206,36 @@ const SETTINGS_TOOLS = { ...SETTINGS, line_tools: { templates: { root: { externa
 export class SettingsHome extends DurableObject {
     #deltas = [];
     #failures = 0;
-    #codexCatalogs = new CodexCatalogs();
-    #codexCatalogReads = 0;
+    #catalogs = new SharedCatalogs();
+    #catalogReads = { codex: 0, grok: 0 };
 
-    // Home's shared Codex catalogs, as Home keeps them.
+    // Home's shared Codex and SuperGrok catalogs, as Home keeps them.
     codexCatalog(key) {
-        this.#codexCatalogReads++;
-        return this.#codexCatalogs.get(key);
+        this.#catalogReads.codex++;
+        return this.#catalogs.get("codex", key);
     }
 
     shareCodexCatalog(key, snapshot) {
-        this.#codexCatalogs.put(key, snapshot);
+        this.#catalogs.put("codex", key, snapshot);
     }
 
-    /** How often lines asked for a shared catalog. */
-    codexCatalogReads() {
-        return this.#codexCatalogReads;
+    grokCatalog(key) {
+        this.#catalogReads.grok++;
+        return this.#catalogs.get("grok", key);
     }
 
-    /** As when the shared document's window ends or Home is evicted. */
-    forgetCodexCatalogs() {
-        this.#codexCatalogs.clear();
+    shareGrokCatalog(key, snapshot) {
+        this.#catalogs.put("grok", key, snapshot);
+    }
+
+    /** How often lines asked for a shared catalog of `kind`. */
+    sharedCatalogReads(kind) {
+        return this.#catalogReads[kind];
+    }
+
+    /** As when the shared documents' windows end or Home is evicted. */
+    forgetSharedCatalogs() {
+        this.#catalogs.clear();
     }
 
     settingsAt(revision) {
@@ -644,18 +653,21 @@ export const providers = {
         check((await bad().testState()).state.phase === "Refused", "badeffort line refused");
         check((await counts()).dispatches === final.dispatches, "a refused line dispatches nothing");
 
-        // Another Codex line of the same login (a new session or a spawned
-        // child) adopts the catalog the first one shared through Home and
-        // sends no catalog read; once Home holds none, the next reads live.
-        const codexReads = async () => (await counts()).catalogReads.filter(account => account === "codex").length;
-        for (const [name, shared] of [["codex-second", true], ["codex-unshared", false]]) {
-            if (!shared) await home.forgetCodexCatalogs();
-            const readsBefore = await codexReads();
-            const asked = await home.codexCatalogReads();
+        // Another Codex or SuperGrok line of the same login (a new session
+        // or a spawned child) adopts the catalog the first one shared
+        // through Home and sends no catalog read; once Home holds none, the
+        // next reads live.
+        const catalogReads = async account =>
+            (await counts()).catalogReads.filter(read => read === account).length;
+        for (const [name, kind, shared] of [["codex-second", "codex", true], ["grok-second", "grok", true],
+            ["codex-unshared", "codex", false], ["grok-unshared", "grok", false]]) {
+            if (!shared) await home.forgetSharedCatalogs();
+            const readsBefore = await catalogReads(kind);
+            const asked = await home.sharedCatalogReads(kind);
             const operation = `tree:t1:${name}:create`;
             const id = line_for_operation(operation);
             const key = "line:" + id;
-            check(applied(await tree.send(key, "create", {}, create(id, operation, null, "codex")))?.line === id,
+            check(applied(await tree.send(key, "create", {}, create(id, operation, null, kind)))?.line === id,
                 name + " create");
             check(applied(await tree.send(key, "s", { attempt: ATTEMPT }, submit(id, "cmd-" + name, "hello " + name)))
                 === "accepted", name + " submit");
@@ -664,8 +676,8 @@ export const providers = {
                 return found.length > 0 && found;
             }, 30_000);
             check(JSON.stringify(done.outcome).includes("completed"), name + " turn completed", done);
-            const reads = await codexReads() - readsBefore;
-            check(await home.codexCatalogReads() === asked + 1, name + " asked Home once");
+            const reads = await catalogReads(kind) - readsBefore;
+            check(await home.sharedCatalogReads(kind) === asked + 1, name + " asked Home once");
             check(reads === (shared ? 0 : 1), name + " catalog reads at the gateway", reads);
             console.log(`${name}: ${reads} upstream catalog read(s)`);
         }
@@ -703,7 +715,7 @@ export const providers = {
         // Inside the shared document's window a reopened line adopts the
         // row it names; once the window ends or Home lets it go, the line
         // reads the changed row live.
-        await home.forgetCodexCatalogs();
+        await home.forgetSharedCatalogs();
         const sent = (await counts()).dispatches;
         check(applied(await tree.send(codex, "s", { attempt: ATTEMPT }, submit(codex.slice(5), "cmd-codex-rebound",
             "after the model row changed"))) === "accepted", "codex rebound submit");

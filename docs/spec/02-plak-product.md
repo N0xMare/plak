@@ -215,8 +215,8 @@ pins another. Its template binds a model literal without an effort or a
 catalog. The Anthropic and xAI routes take a reviewed model and require
 a template effort that model publishes; they bound input at the model's
 working window and output at its own limit. Claude takes an enrolled model;
-Codex and SuperGrok read their catalogs through the gateway, a Codex line
-possibly from Home's shared catalog (Section 4.7). A subscription
+Codex and SuperGrok read their catalogs through the gateway, possibly
+from Home's shared catalogs (Section 4.7). A subscription
 line refuses an account whose gateway facts do not show current consent to
 the pinned compatibility notice. Reviewed rows live in
 `crates/hosting/plakd-core/src/hosted/capabilities/` and the provider route
@@ -1245,14 +1245,16 @@ a listener gap from a failed fetch; only a marked busy reply on read-only
 facts or version discovery enters its preparation wait. Neither wait
 restarts a relayed request.
 
-**Shared Codex catalogs.** Home keeps, in memory only, the non-secret Codex
-catalog document a line read live, keyed by gateway account, account
-binding, login selection and catalog revision, until its catalog window
-ends. A line configuring a Codex route (a new session, a reopen or a spawned
-child) asks Home only while the gateway facts show the login Ready with
-current consent, and adopts the document only after its own due refresh
-shows the same account and selection Ready, inside the window; anything
-else reads live. A live read is offered back when the account and selection
+**Shared Codex and SuperGrok catalogs.** Home keeps, in memory only, the
+non-secret Codex or SuperGrok catalog document a line read live, keyed by
+catalog kind, gateway account, account binding, login selection and catalog
+revision, until its catalog window ends; at most 32 documents of both kinds
+together, each at most 1 MiB. A line configuring a Codex or SuperGrok route
+(a new session, a reopen or a spawned child) asks Home only while the
+gateway facts show the login Ready with current consent, and adopts the
+document only after its own due refresh shows the same account and
+selection Ready (for SuperGrok, also the same credential authority), inside
+the window; anything else reads live. A live read is offered back when the account and selection
 did not change while it ran; the generation may. A missing, refused or
 failed share only means a live read. Re-resolution past a window reads live.
 

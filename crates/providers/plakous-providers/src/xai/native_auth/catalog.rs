@@ -120,6 +120,50 @@ impl XaiNativeCatalogReceipt {
     }
 }
 
+/// A SuperGrok catalog document one manager admitted, which a host may share
+/// with its other lines of the same login (spec 02 §4.7). It is non-secret:
+/// the backend's catalog JSON, the account subject, login selection epoch
+/// and credential-authority id it was read under (the custodian's wire
+/// identity), and its observation window.
+///
+/// [`XaiNativeAuthManager::adopt_catalog`](super::XaiNativeAuthManager::adopt_catalog)
+/// admits it again only under the login's current Ready state with that
+/// account, selection and authority, within that window.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XaiCatalogSnapshot {
+    /// The account subject of the login it was read for.
+    pub account_binding: String,
+    /// The login selection epoch it was read under.
+    pub selection_epoch: String,
+    /// The route credential-authority id it was read under.
+    pub authority_id: String,
+    /// [`Self::revision`] of the build that read it.
+    pub source_revision: String,
+    /// Its observation, in Unix seconds.
+    pub observed_at: u64,
+    /// The end of its catalog window, in Unix seconds.
+    pub expires_at: u64,
+    /// The catalog document.
+    pub document: String,
+}
+
+impl XaiCatalogSnapshot {
+    /// The catalog grammar, model evidence, header profile and reference
+    /// client version a document is read under; a snapshot of another is
+    /// never adopted.
+    #[must_use]
+    pub fn revision() -> String {
+        format!(
+            "{}/{}/{}/{}",
+            super::GROK_PROXY_CATALOG_DECODER_REVISION,
+            super::XAI_GROK_MODEL_CATALOG_SOURCE_REVISION,
+            super::GROK_PROXY_CATALOG_HEADER_PROFILE_REVISION,
+            crate::xai::SUPERGROK_REFERENCE_CLIENT_VERSION
+        )
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct CatalogResponse {
     pub(super) data: Vec<serde_json::Value>,

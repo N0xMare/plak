@@ -20,10 +20,10 @@ use crate::auth::custody::{
 };
 
 use super::{
-    ACCESS_REFRESH_LEAD_SECONDS, AccountBinding, Arc, CatalogReceiptCore, CatalogRenewal,
-    CredentialFence, CredentialStatus, HeaderValue, ManagerCore, RefreshForce, XaiNativeAuthError,
-    XaiSubscriptionStatus, access_needs_refresh, auth_profile_id, sensitive_header_value,
-    valid_login_selection_epoch,
+    ACCESS_REFRESH_LEAD_SECONDS, AccountBinding, Arc, CATALOG_TTL_SECONDS, CatalogReceiptCore,
+    CatalogRenewal, CredentialFence, CredentialStatus, HeaderValue, ManagerCore, RefreshForce,
+    XaiCatalogSnapshot, XaiNativeAuthError, XaiSubscriptionStatus, access_needs_refresh,
+    auth_profile_id, sensitive_header_value, system_unix_seconds, valid_login_selection_epoch,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{PrivateCredentialStore, route_credential_authority_id};
@@ -362,6 +362,46 @@ impl ManagerCore {
             &response,
             renewal,
             requested_at,
+            ready.fence.clone(),
+            ready.selection_epoch.clone(),
+            ready.authority_id.clone(),
+        )
+    }
+
+    /// Admits a catalog adopted from a host's share: under this login's own
+    /// IfDue refresh and its current Ready state, only for the account,
+    /// login selection and credential authority it was read for, with the
+    /// window it was observed in. Nothing is sent upstream.
+    pub(super) async fn adopt_catalog(
+        &self,
+        snapshot: &XaiCatalogSnapshot,
+    ) -> Result<CatalogReceiptCore, XaiNativeAuthError> {
+        self.ensure_active()?;
+        let login = self
+            .custodied
+            .as_ref()
+            .ok_or(XaiNativeAuthError::Custodied)?;
+        if snapshot.source_revision != XaiCatalogSnapshot::revision() {
+            return Err(XaiNativeAuthError::CatalogUnavailable);
+        }
+        self.refresh_if_needed(None, None, None).await?;
+        let ready = login.ready()?;
+        if ready.fence.account_binding().as_str() != snapshot.account_binding {
+            return Err(XaiNativeAuthError::AccountChanged);
+        }
+        if ready.selection_epoch != snapshot.selection_epoch
+            || ready.authority_id != snapshot.authority_id
+        {
+            return Err(XaiNativeAuthError::SelectionChanged);
+        }
+        if snapshot.observed_at > system_unix_seconds()?
+            || snapshot.expires_at != snapshot.observed_at.saturating_add(CATALOG_TTL_SECONDS)
+        {
+            return Err(XaiNativeAuthError::CatalogUnavailable);
+        }
+        self.admit_observed(
+            snapshot.document.as_bytes(),
+            snapshot.observed_at,
             ready.fence.clone(),
             ready.selection_epoch.clone(),
             ready.authority_id.clone(),
