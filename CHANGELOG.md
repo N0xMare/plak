@@ -8,6 +8,57 @@ cross-build session carrier (a build imports its own and the previous version).
 The separate runner job-retention endpoint and credential gateway protocol
 also keep compatibility with their immediately preceding version.
 
+## 0.0.6
+
+### Host, CLI, runner and gateway
+
+- Breaking: replace the native `plakd` daemon with a single hosted actor
+  runtime (`plakd-core` and `plakd-cloudflare` in `deploy/cloudflare/host`)
+  running as `Home`, `Tree`, `Line`, and `plak-runner-link` Durable Objects
+  on Cloudflare Workers or self-hosted `workerd`, backed by SQLite durable
+  checkpoints and tree state.
+- Breaking: split the standalone `plak-gateway` and `plak-runner` release
+  binaries from the host and add the `plak` command-line client and
+  `plak mcp` stdio MCP server over `plak-client` and wire protocol 14
+  (folded into `plakd-wire-types`).
+- Upgrade the credential gateway to protocol v3 with live journaled relay
+  delivery, resumable drain, bound HTTP transport, credential validity
+  probes, wildcard and scoped caller keys, account email/plan metadata,
+  per-account inflight bounds, session/agent relay audit, `openai-compat`
+  routing, and SuperGrok image generation/edits.
+- Upgrade runners to protocol 10 with separated owner renewal and link
+  liveness, authenticated pinned edge uplinks through the hibernating
+  `plak-runner-link` relay, a declared 128-channel uplink cap with host-side
+  pacing and idle release, bounded workspace directory listings, NixOS and
+  FHS `systemd-run` resolution, and per-runner machine load reporting.
+- Restore full hosted harness parity: native coding tools on paired runners,
+  child workspace fork/seal/adopt/discard, `AGENTS.md` and Agent Skills
+  discovery, web search/fetch, `image_gen` with bounded wasm image decoding,
+  Amp external agent tools, streaming turn activity and nested Code Mode
+  cell rows, session usage ledgers, session export/import, and per-turn
+  timing breakdown (`last_turn_timing`).
+- Cut hosted turn latency by keeping settled root lines warm, sharing Codex
+  and SuperGrok model catalogs across a `Home`'s lines, caching `Ready`
+  gateway facts and skipping unneeded refreshes, and pre-warming the runner
+  channel concurrently with model turn start.
+
+### Plakous
+
+- Replace external Node/Deno Code Mode sidecars with in-process `djs`
+  (JavaScript) and `micro-monty` (Python) runtimes inside `plakous` on both
+  native and wasm32 targets, supporting Codex Code Mode (`exec`/`wait` as
+  default for `CodeModeOnly` Codex models), `js-ptc`/`py-ptc` compositions,
+  nested runner/web/image/agent tool calls, replay fencing, and configurable
+  `CODE_MODE_HEAP_MIB`.
+- Enroll `gpt-6.3-astra` on the Codex subscription route using row-format
+  catalog admission and a Codex 0.177.3 base prompt derived by removal only,
+  and refresh the upstream references for Codex (0.177.3), Claude Code
+  (2.1.341), Grok Build (1.0.106), and Pi (1.10.0).
+- Pause crates.io cohort publication cleanly in `crates_registry.py` while
+  `plakous`'s optional `codemode` feature pins `djs` and `micro-monty` by
+  reviewed git revision; GitHub Releases continue shipping signed Linux musl
+  and Apple Silicon macOS archives and wire schemas.
+
 ## 0.0.5
 
 ### plakd

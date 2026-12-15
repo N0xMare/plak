@@ -31,7 +31,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.0.5"
+version = "0.0.6"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT"
@@ -113,19 +113,19 @@ zeroize = "1"
 # Members inherit internal dependencies with `.workspace = true`, except
 # path-only dev-dependencies between publishable crates. An inherited internal
 # edge takes default features only when enabled by the member.
-plakous = { version = "0.0.5", path = "crates/plakous", default-features = false }
-plakous-agent = { version = "0.0.5", path = "crates/core/agent", default-features = false }
-plakd-core = { version = "0.0.5", path = "crates/hosting/plakd-core", default-features = false }
-plakd-accounts = { version = "0.0.5", path = "crates/hosting/plakd-accounts", default-features = false }
-plakd-gateway = { version = "0.0.5", path = "crates/hosting/plakd-gateway", default-features = false }
-plakd-runner = { version = "0.0.5", path = "crates/hosting/plakd-runner", default-features = false }
-plakd-wire-types = { version = "0.0.5", path = "crates/hosting/plakd-wire-types", default-features = false }
-plak-client = { version = "0.0.5", path = "crates/client/plak-client", default-features = false }
-plakous-image = { version = "0.0.5", path = "crates/common/image", default-features = false }
-plakous-model = { version = "0.0.5", path = "crates/core/model", default-features = false }
-plakous-providers = { version = "0.0.5", path = "crates/providers/plakous-providers", default-features = false }
-plakous-runner = { version = "0.0.5", path = "crates/runtimes/runner", default-features = false }
-plakous-tools = { version = "0.0.5", path = "crates/core/tools", default-features = false }
+plakous = { version = "0.0.6", path = "crates/plakous", default-features = false }
+plakous-agent = { version = "0.0.6", path = "crates/core/agent", default-features = false }
+plakd-core = { version = "0.0.6", path = "crates/hosting/plakd-core", default-features = false }
+plakd-accounts = { version = "0.0.6", path = "crates/hosting/plakd-accounts", default-features = false }
+plakd-gateway = { version = "0.0.6", path = "crates/hosting/plakd-gateway", default-features = false }
+plakd-runner = { version = "0.0.6", path = "crates/hosting/plakd-runner", default-features = false }
+plakd-wire-types = { version = "0.0.6", path = "crates/hosting/plakd-wire-types", default-features = false }
+plak-client = { version = "0.0.6", path = "crates/client/plak-client", default-features = false }
+plakous-image = { version = "0.0.6", path = "crates/common/image", default-features = false }
+plakous-model = { version = "0.0.6", path = "crates/core/model", default-features = false }
+plakous-providers = { version = "0.0.6", path = "crates/providers/plakous-providers", default-features = false }
+plakous-runner = { version = "0.0.6", path = "crates/runtimes/runner", default-features = false }
+plakous-tools = { version = "0.0.6", path = "crates/core/tools", default-features = false }
 plakous-codex-code-mode-protocol = { version = "=0.153.3", path = "crates/plakous/vendor/codex-code-mode-protocol" }
 
 # Dependency boundaries enforced by the workspace checker (Spec 06).

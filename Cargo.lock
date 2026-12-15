@@ -1619,7 +1619,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plak"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "clap",
  "plak-client",
@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "plak-client"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "plak-gateway"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "clap",
  "plakd-accounts",
@@ -1666,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "plak-runner"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "clap",
  "plakd-runner",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "plakd-accounts"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "getrandom 0.4.3",
  "plakd-wire-types",
@@ -1693,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "plakd-cloudflare"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1713,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "plakd-core"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "futures-channel",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "plakd-gateway"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "getrandom 0.4.3",
  "jiff",
@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "plakd-runner"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "plakd-wire-types"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "regex",
@@ -1801,7 +1801,7 @@ dependencies = [
 
 [[package]]
 name = "plakous"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "diffy",
@@ -1846,7 +1846,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-agent"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "futures",
  "futures-util",
@@ -1876,7 +1876,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-image"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "image",
  "sha2",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-mcp-fake-server"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1906,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-model"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -1926,7 +1926,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-offline-crash-harness"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "futures-util",
  "plakous",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-providers"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-runner"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "filedescriptor",
@@ -2012,7 +2012,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-test-support"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "futures",
  "futures-core",
@@ -2029,7 +2029,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-tools"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64 0.22.1",
  "filedescriptor",

@@ -978,7 +978,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plakous"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "diffy",
  "djs-core",
@@ -1009,7 +1009,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-agent"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -1047,11 +1047,11 @@ dependencies = [
 
 [[package]]
 name = "plakous-image"
-version = "0.0.5"
+version = "0.0.6"
 
 [[package]]
 name = "plakous-model"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64",
  "futures-core",
@@ -1068,7 +1068,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-providers"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64",
  "bytes",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-tools"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "base64",
  "filedescriptor",
