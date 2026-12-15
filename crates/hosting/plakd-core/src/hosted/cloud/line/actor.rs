@@ -361,6 +361,8 @@ pub struct LineActor<H: LineHost> {
     lease_ms: Cell<u64>,
     steer_pending: Cell<bool>,
     steer_waker: RefCell<Option<std::task::Waker>>,
+    /// A steer is with the runtime and its answer has not come back.
+    steering: Cell<bool>,
     /// The warm turn's channel open met a runner with no free channel: its
     /// runner calls wait for one.
     channel_busy: Cell<bool>,
@@ -450,6 +452,7 @@ impl<H: LineHost> LineActor<H> {
             lease_ms: Cell::new(0),
             steer_pending: Cell::new(false),
             steer_waker: RefCell::new(None),
+            steering: Cell::new(false),
             channel_busy: Cell::new(false),
         }
     }
@@ -1202,6 +1205,25 @@ impl<H: LineHost> LineActor<H> {
         Ok(plakous::agent::UserInput::new(parts))
     }
 
+    /// Keeps serving the ended turn's `live` work while a steer it sent is
+    /// still with the runtime, so the line learns the runtime's answer. The
+    /// runtime records every steer it receives: one the line forgot would
+    /// be promoted to a turn under a command id the runtime already holds,
+    /// which it refuses.
+    async fn finish_steer(&self, live: impl Future<Output = impl Sized> + Unpin) {
+        if !self.steering.get() {
+            return;
+        }
+        let answered = std::future::poll_fn(|_| {
+            if self.steering.get() {
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        });
+        let _ = select(live, pin!(answered)).await;
+    }
+
     async fn serve_steers(&self, agent: &Agent, turn_id: TurnId) {
         let turn_text = turn_id.to_string();
         loop {
@@ -1227,14 +1249,16 @@ impl<H: LineHost> LineActor<H> {
                         continue;
                     }
                 };
-                match agent
+                self.steering.set(true);
+                let sent = agent
                     .command(TurnCommand::Steer {
                         command_id,
                         turn_id,
                         input,
                     })
-                    .await
-                {
+                    .await;
+                self.steering.set(false);
+                match sent {
                     Ok(_) => {
                         if let Err(error) = self.transaction(|protocol| {
                             super::mark_steer_applied(protocol, &steer.command)
@@ -1349,8 +1373,11 @@ impl<H: LineHost> LineActor<H> {
                     self.serve_steers(agent, turn_id),
                 );
                 let live = pin!(live);
-                if let Either::Right((((), (), (), (), ()), result)) = select(result, live).await {
-                    let _ = result.await;
+                match select(result, live).await {
+                    Either::Left((_, live)) => self.finish_steer(live).await,
+                    Either::Right((((), (), (), (), ()), result)) => {
+                        let _ = result.await;
+                    }
                 }
             }
         } else if let Some(handle) = submission.into_result() {
@@ -1363,7 +1390,9 @@ impl<H: LineHost> LineActor<H> {
                 self.serve_tools(),
                 self.serve_steers(agent, turn_id),
             ));
-            let _ = select(result, serve).await;
+            if let Either::Left((_, serve)) = select(result, serve).await {
+                self.finish_steer(serve).await;
+            }
         }
         self.running.borrow_mut().take();
         // Jobs that outlive the turn are watched while the line is idle.

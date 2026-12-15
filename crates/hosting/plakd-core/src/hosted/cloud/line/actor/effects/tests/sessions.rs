@@ -1028,3 +1028,191 @@ fn a_tool_call_in_a_warm_turn_waits_for_a_free_channel() {
         assert!(actor.runner_owner().is_none());
     });
 }
+
+/// A root submission of `kind` for the line's root node, targeting
+/// `target` where it names a turn.
+fn root_command(
+    command: &str,
+    text: &str,
+    kind: crate::hosted::sessions::projector::SubmissionKind,
+    target: Option<&str>,
+) -> Value {
+    use crate::hosted::product::{CommandEffect, RootCommandSubmission};
+    use crate::orchestration::tree::{AgentCommand, AgentCommandKind};
+    serde_json::to_value(CommandEffect {
+        line_id: line_id(),
+        expected_locator: None,
+        expected_attempt: None,
+        command: AgentCommand::intent(
+            command,
+            "root",
+            None,
+            AgentCommandKind::RootBatch,
+            text,
+            Vec::new(),
+        ),
+        root: Some(RootCommandSubmission {
+            session_id: "session".into(),
+            kind,
+            target_turn_id: target.map(str::to_owned),
+        }),
+    })
+    .unwrap()
+}
+
+/// Whether the line accepted `command` (it records only what it accepts).
+fn accepted_command(actor: &LineActor<Host>, command: &str) -> bool {
+    actor
+        .transaction(|protocol| {
+            Ok(protocol.sql().optional(
+                "SELECT command FROM line_command WHERE command=?1",
+                &[crate::hosted::cloud::sql::Bind::Text(command)],
+                |row| Ok(row.text(0)?.to_owned()),
+            )?)
+        })
+        .unwrap()
+        .is_some()
+}
+
+/// A new line's first prompt waits for a free runner channel. A follow-up
+/// the user queues during that wait runs after the prompt, and a steer sent
+/// the moment the line leaves the wait and records the prompt's turn
+/// reaches the runtime: it joins that turn, or, when the turn ended first,
+/// the runtime refuses it and the tree hears so. The line never loses track
+/// of it and never wedges retrying it.
+#[test]
+fn a_steer_as_a_new_line_leaves_its_channel_wait_reaches_the_runtime() {
+    use crate::hosted::sessions::projector::SubmissionKind;
+    local(async {
+        let gate = GateHandle::new();
+        let line = SessionLine::new(json!([
+            {"gate": gate.script(), "output": {"text": "first"}},
+            {"output": {"text": "steered"}},
+            {"output": {"text": "followed"}},
+            {"output": {"text": "spare"}}
+        ]));
+        line.fixture.place();
+        let environment = ExecutionEnvironment::host(
+            ExecutionEnvironmentScope::Run(
+                RunId::from_str("00000000-0000-0000-0000-000000000018").unwrap(),
+            ),
+            &line.fixture.root,
+            ".",
+            ExecutionEnvironmentConfig::default(),
+        )
+        .unwrap();
+        let sessions = plakous::tools::runner::line_sessions(
+            &environment,
+            &plakous::tools::runner::job_capacity(8),
+        )
+        .unwrap();
+        let direct = Arc::new(InProcess {
+            environment,
+            sessions,
+        });
+        let pool = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let actor = line.activate(line.on_runner(&direct, Some(&pool)));
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        // Every channel of the runner is in use: the new line waits.
+        line.fixture.runner.busy.set(true);
+        line.send(
+            &actor,
+            "cmd-1",
+            Expectations::default(),
+            root_command("cmd-1", "hello", SubmissionKind::RootStart, None),
+        );
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(!state.created, "{state:?}");
+        assert!(state.turn.as_ref().is_some_and(|turn| turn.turn.is_none()));
+        let now = actor.host().now.get();
+        assert_eq!(drive_at(&actor), Some(now + line::RUNNER_BUSY_RETRY_MS));
+        // The user queues a follow-up while the prompt waits.
+        line.send(
+            &actor,
+            "cmd-2",
+            Expectations::default(),
+            root_command(
+                "cmd-2",
+                "then this",
+                SubmissionKind::RootStart,
+                Some("queue"),
+            ),
+        );
+        assert!(accepted_command(&actor, "cmd-2"));
+
+        // A channel frees and the paced drive starts the prompt; the user
+        // steers it as soon as its turn is recorded.
+        line.fixture.runner.busy.set(false);
+        actor.host().now.set(now + line::RUNNER_BUSY_RETRY_MS);
+        let steer = async {
+            let turn = loop {
+                let recorded = actor
+                    .state()
+                    .unwrap()
+                    .and_then(|state| state.turn)
+                    .filter(|turn| turn.command == "cmd-1")
+                    .and_then(|turn| turn.turn);
+                if let Some(turn) = recorded {
+                    break turn;
+                }
+                tokio::task::yield_now().await;
+            };
+            line.send(
+                &actor,
+                "steer-1",
+                Expectations::default(),
+                root_command(
+                    "steer-1",
+                    "pivot",
+                    SubmissionKind::SendNowSteer,
+                    Some(&turn),
+                ),
+            );
+            assert!(accepted_command(&actor, "steer-1"), "the steer was refused");
+            gate.release();
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            futures_util::future::join(actor.drive(), steer),
+        )
+        .await
+        .expect("the prompt and its steer settle");
+        tokio::time::timeout(std::time::Duration::from_secs(30), actor.drive())
+            .await
+            .expect("the follow-up settles");
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        assert_eq!(failures(&actor), None, "{:?}", actor.host().reports);
+        // The steer joined the prompt's turn (a third model call), or the
+        // runtime refused it because that turn had ended, and the tree
+        // hears that refusal from the feed. Either way it never comes back
+        // as a turn under an id the runtime already holds.
+        let calls = line.script.cursor.load(std::sync::atomic::Ordering::SeqCst) - 1;
+        let refused = actor
+            .transaction(|protocol| protocol.pending(TREE, 64))
+            .unwrap()
+            .iter()
+            .any(|frame| {
+                frame.body.to_string().contains(
+                    r#"{"command_rejected":{"command_id":"steer-1","error":"wrong_phase","kind":"steer"}}"#,
+                )
+            });
+        assert!(
+            calls == 3 || (calls == 2 && refused),
+            "{calls} model calls, refused: {refused}: {:?}",
+            actor.host().reports
+        );
+        drop(actor);
+        pool.shutdown_background();
+    });
+}
