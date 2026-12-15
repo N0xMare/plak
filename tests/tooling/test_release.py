@@ -1000,6 +1000,57 @@ class CratesRegistryTests(unittest.TestCase):
                     self.assertEqual([command[-1] for command in commands], ["vendor", "plakous"])
                     self.assertTrue(all("--allow-dirty" not in command for command in commands))
 
+    def test_git_dependencies_skip_git_pinned_rehearsal_and_pause_cohort_publish(self) -> None:
+        metadata = json.dumps(
+            {
+                "target_directory": str(self.target),
+                "packages": [
+                    {
+                        "name": "plakous",
+                        "version": VERSION,
+                        "publish": None,
+                        "dependencies": [
+                            {"name": "vendor", "kind": None, "source": None},
+                            {
+                                "name": "djs-core",
+                                "kind": None,
+                                "source": "git+https://github.com/earendil-works/djs?rev=abc#abc",
+                            },
+                        ],
+                    },
+                    {"name": "vendor", "version": "1.2.3", "publish": None, "dependencies": []},
+                ],
+            }
+        ).encode()
+        package_dir = self.target / "crates-rehearsal/package"
+
+        def package(command: list[str], **_: object) -> None:
+            package_dir.mkdir(parents=True)
+            (package_dir / "vendor-1.2.3.crate").touch()
+
+        with (
+            patch.object(sys, "argv", ["crates_registry.py"]),
+            patch.object(crates_registry.subprocess, "check_output", return_value=metadata),
+            patch.object(crates_registry.subprocess, "run", side_effect=package) as cargo,
+            patch.object(sys, "stdout"),
+        ):
+            crates_registry.main()
+        command = cargo.call_args.args[0]
+        self.assertIn("vendor", command)
+        self.assertNotIn("plakous", command)
+
+        with (
+            patch.object(sys, "argv", ["crates_registry.py", "--publish"]),
+            patch.dict(os.environ, {"GITHUB_REF_NAME": f"v{VERSION}"}, clear=True),
+            patch.object(crates_registry.subprocess, "check_output", return_value=metadata),
+            patch.object(crates_registry, "indexed") as indexed,
+            patch.object(crates_registry.subprocess, "run") as cargo,
+            patch.object(sys, "stdout"),
+        ):
+            crates_registry.main()
+        indexed.assert_not_called()
+        cargo.assert_not_called()
+
 
 class ReleaseWorkflowTests(unittest.TestCase):
     def test_the_only_workflow_publishes_only_on_final_tag_pushes_with_pinned_actions(self) -> None:

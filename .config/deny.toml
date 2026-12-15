@@ -6,7 +6,9 @@ ignore = [
 
 [bans]
 multiple-versions = "warn"
-wildcards = "deny"
+# Warn rather than deny while plakous's optional codemode feature pins djs and
+# micro-monty by reviewed git revision; [sources] still enforces allow-git.
+wildcards = "warn"
 allow-wildcard-paths = true
 highlight = "all"
 deny = [

@@ -320,7 +320,9 @@ or inconsistent facts. Override builds do not prove reproducibility.
 
 `release.yml` is the only workflow: check, build both targets, attest
 archives/schemas and publish tagged artifacts. For a final tag, publish
-cohort versions not already on crates.io after the GitHub Release succeeds.
+cohort versions not already on crates.io after the GitHub Release succeeds,
+skipping cohort publication cleanly while any publishable crate carries a
+reviewed git dependency (such as `plakous`'s optional `codemode` engines).
 A manual run rehearses packaging without publishing artifacts or crates;
 tag only a passing commit. Before tagging, review each upstream reference
 enrolled in `tools/dev/upstream-references.json` against its latest stable

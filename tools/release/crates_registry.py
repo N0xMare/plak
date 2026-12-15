@@ -53,7 +53,26 @@ def indexed(name: str, version: str) -> bool:
         return False
 
 
+def git_dependencies(pkg: dict) -> list[str]:
+    return sorted(
+        {
+            dep["name"]
+            for dep in pkg["dependencies"]
+            if dep["kind"] != "dev" and (dep.get("source") or "").startswith("git+")
+        }
+    )
+
+
 def rehearse(parser: argparse.ArgumentParser, packages: list[dict], target: Path) -> None:
+    git_pinned = {pkg["name"]: git_dependencies(pkg) for pkg in packages if git_dependencies(pkg)}
+    rehearsed = [pkg for pkg in packages if pkg["name"] not in git_pinned]
+    for name, deps in sorted(git_pinned.items()):
+        print(
+            f"Skipping {name} packaging rehearsal: non-dev git dependencies ({', '.join(deps)})",
+            flush=True,
+        )
+    if not rehearsed:
+        return
     # Cargo keys the overlay's unpacked sources and its registry-package fingerprints by
     # name and version only, so a reused CARGO_HOME or target directory verifies against a
     # stale cohort once any rehearsal has packaged the same version. A fresh target
@@ -85,13 +104,13 @@ def rehearse(parser: argparse.ArgumentParser, packages: list[dict], target: Path
                 "--all-features",
                 "--target-dir",
                 str(target),
-                *(arg for pkg in packages for arg in ("-p", pkg["name"])),
+                *(arg for pkg in rehearsed for arg in ("-p", pkg["name"])),
             ],
             cwd=ROOT,
             env=dict(os.environ, CARGO_HOME=str(home)),
             check=True,
         )
-    for pkg in packages:
+    for pkg in rehearsed:
         archive = target / "package" / f"{pkg['name']}-{pkg['version']}.crate"
         size = archive.stat().st_size
         if size > MAX_CRATE_BYTES:
@@ -122,6 +141,16 @@ def main() -> None:
         r"v[0-9]+\.[0-9]+\.[0-9]+", tag
     ):
         parser.error(f"publication requires the final tag {tag} in GITHUB_REF_NAME")
+    git_pinned = {pkg["name"]: git_dependencies(pkg) for pkg in packages if git_dependencies(pkg)}
+    if git_pinned:
+        details = "; ".join(
+            f"{name} ({', '.join(deps)})" for name, deps in sorted(git_pinned.items())
+        )
+        print(
+            f"Skipping crates.io cohort publication while git dependencies remain: {details}",
+            flush=True,
+        )
+        return
     if not os.environ.get("CARGO_REGISTRY_TOKEN"):
         parser.error("CARGO_REGISTRY_TOKEN is required to publish")
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
