@@ -5579,8 +5579,8 @@ the same protected current-round tail verbatim after its compaction item
 (Section 10.4).
 
 Protection bounds a group's body; it does not make a group immovable. Inside the
-protected tail, a completed tool-call-and-result group may have its **result
-body** replaced by a bounded placeholder without the group being split,
+protected tail, or anywhere outside Stage 1's hot tail (Section 10.2), a
+completed tool-call-and-result group may have its **result body** replaced by a bounded placeholder without the group being split,
 reordered or dropped. User intent, assistant text, reasoning, encrypted replay,
 native compaction items and committed compaction outputs are never rewritten by
 a tool-result-body placeholder pass, except that native reasoning whose
@@ -5604,6 +5604,24 @@ provider-native compaction through an exact route-gated protocol facet
 placeholders inside the protected tail (`ToolResultPlaceholdersV1`), followed by
 offline omission of unbound replay (`ReplayOmissionV1`). **No provider, model,
 account, or subscription name implies the native facet.**
+
+**Stage 1 observation masking runs first, unpaid, at the batched occupancy
+trigger only**: a host-scheduled endpoint compaction, or a turn fence whose
+trigger is occupancy (`crates/core/agent/src/runtime/compaction/placeholder.rs`
+owns the constants). Never per tool call, which would break the prompt cache
+every round; never on a provider overflow, whose refusal contradicts the meter
+the mask is sized by and owns the turn's one recovery; never on capacity or
+segment pressure; and never for a manual compaction, which asks for a summary.
+It runs only when anchored occupancy, with any pending prompt, has reached the
+trigger. Across the whole history, oldest first, it masks completed text-only
+tool results of at least 1 KiB outside the ten newest results and the
+unanswered batch, choosing the shallowest depth that lands the successor and
+pending prompt at or below 75% of the trigger. It adds no harness note; each
+placeholder names the call ID and says the original may be inspected by call ID
+where session history tools exist. When it lands it commits as a placeholder
+pass and nothing is paid; otherwise it publishes nothing and the paid rungs
+follow. A semantic summary ends with one line saying earlier turns and masked
+outputs may remain queryable through those tools.
 
 Offline image residency precedes the ladder, even with scheduling disabled, at
 admission and after a whole tool batch or assistant continuation commits with no
@@ -6293,7 +6311,11 @@ Compaction binds a durable operation to immutable eligible source and has
 at most one Working obligation per branch. Commit source, model/plan,
 strategy/measurement, counts, retained tail, replay and usage/cost as
 applicable; offline placeholders also record range, count and original
-bytes, no usage. Keep source immutable and loadable. Summaries are labelled
+bytes, no usage. Keep source immutable and loadable. A placeholder receipt
+replays either pass, and a fold receipt rebuilds its summary with the footer
+only when the published summary has it, so receipts from before Stage 1 stay
+valid. History retention keeps the sources of the four newest compaction
+passes, where a host reads a masked or folded result's original. Summaries are labelled
 as summaries; native replay obeys family contract.
 
 One fenced CAS publishes summary/native item, tail, provenance, measurement,

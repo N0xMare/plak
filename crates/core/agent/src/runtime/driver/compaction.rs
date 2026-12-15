@@ -14,8 +14,8 @@ use crate::runtime::observation::{
     compaction_event_reason, compaction_session_event_outcome, compaction_telemetry_tokens,
 };
 use crate::{
-    AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentError, AgentErrorKind,
-    AgentSessionEndpointError, CompactionEventOutcome, CompactionMeasurement,
+    AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason, AgentError,
+    AgentErrorKind, AgentSessionEndpointError, CompactionEventOutcome, CompactionMeasurement,
     ContextEvaluationAudit, DurableOperationKind, DurableOperationRecord, DurableOperationState,
     RuntimeCheckpoint, RuntimeLifecycle, TelemetryObservationKind,
 };
@@ -440,6 +440,20 @@ impl Driver {
             source,
             identity,
         };
+        // Stage 1: automatic compaction at the occupancy trigger first masks
+        // cold tool outputs offline and stops when that is enough. Manual
+        // compaction is an explicit ask for a summary.
+        if request.reason == AgentCompactionReason::Scheduled
+            && request.fallback_of.is_none()
+            && origin.masks_observations_first()
+            && let Some(outcome) = Box::pin(
+                self.mask_cold_observations(active, origin, &runtime, identity, &request, source),
+            )
+            .await?
+        {
+            committed_detail.rung = Some("observation masking");
+            return Ok(outcome);
+        }
         // A native successor keeps every newest user message its token budget
         // admits, so only the sealed harness cut bounds the segment count.
         let mut native_allowed = !origin.segment_pressure_only();

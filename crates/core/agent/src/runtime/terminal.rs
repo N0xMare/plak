@@ -1529,19 +1529,28 @@ pub(in crate::runtime) fn terminal_turn_result(
 /// history retention; older duplicates are refused as reclaimed.
 const RETAINED_TERMINAL_RESULTS: usize = 4;
 
+/// Finalized compaction passes whose source checkpoints history retention
+/// keeps, so a host can still read what the newest passes masked or folded.
+const RETAINED_COMPACTION_SOURCES: usize = 4;
+
 /// Historical checkpoints this head still names as authority: the checkpoints
 /// the most recent finalized root commands published their terminal results
-/// at. A duplicate of one of those commands rehydrates its result from there,
-/// so history retention keeps them.
+/// at, and the sources of the most recent finalized compaction passes. A
+/// duplicate of one of those commands rehydrates its result from there, and a
+/// compacted tool result's original is read from its pass's source, so history
+/// retention keeps them.
 #[must_use]
 pub(crate) fn checkpoint_retained_history(
     checkpoint: &RuntimeCheckpoint,
 ) -> BTreeSet<CheckpointId> {
-    let terminals = checkpoint
-        .manifest()
-        .ledger()
-        .operations()
-        .into_iter()
+    /// The source every compaction request record names, whatever its pass.
+    #[derive(serde::Deserialize)]
+    struct CompactionSource {
+        source_checkpoint: CheckpointId,
+    }
+    let operations = checkpoint.manifest().ledger().operations();
+    let terminals = operations
+        .iter()
         .filter_map(|operation| match operation.state() {
             crate::DurableOperationState::Finalized(evidence) => {
                 read_terminal_result_record(evidence.bytes()).ok()
@@ -1550,10 +1559,27 @@ pub(crate) fn checkpoint_retained_history(
         })
         .map(|terminal| terminal.checkpoint_id)
         .collect::<Vec<_>>();
+    let sources = operations
+        .iter()
+        .filter(|operation| {
+            matches!(
+                (operation.kind(), operation.state()),
+                (
+                    crate::DurableOperationKind::Compaction { .. },
+                    crate::DurableOperationState::Finalized(_)
+                )
+            )
+        })
+        .filter_map(|operation| {
+            serde_json::from_slice::<CompactionSource>(operation.request().bytes()).ok()
+        })
+        .map(|source| source.source_checkpoint)
+        .collect::<Vec<_>>();
     terminals
         .iter()
         .rev()
         .take(RETAINED_TERMINAL_RESULTS)
+        .chain(sources.iter().rev().take(RETAINED_COMPACTION_SOURCES))
         .copied()
         .collect()
 }

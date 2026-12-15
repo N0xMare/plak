@@ -381,7 +381,10 @@ async fn scheduled_tool_group_fence_compacts_on_exhausted_reserve_below_occupanc
         assert_eq!(retained, tool_results);
         assert!(subsequent.request().input().items().iter()
             .flat_map(ConversationItem::blocks)
-            .any(|block| matches!(block, ContentBlock::Compaction(summary) if summary.summary() == "artifact response 3")),
+            .any(|block| matches!(block, ContentBlock::Compaction(summary) if summary.summary() == format!(
+                "artifact response 3\n{}",
+                crate::runtime::compaction::instruction::SUMMARY_RETRIEVAL_FOOTER
+            ))),
             "the completing request must consume the paid fold's summary");
     }
     assert!(matches!(

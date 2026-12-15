@@ -477,10 +477,9 @@ impl Driver {
                 plan.disposition().kind(),
                 plakous_model::ContextPlannerDispositionKind::ProtectedOnly
             )
-            && crate::runtime::compaction::placeholder::collect_placeholder_candidates(
-                canonical.history(),
-            )
-            .is_empty()
+            && crate::runtime::compaction::placeholder::PlaceholderPass::ALL
+                .into_iter()
+                .all(|pass| pass.candidates(canonical.history()).is_empty())
         {
             self.last_compaction_diagnostic = Some("last compaction: rung=placeholders/replay_omission outcome=NoEligibleRange refusal=None; no consumed tool-result candidates".into());
             return Ok(TurnCompactionOutcome::Exhausted {

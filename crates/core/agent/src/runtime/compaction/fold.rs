@@ -3,6 +3,7 @@
 use crate::runtime::OperationId;
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::continuation::{is_covered_harness_note, is_user_intent};
+use crate::runtime::compaction::instruction::SUMMARY_RETRIEVAL_FOOTER;
 use crate::runtime::compaction::record::{
     compaction_attempt_id, compaction_operation_component, compaction_uuid,
 };
@@ -34,9 +35,12 @@ use plakous_model::{
 };
 use std::sync::Arc;
 use std::time::Duration;
+/// The summary segment a fold publishes from `response`, ending with
+/// [`SUMMARY_RETRIEVAL_FOOTER`] when `footer` is set.
 pub(in crate::runtime) fn compaction_summary_segment(
     identity: DurableCompactionIdentity,
     response: &ModelResponse,
+    footer: bool,
 ) -> Result<HistorySegment, AgentError> {
     if let Some(segment) = native_compaction_segment(identity, response)? {
         return Ok(segment);
@@ -117,6 +121,11 @@ pub(in crate::runtime) fn compaction_summary_segment(
             AgentErrorKind::Model,
             "compaction provider output must include summary text",
         ));
+    }
+    // A fold that copied an earlier summary's footer keeps one.
+    if footer && summary.lines().next_back() != Some(SUMMARY_RETRIEVAL_FOOTER) {
+        summary.push('\n');
+        summary.push_str(SUMMARY_RETRIEVAL_FOOTER);
     }
     let entry_id = EntryId::try_from(compaction_uuid(identity.workflow_id, b"summary-entry")?)
         .map_err(|error| AgentError::from_identity(&error))?;
@@ -873,7 +882,7 @@ pub(in crate::runtime) async fn build_compaction_success_fold(
     }
     let cut = reconstruct_compaction_cut(manifest, identity, request)
         .map_err(CompactionCompletionError::recovery)?;
-    let summary = compaction_summary_segment(identity, response)
+    let summary = compaction_summary_segment(identity, response, true)
         .map_err(CompactionCompletionError::semantic)?;
     let successor = cut.build_successor(&summary).map_err(|_| {
         CompactionCompletionError::semantic(AgentError::new(
@@ -1008,7 +1017,7 @@ async fn build_native_success_fold(
     authority_timeout: Duration,
 ) -> Result<CompactionSuccessFold, CompactionCompletionError> {
     let source = manifest.canonical().history();
-    let item = compaction_summary_segment(identity, response)
+    let item = compaction_summary_segment(identity, response, true)
         .map_err(CompactionCompletionError::semantic)?;
     let mut selected = None;
     let mut measured = None;

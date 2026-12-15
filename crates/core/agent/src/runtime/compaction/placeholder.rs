@@ -1,19 +1,23 @@
 //! Offline replacement of tool-result bodies with placeholders.
 //!
-//! This is the third rung of the compaction ladder, below the provider-native
-//! facet and below the semantic fold. It runs when the next model round would
-//! overflow the admitted ceiling (or the 85 % fence is crossed between rounds)
-//! and neither the native facet nor the fold can act, which is exactly the
+//! Two passes use it. [`PlaceholderPass::Observation`] is Stage 1 of every
+//! automatic compaction: at the trigger, before any paid rung, it masks cold
+//! tool outputs across the whole history and stops there when that lands
+//! occupancy at or below [`OBSERVATION_MASK_TARGET_PERCENT`] of the trigger.
+//! It fires only at that batched boundary, never per tool call, so the prompt
+//! cache prefix breaks at most once per compaction. [`PlaceholderPass::Rescue`]
+//! is the last rung below the provider-native facet and the semantic fold: the
 //! single-turn shape where the latest user intent and its whole causal tail are
 //! the entire session.
 //!
 //! The transformation is deterministic and offline: no model call, no paid
 //! dispatch. Oldest completed tool results lose their bodies first; each
 //! call-and-result group stays whole and paired, and only the result body is
-//! replaced by a bounded placeholder naming the tool, the call id and the
-//! original size in bytes. A placeholder-only pass never changes user intent,
-//! assistant text or committed compaction outputs. Native reasoning invalidated
-//! by the rewritten prefix is omitted, never flattened into text.
+//! replaced by a bounded placeholder naming the tool, the arguments, the call
+//! id, the original size in bytes and how to read the original back. A
+//! placeholder-only pass never changes user intent, assistant text or committed
+//! compaction outputs. Native reasoning invalidated by the rewritten prefix is
+//! omitted, never flattened into text.
 //! An explicitly authorized portable pass also records replay loss with a
 //! steering note and the full source range. The history's sole compaction
 //! segment records the pass, rather than leaving a silent deletion.
@@ -29,9 +33,63 @@ use plakous_model::{
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-/// Marker that opens every replaced body, so a pass is idempotent and a
-/// later pass can tell an already-replaced result from a live one.
-pub(in crate::runtime) const REPLACED_TOOL_RESULT_MARKER: &str = "[plak: tool result replaced]";
+pub(in crate::runtime) use plakous_model::REPLACED_TOOL_RESULT_MARKER;
+
+/// Stage 1 masks only tool results at least this large. Production traces put
+/// 95.9 % of tool output bytes in results of 1 KiB or more; smaller ones save
+/// less than their placeholder costs.
+pub(in crate::runtime) const OBSERVATION_MASK_MIN_BYTES: u64 = 1024;
+
+/// Stage 1 keeps this many newest tool results whole, whatever their size:
+/// the model's immediate working set.
+pub(in crate::runtime) const OBSERVATION_HOT_TAIL_RESULTS: usize = 10;
+
+/// Stage 1 masks oldest first until occupancy is at or below this percent of
+/// the compaction trigger; a pass that cannot get there escalates to Stage 2.
+/// The headroom it leaves is what keeps the next pass a batch away.
+pub(in crate::runtime) const OBSERVATION_MASK_TARGET_PERCENT: u64 = 75;
+
+/// Which placeholder pass built a successor. Each selects its results
+/// differently, and a receipt replays the one that matches.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime) enum PlaceholderPass {
+    /// Stage 1: cold observations anywhere in history, oldest first.
+    Observation,
+    /// The last rung: the current turn's consumed results, with a harness note.
+    Rescue,
+}
+
+impl PlaceholderPass {
+    pub(in crate::runtime) const ALL: [Self; 2] = [Self::Observation, Self::Rescue];
+
+    /// This pass's candidates, oldest first.
+    pub(in crate::runtime) fn candidates(
+        self,
+        history: &CanonicalHistory,
+    ) -> Vec<PlaceholderCandidate> {
+        match self {
+            Self::Observation => collect_observation_candidates(history),
+            Self::Rescue => collect_placeholder_candidates(history),
+        }
+    }
+
+    /// The successor replacing this pass's first `count` candidates.
+    pub(in crate::runtime) fn successor(
+        self,
+        history: &CanonicalHistory,
+        candidates: &[PlaceholderCandidate],
+        count: usize,
+        workflow_id: SessionWorkflowId,
+    ) -> Result<PlaceholderSuccessor, AgentError> {
+        pass_successor(history, candidates, count, workflow_id, self)
+    }
+}
+
+/// The occupancy Stage 1 must reach for `trigger`.
+pub(in crate::runtime) const fn observation_mask_target(trigger: u64) -> u64 {
+    trigger / 100 * OBSERVATION_MASK_TARGET_PERCENT
+        + trigger % 100 * OBSERVATION_MASK_TARGET_PERCENT / 100
+}
 
 /// One completed tool result whose body may be replaced, in history order.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,6 +107,11 @@ pub(in crate::runtime) struct PlaceholderCandidate {
     /// know which result went and to reissue the same call.
     arguments: Option<String>,
     bytes: u64,
+    /// Whether every part is text. Stage 1 never masks an image, audio or
+    /// document result: only text can be read back by call id.
+    text_only: bool,
+    /// Whether Stage 1 selected it, which picks the placeholder wording.
+    observation: bool,
 }
 
 impl PlaceholderCandidate {
@@ -172,6 +235,56 @@ pub(in crate::runtime) fn collect_placeholder_candidates(
     collect_from(history, &calls, start, newest_batch)
 }
 
+/// Stage 1's cold observations, oldest first: every result outside the hot
+/// tail and the unanswered newest batch, at least
+/// [`OBSERVATION_MASK_MIN_BYTES`] and larger than its own placeholder.
+pub(in crate::runtime) fn collect_observation_candidates(
+    history: &CanonicalHistory,
+) -> Vec<PlaceholderCandidate> {
+    let mut results = history
+        .segments()
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| segment.kind() != HistorySegmentKind::Compaction)
+        .flat_map(|(segment_index, segment)| {
+            segment
+                .items()
+                .iter()
+                .enumerate()
+                .flat_map(move |(item_index, item)| {
+                    item.blocks()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, block)| matches!(block, ContentBlock::ToolResult(_)))
+                        .map(move |(block_index, _)| (segment_index, item_index, block_index))
+                })
+        })
+        .collect::<Vec<_>>();
+    let hot = results.split_off(results.len().saturating_sub(OBSERVATION_HOT_TAIL_RESULTS));
+    collect_from(
+        history,
+        &collect_calls(history),
+        0,
+        current_round_batch(history),
+    )
+    .into_iter()
+    .map(|candidate| PlaceholderCandidate {
+        observation: true,
+        ..candidate
+    })
+    .filter(|candidate| {
+        !hot.contains(&(
+            candidate.segment_index,
+            candidate.item_index,
+            candidate.block_index,
+        )) && candidate.text_only
+            && candidate.bytes >= OBSERVATION_MASK_MIN_BYTES
+            && u64::try_from(placeholder_body(candidate).len())
+                .is_ok_and(|placeholder| placeholder < candidate.bytes)
+    })
+    .collect()
+}
+
 fn collect_calls(history: &CanonicalHistory) -> BTreeMap<CallId, (ToolName, String)> {
     let mut calls: BTreeMap<CallId, (ToolName, String)> = BTreeMap::new();
     for segment in history.segments() {
@@ -243,6 +356,11 @@ fn collect_from(
                     tool: call.map(|(name, _)| name.clone()),
                     arguments: call.map(|(_, arguments)| bounded_arguments(arguments)),
                     bytes: tool_result_bytes(result),
+                    text_only: result
+                        .parts()
+                        .iter()
+                        .all(|part| matches!(part, ToolResultPart::Text(_))),
+                    observation: false,
                 });
             }
         }
@@ -281,6 +399,10 @@ pub(super) fn bounded_arguments(arguments: &str) -> String {
 /// It must also be unmistakable as a placeholder. An empty or terse body reads
 /// as a tool that returned nothing, which is a fact about the workspace; this
 /// reads as a fact about the conversation.
+///
+/// Stage 1 adds where a host may keep the original: by call id, through
+/// session history tools, which only some agents have. The rescue and summary
+/// reduction wording is unchanged, so their receipts replay exactly.
 fn placeholder_body(candidate: &PlaceholderCandidate) -> String {
     let tool = candidate
         .tool
@@ -291,17 +413,29 @@ fn placeholder_body(candidate: &PlaceholderCandidate) -> String {
         .as_deref()
         .filter(|arguments| !arguments.is_empty())
         .unwrap_or("{}");
+    let (call_id, bytes) = (candidate.call_id, candidate.bytes);
+    if candidate.observation {
+        return format!(
+            "{REPLACED_TOOL_RESULT_MARKER}\n\
+             This is not the tool's output. It was removed to fit the context window.\n\
+             tool: {tool}\n\
+             arguments: {arguments}\n\
+             call_id: {call_id}\n\
+             removed_bytes: {bytes}\n\
+             Inspect the original by call_id if session history tools are available, or call \
+             {tool} again with the same arguments. Do not guess what it said."
+        );
+    }
     format!(
         "{REPLACED_TOOL_RESULT_MARKER}\n\
          This is not the tool's output. The output of this call was removed from the \
          conversation to fit the context window; it is no longer available to you here.\n\
          tool: {tool}\n\
          arguments: {arguments}\n\
-         call_id: {}\n\
-         removed_bytes: {}\n\
+         call_id: {call_id}\n\
+         removed_bytes: {bytes}\n\
          If you still need this content, call {tool} again with the same arguments. Do not \
-         guess or reconstruct what it said.",
-        candidate.call_id, candidate.bytes,
+         guess or reconstruct what it said."
     )
 }
 
@@ -419,8 +553,9 @@ pub(super) fn placeholders_notice_segment(
 /// native compaction item would silently drop ciphertext the family contract
 /// requires to be replayed byte-exactly — and prepending a second segment
 /// instead would make the history unplannable. Failing closed is the only
-/// correct answer. This is unreachable today because a route with the native
-/// facet takes the facet branch before the ladder reaches this rung.
+/// correct answer. The rescue rung never meets one, since a route with the
+/// native facet takes the facet branch first; Stage 1 does, and then publishes
+/// nothing and leaves the paid rungs to run.
 fn existing_compaction_summary(
     history: &CanonicalHistory,
 ) -> Result<Option<(&str, bool)>, AgentError> {
@@ -563,6 +698,25 @@ pub(in crate::runtime) fn placeholder_successor(
     count: usize,
     workflow_id: SessionWorkflowId,
 ) -> Result<PlaceholderSuccessor, AgentError> {
+    pass_successor(
+        history,
+        candidates,
+        count,
+        workflow_id,
+        PlaceholderPass::Rescue,
+    )
+}
+
+/// [`placeholder_successor`] for either pass. Only the rescue pass leaves a
+/// harness note: Stage 1 masks cold results at a scheduled boundary, and each
+/// placeholder already says how to read its original back.
+fn pass_successor(
+    history: &CanonicalHistory,
+    candidates: &[PlaceholderCandidate],
+    count: usize,
+    workflow_id: SessionWorkflowId,
+    pass: PlaceholderPass,
+) -> Result<PlaceholderSuccessor, AgentError> {
     let selected = candidates
         .get(..count)
         .ok_or_else(|| invalid("tool-result placeholders selected more results than exist"))?;
@@ -661,13 +815,15 @@ pub(in crate::runtime) fn placeholder_successor(
         });
         segments.insert(insert_at, notice.clone());
     }
-    // Exactly one note per pass, published in the same commit as the
+    // Exactly one note per rescue pass, published in the same commit as the
     // placeholders, so a model can never see the placeholders without the note or
     // the note without the placeholders.
-    segments.push(placeholders_harness_note_segment(
-        workflow_id,
-        selected_ordered,
-    )?);
+    if pass == PlaceholderPass::Rescue {
+        segments.push(placeholders_harness_note_segment(
+            workflow_id,
+            selected_ordered,
+        )?);
+    }
     let history = CanonicalHistory::new(segments)
         .and_then(|successor| successor.without_invalidated_reasoning(history))
         .map_err(|_| invalid("tool-result placeholders successor is invalid"))?;

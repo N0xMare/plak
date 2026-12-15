@@ -245,12 +245,50 @@ fn compaction_summary_segment_concatenates_assistant_text_across_items() -> Test
         None,
         digest,
     );
-    let summary = compaction_summary_segment(identity, &response)?;
+    let summary = compaction_summary_segment(identity, &response, true)?;
     assert_eq!(summary.kind(), HistorySegmentKind::Compaction);
     let ContentBlock::Compaction(block) = &summary.items()[0].blocks()[0] else {
         panic!("expected compaction block");
     };
+    // The harness points at what the fold removed, once, even when the model
+    // copied an earlier summary's footer.
+    let footer = crate::runtime::compaction::instruction::SUMMARY_RETRIEVAL_FOOTER;
+    assert_eq!(block.summary(), format!("alpha\nbravo\n{footer}"));
+    // A receipt published before the footer existed rebuilds the 0.0.6
+    // summary, chosen by whether the published summary carries the footer.
+    let legacy = compaction_summary_segment(identity, &response, false)?;
+    let ContentBlock::Compaction(block) = &legacy.items()[0].blocks()[0] else {
+        panic!("expected compaction block");
+    };
     assert_eq!(block.summary(), "alpha\nbravo");
+    let published_summary_footer = crate::runtime::compaction::record::published_summary_footer;
+    assert!(!published_summary_footer(&CanonicalHistory::new(vec![
+        legacy
+    ])?));
+    assert!(published_summary_footer(&CanonicalHistory::new(vec![
+        summary
+    ])?));
+    let copied = ConversationItem::new(
+        EntryId::try_from(uuid::Uuid::from_u128(23))?,
+        Actor::Assistant,
+        vec![ContentBlock::Text(TextBlock::new(
+            format!("charlie\n{footer}"),
+            None,
+        )?)],
+        Provenance::ModelOutput,
+    )?;
+    let response = ModelResponse::new(
+        vec![copied],
+        FinishDetails::new(FinishReason::Stop, None),
+        None,
+        None,
+        digest,
+    );
+    let summary = compaction_summary_segment(identity, &response, true)?;
+    let ContentBlock::Compaction(block) = &summary.items()[0].blocks()[0] else {
+        panic!("expected compaction block");
+    };
+    assert_eq!(block.summary(), format!("charlie\n{footer}"));
     Ok(())
 }
 

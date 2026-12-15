@@ -1,15 +1,23 @@
 //! Session history tools on a line: `sessions_list`, `sessions_search`,
 //! `sessions_read` and `sessions_query`. The model calls them here; Home
-//! answers them read-only from its own SQLite. A call is never journaled:
-//! it reads, so a replay after a reset simply reads again.
+//! answers them read-only from its own SQLite, except a `sessions_read` by
+//! `call_id`, which the line answers from its own session feed. A call is
+//! never journaled: it reads, so a replay after a reset simply reads again.
 
+use std::str::FromStr as _;
 use std::sync::Arc;
 
 use futures_channel::{mpsc, oneshot};
 use futures_util::future::{Either, select};
 use plakous::model::{
-    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
+    CallId, REPLACED_TOOL_RESULT_MARKER, ToolCallBlock, ToolConcurrency, ToolDefinition,
+    ToolEffect, ToolInputContract, ToolName, ToolOutputContract, ToolResultBlock, ToolResultPart,
 };
+use plakous::sessions::feed::{
+    FeedCall, FeedCallOutcome, FeedCallRequest, FeedCallTarget, FeedCursor, FeedOperationKind,
+    FeedPage, FeedPageRequest, FeedSeq,
+};
+use plakous::sessions::{AgentSessions, SessionLocator};
 use plakous::tools::{
     RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId,
     ToolFuture, ToolInvocation, ToolOutcome, ToolRegistration, ToolRuntimeError,
@@ -21,7 +29,7 @@ use crate::hosted::cloud::home::{
     HistoryBatch, HistoryEntry, HistoryRole, HistoryToolCall, HistoryToolReply, MAX_QUERY_BYTES,
 };
 use crate::hosted::sessions::projector::{
-    ReadActor, ReadCache, ReadPart, ReadRequest, ReadValue, plan_reads,
+    ReadActor, ReadCache, ReadPart, ReadRequest, ReadValue, plan_reads, record_checkpoint,
 };
 use plakous::sessions::feed::{FeedFact, FeedRecord};
 
@@ -105,15 +113,18 @@ pub fn history_tools() -> [(&'static str, String, Value); 4] {
         (
             "sessions_read",
             "Read one session's indexed prompts and answers in order, by session id. Page with \
-             offset while truncated is true or turns remain."
+             offset while truncated is true or turns remain. Or pass call_id instead of session \
+             to read the original output of one of this session's tool calls, such as one a \
+             placeholder replaced; page that with offset while truncated is true."
                 .to_owned(),
             schema(
                 json!({
                     "session": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "call_id": { "type": "string", "minLength": 1, "maxLength": 64, "description": "A tool call id in this session." },
                     "limit": limit(40, 100),
-                    "offset": { "type": "integer", "minimum": 0, "description": "Turns to skip. Default 0." }
+                    "offset": { "type": "integer", "minimum": 0, "description": "Turns to skip, or with call_id bytes of output to skip. Default 0." }
                 }),
-                &["session"],
+                &[],
             ),
         ),
         (
@@ -225,6 +236,202 @@ impl ToolExecutor for LineHistoryTool {
     }
 }
 
+/// Most bytes of original tool output one `sessions_read` call returns.
+const CALL_OUTPUT_PAGE_BYTES: usize = 32 * 1024;
+
+/// A `sessions_read` by `call_id`. Home indexes no tool output, so the line
+/// answers it from its own session feed instead of sending it to Home.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CallOutputRead {
+    call_id: String,
+    offset: u64,
+}
+
+impl CallOutputRead {
+    /// The read `call` asks for, when it is a `sessions_read` naming `call_id`.
+    #[must_use]
+    pub fn of(call: &HistoryToolCall) -> Option<Self> {
+        let call_id = call.arguments.get("call_id")?.as_str()?;
+        (call.tool == "sessions_read").then(|| Self {
+            call_id: call_id.to_owned(),
+            offset: call
+                .arguments
+                .get("offset")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        })
+    }
+}
+
+/// Most feed pages one `sessions_read` by `call_id` scans for where the
+/// output was whole.
+const CALL_SCAN_PAGES: usize = 64;
+
+/// Reads one tool call's original output from the session at `head`.
+///
+/// The head answers while it still holds the output whole. Otherwise the
+/// output is read where it was last whole: the source of a later compaction
+/// pass, which retention keeps for the newest passes, or the commit that
+/// appended it, newest first. The feed scan that finds them is bounded and
+/// starts at the oldest retained record. Pages of [`CALL_OUTPUT_PAGE_BYTES`]
+/// start at `offset`, moved back to a character boundary.
+pub async fn read_call_output(
+    sessions: &AgentSessions,
+    head: SessionLocator,
+    read: &CallOutputRead,
+) -> HistoryToolReply {
+    let unknown = || {
+        HistoryToolReply::refused(
+            "unknown_call",
+            "no tool call with that call_id in this session",
+        )
+    };
+    let Ok(call_id) = CallId::from_str(&read.call_id) else {
+        return unknown();
+    };
+    let session = head.session_id();
+    let original = async |branch, checkpoint| {
+        let request = FeedCallRequest {
+            session,
+            branch,
+            checkpoint,
+            call: FeedCallTarget::Call(call_id),
+        };
+        match sessions.feed_call(request).await {
+            // A pruned checkpoint reads the head instead.
+            Ok(FeedCallOutcome::Call {
+                checkpoint: at,
+                call:
+                    FeedCall::Tool {
+                        call,
+                        result: Some(result),
+                    },
+            }) if at == checkpoint
+                && !matches!(result.parts().first(), Some(ToolResultPart::Text(text))
+                    if text.text().starts_with(REPLACED_TOOL_RESULT_MARKER)) =>
+            {
+                Some((call, result))
+            }
+            _ => None,
+        }
+    };
+    if let Some(found) = original(head.branch_id(), head.checkpoint_id()).await {
+        return call_output_page(read, found);
+    }
+    let mut appended = false;
+    let mut candidates = Vec::new();
+    let mut workflows = Vec::new();
+    let mut previous = None;
+    let mut cursor = FeedCursor::start(session);
+    for _ in 0..CALL_SCAN_PAGES {
+        let next = match sessions.feed_page(FeedPageRequest::after(cursor)).await {
+            Ok(FeedPage::Records { records, .. }) => {
+                for record in &records {
+                    let Some(checkpoint) = record_checkpoint(record) else {
+                        continue;
+                    };
+                    let branch = record.header().branch_id;
+                    for fact in record.facts() {
+                        match fact {
+                            FeedFact::HistoryAppended { tool_results, .. }
+                                if tool_results.contains(&call_id) =>
+                            {
+                                appended = true;
+                                candidates.push((branch, checkpoint));
+                            }
+                            // A pass's source is the head it started from.
+                            FeedFact::OperationAdvanced {
+                                kind: FeedOperationKind::Compaction { workflow_id },
+                                ..
+                            } if appended && !workflows.contains(workflow_id) => {
+                                workflows.push(*workflow_id);
+                                candidates.extend(previous.filter(|(at, _)| *at == branch));
+                            }
+                            _ => {}
+                        }
+                    }
+                    previous = Some((branch, checkpoint));
+                }
+                match records.last() {
+                    Some(last) => cursor.advanced_past(last),
+                    None => break,
+                }
+            }
+            Ok(FeedPage::BehindRetention { retained_from, .. }) => {
+                FeedCursor::new(session, FeedSeq::new(retained_from.get().saturating_sub(1)))
+            }
+            Ok(_) => break,
+            Err(error) => {
+                return HistoryToolReply::refused(
+                    "unavailable",
+                    format!("session history is unavailable: {error}"),
+                );
+            }
+        };
+        if next.applied() <= cursor.applied() {
+            break;
+        }
+        cursor = next;
+    }
+    candidates.dedup();
+    for (branch, checkpoint) in candidates.into_iter().rev() {
+        if let Some(found) = original(branch, checkpoint).await {
+            return call_output_page(read, found);
+        }
+    }
+    if !appended {
+        return unknown();
+    }
+    HistoryToolReply::refused(
+        "not_retained",
+        "that call's original output is no longer retained",
+    )
+}
+
+/// One page of a call's original text output.
+fn call_output_page(
+    read: &CallOutputRead,
+    (call, result): (Box<ToolCallBlock>, Box<ToolResultBlock>),
+) -> HistoryToolReply {
+    let text = result
+        .parts()
+        .iter()
+        .filter_map(|part| match part {
+            ToolResultPart::Text(text) => Some(text.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let omitted_parts = result
+        .parts()
+        .iter()
+        .filter(|part| !matches!(part, ToolResultPart::Text(_)))
+        .count();
+    let boundary = |mut at: usize| {
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let start = boundary(
+        usize::try_from(read.offset)
+            .unwrap_or(usize::MAX)
+            .min(text.len()),
+    );
+    let end = boundary(start.saturating_add(CALL_OUTPUT_PAGE_BYTES).min(text.len()));
+    let truncated = end < text.len();
+    HistoryToolReply::Ok(json!({
+        "call_id": read.call_id,
+        "tool": call.exposed_name().as_str(),
+        "bytes": text.len(),
+        "offset": start,
+        "text": &text[start..end],
+        "truncated": truncated,
+        "next_offset": truncated.then_some(end),
+        "omitted_parts": omitted_parts,
+    }))
+}
+
 /// The prose of the user and assistant items `records` commit, from the
 /// item reads the line already loaded to publish them, in batches for
 /// Home's index. Harness-authored items and empty prose are left out.
@@ -331,5 +538,278 @@ mod tests {
                 .iter()
                 .all(|registration| registration.definition().effect() == ToolEffect::ReadOnly)
         );
+        let read = history_tools()
+            .into_iter()
+            .find(|(name, ..)| *name == "sessions_read")
+            .unwrap()
+            .2;
+        assert_eq!(read["required"], json!([]));
+        assert_eq!(read["properties"]["call_id"]["maxLength"], 64);
+    }
+
+    /// One scripted session that has run `prompt`.
+    async fn scripted(
+        workspace: &std::path::Path,
+        script: Value,
+    ) -> (
+        AgentSessions,
+        plakous::sessions::OpenedSession,
+        plakous_offline_crash_harness::BoundaryController,
+        Arc<plakous_offline_crash_harness::script::ScriptPlan>,
+    ) {
+        use plakous::sessions::{
+            CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionOperationId,
+        };
+        use plakous_offline_crash_harness::{BoundaryController, protocol::CrashBoundary};
+        use std::sync::atomic::AtomicU64;
+
+        let sessions =
+            AgentSessions::new(SessionBackend::sqlite(workspace.join("runtime.sqlite")).unwrap())
+                .unwrap();
+        let controller = BoundaryController::quiet_from_evidence_path(
+            CrashBoundary::None,
+            workspace.join("evidence.jsonl"),
+        )
+        .unwrap();
+        let plan = Arc::new(serde_json::from_value(script).unwrap());
+        let binding = plakous_offline_crash_harness::scripted_runtime_binding_with_cursor(
+            workspace,
+            controller.clone(),
+            Arc::clone(&plan),
+            Arc::new(AtomicU64::new(1)),
+        )
+        .unwrap();
+        let CreateSessionOutcome::Created { session, .. } = sessions
+            .create(CreateSessionRequest::new(
+                SessionOperationId::new("history-call:create").unwrap(),
+                binding,
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("not created");
+        };
+        session
+            .agent()
+            .prompt("run it")
+            .await
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        (sessions, session, controller, plan)
+    }
+
+    /// Every call the feed appended a result for, with the checkpoint that
+    /// appended it, oldest first, and how many records the feed holds.
+    async fn appended_calls(
+        sessions: &AgentSessions,
+        session: plakous::model::SessionId,
+    ) -> (Vec<(CallId, plakous::model::CheckpointId)>, usize) {
+        let mut cursor = FeedCursor::start(session);
+        let (mut calls, mut count) = (Vec::new(), 0);
+        loop {
+            let FeedPage::Records { records, .. } = sessions
+                .feed_page(FeedPageRequest::after(cursor))
+                .await
+                .unwrap()
+            else {
+                panic!("feed behind retention");
+            };
+            let Some(last) = records.last() else {
+                return (calls, count);
+            };
+            cursor = cursor.advanced_past(last);
+            count += records.len();
+            for record in &records {
+                for fact in record.facts() {
+                    if let FeedFact::HistoryAppended { tool_results, .. } = fact {
+                        let at = record_checkpoint(record).unwrap();
+                        calls.extend(tool_results.iter().map(|call| (*call, at)));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn read(sessions: &AgentSessions, head: SessionLocator, arguments: Value) -> Value {
+        let read = CallOutputRead::of(&HistoryToolCall {
+            tool: "sessions_read".to_owned(),
+            arguments,
+        })
+        .unwrap();
+        match read_call_output(sessions, head, &read).await {
+            HistoryToolReply::Ok(value) => value,
+            HistoryToolReply::Error { code, .. } => json!({ "error": code }),
+        }
+    }
+
+    /// A tool output a manual compaction folded away is still read whole by
+    /// its `call_id`, in byte pages, from the commit that first appended it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sessions_read_by_call_id_pages_an_output_compaction_replaced() {
+        use plakous::sessions::{
+            CompactReason, CompactSessionOutcome, CompactSessionRequest, SessionOperationId,
+        };
+        use plakous_offline_crash_harness::script::SCRIPT_VERSION;
+
+        const OUTPUT_BYTES: usize = 40_000;
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path();
+        let (sessions, session, controller, plan) = scripted(
+            workspace,
+            json!({
+                "version": SCRIPT_VERSION,
+                "tool_result_bytes": OUTPUT_BYTES,
+                "steps": [
+                    {"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls"},
+                    {"output": {"text": "done"}}
+                ]
+            }),
+        )
+        .await;
+        let compaction = plakous_offline_crash_harness::scripted_compaction_runtime_binding(
+            workspace,
+            controller,
+            &plan,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        let CompactSessionOutcome::Compacted { target: head, .. } = sessions
+            .compact(CompactSessionRequest::new(
+                SessionOperationId::new("history-call:compact").unwrap(),
+                session.locator(),
+                CompactReason::Manual,
+                compaction,
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("not compacted");
+        };
+        let [(call_id, _)] = appended_calls(&sessions, head.session_id()).await.0[..] else {
+            panic!("one tool call");
+        };
+        let call_id = call_id.to_string();
+
+        let first = read(&sessions, head, json!({ "call_id": call_id })).await;
+        assert_eq!(first["tool"], "loopback_effect");
+        assert_eq!(first["bytes"], OUTPUT_BYTES);
+        assert_eq!(first["offset"], 0);
+        assert_eq!(first["truncated"], true);
+        assert_eq!(first["next_offset"], CALL_OUTPUT_PAGE_BYTES);
+        assert_eq!(
+            first["text"].as_str().unwrap(),
+            "x".repeat(CALL_OUTPUT_PAGE_BYTES)
+        );
+        let rest = read(
+            &sessions,
+            head,
+            json!({ "call_id": call_id, "offset": first["next_offset"] }),
+        )
+        .await;
+        assert_eq!(
+            rest["text"].as_str().unwrap().len(),
+            OUTPUT_BYTES - CALL_OUTPUT_PAGE_BYTES
+        );
+        assert_eq!(rest["truncated"], false);
+        assert_eq!(rest["next_offset"], Value::Null);
+
+        for unknown in ["00000000-0000-4000-8000-0000000000ff", "not-a-call"] {
+            assert_eq!(
+                read(&sessions, head, json!({ "call_id": unknown })).await,
+                json!({ "error": "unknown_call" })
+            );
+        }
+        assert!(
+            CallOutputRead::of(&HistoryToolCall {
+                tool: "sessions_read".to_owned(),
+                arguments: json!({"session": "s"}),
+            })
+            .is_none()
+        );
+        session.release().await.unwrap();
+    }
+
+    /// One long tool turn of far more than 64 checkpoints, where the
+    /// occupancy fence masked cold outputs mid-turn. After the strongest
+    /// prune, both a result still whole at the head and a masked one read
+    /// back whole by call id.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sessions_read_by_call_id_reads_whole_and_masked_outputs_after_a_long_turn() {
+        use plakous::sessions::PruneHistoryOutcome;
+        use plakous_offline_crash_harness::script::SCRIPT_VERSION;
+
+        const OUTPUT_BYTES: usize = 8_000;
+        const ROUNDS: usize = 24;
+        let directory = tempfile::tempdir().unwrap();
+        let mut steps = vec![
+            json!({"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls", "usage": {}});
+            ROUNDS
+        ];
+        steps.push(json!({"output": {"text": "done"}, "usage": {}}));
+        let (sessions, session, _, _) = scripted(
+            directory.path(),
+            json!({
+                "version": SCRIPT_VERSION,
+                "maximum_projected_input": 200_000,
+                "scheduled_compaction": true,
+                "content_sensitive_projection": true,
+                "tool_result_bytes": OUTPUT_BYTES,
+                "max_model_rounds": 96,
+                "steps": steps
+            }),
+        )
+        .await;
+        let head = session.locator();
+        session.release().await.unwrap();
+        let Ok(PruneHistoryOutcome::Pruned(_)) = sessions.prune_history(head).await else {
+            panic!("not pruned");
+        };
+        let (calls, records) = appended_calls(&sessions, head.session_id()).await;
+        assert_eq!(calls.len(), ROUNDS);
+        assert!(records > 64, "{records} feed records");
+        let at = |call, checkpoint| FeedCallRequest {
+            session: head.session_id(),
+            branch: head.branch_id(),
+            checkpoint,
+            call: FeedCallTarget::Call(call),
+        };
+        let mut stubs = Vec::new();
+        for (call, appended) in &calls {
+            let Ok(FeedCallOutcome::Call {
+                call:
+                    FeedCall::Tool {
+                        result: Some(result),
+                        ..
+                    },
+                ..
+            }) = sessions.feed_call(at(*call, head.checkpoint_id())).await
+            else {
+                panic!("{call} is in the head");
+            };
+            let [ToolResultPart::Text(text)] = result.parts() else {
+                panic!("{call} is text");
+            };
+            let masked = text.text().starts_with(REPLACED_TOOL_RESULT_MARKER);
+            if masked {
+                assert!(text.text().contains("Inspect the original by call_id"));
+                // Its append checkpoint is gone: only a pass source holds it.
+                assert!(!matches!(
+                    sessions.feed_call(at(*call, *appended)).await,
+                    Ok(FeedCallOutcome::Call { checkpoint, .. }) if checkpoint == *appended
+                ));
+            }
+            stubs.push(masked);
+        }
+        // One Stage 1 pass masked the oldest cold results and kept the rest.
+        assert_eq!(stubs, [[true; 7].as_slice(), &[false; ROUNDS - 7]].concat());
+        for (call, _) in &calls {
+            let reply = read(&sessions, head, json!({ "call_id": call.to_string() })).await;
+            assert_eq!(reply["bytes"], OUTPUT_BYTES, "{call}: {reply}");
+            assert_eq!(reply["text"], "x".repeat(OUTPUT_BYTES));
+            assert_eq!(reply["omitted_parts"], 0);
+        }
     }
 }

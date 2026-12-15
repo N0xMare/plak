@@ -196,6 +196,20 @@ impl CompactOrigin {
         matches!(self, Self::TurnFence { trigger } if trigger.pressure_forced())
     }
 
+    /// Whether Stage 1 observation masking runs first: only at the batched
+    /// occupancy trigger. A provider refusal contradicts the meter Stage 1
+    /// sizes its mask by and gets the turn's one recovery, and capacity or
+    /// segment pressure needs what masking does not give.
+    pub(in crate::runtime) const fn masks_observations_first(self) -> bool {
+        matches!(
+            self,
+            Self::Endpoint
+                | Self::TurnFence {
+                    trigger: FenceTrigger::Occupancy
+                }
+        )
+    }
+
     pub(in crate::runtime) const fn segment_pressure_only(self) -> bool {
         matches!(
             self,

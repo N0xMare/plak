@@ -6,6 +6,8 @@
 //! neither the native facet nor the fold can act because the whole session is
 //! one protected intent group, the driver replaces the bodies of the oldest
 //! completed tool results with bounded placeholders until the projection fits.
+//! The same machinery runs Stage 1 first at the occupancy trigger
+//! ([`Driver::mask_cold_observations`]), masking cold results across history.
 //!
 //! No model call is made, so the operation is durably recorded as a single
 //! atomic `Finalized` transition in one lease-fenced CAS: there is never an
@@ -21,26 +23,28 @@
 use crate::runtime::PromptCommand;
 use crate::runtime::compaction::continuation::with_post_compaction_note;
 use crate::runtime::compaction::placeholder::{
-    PlaceholderCandidate, PlaceholderSuccessor, collect_placeholder_candidates,
-    placeholder_successor, portable_placeholder_successor, replay_omission_successor,
+    PlaceholderCandidate, PlaceholderPass, PlaceholderSuccessor, collect_observation_candidates,
+    collect_placeholder_candidates, observation_mask_target, placeholder_successor,
+    portable_placeholder_successor, replay_omission_successor,
 };
 use crate::runtime::compaction::record::compaction_attempt_id;
 use crate::runtime::compaction::request::{
     compact_runtime_endpoint_error, compaction_fence_base_tokens, occupancy_gauge_percent,
-    portable_compaction_history,
+    portable_compaction_history, tool_group_fence_occupied_tokens,
 };
 use crate::runtime::compaction::{
     DurableCompactionIdentity, DurablePlaceholderEvidence, DurablePlaceholderRequestRecord,
     ExactCompactionRuntime, PLACEHOLDER_LANDING_PERCENT,
 };
+use crate::runtime::context::pending_user_segment;
 use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
 use crate::runtime::driver::Driver;
 use crate::runtime::driver::compaction::CompactionFitBasis;
 use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::observation::committed_compaction_summary;
 use crate::{
-    AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentEventKind,
-    AgentSessionEndpointError, ContextEvaluationAudit, DurableOperationKind,
+    AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentError, AgentErrorKind,
+    AgentEventKind, AgentSessionEndpointError, ContextEvaluationAudit, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, DurableOperationTransition, EventContext,
     RuntimeComponentKind, SemanticCompactionPublication, SessionWorkflowId, StoreAdmission,
 };
@@ -51,6 +55,7 @@ use plakous_model::{
 
 /// One accepted placeholders depth with the measurement that justified it.
 struct AcceptedPlaceholders {
+    pass: PlaceholderPass,
     count: usize,
     after: ContextEvaluationAudit,
     occupancy_after: Option<u64>,
@@ -298,6 +303,7 @@ impl Driver {
                                 &portable_history,
                                 &portable_candidates,
                                 0,
+                                PlaceholderPass::Rescue,
                             )
                             .await?;
                         history = portable_history;
@@ -305,6 +311,7 @@ impl Driver {
                         probe
                             .after
                             .map(|after| AcceptedPlaceholders {
+                                pass: PlaceholderPass::Rescue,
                                 count: 0,
                                 after,
                                 occupancy_after: probe.occupancy,
@@ -337,6 +344,168 @@ impl Driver {
             occupancy_before,
         )
         .await
+        .map_err(|error| compact_runtime_endpoint_error(&error))
+    }
+
+    /// Stage 1 of an automatic compaction: masks cold tool outputs, oldest
+    /// first, with no model call.
+    ///
+    /// It runs only at the batched trigger: when anchored occupancy, with a
+    /// prompt waiting to follow, has reached the scheduled trigger, which
+    /// carries a route's pricing-cliff reference and the host's trigger
+    /// percent. It lands when the successor and that prompt are at or below
+    /// [`observation_mask_target`] of the trigger. The source is measured
+    /// fresh, and each successor's reduction is scaled onto the anchored
+    /// occupancy the trigger compares against: a fresh `bytes/4` estimate can
+    /// be several times the provider's count. Masking more never grows a
+    /// successor (each candidate is larger than its placeholder and the pass
+    /// adds no per-result note), so the shallowest landing depth is bisected.
+    /// Returns `None`, publishing nothing, when Stage 2 must run instead:
+    /// nothing cold is eligible, the head is below the trigger, or masking
+    /// every candidate still misses the target.
+    pub(super) async fn mask_cold_observations(
+        &mut self,
+        active: Option<&PromptCommand>,
+        origin: super::super::compaction::CompactOrigin,
+        runtime: &ExactCompactionRuntime,
+        identity: DurableCompactionIdentity,
+        request: &AgentCompactSessionRequest,
+        source: DurableSessionAddress,
+    ) -> Result<Option<AgentCompactSessionOutcome>, AgentSessionEndpointError> {
+        let checkpoint = self.authority.checkpoint();
+        let canonical = checkpoint.manifest().canonical();
+        let history = canonical.history().clone();
+        let source_projection = canonical.projection().identity();
+        let candidates = collect_observation_candidates(&history);
+        let Some(source_harness_plan) = canonical.stable_prefix().resolved_harness_plan_identity()
+        else {
+            return Ok(None);
+        };
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let pending = request
+            .pending_user_input
+            .as_ref()
+            .map(|input| pending_user_segment(&checkpoint, input))
+            .transpose()?;
+        let Ok((status, before, _)) = self
+            .measure_placeholder_successor_with_wire_digest(runtime, identity, 0, &history)
+            .await
+        else {
+            return Ok(None);
+        };
+        let fresh = |status: &ContextStatus, audit: &ContextEvaluationAudit| {
+            status
+                .unanchored_occupancy_tokens()
+                .unwrap_or_else(|| audit.input_tokens())
+                .max(1)
+        };
+        let fresh_before = fresh(&status, &before);
+        let pending_fresh = match pending {
+            None => 0,
+            Some(pending) => {
+                let mut segments = history.segments().to_vec();
+                segments.push(pending);
+                let Ok(with_pending) = CanonicalHistory::new(segments) else {
+                    return Ok(None);
+                };
+                let Ok((status, audit, _)) = self
+                    .measure_placeholder_successor_with_wire_digest(
+                        runtime,
+                        identity,
+                        0,
+                        &with_pending,
+                    )
+                    .await
+                else {
+                    return Ok(None);
+                };
+                fresh(&status, &audit).saturating_sub(fresh_before)
+            }
+        };
+        let trigger_percent = self.read_compaction_trigger_percent().await;
+        let Some(trigger) = self
+            .with_compaction_schedule(status, trigger_percent)
+            .compaction_trigger_tokens()
+        else {
+            return Ok(None);
+        };
+        // The fence compares the trigger with occupancy anchored on the
+        // provider's last count; an unanchored head has only the estimate.
+        let occupancy = tool_group_fence_occupied_tokens(Some(fresh_before), self.context_anchor)
+            .unwrap_or(fresh_before);
+        // The prompt's fresh estimate, on the same anchored scale.
+        let pending_tokens = u64::try_from(
+            u128::from(pending_fresh) * u128::from(occupancy) / u128::from(fresh_before),
+        )
+        .unwrap_or(u64::MAX);
+        if occupancy.saturating_add(pending_tokens) < trigger {
+            return Ok(None);
+        }
+        let Some(target) = observation_mask_target(trigger).checked_sub(pending_tokens) else {
+            return Ok(None);
+        };
+        let mut landed = None;
+        let (mut low, mut high) = (1, candidates.len());
+        // The deepest pass first: when it misses, nothing shallower lands.
+        let mut count = high;
+        while low <= high {
+            let Ok(probe) = self
+                .probe_placeholder_depth(
+                    runtime,
+                    identity,
+                    &history,
+                    &candidates,
+                    count,
+                    PlaceholderPass::Observation,
+                )
+                .await
+            else {
+                // A probe failure keeps a depth that already landed.
+                break;
+            };
+            let lands = probe.after.filter(|after| {
+                let fresh_after = probe.occupancy.unwrap_or_else(|| after.input_tokens());
+                u128::from(occupancy) * u128::from(fresh_after)
+                    <= u128::from(target) * u128::from(fresh_before)
+            });
+            match lands {
+                Some(after) => {
+                    landed = Some(AcceptedPlaceholders {
+                        pass: PlaceholderPass::Observation,
+                        count,
+                        after,
+                        occupancy_after: probe.occupancy,
+                        wire_digest: probe.wire_digest,
+                        clears_fence: probe.clears_fence,
+                    });
+                    high = count - 1;
+                }
+                None if landed.is_none() => return Ok(None),
+                None => low = count + 1,
+            }
+            count = low + (high.saturating_sub(low)) / 2;
+        }
+        let Some(accepted) = landed else {
+            return Ok(None);
+        };
+        self.publish_placeholders(
+            active,
+            origin,
+            identity,
+            &request.operation_id,
+            source,
+            &history,
+            &candidates,
+            accepted,
+            source_projection,
+            source_harness_plan,
+            before,
+            Some(fresh_before),
+        )
+        .await
+        .map(Some)
         .map_err(|error| compact_runtime_endpoint_error(&error))
     }
 
@@ -374,7 +543,14 @@ impl Driver {
             return Ok(None);
         }
         let probe = self
-            .probe_placeholder_depth(runtime, identity, &portable, &candidates, accepted.count)
+            .probe_placeholder_depth(
+                runtime,
+                identity,
+                &portable,
+                &candidates,
+                accepted.count,
+                PlaceholderPass::Rescue,
+            )
             .await;
         let Ok(PlaceholdersProbe {
             after: Some(after),
@@ -391,6 +567,7 @@ impl Driver {
         Ok(Some((
             portable,
             AcceptedPlaceholders {
+                pass: PlaceholderPass::Rescue,
                 count: accepted.count,
                 after,
                 occupancy_after: occupancy,
@@ -425,12 +602,20 @@ impl Driver {
         let mut smallest = None;
         for count in 1..=candidates.len() {
             let probe = self
-                .probe_placeholder_depth(runtime, identity, history, candidates, count)
+                .probe_placeholder_depth(
+                    runtime,
+                    identity,
+                    history,
+                    candidates,
+                    count,
+                    PlaceholderPass::Rescue,
+                )
                 .await?;
             let Some(after) = probe.after else {
                 continue;
             };
             let accepted = AcceptedPlaceholders {
+                pass: PlaceholderPass::Rescue,
                 count,
                 after,
                 occupancy_after: probe.occupancy,
@@ -466,9 +651,10 @@ impl Driver {
         history: &CanonicalHistory,
         candidates: &[PlaceholderCandidate],
         count: usize,
+        pass: PlaceholderPass,
     ) -> Result<PlaceholdersProbe, AgentSessionEndpointError> {
         let successor = self
-            .placeholder_pass_successor(history, candidates, count, identity.workflow_id)
+            .placeholder_pass_successor(history, candidates, count, identity.workflow_id, pass)
             .map_err(|error| compact_runtime_endpoint_error(&error))?;
         let (status, after, wire_digest) = self
             .measure_placeholder_successor_with_wire_digest(
@@ -551,6 +737,7 @@ impl Driver {
         candidates: &[PlaceholderCandidate],
         count: usize,
         workflow_id: SessionWorkflowId,
+        pass: PlaceholderPass,
     ) -> Result<PlaceholderSuccessor, AgentError> {
         let checkpoint = self.authority.checkpoint();
         let source = checkpoint.manifest().canonical().history();
@@ -559,7 +746,7 @@ impl Driver {
         } else if history.identity() != source.identity() {
             portable_placeholder_successor(source, history, candidates, count, workflow_id)
         } else {
-            placeholder_successor(history, candidates, count, workflow_id)
+            pass.successor(history, candidates, count, workflow_id)
         }
     }
 
@@ -584,6 +771,7 @@ impl Driver {
             candidates,
             accepted.count,
             identity.workflow_id,
+            accepted.pass,
         )?;
         let after = accepted.after;
         let occupancy_after = accepted.occupancy_after;

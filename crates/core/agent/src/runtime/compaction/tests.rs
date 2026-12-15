@@ -595,6 +595,141 @@ mod placeholders {
         .expect("history")
     }
 
+    /// Stage 1 masks only cold results of at least 1 KiB: the ten newest stay
+    /// whole whatever their size, and so does anything under the floor.
+    #[test]
+    fn observation_masking_keeps_the_hot_tail_and_small_results() {
+        use crate::runtime::compaction::placeholder::{
+            OBSERVATION_HOT_TAIL_RESULTS, PlaceholderPass, collect_observation_candidates,
+        };
+        // Oldest first: cold 4000, cold 800, cold 1024, cold 1023, then the
+        // eleventh-newest 5000 just outside the hot tail, then ten 5000s.
+        let sizes = [4_000, 800, 1_024, 1_023]
+            .into_iter()
+            .chain([5_000; 1 + OBSERVATION_HOT_TAIL_RESULTS])
+            .collect::<Vec<usize>>();
+        // The oldest cold result also carries an image: only text reads back
+        // by call id, so Stage 1 never masks it.
+        let image = ToolResultPart::Image(
+            plakous_model::ImageBlock::new(
+                "image/png",
+                plakous_model::MediaSource::data_url("data:image/png;base64,AQID").expect("data"),
+            )
+            .expect("image"),
+        );
+        let mixed = ConversationItem::new(
+            EntryId::try_from(Uuid::from_u128(97)).expect("entry"),
+            Actor::Tool,
+            vec![ContentBlock::ToolResult(
+                ToolResultBlock::new(
+                    CallId::try_from(Uuid::from_u128(499)).expect("call"),
+                    ToolExecutionOwner::Local,
+                    ToolResultKind::Success,
+                    vec![
+                        ToolResultPart::Text(
+                            TextBlock::new("m".repeat(6_000), None).expect("text"),
+                        ),
+                        image.clone(),
+                    ],
+                    correlation(),
+                )
+                .expect("result block"),
+            )],
+            Provenance::ToolExecution,
+        )
+        .expect("result item");
+        let mut segments = vec![
+            HistorySegment::new(HistorySegmentKind::RecentIntent, vec![user(1, "read them")])
+                .expect("intent"),
+            HistorySegment::new(
+                HistorySegmentKind::ToolExchange,
+                vec![call(96, 499, "view_image", r#"{"path":"m.png"}"#), mixed],
+            )
+            .expect("image exchange"),
+        ];
+        for (index, size) in (0_u128..).zip(&sizes) {
+            segments.push(
+                HistorySegment::new(
+                    HistorySegmentKind::ToolExchange,
+                    vec![
+                        call(
+                            100 + 2 * index,
+                            500 + index,
+                            "read_file",
+                            &format!(r#"{{"path":"f{index}.txt"}}"#),
+                        ),
+                        result(101 + 2 * index, 500 + index, &"r".repeat(*size)),
+                    ],
+                )
+                .expect("exchange"),
+            );
+        }
+        let history = CanonicalHistory::new(segments).expect("history");
+        let candidates = collect_observation_candidates(&history);
+        let successor = PlaceholderPass::Observation
+            .successor(&history, &candidates, candidates.len(), workflow())
+            .expect("successor");
+        let bodies = placeholder_bodies(&successor.history);
+        assert_eq!(bodies.len(), 3, "the 4000, 1024 and eleventh-newest 5000");
+        for (body, (index, size)) in bodies.iter().zip([(0_u128, 4_000), (2, 1_024), (4, 5_000)]) {
+            let call_id = CallId::try_from(Uuid::from_u128(500 + index)).expect("call");
+            for expected in [
+                "tool: read_file\n".to_owned(),
+                format!("arguments: {{\"path\":\"f{index}.txt\"}}\n"),
+                format!("call_id: {call_id}\n"),
+                format!("removed_bytes: {size}\n"),
+                "Inspect the original by call_id if session history tools are available, or call \
+                 read_file again with the same arguments."
+                    .to_owned(),
+            ] {
+                assert!(body.contains(&expected), "{expected:?} missing from {body}");
+            }
+        }
+        let images = successor
+            .history
+            .segments()
+            .iter()
+            .flat_map(HistorySegment::items)
+            .flat_map(ConversationItem::blocks)
+            .filter(|block| {
+                matches!(block, ContentBlock::ToolResult(result)
+                    if result.parts().contains(&image) && result.parts().len() == 2)
+            })
+            .count();
+        assert_eq!(images, 1, "the image result stays whole");
+        let kept = successor
+            .history
+            .segments()
+            .iter()
+            .flat_map(HistorySegment::items)
+            .flat_map(ConversationItem::blocks)
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult(result) => match result.parts() {
+                    [ToolResultPart::Text(text)]
+                        if !text.text().starts_with(REPLACED_TOOL_RESULT_MARKER) =>
+                    {
+                        Some(text.text().len())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kept,
+            [&[800, 1_023][..], &[5_000; OBSERVATION_HOT_TAIL_RESULTS]].concat()
+        );
+        assert!(
+            harness_notes(&successor.history).is_empty(),
+            "Stage 1 adds no rescue note"
+        );
+        assert_eq!(compaction_segments(&successor.history), 1);
+        assert!(
+            collect_observation_candidates(&successor.history).is_empty(),
+            "a second pass finds nothing left to mask"
+        );
+    }
+
     fn reduction_cut() -> plakous_model::SemanticCompactionCut {
         use plakous_model::{
             ContextHistoryPlan, ConversationView, ReasoningBlock, ReasoningVisibility,
@@ -1321,6 +1456,19 @@ mod placeholders {
         let bodies = placeholder_bodies(&successor.history);
         assert_eq!(bodies.len(), 2);
 
+        // The rescue wording is exactly 0.0.6's, so its receipts replay.
+        assert_eq!(
+            bodies[0],
+            format!(
+                "{REPLACED_TOOL_RESULT_MARKER}\nThis is not the tool's output. The output of this \
+                 call was removed from the conversation to fit the context window; it is no \
+                 longer available to you here.\ntool: read_file\narguments: \
+                 {{\"path\":\"a.txt\",\"offset\":0,\"limit\":200}}\ncall_id: {}\n\
+                 removed_bytes: 4000\nIf you still need this content, call read_file again with \
+                 the same arguments. Do not guess or reconstruct what it said.",
+                CallId::try_from(Uuid::from_u128(20)).expect("call")
+            )
+        );
         // A read_file shape: the path, offset and limit come back verbatim.
         let read = &bodies[0];
         assert!(read.starts_with(REPLACED_TOOL_RESULT_MARKER));

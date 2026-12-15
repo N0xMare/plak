@@ -494,6 +494,10 @@ impl SummarizedTurns {
 /// reasoning survive. This prefix is presentation only.
 pub const PLACEHOLDER_NOTICE_PREFIX: &str = "Tool result placeholders:";
 
+/// Marker that opens every tool-result body an offline pass replaced, so a
+/// pass is idempotent and a reader can tell a placeholder from an original.
+pub const REPLACED_TOOL_RESULT_MARKER: &str = "[plak: tool result replaced]";
+
 /// Exact standalone notice written by offline passes, including older writers.
 pub const PLACEHOLDER_NOTICE_LINE: &str = "Tool result placeholders: tool result bodies and images in this conversation may have been replaced \
 with bounded placeholders to fit this request's context and size limits. Every tool call and its result remain paired; \

@@ -233,6 +233,21 @@ pub(in crate::runtime) enum CompactionReceiptKind {
     Abandonment,
 }
 
+/// Whether the published summary ends with the retrieval footer. A fold
+/// published before the footer existed rebuilds without one.
+pub(in crate::runtime) fn published_summary_footer(history: &CanonicalHistory) -> bool {
+    history
+        .segments()
+        .iter()
+        .flat_map(plakous_model::HistorySegment::items)
+        .flat_map(plakous_model::ConversationItem::blocks)
+        .any(|block| {
+            matches!(block, ContentBlock::Compaction(summary)
+                if summary.summary().lines().next_back()
+                    == Some(super::instruction::SUMMARY_RETRIEVAL_FOOTER))
+        })
+}
+
 pub(in crate::runtime) fn validate_compaction_receipt(
     recovered: &CommittedCheckpoint,
     stored: &StoredCheckpoint,
@@ -408,7 +423,11 @@ pub(in crate::runtime) fn validate_compaction_receipt(
             .context()
             .compaction_provenance()
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        let summary = compaction_summary_segment(identity, &response)?;
+        let summary = compaction_summary_segment(
+            identity,
+            &response,
+            published_summary_footer(manifest.canonical().history()),
+        )?;
         let native = operations.request.version >= 3;
         let (summary, successor, expected_cut, expected) = if native {
             // Publication chose a source-derived shape by an

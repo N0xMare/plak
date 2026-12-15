@@ -56,6 +56,7 @@ fn fresh_source_audit_enforces_the_minimum_even_below_the_landing_fence()
     }
     for (after, eligible) in [(951, false), (950, true)] {
         let candidate = AcceptedPlaceholders {
+            pass: super::PlaceholderPass::Rescue,
             count: 1,
             after: ContextEvaluationAudit::new(measurement, digest, after)?,
             occupancy_after: Some(after),

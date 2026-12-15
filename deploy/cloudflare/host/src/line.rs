@@ -567,14 +567,39 @@ impl LineHost for Host {
 }
 
 /// Answers the history tools' calls over Home RPC, one at a time, until
-/// every port is dropped with the activation.
+/// every port is dropped with the activation. A `sessions_read` by call id
+/// reads this line's own session feed instead.
 fn serve_history(
     platform: LinePlatform,
+    runtime: Arc<WorkerRuntime>,
+    actor: std::rc::Weak<LineActor<Host>>,
     mut requests: impl futures_util::Stream<Item = HistoryRequest> + Unpin + 'static,
 ) {
     use futures_util::StreamExt as _;
     wasm_bindgen_futures::spawn_local(async move {
         while let Some(HistoryRequest { call, reply }) = requests.next().await {
+            if let Some(read) = history::CallOutputRead::of(&call) {
+                let answer = match actor.upgrade() {
+                    None => Err("the line is shutting down".to_owned()),
+                    Some(actor) => {
+                        plakous::runtime::scope(runtime.clone(), Arc::new(UtcClock), async move {
+                            Ok(match actor.state().map_err(|error| error.to_string())? {
+                                None => HistoryToolReply::refused(
+                                    "unknown_call",
+                                    "this line has no session yet",
+                                ),
+                                Some(state) => {
+                                    history::read_call_output(&actor.sessions(), state.head, &read)
+                                        .await
+                                }
+                            })
+                        })
+                        .await
+                    }
+                };
+                let _ = reply.send(answer);
+                continue;
+            }
             let answer = async {
                 let call = serde_json::to_string(&call).map_err(|error| error.to_string())?;
                 let promise = platform
@@ -2130,10 +2155,7 @@ impl LineObject {
             .map_err(js_error)?;
         let (topology, requests) = topology::topology_port();
         let (history, history_requests) = history::history_port();
-        serve_history(
-            JsCast::unchecked_into(JsValue::clone(&platform)),
-            history_requests,
-        );
+        let history_platform = JsCast::unchecked_into(JsValue::clone(&platform));
         let host = Host {
             database,
             sql,
@@ -2149,6 +2171,12 @@ impl LineObject {
         };
         let actor = Rc::new(LineActor::new(host, object, sessions));
         let _ = actor.host().actor.set(Rc::downgrade(&actor));
+        serve_history(
+            history_platform,
+            runtime.clone(),
+            Rc::downgrade(&actor),
+            history_requests,
+        );
         let alarm = actor
             .host()
             .database()

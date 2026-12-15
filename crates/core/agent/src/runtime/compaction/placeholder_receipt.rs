@@ -1,8 +1,7 @@
 //! Source-derived offline receipts, including exact history and context replay.
 
 use super::placeholder::{
-    collect_placeholder_candidates, placeholder_successor, portable_placeholder_successor,
-    replay_omission_successor,
+    PlaceholderPass, portable_placeholder_successor, replay_omission_successor,
 };
 use super::request::portable_compaction_history;
 use super::{
@@ -85,15 +84,21 @@ fn validate_successor(
     let canonical = source_manifest.canonical();
     let history = canonical.history();
     let portable = portable_compaction_history(history)?;
-    for input in [history, &portable] {
+    // Stage 1 runs on the unchanged history only; the rescue rung may also
+    // run on its portable projection.
+    let inputs = PlaceholderPass::ALL
+        .into_iter()
+        .map(|pass| (history, pass))
+        .chain([(&portable, PlaceholderPass::Rescue)]);
+    for (input, pass) in inputs {
         let count = usize::try_from(request.replaced_results).map_err(|_| refuse())?;
-        let candidates = collect_placeholder_candidates(input);
+        let candidates = pass.candidates(input);
         let successor = if count == 0 {
             replay_omission_successor(history, input, identity.workflow_id)
         } else if input.identity() != history.identity() {
             portable_placeholder_successor(history, input, &candidates, count, identity.workflow_id)
         } else {
-            placeholder_successor(input, &candidates, count, identity.workflow_id)
+            pass.successor(input, &candidates, count, identity.workflow_id)
         };
         let Ok(successor) = successor else {
             continue;
