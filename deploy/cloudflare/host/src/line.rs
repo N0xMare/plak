@@ -1063,8 +1063,7 @@ async fn configure(
         // A job host lets a released session hand its promoted jobs to the
         // runner instead of stopping them.
         builder = plakous::agent::select_runner_backend(builder, Arc::new(backend))
-            .job_host(Arc::new(LocalJobHost::new()))
-            .post_compaction_note(Arc::new(plakous::tools::plan_restoration_note));
+            .job_host(Arc::new(LocalJobHost::new()));
     }
     Ok(builder)
 }
