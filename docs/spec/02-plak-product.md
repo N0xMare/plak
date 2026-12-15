@@ -1364,9 +1364,11 @@ actors and is not a second runtime.
   (10 minutes when unset, at most 14, `0` for none), held by one timer that
   each call or wake restarts, so a follow-up turn in it skips configuring
   and opening the session; closing frees it at once. Its runner channel is
-  released on its own schedule; its next turn binds again as the same host
-  instance before it starts, waiting as a reopen does while the runner has
-  no free channel. A spawned child is released at once.
+  released on its own schedule; its next turn starts at once and binds
+  again as the same host instance beside it, its runner calls waiting for
+  that bind. While the runner has no free channel the turn still starts,
+  and its runner calls wait for one on the same short pace until it frees or
+  their call is cancelled. A spawned child is released at once.
 - **Providers.** Line objects call the credential gateway (section 4.7).
   Admission fails closed without the gateway key. A reset after possible
   dispatch reattaches or settles as `OutcomeUnknown` under chapter 01 section

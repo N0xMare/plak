@@ -847,3 +847,184 @@ fn an_interrupting_stop_cancels_the_running_turn() {
         assert!(state.turn.is_none(), "{state:?}");
     });
 }
+
+/// When the line's owner renewal fires next.
+fn renewal_at(actor: &LineActor<Host>) -> Option<i64> {
+    actor
+        .transaction(|protocol| {
+            Ok(protocol.sql().optional(
+                concat!(
+                    "SELECT ",
+                    crate::sql_i64!("deadline"),
+                    " FROM object_protocol_timer WHERE kind='owner_renewal'"
+                ),
+                &[],
+                |row| row.i64(0),
+            )?)
+        })
+        .unwrap()
+}
+
+/// A revision-5 line whose follow-up turn ran and settled, its session
+/// still open, and whose idle renewal then gave its runner channel back:
+/// the next turn is warm.
+async fn warm_line(extra: &[Value]) -> (SessionLine, LineActor<Host>) {
+    let line = revision_five_line(steps(extra)).await;
+    let actor = line.activate(line.current());
+    line.submit(&actor, "cmd-2", "count once");
+    actor.drive().await;
+    assert!(actor.state().unwrap().unwrap().turn.is_none());
+    actor.renew().await;
+    assert!(
+        actor.runner_owner().is_none(),
+        "the idle line kept its channel"
+    );
+    assert!(actor.session.borrow().is_some(), "the session went cold");
+    (line, actor)
+}
+
+#[test]
+fn a_warm_turn_reaches_its_model_before_its_channel_opens_and_gives_it_back_when_idle() {
+    local(async {
+        let gate = GateHandle::new();
+        let warm = json!({"gate": gate.script(), "output": {"text": "warm"}});
+        let (line, actor) = warm_line(&[warm]).await;
+        let runner = &line.fixture.runner;
+        let (open, hold) = oneshot::channel();
+        *runner.hold.borrow_mut() = Some(hold);
+        let (opens, channels) = (runner.opens.get(), runner.channels.borrow().len());
+        line.submit(&actor, "cmd-3", "warm");
+        let started = async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), gate.entered())
+                .await
+                .expect("the model started while the channel was still opening");
+            assert_eq!(runner.opens.get(), opens + 1, "the turn opened no channel");
+            assert_eq!(runner.channels.borrow().len(), channels);
+            assert!(actor.runner_owner().is_none());
+            gate.release();
+            let _ = open.send(());
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            futures_util::future::join(actor.drive(), started),
+        )
+        .await
+        .expect("the warm turn settles");
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        // The turn called no tool, yet settled holding the channel it
+        // opened, and gives it back at the idle release, not a third of a
+        // lease later.
+        assert_eq!(runner.opens.get(), opens + 1);
+        assert!(actor.runner_owner().is_some(), "{:?}", actor.host().reports);
+        assert_eq!(
+            renewal_at(&actor),
+            Some(actor.host().now.get() + super::super::super::IDLE_RELEASE_MS)
+        );
+        actor.renew().await;
+        assert!(actor.runner_owner().is_none());
+        assert!(
+            runner
+                .channels
+                .borrow()
+                .iter()
+                .all(|channel| channel.closed.get())
+        );
+    });
+}
+
+#[test]
+fn a_tool_call_in_a_warm_turn_takes_the_channel_its_turn_is_opening() {
+    local(async {
+        let shell: Vec<Value> = serde_json::from_str(SHELL_STEPS).unwrap();
+        let (line, actor) =
+            warm_line(&[shell[1].clone(), json!({"output": {"text": "again"}})]).await;
+        let runner = &line.fixture.runner;
+        let (open, hold) = oneshot::channel();
+        *runner.hold.borrow_mut() = Some(hold);
+        let (opens, channels) = (runner.opens.get(), runner.channels.borrow().len());
+        line.submit(&actor, "cmd-3", "count again");
+        // The tool call comes while the channel is still opening.
+        let slow = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let _ = open.send(());
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            futures_util::future::join(actor.drive(), slow),
+        )
+        .await
+        .expect("the warm turn settles");
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        assert_eq!(line.fixture.runs(), 2, "{:?}", actor.host().reports);
+        assert_eq!(
+            runner.opens.get(),
+            opens + 1,
+            "the tool call opened another"
+        );
+        assert_eq!(runner.channels.borrow().len(), channels + 1);
+        let calls = journal_calls(&actor);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(
+            calls.iter().all(|call| call.acked && call.consumed),
+            "{calls:?}"
+        );
+        actor.renew().await;
+        assert!(
+            runner
+                .channels
+                .borrow()
+                .iter()
+                .all(|channel| channel.closed.get())
+        );
+    });
+}
+
+/// A warm turn whose runner has no free channel still starts at once: its
+/// tool call waits for a channel, as the turn would have before it started,
+/// and runs once one frees.
+#[test]
+fn a_tool_call_in_a_warm_turn_waits_for_a_free_channel() {
+    local(async {
+        let shell: Vec<Value> = serde_json::from_str(SHELL_STEPS).unwrap();
+        let (line, actor) =
+            warm_line(&[shell[1].clone(), json!({"output": {"text": "again"}})]).await;
+        let runner = &line.fixture.runner;
+        runner.busy.set(true);
+        line.submit(&actor, "cmd-3", "count again");
+        let free = async {
+            tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+            assert_eq!(line.fixture.runs(), 1, "the tool ran without a channel");
+            runner.busy.set(false);
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            futures_util::future::join(actor.drive(), free),
+        )
+        .await
+        .expect("the warm turn settles");
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        assert_eq!(line.fixture.runs(), 2, "{:?}", actor.host().reports);
+        let calls = journal_calls(&actor);
+        assert!(
+            calls.iter().all(|call| call.acked && call.consumed),
+            "{calls:?}"
+        );
+        actor.renew().await;
+        assert!(actor.runner_owner().is_none());
+    });
+}

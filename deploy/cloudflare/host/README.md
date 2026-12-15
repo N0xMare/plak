@@ -209,9 +209,13 @@ A settled root line that holds its open session is kept for a warm window
 first, `LINE_WARM_MS` (600000 ms when unset, at most 840000, `0` releases at
 once), on one timer that each call or alarm restarts, so a follow-up turn
 finds its session open and reports `configured warm`. Its runner channel
-still goes back 2 s after the turn; its next turn binds again as the same
-host instance before it starts, which the runner lets re-adopt its owner,
-and waits as a reopen does while the runner has no free channel. A spawned
+still goes back 2 s after the turn; its next turn starts at once and binds
+again beside its first model call as the same host instance, which the
+runner lets re-adopt its owner. A runner call of the turn waits for that
+bind rather than opening another channel, and a turn that calls no tool
+still gives the channel back 2 s after it ends. While the runner has no free
+channel the turn still starts, and its runner calls wait for one on the 1 s
+pace a reopen waits on. A spawned
 child, a parked line and a closed line are released at once. The window
 costs duration while it lasts, about 77 GB-s per idle root line at the
 default, and nothing once it ends.

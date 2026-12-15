@@ -189,6 +189,11 @@ struct Runner {
     sever: Cell<bool>,
     nonce: Cell<u64>,
     channels: RefCell<Vec<Rc<Channel>>>,
+    /// Holds the next channel open until the test answers it, as a slow
+    /// relay to the runner.
+    hold: RefCell<Option<oneshot::Receiver<()>>>,
+    /// Channel opens asked for, held or not.
+    opens: Cell<u32>,
 }
 
 struct Channel {
@@ -246,7 +251,12 @@ struct Opener(Rc<Runner>);
 
 impl RunnerHost for Opener {
     fn open(&self) -> LocalFuture<'_, Result<Rc<dyn RunnerChannel>, HostError>> {
+        self.0.opens.set(self.0.opens.get() + 1);
+        let hold = self.0.hold.borrow_mut().take();
         Box::pin(async move {
+            if let Some(hold) = hold {
+                let _ = hold.await;
+            }
             if self.0.busy.get() {
                 return Err(Box::new(RunnerBusy(
                     "the runner has no free channel (1 of 1 in use)".into(),
@@ -465,6 +475,8 @@ impl Fixture {
                 sever: Cell::new(false),
                 nonce: Cell::new(0),
                 channels: RefCell::new(Vec::new()),
+                hold: RefCell::new(None),
+                opens: Cell::new(0),
             }),
             root: path,
             _root: root,

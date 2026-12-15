@@ -528,6 +528,7 @@ impl<H: LineHost> LineActor<H> {
             verb: verb.to_owned(),
             payload: call.payload().clone(),
         };
+        self.wait_for_free_channel(call, owner.as_ref()).await;
         let Some((call_id, attempt)) = keyed else {
             return self.read(call, owner.as_ref(), operation).await;
         };
@@ -543,6 +544,33 @@ impl<H: LineHost> LineActor<H> {
             self.keyed_gate.lock().await
         };
         self.keyed(call, &owner, operation, &call_id, attempt).await
+    }
+
+    /// A call of a warm turn that started while the line's runner had no
+    /// free channel waits for one at the busy pace, as a turn not yet
+    /// started waits, until a channel opens, the open fails otherwise, or
+    /// its caller cancels it. The call itself then meets the outcome.
+    async fn wait_for_free_channel(&self, call: &RunnerCall, owner: Option<&LineOwner>) {
+        while self.channel_busy.get() && !call.cancellation().is_cancelled() {
+            let opened = self.owned_link(owner).await.is_ok();
+            if opened || !matches!(&*self.link_failure.borrow(), Some(LinkError::Busy(_))) {
+                self.channel_busy.set(false);
+                return;
+            }
+            let Some(route) = self
+                .transaction(|protocol| journal::placement(protocol))
+                .ok()
+                .flatten()
+                .and_then(|placement| self.host.runner(&placement.runner))
+            else {
+                return;
+            };
+            let pace = route
+                .host
+                .sleep(super::super::RUNNER_BUSY_RETRY_MS.unsigned_abs());
+            let cancelled = pin!(call.cancellation().cancelled());
+            select(pace, cancelled).await;
+        }
     }
 
     /// An unkeyed read, observation or build read: sent once per channel,

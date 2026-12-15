@@ -361,6 +361,9 @@ pub struct LineActor<H: LineHost> {
     lease_ms: Cell<u64>,
     steer_pending: Cell<bool>,
     steer_waker: RefCell<Option<std::task::Waker>>,
+    /// The warm turn's channel open met a runner with no free channel: its
+    /// runner calls wait for one.
+    channel_busy: Cell<bool>,
 }
 
 enum Step {
@@ -447,6 +450,7 @@ impl<H: LineHost> LineActor<H> {
             lease_ms: Cell::new(0),
             steer_pending: Cell::new(false),
             steer_waker: RefCell::new(None),
+            channel_busy: Cell::new(false),
         }
     }
 
@@ -848,23 +852,32 @@ impl<H: LineHost> LineActor<H> {
                     Ensured::Step(step) => Ok(step),
                     Ensured::Ready(agent, setup) => {
                         let owner = self.session_owner();
-                        if !reopened
-                            && let Some(owner) = &owner
-                            && let Some(step) = self.hold_channel(owner).await?
-                        {
-                            return Ok(step);
-                        }
                         self.mark(TimingPhase::Configured, Some(setup));
                         // A reopened session holds a newer lease: it adopts
                         // the line on the runner and replays the calls a
                         // reset interrupted.
-                        if reopened && let Some(owner) = owner {
-                            self.reconcile_runner(&owner).await;
+                        if reopened && let Some(owner) = &owner {
+                            self.reconcile_runner(owner).await;
                         }
-                        match self.state()?.and_then(|state| state.turn) {
-                            Some(turn) if !turn.held => self.run_turn(&state, &agent, turn).await,
-                            _ => Ok(Step::Progress),
+                        let Some(turn) = self.state()?.and_then(|state| state.turn) else {
+                            return Ok(Step::Progress);
+                        };
+                        if turn.held {
+                            return Ok(Step::Progress);
                         }
+                        // A session still open from an earlier turn gave its
+                        // channel back since: the turn starts at once while
+                        // the channel opens beside it. The open is polled
+                        // first, so it holds `link_gate` before the turn can
+                        // reach its settle.
+                        let warm = owner.filter(|_| !reopened);
+                        let ((), step) = futures_util::future::join(
+                            self.prewarm_channel(warm.as_ref()),
+                            self.run_turn(&state, &agent, turn),
+                        )
+                        .await;
+                        self.channel_busy.set(false);
+                        step
                     }
                 }
             }
@@ -1450,18 +1463,26 @@ impl<H: LineHost> LineActor<H> {
         Ok(Step::Deferred)
     }
 
-    /// Takes a runner channel for a turn on a session still open from an
-    /// earlier turn, which gave its channel back since. As a reopen does,
-    /// the turn starts only once it holds one, waiting while the runner has
-    /// none free, so its runner calls never meet a full runner. Any other
-    /// failure is left to the turn's runner calls.
-    async fn hold_channel(&self, owner: &LineOwner) -> Result<Option<Step>> {
-        if self.owned_link(Some(owner)).await.is_ok() {
-            return Ok(None);
-        }
-        match self.link_failure.take() {
-            Some(LinkError::Busy(busy)) => self.wait_for_channel("start", &busy).map(Some),
-            _ => Ok(None),
+    /// Opens a runner channel holding `owner` for a turn on a session still
+    /// open from an earlier turn, which gave its channel back since, while
+    /// the turn starts beside it. It holds `link_gate` while it opens, so a
+    /// tool call that needs the channel first awaits this open rather than
+    /// making another, and the turn's settle sees the channel it held. A
+    /// runner with no free channel leaves the turn's runner calls to wait
+    /// for one, as the turn would have before it started; any other failure
+    /// is left to them as any of their calls would meet it.
+    async fn prewarm_channel(&self, owner: Option<&LineOwner>) {
+        let Some(owner) = owner else {
+            return;
+        };
+        if self.owned_link(Some(owner)).await.is_err() {
+            let failure = self.link_failure.take();
+            self.channel_busy
+                .set(matches!(failure, Some(LinkError::Busy(_))));
+            self.host.report(&format!(
+                "line runner channel: {}",
+                failure.map_or_else(|| "not opened".to_owned(), |error| error.to_string())
+            ));
         }
     }
 
@@ -1524,6 +1545,9 @@ impl<H: LineHost> LineActor<H> {
 
     async fn settle(&self, command: &str, turn: Option<&str>) -> Result<Step> {
         self.publish_feed().await?;
+        // A channel still opening for this turn finishes first, so a turn
+        // that ends before its channel opens gives that channel back below.
+        drop(self.link_gate.lock().await);
         // A line that runs no next turn soon gives its runner channel back
         // at this renewal, not a third of a lease later: the runner serves a
         // bounded number of channels, and a held one keeps this object in
