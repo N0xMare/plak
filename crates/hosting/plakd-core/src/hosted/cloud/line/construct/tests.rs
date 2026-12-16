@@ -336,6 +336,14 @@ fn the_line_prompt_carries_the_agreements_its_tools_earn() -> TestResult {
     assert!(!hub.contains("end your turn while children run"));
     assert!(!hub.contains("sleep-poll"));
 
+    // An external agent tool earns the untrusted-data paragraph without MCP.
+    let external = instructions(&registry(&["submit_result", "external_agent_read"], false)?)?;
+    assert_eq!(
+        external.matches(UNTRUSTED_TOOL_DATA_AGREEMENTS).count(),
+        1,
+        "{external}"
+    );
+
     let leaf = instructions(&registry(&["submit_result", "list_agents"], false)?)?;
     assert!(leaf.contains(PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS));
     for paragraph in [

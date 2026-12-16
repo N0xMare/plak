@@ -820,12 +820,8 @@ impl NestedCall for McpNested {
                 Ok(result) => result,
                 Err(outcome) => return Err(outcome.joined_text()),
             };
-            let outcome = crate::mcp::map_call_result(
-                self.record.server().as_str(),
-                self.record.mcp_name(),
-                result,
-            )
-            .map_err(|error| error.to_string())?;
+            let outcome = crate::mcp::map_call_result(&self.record, result)
+                .map_err(|error| error.to_string())?;
             framed_value(&outcome)
         })
     }

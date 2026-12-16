@@ -18,7 +18,7 @@ use super::client::McpClient;
 use super::error::{McpError, McpErrorKind};
 use super::protocol::{McpCallResult, McpContent};
 use super::record::McpToolRecord;
-use super::result::map_call_result;
+use super::result::{map_call_result, record_header};
 
 const MCP_TOOL_VERSION: &str = "1";
 const OUTPUT_MAX_PARTS: u32 = 128;
@@ -214,7 +214,6 @@ impl ToolExecutor for McpToolExecutor {
                     "mcp tool arguments must be an object",
                 ));
             };
-            let (server, tool) = (self.record.server().as_str(), self.record.mcp_name());
             match checked_call(
                 client,
                 &self.record,
@@ -223,7 +222,7 @@ impl ToolExecutor for McpToolExecutor {
             )
             .await?
             {
-                Ok(result) => map_call_result(server, tool, result),
+                Ok(result) => map_call_result(&self.record, result),
                 Err(outcome) => Ok(outcome),
             }
         })
@@ -240,7 +239,10 @@ async fn checked_call(
     arguments: Map<String, Value>,
     cancellation: &CancellationToken,
 ) -> Result<Result<McpCallResult, ToolOutcome>, ToolRuntimeError> {
-    let (server, tool) = (record.server().as_str(), record.mcp_name());
+    // A client error may carry the server's own text, so it follows the
+    // untrusted header, which names the tool by its exposed name.
+    let header = record_header(record);
+    let tool = record.mcp_name();
     if cancellation.is_cancelled() {
         return Err(ToolRuntimeError::new(
             ToolRuntimeErrorKind::Cancelled,
@@ -251,7 +253,8 @@ async fn checked_call(
         Ok(true) => {}
         Ok(false) => return ToolOutcome::failure_text(TOOL_CHANGED).map(Err),
         Err(error) => {
-            return ToolOutcome::failure_text(format!("{error}; the call was not sent")).map(Err);
+            return ToolOutcome::failure_text(format!("{header}\n{error}; the call was not sent"))
+                .map(Err);
         }
     }
     let call = Box::pin(client.call_tool(tool, arguments));
@@ -259,15 +262,17 @@ async fn checked_call(
         Either::Left((Ok(result), _)) => Ok(Ok(result)),
         Either::Left((Err(error), _)) if error.may_have_acted() => {
             ToolOutcome::outcome_unknown_text(format!(
-                "{error}; it may have acted; nothing was retried"
+                "{header}\n{error}; it may have acted; nothing was retried"
             ))
             .map(Err)
         }
         Either::Left((Err(error), _)) => {
-            ToolOutcome::failure_text(format!("{error}; the call did not run")).map(Err)
+            ToolOutcome::failure_text(format!("{header}\n{error}; the call did not run")).map(Err)
         }
         Either::Right(_) => ToolOutcome::outcome_unknown_text(format!(
-            "mcp call {server}/{tool} was cancelled after it was sent; it may have acted; nothing was retried"
+            "mcp call {}/{} was cancelled after it was sent; it may have acted; nothing was retried",
+            record.server(),
+            record.exposed_name().as_str()
         ))
         .map(Err),
     }
@@ -305,7 +310,7 @@ impl McpClient {
             return ToolOutcome::failure_text(format!(
                 "mcp result of {}/{} exceeds {} MiB",
                 record.server(),
-                record.mcp_name(),
+                record.exposed_name().as_str(),
                 OUTPUT_MAX_BYTES >> 20
             ))
             .map(Err);

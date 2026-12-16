@@ -498,10 +498,15 @@ fn enroll_sources(
     Ok((enrolled, resolved))
 }
 
+/// The prefix of the external agent tools' names, whose results frame the
+/// platform's answers as untrusted data.
+const EXTERNAL_AGENT_PREFIX: &str = "external_agent_";
+
 /// The working-agreement paragraphs the line's tools earn: topology, wait
 /// and assignment for the granted tree tools, and the untrusted-data
-/// paragraph when an MCP server executes one of its tools (whether presented
-/// directly or deferred behind `tool_call` / `tools.call`). The tree host
+/// paragraph when an MCP server or an external agent platform answers one
+/// of its tools (whether presented directly or deferred behind `tool_call`
+/// / `tools.call`). The tree host
 /// wakes an idle root on a child's result or question, so a root gets the
 /// wording for a host that wakes it; a child gets the wording for one that
 /// does not.
@@ -511,15 +516,23 @@ fn agreements(
     host_wakes: bool,
 ) -> ProductAgreementPack {
     let mcp = registry.definitions().iter().find_map(|definition| {
+        let external = definition
+            .name()
+            .as_str()
+            .starts_with(EXTERNAL_AGENT_PREFIX);
         registry
             .identity(definition.name())
-            .filter(|identity| matches!(identity.owner(), ToolOwnerClass::Mcp(_)))
+            .filter(|identity| external || matches!(identity.owner(), ToolOwnerClass::Mcp(_)))
             .map(|_| definition.name().clone())
     });
-    let deferred_mcp = deferred
-        .tools()
-        .iter()
-        .any(|tool| matches!(tool.registration().owner(), ToolOwnerClass::Mcp(_)));
+    let deferred_mcp = deferred.tools().iter().any(|tool| {
+        matches!(tool.registration().owner(), ToolOwnerClass::Mcp(_))
+            || tool
+                .registration()
+                .name()
+                .as_str()
+                .starts_with(EXTERNAL_AGENT_PREFIX)
+    });
     let pack = ProductAgreementPack::with_host_wake(host_wakes);
     match mcp {
         Some(name) => pack.with_untrusted_tool_data(name),

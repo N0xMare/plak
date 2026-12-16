@@ -425,7 +425,8 @@ impl McpClient {
                         .sent()
                 })
             })
-            .map_err(|error| error.prefixed(&format!("mcp server {} {name}", self.server)))
+            // The listed name may hold any text; the caller names the tool.
+            .map_err(|error| error.prefixed(&format!("mcp server {} tools/call", self.server)))
     }
 
     /// Ends the connection: `DELETE` for an HTTP session, termination for a

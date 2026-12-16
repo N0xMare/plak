@@ -93,13 +93,6 @@ impl Tool {
         }
     }
 
-    /// Whether a successful result carries text the remote platform wrote:
-    /// a thread's messages, or its title and last output in a listing or
-    /// status.
-    const fn carries_messages(self) -> bool {
-        matches!(self, Self::Read | Self::Wait | Self::List | Self::Status)
-    }
-
     /// Spawn and send start paid remote work and are never replayed.
     const fn effect(self) -> ToolEffect {
         match self {
@@ -1064,6 +1057,17 @@ fn failure(provider: Option<&str>, error: &ExternalAgentError) -> Value {
     value
 }
 
+impl ExternalAgentTool {
+    /// `value` rendered under the untrusted line of `provider`'s answers.
+    fn framed(&self, provider: &str, value: &Value) -> String {
+        format!(
+            "{}\n{}",
+            untrusted_header(provider, self.tool.name()),
+            rendered(value.clone())
+        )
+    }
+}
+
 impl ToolExecutor for ExternalAgentTool {
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
@@ -1082,20 +1086,13 @@ impl ToolExecutor for ExternalAgentTool {
             let work = Box::pin(detached(run(provider, call)));
             let cancelled = Box::pin(context.cancellation().cancelled());
             match select(work, cancelled).await {
+                // Whatever the platform answered, a result or an error, is a
+                // third party's text: its messages, titles, outputs and
+                // error messages open with the untrusted line.
                 Either::Left((Some(Ok(value)), _)) => {
-                    // A remote agent's messages, titles and outputs are a
-                    // third party's text: a result that carries them opens
-                    // with the untrusted line.
-                    let header = self
-                        .tool
-                        .carries_messages()
-                        .then(|| untrusted_header(id, self.tool.name()));
-                    let reserve = header.as_ref().map_or(0, |header| header.len() + 1);
-                    match fit_within(value, MAX_TOOL_OUTPUT_BYTES - reserve) {
-                        Ok(text) => ToolOutcome::success_text(match header {
-                            Some(header) => format!("{header}\n{text}"),
-                            None => text,
-                        }),
+                    let header = untrusted_header(id, self.tool.name());
+                    match fit_within(value, MAX_TOOL_OUTPUT_BYTES - header.len() - 1) {
+                        Ok(text) => ToolOutcome::success_text(format!("{header}\n{text}")),
                         Err(too_large) => ToolOutcome::failure_text(too_large),
                     }
                 }
@@ -1104,10 +1101,10 @@ impl ToolExecutor for ExternalAgentTool {
                     value["note"] = Value::from(
                         "The platform may have acted on this request; nothing was retried. Check external_agent_list or external_agent_status before trying again.",
                     );
-                    ToolOutcome::outcome_unknown_text(rendered(value))
+                    ToolOutcome::outcome_unknown_text(self.framed(id, &value))
                 }
                 Either::Left((Some(Err(error)), _)) => {
-                    ToolOutcome::failure_text(rendered(failure(Some(id), &error)))
+                    ToolOutcome::failure_text(self.framed(id, &failure(Some(id), &error)))
                 }
                 Either::Left((None, _)) => Err(ToolRuntimeError::new(
                     ToolRuntimeErrorKind::Execution,

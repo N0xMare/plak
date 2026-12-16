@@ -166,7 +166,8 @@ export async function testIngress() {
     check(await page.text() === "fixture", "body from asset binding");
     const csp = page.headers.get("content-security-policy")?.split("; ");
     for (const rule of ["script-src 'self'", "connect-src 'self'", "require-trusted-types-for 'script'",
-        "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'"]) {
+        "trusted-types svelte-trusted-html plak-service-worker", "frame-ancestors 'none'",
+        "form-action 'none'", "object-src 'none'", "base-uri 'none'"]) {
         check(csp?.includes(rule), "enforced CSP: " + rule);
     }
     for (const [name, value] of Object.entries({

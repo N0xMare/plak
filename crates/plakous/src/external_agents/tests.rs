@@ -716,28 +716,19 @@ async fn call(
     let outcome = executor.execute(invocation, context).await.unwrap();
     let text = outcome.joined_text();
     assert!(text.len() <= MAX_TOOL_OUTPUT_BYTES, "{}", text.len());
-    // A successful read, wait, list or status carries a remote agent's
-    // text, so it opens with the untrusted line; nothing else does.
-    let framed = outcome.kind() == ToolOutcomeKind::Success
-        && matches!(
-            tool,
-            "external_agent_read"
-                | "external_agent_wait"
-                | "external_agent_list"
-                | "external_agent_status"
-        );
+    // Whatever the platform answered, a result or an error, opens with the
+    // untrusted line; a refusal before the platform was asked, or a
+    // cancellation, is the host's own text.
     let header = pack::untrusted_header("amp", tool);
-    let body = match text.split_once('\n') {
-        Some((first, body)) if first == header => {
-            assert!(framed, "{tool} is framed: {text}");
-            body
-        }
-        _ => {
-            assert!(!framed, "{tool} is not framed: {text}");
-            text.as_str()
-        }
+    let (framed, body) = match text.split_once('\n') {
+        Some((first, body)) if first == header => (true, body),
+        _ => (false, text.as_str()),
     };
-    (outcome.kind(), serde_json::from_str(body).unwrap())
+    let value: Value = serde_json::from_str(body).unwrap();
+    let answered = outcome.kind() == ToolOutcomeKind::Success
+        || (value["provider"].is_string() && value["error"]["code"] != "cancelled");
+    assert_eq!(framed, answered, "{tool}: {text}");
+    (outcome.kind(), value)
 }
 
 #[test]
