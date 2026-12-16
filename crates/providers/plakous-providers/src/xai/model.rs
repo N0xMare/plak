@@ -363,30 +363,25 @@ mod shared_host_model {
 
     use crate::exchange::time::Instant;
     use crate::families::responses::{
-        CanonicalIdSources, ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamLimits,
+        ResponsesArtifactReplayBridge, ResponsesAttemptDialectData, ResponsesAttemptTarget,
+        ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesHttpService,
+        ResponsesProviderErrorPolicy, ResponsesRequestAuthority, ResponsesStoragePolicy,
+        canonical_local_tools, is_unprojected_string_custom_tool_definition,
+        prepare_responses_attempt,
     };
     use crate::families::responses::{
-        PreparedResponsesModelExecution, ResponsesArtifactReplayBridge,
-        ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
-        ResponsesCanonicalDialectData, ResponsesHttpService, ResponsesProviderErrorPolicy,
-        ResponsesRequestAuthority, ResponsesStoragePolicy, canonical_local_tools,
-        is_unprojected_string_custom_tool_definition, prepare_responses_attempt,
-        start_prepared_responses_model_call,
+        ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamLimits, subscription,
     };
     use futures_util::lock::Mutex as AsyncMutex;
-    #[cfg(test)]
-    use plakous_model::{
-        CapacityCertificate, ContextContract, ContextEvidenceSource, CountCertificateKind,
-        CountObservation, DigestDomain, EvidenceFreshness, MeasurementCertificate, SafeLimit,
-    };
     use plakous_model::{
         CapacityRule, Clock, Digest, LanguageModel, ModelPreparationContext, ModelPreparationError,
-        ModelPreparationErrorKind, PreparedCacheUse, PreparedCallRecord, PreparedModelCall,
-        PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection, ProtocolId,
-        ReasoningPolicy, ResolvedModelDescriptor, RuntimeModelAuthority,
-        RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, Timestamp,
-        ValidatedRequestPlan,
+        ModelPreparationErrorKind, PreparedCallRecord, PreparedModelCall, PreparedModelProjection,
+        PreparedOutputLimit, PreparedTokenProjection, ProtocolId, ReasoningPolicy,
+        ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityError,
+        RuntimeModelAuthorityOperation, Timestamp, ValidatedRequestPlan,
     };
+    #[cfg(test)]
+    use plakous_model::{CountObservation, SafeLimit};
     use thiserror::Error;
 
     use crate::xai::native_auth::{
@@ -416,46 +411,16 @@ mod shared_host_model {
             mut self,
             observed_at: Timestamp,
         ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-            let expires_at = Timestamp::new(observed_at.seconds().saturating_add(3_600), 0)?;
-            let freshness = EvidenceFreshness::new(observed_at, Some(expires_at))?;
-            let corpus = Digest::sha256(
-                DigestDomain::Blob,
-                1,
-                &[b"xai-test-complete-wire-byte-bound-corpus-v1"],
-            )?;
-            let capacity = CapacityCertificate::new(
-                &plakous_model::StandardIntegrationAuthority::release_owned(),
-                "xai-test-capacity",
-                "fixture-v1",
-                ContextEvidenceSource::ReleaseCertificate,
+            let contract = subscription::fixture::context(
+                "xai",
+                observed_at,
                 CapacityRule::SharedWindow {
                     total: SafeLimit::Exact(10_000_000),
                 },
-                None,
-                freshness,
+                GROK_ACCOUNTING_REVISION,
+                GROK_PROJECTION_REVISION,
             )?;
-            let measurement = MeasurementCertificate::standard(
-                &plakous_model::StandardIntegrationAuthority::release_owned(),
-                TEST_MEASUREMENT_CERTIFICATE_ID,
-                TEST_MEASUREMENT_CERTIFICATE_REVISION,
-                "complete-wire-byte-upper-bound",
-                "fixture-v1",
-                ContextEvidenceSource::ReleaseCertificate,
-                CountCertificateKind::ReleaseVerifiedUpperBound { corpus },
-                None,
-                freshness,
-            )?;
-            self.descriptor = self
-                .descriptor
-                .clone()
-                .with_context_contract(ContextContract::new(
-                    ProtocolId::new(RESPONSES_FAMILY)?,
-                    GROK_ACCOUNTING_REVISION,
-                    GROK_PROJECTION_REVISION,
-                    "xai-test-output-reservation-v1",
-                    capacity,
-                    vec![measurement],
-                )?);
+            self.descriptor = self.descriptor.with_context_contract(contract);
             Ok(self)
         }
     }
@@ -922,7 +887,7 @@ mod shared_host_model {
         crate::families::responses::responses_recovery!(
             self,
             self.client,
-            CanonicalIdSources::with_clock(Arc::clone(&self.clock))
+            crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(&self.clock))
         );
         fn reference_compaction_trigger(&self) -> Option<u64> {
             self.current_target().ok().and_then(|target| {
@@ -1021,54 +986,41 @@ mod shared_host_model {
             self: Arc<Self>,
         ) -> plakous_model::RuntimeModelAuthorityWaitOperation {
             Box::pin(async move {
-                let stale = self.current_target()?;
+                let model = &self;
+                let stale = &self.current_target()?;
                 let authority = stale
                     .resolved
                     .route()
                     .credential_authority()
                     .ok_or(RuntimeModelAuthorityError::Unavailable)?;
-                let mut delay = Duration::from_millis(250);
-                let mut previous = None;
-                loop {
-                    if !Arc::ptr_eq(&self.current_target()?, &stale) {
-                        return Ok(());
-                    }
-                    authority.observe().await?;
-                    let reader = Arc::clone(authority);
-                    let observation =
+                let replaced = || Ok(!Arc::ptr_eq(&self.current_target()?, stale));
+                subscription::wait_for_ready(
+                    replaced,
+                    || async {
+                        authority.observe().await?;
+                        let reader = Arc::clone(authority);
                         crate::xai::native_auth::read_authority(move || reader.ready_selection())
-                            .await?;
-                    if previous.as_ref() != Some(&observation) {
-                        delay = Duration::from_millis(250);
-                    }
-                    previous = Some(observation.clone());
-                    match observation {
-                        Ok(selection) => {
-                            let _renewal = self.renewal.lock().await;
-                            if !Arc::ptr_eq(&self.current_target()?, &stale) {
-                                return Ok(());
-                            }
-                            match authority
-                                .renew_ready(&selection, &self.renewal_floor, self.clock.as_ref())
-                                .await
-                            {
-                                Ok(renewed) => {
-                                    self.install_renewed(&stale, renewed, self.clock.now())?;
-                                    return Ok(());
-                                }
-                                Err(RuntimeModelAuthorityError::AwaitingCredential) => {}
-                                Err(error) => return Err(error),
-                            }
+                            .await
+                    },
+                    |selection| async move {
+                        let _renewal = model.renewal.lock().await;
+                        if replaced()? {
+                            return Ok(true);
                         }
-                        Err(
-                            RuntimeModelAuthorityError::AwaitingCredential
-                            | RuntimeModelAuthorityError::Stale,
-                        ) => {}
-                        Err(error) => return Err(error),
-                    }
-                    crate::exchange::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(2));
-                }
+                        match authority
+                            .renew_ready(&selection, &model.renewal_floor, model.clock.as_ref())
+                            .await
+                        {
+                            Ok(renewed) => {
+                                model.install_renewed(stale, renewed, model.clock.now())?;
+                                Ok(true)
+                            }
+                            Err(RuntimeModelAuthorityError::AwaitingCredential) => Ok(false),
+                            Err(error) => Err(error),
+                        }
+                    },
+                )
+                .await
             })
         }
 
@@ -1077,24 +1029,7 @@ mod shared_host_model {
             plan: ValidatedRequestPlan,
             context: ModelPreparationContext,
         ) -> Result<PreparedModelCall, ModelPreparationError> {
-            if let Some(projection) = plan.request().tool_projection() {
-                let target = projection.target();
-                if target.protocol() != self.descriptor.protocol().as_str()
-                    || target.integration_profile() != self.descriptor.profile().as_str()
-                    || target.family()
-                        != self
-                            .descriptor
-                            .model_family()
-                            .map_or("", plakous_model::ModelFamilyId::as_str)
-                    || target.requested_model() != self.descriptor.requested_model().as_str()
-                    || target.effective_model() != self.descriptor.requested_model().as_str()
-                {
-                    return Err(ModelPreparationError::rejected(
-                        ModelPreparationErrorKind::InvalidConfiguration,
-                        "SuperGrok compiled tool projection does not match the admitted exact target",
-                    ));
-                }
-            }
+            subscription::validate_tool_target(&self.descriptor, &plan, "SuperGrok")?;
             self.descriptor.validate_plan_binding(&plan)?;
             self.descriptor
                 .validate_plan_admission(plan.request(), &plan)?;
@@ -1166,7 +1101,6 @@ mod shared_host_model {
                 authority.clone(),
                 context.prepared_at(),
             )?;
-            let artifact_binding = authority.artifact_binding().clone();
             let prepared_attempt = prepare_responses_attempt(
                 authority,
                 request,
@@ -1265,24 +1199,10 @@ mod shared_host_model {
             } else {
                 None
             };
-            let cache_use = match (
+            let cache_use = crate::families::responses::model::cache_use(
                 context.active_family_artifact(),
-                context
-                    .cache_affinity()
-                    .map(plakous_model::ModelCacheAffinity::identity),
-            ) {
-                (Some(artifact), Some(affinity)) => {
-                    PreparedCacheUse::ActiveFamilyArtifactAndRuntimeAffinity {
-                        artifact: artifact.integrity(),
-                        affinity,
-                    }
-                }
-                (Some(artifact), None) => PreparedCacheUse::ActiveFamilyArtifact {
-                    artifact: artifact.integrity(),
-                },
-                (None, Some(affinity)) => PreparedCacheUse::RuntimeAffinity { affinity },
-                (None, None) => PreparedCacheUse::None,
-            };
+                context.cache_affinity(),
+            );
             let projection = PreparedModelProjection::new(
                 &self.descriptor,
                 &plan,
@@ -1304,24 +1224,6 @@ mod shared_host_model {
             )?;
             let record =
                 PreparedCallRecord::for_prepared(&self.descriptor, &plan, projection, &context)?;
-            let execution = PreparedResponsesModelExecution::new(
-                prepared_attempt,
-                canonical,
-                CanonicalIdSources::with_clock(Arc::clone(&self.clock)),
-                CanonicalIdSources::with_clock(Arc::clone(&self.clock)),
-                plan,
-                artifact_binding,
-                Arc::clone(&self.clock),
-                self.descriptor.clone(),
-                self.config.event_channel_capacity(),
-                None,
-            )
-            .map_err(|_| {
-                preparation_rejection(
-                    ModelPreparationErrorKind::InvalidConfiguration,
-                    "SuperGrok prepared execution facts are inconsistent",
-                )
-            })?;
             let clock = Arc::clone(&self.clock);
             let timeout = self.config.operation_timeout();
             #[cfg(all(
@@ -1334,21 +1236,23 @@ mod shared_host_model {
                 any(not(target_arch = "wasm32"), feature = "openai")
             )))]
             let deferred = false;
-            Ok(PreparedModelCall::new(record, move |call_context| {
-                Box::pin(async move {
-                    let service = Arc::clone(
-                        &self
-                            .current_target()
-                            .map_err(ModelPreparationError::from)
-                            .map_err(plakous_model::ModelError::from)?
-                            .service,
-                    );
-                    let deadline = operation_deadline(clock.as_ref(), timeout, None);
-                    start_prepared_responses_model_call(execution, service, call_context, deadline)
-                        .await
-                })
-            })
-            .with_deferred_dispatch(deferred))
+            subscription::Execution {
+                attempt: prepared_attempt,
+                canonical,
+                plan,
+                descriptor: self.descriptor.clone(),
+                clock: Arc::clone(&self.clock),
+                capacity: self.config.event_channel_capacity(),
+                error_hook: None,
+                content_filter_retry: None,
+                invalid_binding: "SuperGrok prepared execution facts are inconsistent",
+                deferred,
+            }
+            .prepare_call(
+                record,
+                move || operation_deadline(clock.as_ref(), timeout, None),
+                move || Ok(Arc::clone(&self.current_target()?.service)),
+            )
         }
     }
 

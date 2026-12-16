@@ -14,15 +14,46 @@ use crate::exchange::family::{
 use crate::transport::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use futures_util::{Stream, StreamExt};
 use plakous_model::{
-    CompiledProviderConfiguration, CountObservation, Digest, DigestDomain, ModelDiagnostic,
-    ModelError, ModelErrorContext, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelHttpStatus,
-    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelRetryRisk,
-    ModelRetryability, PreparedCacheUse, PreparedCallRecord, PreparedModelProjection,
-    PreparedOutputLimit, PreparedTokenProjection, ProtocolId, ResolvedModelDescriptor,
-    RuntimeModelAuthorityError, ValidatedRequestPlan,
+    CompiledProviderConfiguration, Digest, ModelDiagnostic, ModelError, ModelErrorContext,
+    ModelErrorKind, ModelErrorPhase, ModelEvent, ModelHttpStatus, ModelPreparationContext,
+    ModelPreparationError, ModelPreparationErrorKind, ModelRetryRisk, ModelRetryability,
+    PreparedCallRecord, ResolvedModelDescriptor, RuntimeModelAuthorityError, ValidatedRequestPlan,
 };
 
 use crate::openrouter::{OpenRouterChatRouteIdentity, OpenRouterKeyGeneration};
+
+// Chat and Messages must prepare the credential custodian before checking
+// the target. Responses uses its own dispatch preflight instead.
+macro_rules! gateway_authority {
+    ($error:ident) => {
+        #[cfg(not(target_arch = "wasm32"))]
+        fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
+            let origin = Origin::parse(self.target.route.identity().origin().as_str()).ok()?;
+            Some($crate::exchange::bind_reachability_probe(
+                self.client.clone(),
+                origin,
+                self.target.descriptor().route().clone(),
+            ))
+        }
+
+        fn revalidate_runtime_authority(
+            self: Arc<Self>,
+            checked_at: Timestamp,
+        ) -> RuntimeModelAuthorityOperation {
+            Box::pin(async move {
+                self.target.route.prepare_authority().await?;
+                self.target
+                    .runtime_authority(checked_at)
+                    .map_err(|error| match error {
+                        $error::StaleEvidence => RuntimeModelAuthorityError::Stale,
+                        $error::Authentication(_) => RuntimeModelAuthorityError::Unavailable,
+                        _ => RuntimeModelAuthorityError::ForeignAuthority,
+                    })
+            })
+        }
+    };
+}
+pub(super) use gateway_authority;
 
 pub(in crate::openrouter) struct GatewayExecution {
     pub(in crate::openrouter) client: crate::exchange::family::Client,
@@ -268,18 +299,43 @@ pub(in crate::openrouter) fn classify_response_head<W: FamilyWire>(
 }
 
 /// The labels and revisions one wire's prepared projection carries.
-pub(in crate::openrouter) struct WireProjection {
+pub(in crate::openrouter) struct GatewayProjection {
     /// The wire name in rejection messages: `Chat` or `Messages`.
     pub(in crate::openrouter) label: &'static str,
-    /// The domain prefix of the wire digest.
-    pub(in crate::openrouter) wire_domain: &'static [u8],
-    pub(in crate::openrouter) family_id: &'static str,
-    pub(in crate::openrouter) lowering_revision: &'static str,
-    pub(in crate::openrouter) projection_revision: &'static str,
-    pub(in crate::openrouter) accounting_revision: &'static str,
+    pub(super) wire: crate::exchange::model::WireProjection,
 }
 
-impl WireProjection {
+impl GatewayProjection {
+    pub(super) fn execution(
+        &self,
+        client: &crate::exchange::family::Client,
+        identity: &OpenRouterChatRouteIdentity,
+        clock: &std::sync::Arc<dyn plakous_model::Clock>,
+        timeout: std::time::Duration,
+        error_bytes: usize,
+        event_capacity: usize,
+        plan: &ValidatedRequestPlan,
+    ) -> Result<GatewayExecution, ModelPreparationError> {
+        let origin = crate::transport::Origin::parse(identity.origin().as_str()).map_err(|_| {
+            rejection(
+                ModelPreparationErrorKind::InvalidConfiguration,
+                format!("OpenRouter {} origin is invalid", self.label),
+            )
+        })?;
+        Ok(GatewayExecution {
+            client: client.clone(),
+            origin,
+            clock: std::sync::Arc::clone(clock),
+            timeout,
+            error_bytes,
+            event_capacity,
+            turn_rooted: matches!(
+                plan.request().metadata().root(),
+                plakous_model::ModelOperationRoot::Turn(_)
+            ),
+        })
+    }
+
     pub(in crate::openrouter) fn prepare_http<W: FamilyWire>(
         target: Digest,
         plan: &ValidatedRequestPlan,
@@ -300,26 +356,28 @@ impl WireProjection {
     /// admission and the preparation authority.
     pub(in crate::openrouter) fn admit_plan(
         &self,
+        generation: &OpenRouterKeyGeneration,
         descriptor: &ResolvedModelDescriptor,
         configuration: &CompiledProviderConfiguration,
         plan: &ValidatedRequestPlan,
         context: &ModelPreparationContext,
     ) -> Result<(), ModelPreparationError> {
-        descriptor.validate_plan_binding(plan)?;
-        if plan.request().selected_provider_configuration_id() != configuration.selected_identity()
-            || plan.request().effective_provider_configuration_id()
-                != configuration.effective_identity()
-            || !crate::openrouter::execution::request_matches_configuration(
-                plan.request(),
-                configuration.selected().behavior(),
-            )
-        {
+        if context.authority().credential_generation() != generation.generation_number() {
             return Err(rejection(
                 ModelPreparationErrorKind::InvalidConfiguration,
-                format!("OpenRouter {} request configuration is foreign", self.label),
+                format!("OpenRouter {} credential generation changed", self.label),
             ));
         }
-        descriptor.validate_plan_admission(plan.request(), plan)?;
+        descriptor.validate_plan_binding(plan)?;
+        let foreign = format!("OpenRouter {} request configuration is foreign", self.label);
+        crate::families::responses::model::admit_configuration(
+            descriptor,
+            configuration,
+            plan,
+            crate::openrouter::execution::request_matches_configuration,
+            &foreign,
+            &foreign,
+        )?;
         context
             .authority()
             .validate(descriptor, context.prepared_at())?;
@@ -365,74 +423,16 @@ impl WireProjection {
         body: &[u8],
         output_bound: NonZeroU32,
     ) -> Result<PreparedCallRecord, ModelPreparationError> {
-        let wire_digest = Digest::sha256(DigestDomain::Blob, 1, &[self.wire_domain, body])
-            .map_err(|_| {
-                rejection(
-                    ModelPreparationErrorKind::InvalidConfiguration,
-                    format!("OpenRouter {} wire identity failed", self.label),
-                )
-            })?;
-        let wire_size = u64::try_from(body.len()).map_err(|_| {
-            rejection(
-                ModelPreparationErrorKind::ResourceLimit,
-                format!("OpenRouter {} request is too large", self.label),
-            )
-        })?;
-        let observation = descriptor
-            .context_contract()
-            .and_then(|contract| contract.measurements().first())
-            .map(|certificate| {
-                CountObservation::new(
-                    certificate.certificate_id(),
-                    certificate.revision(),
-                    wire_size,
-                )
-            })
-            .transpose()
-            .map_err(|_| {
-                rejection(
-                    ModelPreparationErrorKind::InvalidConfiguration,
-                    format!("OpenRouter {} context observation is invalid", self.label),
-                )
-            })?;
-        let token_projection = PreparedTokenProjection::new(wire_digest, wire_size, observation)?
-            .with_wire_analysis(
-            body,
-            Some(plakous_model::CONSERVATIVE_IMAGE_MAX_TOKENS),
-            context,
-        )?;
-        let output_limit = PreparedOutputLimit::enforced_wire_maximum(
-            output_bound,
-            "max_tokens",
-            wire_digest,
-            self.lowering_revision,
-        )?;
-        let projection = PreparedModelProjection::new(
+        self.wire.record(
             descriptor,
             plan,
             context,
-            ProtocolId::new(self.family_id).map_err(|_| {
-                rejection(
-                    ModelPreparationErrorKind::InvalidConfiguration,
-                    format!("{} family identity is invalid", self.label),
-                )
-            })?,
-            self.lowering_revision,
-            self.projection_revision,
-            self.accounting_revision,
-            wire_digest,
-            wire_size,
-            token_projection,
-            context
-                .cache_affinity()
-                .map_or(PreparedCacheUse::None, |affinity| {
-                    PreparedCacheUse::RuntimeAffinity {
-                        affinity: affinity.identity(),
-                    }
-                }),
-            Some(output_limit),
-        )?;
-        PreparedCallRecord::for_prepared(descriptor, plan, projection, context)
+            body,
+            output_bound,
+            crate::families::responses::model::cache_use(None, context.cache_affinity()),
+            None,
+            ModelPreparationError::from,
+        )
     }
 }
 

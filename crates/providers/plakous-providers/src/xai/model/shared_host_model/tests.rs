@@ -4,9 +4,8 @@ use std::str::FromStr;
 
 use crate::families::responses::{
     RESPONSES_ARTIFACT_CODEC_REVISION, RESPONSES_ARTIFACT_SCHEMA_REVISION, ResponsesArtifact,
-    ResponsesArtifactBinding, ResponsesArtifactCodec, ResponsesArtifactProduction,
-    ResponsesArtifactReplayKind, ResponsesReplayContract, ResponsesReplayItem,
-    ResponsesReplayPurpose,
+    ResponsesArtifactBinding, ResponsesArtifactProduction, ResponsesArtifactReplayKind,
+    ResponsesReplayContract, ResponsesReplayItem, ResponsesReplayPurpose,
 };
 use crate::families::responses::{
     ResponsesAttemptBuildError, ResponsesRequestConfig, lower_responses_request,
@@ -14,21 +13,20 @@ use crate::families::responses::{
 use plakous_model::{
     ActiveFamilyArtifact, Actor, AttemptId, CanonicalHistory, Capability, CapabilityConstraints,
     CapabilitySet, ContentBlock, ConversationView, DataClassification, Digest, DigestDomain,
-    EffectiveProviderConfigurationId, EntryId, FactProvenance, FactSource,
-    FamilyArtifactProducerFacts, FeatureSupport, FinishDetails, FinishReason, HistorySegment,
-    HistorySegmentKind, ModelAdapterProfileId, ModelFamilyId, ModelId, ModelRequest, ModelResponse,
-    OpaqueBlock, OpaqueFallback, ProtocolId, Provenance, ReplayEnvelope, ReplayKindId, ReplayScope,
-    RequestMetadata, RouteId, RunId, SealedFamilyArtifactCandidate,
-    SelectedProviderConfigurationId, Support, TextBlock, TextPhase, ToolCallBlock, ToolCallState,
-    ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultBlock, ToolResultKind, ToolResultPart,
-    TurnId, ValidationMode, WorkingProjection,
+    EntryId, FactProvenance, FactSource, FeatureSupport, FinishDetails, FinishReason,
+    HistorySegment, HistorySegmentKind, ModelAdapterProfileId, ModelFamilyId, ModelId,
+    ModelRequest, ModelResponse, OpaqueBlock, OpaqueFallback, ProtocolId, Provenance,
+    ReplayEnvelope, ReplayKindId, ReplayScope, RequestMetadata, RouteId, RunId, Support, TextBlock,
+    TextPhase, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName,
+    ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, ValidationMode, WorkingProjection,
 };
 use serde_json::json;
 use serde_json::value::RawValue;
 
 use super::*;
+use crate::families::responses::subscription::fixture;
 
-type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
 const MODEL: &str = "grok-build-0.1";
 
@@ -83,24 +81,6 @@ fn harness_plan() -> TestResult<Digest> {
     )?)
 }
 
-fn provider_configuration_ids() -> TestResult<(
-    SelectedProviderConfigurationId,
-    EffectiveProviderConfigurationId,
-)> {
-    Ok((
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"xai-model-test-selected-configuration"],
-        )?)?)?,
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"xai-model-test-effective-configuration"],
-        )?)?)?,
-    ))
-}
-
 fn metadata(round: u32) -> TestResult<RequestMetadata> {
     let suffix = |offset: u32| format!("00000000-0000-4000-8000-{:012}", round * 10 + offset);
     Ok(RequestMetadata::for_turn(
@@ -129,7 +109,7 @@ fn user_segment(round: u32) -> TestResult<HistorySegment> {
 }
 
 fn request(segments: Vec<HistorySegment>, round: u32) -> TestResult<ModelRequest> {
-    let (selected, effective) = provider_configuration_ids()?;
+    let (selected, effective) = fixture::configuration_ids("xai")?;
     Ok(ModelRequest::builder(
         selected,
         effective,
@@ -144,7 +124,7 @@ fn request(segments: Vec<HistorySegment>, round: u32) -> TestResult<ModelRequest
 }
 
 fn tool_free_request(segments: Vec<HistorySegment>, round: u32) -> TestResult<ModelRequest> {
-    let (selected, effective) = provider_configuration_ids()?;
+    let (selected, effective) = fixture::configuration_ids("xai")?;
     Ok(ModelRequest::builder(
         selected,
         effective,
@@ -389,7 +369,7 @@ fn seal_output(
     )?)?;
     let artifact = ResponsesArtifact::new(
         binding.clone(),
-        production.clone(),
+        production,
         contract,
         replay,
         None,
@@ -398,30 +378,7 @@ fn seal_output(
         None,
         now(),
     )?;
-    let producer = FamilyArtifactProducerFacts::new(
-        production.producer_request(),
-        binding.model_input(),
-        production.validated_plan(),
-        binding.cache_affinity(),
-        binding.run(),
-        binding.root(),
-        binding.attempt(),
-        production.producing_projection(),
-        production.producing_projection_items(),
-        production.output_items(),
-        production.covered_projection(),
-        production.covered_projection_items(),
-        production.physical_request(),
-        production.terminal_response(),
-    )?;
-    let candidate = SealedFamilyArtifactCandidate::new(
-        "responses",
-        RESPONSES_ARTIFACT_SCHEMA_REVISION,
-        RESPONSES_ARTIFACT_CODEC_REVISION,
-        binding.identity(),
-        producer,
-        ResponsesArtifactCodec::encode(&artifact)?,
-    )?;
+    let candidate = fixture::candidate(&artifact)?;
     candidate.validate_for_commit(plan, covered, output.len())?;
     let response = ModelResponse::new(
         output,
@@ -438,13 +395,7 @@ fn active(response: &ModelResponse) -> TestResult<ActiveFamilyArtifact> {
     let candidate = response
         .family_artifact_candidate()
         .ok_or_else(|| std::io::Error::other("missing family artifact candidate"))?;
-    Ok(ActiveFamilyArtifact::new(
-        candidate.family(),
-        candidate.schema_revision(),
-        candidate.codec_revision(),
-        candidate.binding(),
-        candidate.bytes().to_vec(),
-    )?)
+    fixture::active(candidate)
 }
 
 fn output_segment(response: &ModelResponse) -> TestResult<HistorySegment> {
@@ -781,7 +732,7 @@ fn a_round_with_other_prefix_drift_prepares_fresh_beside_a_live_artifact() -> Te
     let first_active = active(&first)?;
     let segments = vec![user_segment(1)?, output_segment(&first)?, user_segment(2)?];
 
-    let (selected, effective) = provider_configuration_ids()?;
+    let (selected, effective) = fixture::configuration_ids("xai")?;
     let drifted_request = ModelRequest::builder(
         selected,
         effective,
@@ -851,66 +802,17 @@ fn active_artifact_refuses_tamper_binding_revision_family_and_missing_authority(
             .is_none()
     );
 
-    let invalid = |artifact: ActiveFamilyArtifact| {
-        active_replay_bridge(
-            Some(&artifact),
-            second_plan.request(),
-            second_authority.clone(),
-            now(),
-        )
-        .map(|bridge| bridge.is_some())
-        .map_err(|error| -> Box<dyn Error> { Box::new(error) })
-    };
-
-    let mut tampered = candidate.bytes().to_vec();
-    *tampered
-        .last_mut()
-        .ok_or_else(|| std::io::Error::other("empty candidate bytes"))? ^= 1;
-    assert!(
-        invalid(ActiveFamilyArtifact::new(
-            "responses",
-            candidate.schema_revision(),
-            candidate.codec_revision(),
-            candidate.binding(),
-            tampered,
-        )?)
-        .is_err()
-    );
-    let wrong_binding = Digest::sha256(
-        DigestDomain::ModelBinding,
-        1,
-        &[b"xai-model-artifact-wrong-wrapper-binding"],
-    )?;
-    assert!(
-        invalid(ActiveFamilyArtifact::new(
-            "responses",
-            candidate.schema_revision(),
-            candidate.codec_revision(),
-            wrong_binding,
-            candidate.bytes().to_vec(),
-        )?)
-        .is_err()
-    );
-    assert!(
-        invalid(ActiveFamilyArtifact::new(
-            "responses",
-            candidate.schema_revision() + 1,
-            candidate.codec_revision(),
-            candidate.binding(),
-            candidate.bytes().to_vec(),
-        )?)
-        .is_err()
-    );
-    assert!(
-        invalid(ActiveFamilyArtifact::new(
-            "messages",
-            candidate.schema_revision(),
-            candidate.codec_revision(),
-            candidate.binding(),
-            candidate.bytes().to_vec(),
-        )?)
-        .is_err()
-    );
+    for artifact in &fixture::invalid_artifacts(candidate)? {
+        assert!(
+            active_replay_bridge(
+                Some(artifact),
+                second_plan.request(),
+                second_authority.clone(),
+                now(),
+            )
+            .is_err()
+        );
+    }
 
     let revision_authority = authority(
         &descriptor,

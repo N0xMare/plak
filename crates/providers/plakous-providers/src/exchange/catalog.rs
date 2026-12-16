@@ -1,5 +1,14 @@
 //! Bounded catalog transport and ordered reviewed-table projection.
 
+#[cfg(any(
+    feature = "openai",
+    all(
+        any(not(target_arch = "wasm32"), feature = "gateway-client"),
+        any(feature = "anthropic", feature = "xai")
+    )
+))]
+pub(crate) mod reviewed;
+
 #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 use std::fmt;
 

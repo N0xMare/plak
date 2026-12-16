@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
-    Preparation, Wire, artifact_cache, configuration_matches, dispatch_available,
-    fingerprint_matches, prepare, request_authority, request_matches_configuration, seal,
-    stateless_stream_body,
+    Preparation, Wire, artifact_cache, dispatch_available, fingerprint_matches, prepare,
+    request_authority, request_matches_configuration, seal, stateless_stream_body,
 };
 use crate::families::responses::{
     LifecycleDialectPolicy, ResponsesDialectProfile, ResponsesSemanticRevisions,
@@ -548,19 +547,14 @@ impl LanguageModel for OpenAiPlatformModel {
             .target()
             .validate_plan(&plan)
             .map_err(|_| rejection("Platform plan belongs to another target"))?;
-        if !configuration_matches(&plan, &self.configuration) {
-            return Err(rejection(
-                "Platform request provider configuration is foreign",
-            ));
-        }
-        if !request_matches_configuration(plan.request(), self.configuration.selected().behavior())
-        {
-            return Err(rejection(
-                "local request behavior differs from compiled configuration",
-            ));
-        }
-        self.descriptor
-            .validate_plan_admission(plan.request(), &plan)?;
+        crate::families::responses::model::admit_configuration(
+            &self.descriptor,
+            &self.configuration,
+            &plan,
+            request_matches_configuration,
+            "Platform request provider configuration is foreign",
+            "local request behavior differs from compiled configuration",
+        )?;
         self.authority
             .target()
             .validate_request_intent(plan.request())

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::list_from;
 use crate::anthropic::{AnthropicError, ApiKey};
-use crate::exchange::catalog::listing::{LIST_TIMEOUT, MAX_BODY_BYTES, deadline as list_deadline};
+use crate::exchange::catalog::listing::{LIST_TIMEOUT, deadline as list_deadline};
 use crate::test_http::{http_response, serve};
 
 const KEY: &str = "plak-test-anthropic-models-key";
@@ -123,30 +123,8 @@ async fn a_cursor_that_is_not_the_last_row_or_is_unsafe_fails_the_list() {
 }
 
 #[tokio::test]
-async fn permanent_non_200_and_401_fail_the_list() {
-    for status in ["401 Unauthorized", "400 Bad Request"] {
-        let (client, origin, _server) = serve(vec![http_response(status, b"{}")]).await;
-        let error = list(&client, origin).await.expect_err("status");
-        let code = status.split(' ').next().expect("code");
-        assert!(
-            error.to_string().contains(&format!("HTTP {code}")),
-            "{error}"
-        );
-        assert!(!error.to_string().contains(KEY));
-    }
-}
-
-#[tokio::test]
-async fn a_body_over_four_mebibytes_fails_the_list() {
-    assert_eq!(MAX_BODY_BYTES, 4 * 1024 * 1024);
-    let mut body = vec![b' '; MAX_BODY_BYTES + 1];
-    body[0] = b'{';
-    let (client, origin, _server) = serve(vec![http_response("200 OK", &body)]).await;
-    let error = list(&client, origin).await.expect_err("bound");
-    assert!(
-        error.to_string().contains("body bound") || error.to_string().contains("request failed"),
-        "{error}"
-    );
+async fn rejects_error_status_and_oversized_body() {
+    crate::exchange::catalog::reviewed::tests::check_listing_failures(KEY, list).await;
 }
 
 #[tokio::test]

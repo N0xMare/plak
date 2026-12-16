@@ -1,14 +1,16 @@
 //! Loopback coverage of the real `GET /v1/models` listing. Only the dial
 //! origin and trust root differ from production; there is no public dial seam.
 
-use crate::test_http::{TestResult, expired_listing, http_response, serve};
+use crate::test_http::{http_response, serve};
 
-use super::{get_models, list_via};
+use super::list_via;
 use crate::xai::{ApiKey, XaiPlatformApiKeyAuthority};
+
+const KEY: &str = "plak-test-xai-models-key";
 
 fn fixture() -> crate::auth::api_key::StaticApiKeySource<XaiPlatformApiKeyAuthority> {
     crate::auth::api_key::StaticApiKeySource::for_key(
-        ApiKey::new("plak-test-xai-models-key").expect("key"),
+        ApiKey::new(KEY).expect("key"),
         crate::auth::api_key::CredentialProviderTag::XaiPlatform,
         crate::xai::platform::XAI_PLATFORM_API_KEY_ORIGIN,
         None,
@@ -17,17 +19,12 @@ fn fixture() -> crate::auth::api_key::StaticApiKeySource<XaiPlatformApiKeyAuthor
 }
 
 #[tokio::test]
-async fn past_deadline_does_not_connect() -> TestResult {
-    expired_listing(async |client, origin, deadline| {
-        get_models(
-            client,
-            origin,
-            crate::transport::HeaderValue::from_static("Bearer unused"),
-            deadline,
-        )
-        .await
-    })
-    .await
+async fn rejects_error_status_and_oversized_body() {
+    crate::exchange::catalog::reviewed::tests::check_listing_failures(
+        KEY,
+        async |client, origin| list_via(&fixture(), client, origin).await,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -46,28 +43,5 @@ async fn loopback_list_sends_the_bearer_and_rejects_a_cursor() {
     assert!(
         head.contains("authorization: bearer plak-test-xai-models-key"),
         "{request}"
-    );
-}
-
-#[tokio::test]
-async fn permanent_non_200_fails_the_list() {
-    let (client, origin, _server) = serve(vec![http_response("400 Bad Request", b"{}")]).await;
-    let error = list_via(&fixture(), &client, origin)
-        .await
-        .expect_err("status");
-    assert!(error.to_string().contains("HTTP 400"), "{error}");
-}
-
-#[tokio::test]
-async fn oversized_body_fails_the_list() {
-    let mut body = vec![b' '; crate::exchange::catalog::listing::MAX_BODY_BYTES + 1];
-    body[0] = b'{';
-    let (client, origin, _server) = serve(vec![http_response("200 OK", &body)]).await;
-    let error = list_via(&fixture(), &client, origin)
-        .await
-        .expect_err("bound");
-    assert!(
-        error.to_string().contains("body bound") || error.to_string().contains("request failed"),
-        "{error}"
     );
 }

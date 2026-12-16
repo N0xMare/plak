@@ -2,9 +2,8 @@
 
 use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
-    Preparation, Wire, artifact_cache, configuration_matches, dispatch_available,
-    fingerprint_matches, prepare, request_authority, request_matches_configuration, seal,
-    stateless_stream_body,
+    Preparation, Wire, artifact_cache, dispatch_available, fingerprint_matches, prepare,
+    request_authority, request_matches_configuration, seal, stateless_stream_body,
 };
 use crate::families::responses::{
     LifecycleDialectPolicy, ProjectorLimits, ResponseModelBinding, ResponsesDialectProfile,
@@ -487,19 +486,14 @@ impl LanguageModel for XaiPlatformModel {
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
         self.descriptor.validate_plan_binding(&plan)?;
-        if !configuration_matches(&plan, &self.configuration) {
-            return Err(rejection(
-                "xAI Platform request provider configuration is foreign",
-            ));
-        }
-        if !request_matches_configuration(plan.request(), self.configuration.selected().behavior())
-        {
-            return Err(rejection(
-                "xAI Platform request behavior differs from compiled configuration",
-            ));
-        }
-        self.descriptor
-            .validate_plan_admission(plan.request(), &plan)?;
+        crate::families::responses::model::admit_configuration(
+            &self.descriptor,
+            &self.configuration,
+            &plan,
+            request_matches_configuration,
+            "xAI Platform request provider configuration is foreign",
+            "xAI Platform request behavior differs from compiled configuration",
+        )?;
         context
             .authority()
             .validate(&self.descriptor, context.prepared_at())?;

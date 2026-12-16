@@ -12,17 +12,21 @@ use crate::exchange::family::Client;
 use crate::transport::Origin;
 use plakous_model::{
     Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate, CapacityRule, Clock,
-    ContextContract, ContextEvidenceSource, CountCertificateKind, CountObservation, Digest,
-    DigestDomain, EvidenceFreshness, FactProvenance, FactSource, FeatureSupport, LanguageModel,
+    ContextContract, ContextEvidenceSource, CountCertificateKind, Digest, DigestDomain,
+    EvidenceFreshness, FactProvenance, FactSource, FeatureSupport, LanguageModel,
     MeasurementCertificate, ModelAdapterProfileId, ModelCallContext, ModelError, ModelErrorKind,
     ModelFamilyId, ModelId, ModelOperationRoot, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, PreparedCacheUse, PreparedCallRecord, PreparedModelCall,
-    PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection, ProtocolId,
-    ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityError,
-    RuntimeModelAuthorityOperation, SessionLineage, Support, Timestamp, ValidatedRequestPlan,
+    ModelPreparationErrorKind, PreparedModelCall, ProtocolId, ResolvedModelDescriptor,
+    RuntimeModelAuthority, RuntimeModelAuthorityError, RuntimeModelAuthorityOperation,
+    SessionLineage, Support, Timestamp, ValidatedRequestPlan,
 };
 
+#[cfg(test)]
+use crate::anthropic::AnthropicHttpDeadline;
 use crate::anthropic::http::AnthropicDispatchAuthorization;
+use crate::anthropic::model::{
+    ACCOUNTING_REVISION, PROJECTION_REVISION, messages_record, rejection,
+};
 use crate::anthropic::oauth::{
     CLAUDE_OAUTH_ADAPTER_REVISION, CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
     CLAUDE_OAUTH_REVIEWED_AT_UNIX, CLAUDE_OAUTH_SOURCE_REVISION, claude_max_output_tokens,
@@ -30,8 +34,8 @@ use crate::anthropic::oauth::{
 };
 use crate::anthropic::{
     AnthropicAccountIdentity, AnthropicError, AnthropicErrorKind, AnthropicErrorPhase,
-    AnthropicHttpDeadline, AnthropicLocalHttpServiceFactory, AnthropicMessagesDialect,
-    AnthropicModel, AnthropicPlatformRoute, AnthropicRetryGrant, ApiKey, ClaudeCredentialRenewal,
+    AnthropicLocalHttpServiceFactory, AnthropicMessagesDialect, AnthropicModel,
+    AnthropicPlatformRoute, AnthropicRetryGrant, ApiKey, ClaudeCredentialRenewal,
     ClaudeNativeAuthError, ClaudeNativeAuthManager, ClaudeProfile, MessagesRequestTranslator,
     ResolvedAnthropicMessages, ThinkingSupport, ToolOwnership, start_anthropic_messages_model_call,
 };
@@ -41,9 +45,7 @@ use super::journal;
 
 const WIRE_DOMAIN: &[u8] = b"plakous-anthropic/claude-oauth-messages-wire-v1";
 const LOWERING_REVISION: &str = "anthropic.claude.oauth.lowering.2026-10-09.v12";
-const PROJECTION_REVISION: &str = "messages.projection.v3";
 const REFERENCE_ADMISSION_TTL_SECONDS: u64 = 90 * 86_400;
-const ACCOUNTING_REVISION: &str = "messages.accounting.v1";
 // Linux aarch64 is admitted so the Harbor eval plane can build the same
 // product for native arm64 cells; it is an eval build target, not a supported
 // product platform (chapter 06 owns that list). A wasm32 hosted line dispatches
@@ -233,23 +235,8 @@ impl ClaudeOAuthLanguageModel {
 
 impl LanguageModel for ClaudeOAuthLanguageModel {
     #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-    fn recover_round(
-        self: Arc<Self>,
-        prepared: PreparedCallRecord,
-        locator: plakous_model::ModelJournalLocator,
-        cancellation: plakous_model::CancellationToken,
-    ) -> plakous_model::ModelJournalRecoveryOperation {
-        Box::pin(async move {
-            Box::pin(journal::recover(
-                &self.client,
-                self.resolved.descriptor(),
-                prepared,
-                locator,
-                cancellation,
-            ))
-            .await
-        })
-    }
+    journal::messages_recovery!();
+
     #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = Origin::parse(self.resolved.route().origin()).ok()?;
@@ -390,70 +377,30 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
             context.previous_response_metadata(),
         )
         .map_err(|error| rejection(error.preparation_error_kind(), error))?;
-        let wire_size = u64::try_from(prepared.body().len()).map_err(|_| {
-            rejection(
-                ModelPreparationErrorKind::ResourceLimit,
-                "Claude OAuth Messages request exceeded the size bound",
-            )
-        })?;
-        let wire_digest = Digest::sha256(DigestDomain::Blob, 1, &[WIRE_DOMAIN, prepared.body()])
-            .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
         let max_tokens = NonZeroU32::new(prepared.max_tokens()).ok_or_else(|| {
             rejection(
                 ModelPreparationErrorKind::InvalidConfiguration,
                 "Claude OAuth max_tokens was missing or zero",
             )
         })?;
-        let observation = reference_client_wire_observation(self.resolved.descriptor(), wire_size)?;
-        let token_projection =
-            PreparedTokenProjection::new(wire_digest, wire_size, Some(observation))?
-                .with_wire_analysis(
-                    prepared.body(),
-                    Some(crate::anthropic::model::CLAUDE_IMAGE_MAX_TOKENS),
-                    &context,
-                )?;
-        let output_limit = PreparedOutputLimit::enforced_wire_maximum(
+        let (record, deadline) = messages_record(
+            self.resolved.descriptor(),
+            &plan,
+            &context,
+            prepared.body(),
             max_tokens,
-            "max_tokens",
-            wire_digest,
+            WIRE_DOMAIN,
             LOWERING_REVISION,
-        )
-        .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
-        let protocol = ProtocolId::new("messages")
-            .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
-        let projection = PreparedModelProjection::new(
-            self.resolved.descriptor(),
-            &plan,
-            &context,
-            protocol,
-            LOWERING_REVISION,
-            PROJECTION_REVISION,
-            ACCOUNTING_REVISION,
-            wire_digest,
-            wire_size,
-            token_projection,
-            PreparedCacheUse::None,
-            Some(output_limit),
-        )
-        .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
-        let record = PreparedCallRecord::for_prepared(
-            self.resolved.descriptor(),
-            &plan,
-            projection,
-            &context,
+            DEFAULT_TIMEOUT_SECS,
+            "Claude OAuth context measurement is unavailable",
         )?;
-        let deadline =
-            AnthropicHttpDeadline::new(std::time::Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-                .map_err(|error| {
-                    rejection(ModelPreparationErrorKind::InvalidConfiguration, error)
-                })?;
         let descriptor = self.resolved.descriptor().clone();
         let credentials = self.credentials.clone();
         let client = self.client.clone();
         let route = self.resolved.route().clone();
         let clock = Arc::clone(self.resolved.clock());
         let ids = Arc::new(plakous_model::SystemIdGenerator);
-        let input_bound = wire_size.max(1);
+        let input_bound = record.projection().wire_size().max(1);
         let expected_account_binding = self.authority.account_binding();
         let identity = self.identity.clone();
         let turn_rooted = matches!(
@@ -952,34 +899,6 @@ fn contextual_refresh_error(
         let _ = error.attach_context(context);
     }
     error
-}
-
-fn rejection(
-    kind: ModelPreparationErrorKind,
-    error: impl std::fmt::Display,
-) -> ModelPreparationError {
-    ModelPreparationError::rejected(kind, error.to_string())
-}
-
-fn reference_client_wire_observation(
-    descriptor: &ResolvedModelDescriptor,
-    complete_wire_bytes: u64,
-) -> Result<CountObservation, ModelPreparationError> {
-    let measurement = descriptor
-        .context_contract()
-        .and_then(|contract| contract.measurements().first())
-        .ok_or_else(|| {
-            rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "Claude OAuth context measurement is unavailable",
-            )
-        })?;
-    CountObservation::new(
-        measurement.certificate_id(),
-        measurement.revision(),
-        complete_wire_bytes,
-    )
-    .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))
 }
 
 /// The account and credential-authority bindings a Claude OAuth route binds

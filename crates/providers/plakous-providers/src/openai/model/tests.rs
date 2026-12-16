@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
+use crate::families::responses::subscription::fixture::{
+    active, candidate, configuration_ids, invalid_artifacts,
+};
 use crate::families::responses::{
-    RESPONSES_ARTIFACT_CODEC_REVISION, RESPONSES_ARTIFACT_SCHEMA_REVISION, ResponsesArtifact,
-    ResponsesArtifactBinding, ResponsesArtifactCodec, ResponsesArtifactProduction,
+    ResponsesArtifact, ResponsesArtifactBinding, ResponsesArtifactProduction,
     ResponsesArtifactReplayKind, ResponsesReplayContract, ResponsesReplayItem,
     ResponsesReplayPurpose, ResponsesSemanticRevisions, ResponsesStorageMode,
 };
@@ -14,16 +16,15 @@ use crate::families::responses::{
 use plakous_model::{
     ActiveFamilyArtifact, Actor, AttemptId, CallId, CanonicalHistory, Capability,
     CapabilityConstraints, CapabilitySet, ContentBlock, ConversationItem, ConversationView,
-    DataClassification, Digest, DigestDomain, EffectiveProviderConfigurationId, EntryId,
-    FactProvenance, FactSource, FamilyArtifactProducerFacts, FeatureSupport, FinishDetails,
-    FinishReason, HistorySegment, HistorySegmentKind, ModelAdapterProfileId, ModelRequest,
-    ModelResponse, OpaqueBlock, OpaqueFallback, ProtocolId, Provenance, ReplayEnvelope,
-    ReplayKindId, ReplayScope, RequestMetadata, ResolvedModelDescriptor, RouteId, RunId,
-    SealedFamilyArtifactCandidate, SelectedProviderConfigurationId, Support, TextBlock, TextPhase,
-    Timestamp, ToolCallBlock, ToolCallState, ToolConcurrency, ToolCorrelation, ToolDefinition,
-    ToolEffect, ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract,
-    ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId,
-    ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    DataClassification, Digest, DigestDomain, EntryId, FactProvenance, FactSource, FeatureSupport,
+    FinishDetails, FinishReason, HistorySegment, HistorySegmentKind, ModelAdapterProfileId,
+    ModelRequest, ModelResponse, OpaqueBlock, OpaqueFallback, ProtocolId, Provenance,
+    ReplayEnvelope, ReplayKindId, ReplayScope, RequestMetadata, ResolvedModelDescriptor, RouteId,
+    RunId, SealedFamilyArtifactCandidate, Support, TextBlock, TextPhase, Timestamp, ToolCallBlock,
+    ToolCallState, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect,
+    ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract, ToolPresentationMode,
+    ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, ValidatedRequestPlan, ValidationMode,
+    WorkingProjection,
 };
 use serde_json::value::RawValue;
 
@@ -215,26 +216,8 @@ fn harness_plan_identity() -> TestResult<Digest> {
     )?)
 }
 
-fn provider_configuration_ids() -> TestResult<(
-    SelectedProviderConfigurationId,
-    EffectiveProviderConfigurationId,
-)> {
-    Ok((
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"openai-model-test-selected-configuration"],
-        )?)?)?,
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"openai-model-test-effective-configuration"],
-        )?)?)?,
-    ))
-}
-
 fn request(segments: Vec<HistorySegment>, attempt: &str) -> TestResult<ModelRequest> {
-    let (selected, effective) = provider_configuration_ids()?;
+    let (selected, effective) = configuration_ids("openai")?;
     Ok(ModelRequest::builder(
         selected,
         effective,
@@ -250,7 +233,7 @@ fn request(segments: Vec<HistorySegment>, attempt: &str) -> TestResult<ModelRequ
 
 fn text_request(text: &str, attempt: &str, include_tool: bool) -> TestResult<ModelRequest> {
     let item = user("00000000-0000-7000-8000-000000000399", text)?;
-    let (selected, effective) = provider_configuration_ids()?;
+    let (selected, effective) = configuration_ids("openai")?;
     let mut builder = ModelRequest::builder(
         selected,
         effective,
@@ -411,45 +394,6 @@ fn artifact(
         ResponsesStorageMode::Stateless,
         None,
         now()?,
-    )?)
-}
-
-fn candidate(artifact: &ResponsesArtifact) -> TestResult<SealedFamilyArtifactCandidate> {
-    let binding = artifact.binding();
-    let production = artifact.production();
-    let producer = FamilyArtifactProducerFacts::new(
-        production.producer_request(),
-        binding.model_input(),
-        production.validated_plan(),
-        binding.cache_affinity(),
-        binding.run(),
-        binding.root(),
-        binding.attempt(),
-        production.producing_projection(),
-        production.producing_projection_items(),
-        production.output_items(),
-        production.covered_projection(),
-        production.covered_projection_items(),
-        production.physical_request(),
-        production.terminal_response(),
-    )?;
-    Ok(SealedFamilyArtifactCandidate::new(
-        "responses",
-        RESPONSES_ARTIFACT_SCHEMA_REVISION,
-        RESPONSES_ARTIFACT_CODEC_REVISION,
-        binding.identity(),
-        producer,
-        ResponsesArtifactCodec::encode(artifact)?,
-    )?)
-}
-
-fn active(candidate: &SealedFamilyArtifactCandidate) -> TestResult<ActiveFamilyArtifact> {
-    Ok(ActiveFamilyArtifact::new(
-        candidate.family(),
-        candidate.schema_revision(),
-        candidate.codec_revision(),
-        candidate.binding(),
-        candidate.bytes().to_vec(),
     )?)
 }
 
@@ -956,52 +900,7 @@ fn codex_reference_meter_does_not_discount_unrecognized_or_missing_ciphertext() 
 #[test]
 fn codex_active_artifact_tamper_binding_revision_and_family_fail_closed() -> TestResult {
     let fixture = transition_fixture()?;
-    let bytes = fixture.candidate.bytes().to_vec();
-    let binding = fixture.candidate.binding();
-    let mut tampered = bytes.clone();
-    *tampered.last_mut().ok_or("empty artifact bytes")? ^= 1;
-    let invalid = [
-        ActiveFamilyArtifact::new(
-            "messages",
-            fixture.candidate.schema_revision(),
-            fixture.candidate.codec_revision(),
-            binding,
-            bytes.clone(),
-        )?,
-        ActiveFamilyArtifact::new(
-            "responses",
-            fixture.candidate.schema_revision().saturating_add(1),
-            fixture.candidate.codec_revision(),
-            binding,
-            bytes.clone(),
-        )?,
-        ActiveFamilyArtifact::new(
-            "responses",
-            fixture.candidate.schema_revision(),
-            fixture.candidate.codec_revision().saturating_add(1),
-            binding,
-            bytes.clone(),
-        )?,
-        ActiveFamilyArtifact::new(
-            "responses",
-            fixture.candidate.schema_revision(),
-            fixture.candidate.codec_revision(),
-            Digest::sha256(
-                DigestDomain::ModelBinding,
-                1,
-                &[b"foreign-neutral-wrapper-binding"],
-            )?,
-            bytes,
-        )?,
-        ActiveFamilyArtifact::new(
-            "responses",
-            fixture.candidate.schema_revision(),
-            fixture.candidate.codec_revision(),
-            binding,
-            tampered,
-        )?,
-    ];
-    for artifact in &invalid {
+    for artifact in &invalid_artifacts(&fixture.candidate)? {
         assert!(
             codex_artifact_replay_bridge(
                 Some(artifact),

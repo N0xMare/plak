@@ -7,6 +7,7 @@
 //! rule's decision, and pricing thresholds and hosted-feature support come
 //! only from the bundled table a reviewer checked in.
 
+use crate::exchange::catalog::reviewed::{self as catalog, MAX_ID_BYTES, MAX_MODELS};
 use crate::exchange::family::Client;
 use crate::exchange::time::Instant;
 
@@ -30,8 +31,6 @@ pub(in crate::anthropic) const REVIEWED_ADAPTIVE_OUTPUT_CEILING: u32 = 128_000;
 const BUNDLED_TABLE: &str = include_str!("api_models.json");
 const PAGE_LIMIT: usize = 1000;
 const MAX_PAGES: usize = 8;
-const MAX_MODELS: usize = 2048;
-const MAX_ID_BYTES: usize = 128;
 const LIFECYCLES: [&str; 3] = ["active", "deprecated", "retired"];
 const EFFORT_LADDER: [(&str, ReasoningEffort); 5] = [
     ("low", ReasoningEffort::Low),
@@ -394,17 +393,7 @@ async fn get_page(
     .map_err(|error| list_error(&error.to_string()))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BundledTable {
-    #[allow(dead_code, reason = "review metadata the census script rewrites")]
-    revision: String,
-    #[allow(dead_code, reason = "review metadata the census script rewrites")]
-    reviewed_at: String,
-    #[allow(dead_code, reason = "review metadata the census script rewrites")]
-    sources: Vec<String>,
-    models: Vec<BundledRow>,
-}
+type BundledTable = catalog::ReviewedTable<BundledRow>;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -546,41 +535,17 @@ pub struct AnthropicApiModel {
 }
 
 impl AnthropicApiModel {
-    /// Exact model id.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        &self.id
-    }
+    catalog::model_accessors!(AnthropicApiModelStatus);
+
     /// Reviewed family, when a rule admits one.
     #[must_use]
     pub const fn family(&self) -> Option<&'static str> {
         self.family
     }
-    /// Admission status.
-    #[must_use]
-    pub const fn status(&self) -> &AnthropicApiModelStatus {
-        &self.status
-    }
-    /// The model's published effort levels, in ladder order.
-    #[must_use]
-    pub fn efforts(&self) -> &[ReasoningEffort] {
-        &self.efforts
-    }
     /// Full input window.
     #[must_use]
     pub const fn max_input_tokens(&self) -> u64 {
         self.max_input_tokens
-    }
-    /// The model's own output limit.
-    #[must_use]
-    pub const fn max_tokens(&self) -> u32 {
-        self.max_tokens
-    }
-    /// Prompt size above which Anthropic prices input higher, when the
-    /// pricing docs publish one for this model.
-    #[must_use]
-    pub const fn price_threshold_input_tokens(&self) -> Option<u64> {
-        self.price_threshold_input_tokens
     }
     /// A deprecation notice from the lifecycle fields, when any.
     #[must_use]
@@ -594,19 +559,13 @@ impl AnthropicApiModel {
     /// change nothing a session sends.
     #[must_use]
     pub fn facts_digest(&self) -> String {
-        let efforts = self
-            .efforts
-            .iter()
-            .map(|effort| effort_name(*effort))
-            .collect::<Vec<_>>()
-            .join(",");
-        plakous_model::sha256_hex(&[
+        catalog::facts_digest(
             b"anthropic.api-model-facts.v2",
-            self.id.as_bytes(),
-            self.family.unwrap_or_default().as_bytes(),
-            efforts.as_bytes(),
-            &self.max_tokens.to_be_bytes(),
-        ])
+            &self.id,
+            Some(self.family.unwrap_or_default()),
+            &self.efforts,
+            self.max_tokens,
+        )
     }
 
     /// The reviewed bundled facts for one id, without a live list,
@@ -637,17 +596,6 @@ fn unusable(id: &str) -> AnthropicError {
         AnthropicErrorPhase::Prepare,
         format!("Anthropic API model `{id}` is not admitted"),
     )
-}
-
-pub(in crate::anthropic) const fn effort_name(effort: ReasoningEffort) -> &'static str {
-    match effort {
-        ReasoningEffort::Low => "low",
-        ReasoningEffort::Medium => "medium",
-        ReasoningEffort::High => "high",
-        ReasoningEffort::XHigh => "xhigh",
-        ReasoningEffort::Max => "max",
-        _ => "other",
-    }
 }
 
 fn efforts_from(names: &[String]) -> Vec<ReasoningEffort> {

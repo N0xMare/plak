@@ -6,23 +6,7 @@
 //!
 //! Provider-native request bodies, authorization values, and response objects
 //! remain behind this crate's transport and canonical projection boundary.
-//!
-//! ```compile_fail
-//! use crate::openrouter::OpenRouterPreparedRequest;
-//!
-//! fn leak_request(prepared: &OpenRouterPreparedRequest) {
-//!     let _ = prepared.request();
-//! }
-//! ```
-//!
-//! ```compile_fail
-//! use crate::openrouter::OpenRouterResponse;
-//!
-//! fn leak_response(response: &OpenRouterResponse) {
-//!     let _ = response.native();
-//! }
-//! ```
-//!
+
 // Protocol docs name OpenRouter; match arms intentionally share retry-never
 // bodies; Result helpers are pure wire.
 #![allow(

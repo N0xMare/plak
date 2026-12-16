@@ -33,7 +33,7 @@ use plakous_model::{
 };
 use thiserror::Error;
 
-use crate::openrouter::wire::{self, WireProjection, rejection};
+use crate::openrouter::wire::{self, GatewayProjection, rejection};
 use crate::openrouter::{
     OpenRouterChatModelEvidence, OpenRouterChatRoute, OpenRouterKeyGeneration,
     OpenRouterRetentionPolicy,
@@ -407,49 +407,21 @@ impl OpenRouterMessagesLanguageModel {
 }
 
 impl LanguageModel for OpenRouterMessagesLanguageModel {
-    #[cfg(not(target_arch = "wasm32"))]
-    fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
-        let origin = Origin::parse(self.target.route.identity().origin().as_str()).ok()?;
-        Some(crate::exchange::bind_reachability_probe(
-            self.client.clone(),
-            origin,
-            self.target.descriptor().route().clone(),
-        ))
-    }
-
-    fn revalidate_runtime_authority(
-        self: Arc<Self>,
-        checked_at: Timestamp,
-    ) -> RuntimeModelAuthorityOperation {
-        Box::pin(async move {
-            self.target.route.prepare_authority().await?;
-            self.target
-                .runtime_authority(checked_at)
-                .map_err(|error| match error {
-                    OpenRouterMessagesBuildError::StaleEvidence => {
-                        RuntimeModelAuthorityError::Stale
-                    }
-                    OpenRouterMessagesBuildError::Authentication(_) => {
-                        RuntimeModelAuthorityError::Unavailable
-                    }
-                    _ => RuntimeModelAuthorityError::ForeignAuthority,
-                })
-        })
-    }
+    wire::gateway_authority!(OpenRouterMessagesBuildError);
 
     fn prepare_call(
         self: Arc<Self>,
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        if context.authority().credential_generation() != self.generation.generation_number() {
-            return Err(rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "OpenRouter Messages credential generation changed",
-            ));
-        }
         let descriptor = self.target.descriptor();
-        OPENROUTER_MESSAGES_WIRE.admit_plan(descriptor, &self.configuration, &plan, &context)?;
+        OPENROUTER_MESSAGES_WIRE.admit_plan(
+            &self.generation,
+            descriptor,
+            &self.configuration,
+            &plan,
+            &context,
+        )?;
         let identity = self.target.route.identity();
         let output_bound =
             OPENROUTER_MESSAGES_WIRE.admit_route(identity, &self.configuration, &context)?;
@@ -480,7 +452,7 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
             MessagesStreamDialectHooks::client_tools_only()
                 .with_extensions(MessagesStreamExtensions::OpenRouterV1),
         );
-        let operation = WireProjection::prepare_http::<MessagesWire>(
+        let operation = GatewayProjection::prepare_http::<MessagesWire>(
             self.target.target_identity(),
             &plan,
             lowered.operation_digest(),
@@ -493,24 +465,15 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
             clock: Arc::clone(&self.clock),
             generation: self.generation.clone(),
         };
-        let origin = Origin::parse(identity.origin().as_str()).map_err(|_| {
-            rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "OpenRouter Messages origin is invalid",
-            )
-        })?;
-        let execution = wire::GatewayExecution {
-            client: self.client.clone(),
-            origin,
-            clock: Arc::clone(&self.clock),
-            timeout: self.config.operation_timeout,
-            error_bytes: self.config.maximum_error_body_bytes,
-            event_capacity: self.config.event_channel_capacity,
-            turn_rooted: matches!(
-                plan.request().metadata().root(),
-                plakous_model::ModelOperationRoot::Turn(_)
-            ),
-        };
+        let execution = OPENROUTER_MESSAGES_WIRE.execution(
+            &self.client,
+            identity,
+            &self.clock,
+            self.config.operation_timeout,
+            self.config.maximum_error_body_bytes,
+            self.config.event_channel_capacity,
+            &plan,
+        )?;
         Ok(wire::prepare_model_call(
             record,
             descriptor.clone(),
@@ -657,13 +620,16 @@ fn revalidate_messages_authority(
     Ok(())
 }
 
-const OPENROUTER_MESSAGES_WIRE: WireProjection = WireProjection {
+const OPENROUTER_MESSAGES_WIRE: GatewayProjection = GatewayProjection {
     label: "Messages",
-    wire_domain: b"plakous-openrouter/messages-wire-v1",
-    family_id: MESSAGES_FAMILY_ID,
-    lowering_revision: LOWERING_REVISION,
-    projection_revision: PROJECTION_REVISION,
-    accounting_revision: ACCOUNTING_REVISION,
+    wire: crate::exchange::model::WireProjection {
+        wire_domain: b"plakous-openrouter/messages-wire-v1",
+        family_id: MESSAGES_FAMILY_ID,
+        lowering_revision: LOWERING_REVISION,
+        projection_revision: PROJECTION_REVISION,
+        accounting_revision: ACCOUNTING_REVISION,
+        image_maximum: Some(plakous_model::CONSERVATIVE_IMAGE_MAX_TOKENS),
+    },
 };
 
 fn compile_configuration(

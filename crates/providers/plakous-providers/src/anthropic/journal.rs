@@ -9,6 +9,29 @@ use super::request::PreparedMessagesRequest;
 use crate::families::messages::{MessagesStreamProjector, PreparedMessagesStreamBinding};
 use crate::transport::{Client, StatusCode, relay::RelayBodyFrame};
 
+macro_rules! messages_recovery {
+    () => {
+        fn recover_round(
+            self: std::sync::Arc<Self>,
+            prepared: plakous_model::PreparedCallRecord,
+            locator: plakous_model::ModelJournalLocator,
+            cancellation: plakous_model::CancellationToken,
+        ) -> plakous_model::ModelJournalRecoveryOperation {
+            Box::pin(async move {
+                Box::pin($crate::anthropic::journal::recover(
+                    &self.client,
+                    self.resolved.descriptor(),
+                    prepared,
+                    locator,
+                    cancellation,
+                ))
+                .await
+            })
+        }
+    };
+}
+pub(super) use messages_recovery;
+
 pub(super) fn decoder(client: &Client, prepared: &PreparedMessagesRequest) -> Option<String> {
     if !client.journals_relay() {
         return None;

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
-    Preparation, Wire, configuration_matches, dispatch_available, fingerprint_matches, prepare,
-    request_authority, seal, stateless_stream_body,
+    Preparation, Wire, dispatch_available, fingerprint_matches, prepare, request_authority, seal,
+    stateless_stream_body,
 };
 use crate::families::responses::{
     ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
@@ -24,11 +24,11 @@ use crate::transport::{HeaderName, Origin, sensitive_header_value};
 use plakous_model::{
     CapabilityRequirement, Clock, CompiledProviderConfiguration, ConfiguredLanguageModel,
     CredentialSelectionId, LanguageModel, ModelAdapterProfileId, ModelPreparationContext,
-    ModelPreparationError, ModelPreparationErrorKind, OutputBoundDisposition, PreparedCacheUse,
-    PreparedModelCall, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
-    ProviderProfileRevisionId, ProviderRouteSelection, ReasoningEffortDisposition, ReasoningPolicy,
-    ResolvedModelDescriptor, RuntimeModelAuthorityError, RuntimeModelAuthorityOperation,
-    SelectedProviderConfiguration, Timestamp, ValidatedRequestPlan,
+    ModelPreparationError, ModelPreparationErrorKind, OutputBoundDisposition, PreparedModelCall,
+    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderRouteSelection, ReasoningEffortDisposition, ReasoningPolicy, ResolvedModelDescriptor,
+    RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, SelectedProviderConfiguration,
+    Timestamp, ValidatedRequestPlan,
 };
 use thiserror::Error;
 
@@ -398,7 +398,10 @@ impl LanguageModel for OpenRouterResponsesLanguageModel {
             adapter_revision: OPENROUTER_ADAPTER_REVISION,
             projection_revision: OPENROUTER_PROJECTION_REVISION,
             accounting_revision: OPENROUTER_ACCOUNTING_REVISION,
-            cache_use: openrouter_cache_use(&context),
+            cache_use: crate::families::responses::model::cache_use(
+                context.active_family_artifact(),
+                context.cache_affinity(),
+            ),
             observation_capacity: self.config.event_channel_capacity,
             clock: Arc::clone(&self.clock),
             service: Arc::clone(&self.service),
@@ -425,21 +428,14 @@ impl OpenRouterResponsesLanguageModel {
                 )
             })?;
         self.descriptor.validate_plan_binding(plan)?;
-        if !configuration_matches(plan, &self.configuration) {
-            return Err(rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "OpenRouter request provider configuration is foreign",
-            ));
-        }
-        if !request_matches_configuration(plan.request(), self.configuration.selected().behavior())
-        {
-            return Err(rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "OpenRouter request behavior differs from compiled configuration",
-            ));
-        }
-        self.descriptor
-            .validate_plan_admission(plan.request(), plan)?;
+        crate::families::responses::model::admit_configuration(
+            &self.descriptor,
+            &self.configuration,
+            plan,
+            request_matches_configuration,
+            "OpenRouter request provider configuration is foreign",
+            "OpenRouter request behavior differs from compiled configuration",
+        )?;
         context
             .authority()
             .validate(&self.descriptor, context.prepared_at())?;
@@ -617,27 +613,6 @@ fn request_output_bound_matches(
         || requested.is_none(),
         |bound| requested.is_some_and(|requested| requested.get() <= bound.get()),
     )
-}
-
-fn openrouter_cache_use(context: &ModelPreparationContext) -> PreparedCacheUse {
-    match (
-        context.active_family_artifact(),
-        context
-            .cache_affinity()
-            .map(plakous_model::ModelCacheAffinity::identity),
-    ) {
-        (Some(artifact), Some(affinity)) => {
-            PreparedCacheUse::ActiveFamilyArtifactAndRuntimeAffinity {
-                artifact: artifact.integrity(),
-                affinity,
-            }
-        }
-        (Some(artifact), None) => PreparedCacheUse::ActiveFamilyArtifact {
-            artifact: artifact.integrity(),
-        },
-        (None, Some(affinity)) => PreparedCacheUse::RuntimeAffinity { affinity },
-        (None, None) => PreparedCacheUse::None,
-    }
 }
 
 #[cfg(test)]

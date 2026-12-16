@@ -23,8 +23,8 @@
 //! not served to API keys, so it is not in the table. Image and video ids are
 //! not coding models.
 
+use crate::exchange::catalog::reviewed as catalog;
 use crate::exchange::family::Client;
-use crate::exchange::time::Instant;
 
 use crate::transport::{HeaderValue, Origin};
 use plakous_model::ReasoningEffort;
@@ -39,8 +39,6 @@ use crate::xai::{
 pub(in crate::xai) const XAI_MODELS_PATH: &str = "/v1/models";
 
 const BUNDLED_TABLE: &str = include_str!("api_models.json");
-const MAX_MODELS: usize = 2048;
-const MAX_ID_BYTES: usize = 128;
 const EFFORT_LADDER: &[(&str, ReasoningEffort)] = &[
     ("none", ReasoningEffort::None),
     ("low", ReasoningEffort::Low),
@@ -93,21 +91,8 @@ pub struct XaiApiModel {
 }
 
 impl XaiApiModel {
-    /// Exact model id.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-    /// Admission status.
-    #[must_use]
-    pub const fn status(&self) -> &XaiApiModelStatus {
-        &self.status
-    }
-    /// Published effort levels, in ladder order.
-    #[must_use]
-    pub fn efforts(&self) -> &[ReasoningEffort] {
-        &self.efforts
-    }
+    catalog::model_accessors!(XaiApiModelStatus);
+
     /// Published context (`context_length`), shared by input and output.
     #[must_use]
     pub const fn context_length(&self) -> u64 {
@@ -119,11 +104,6 @@ impl XaiApiModel {
         self.context_length
             .saturating_sub(u64::from(self.max_tokens))
     }
-    /// Long-context price threshold, when one is reviewed.
-    #[must_use]
-    pub const fn price_threshold_input_tokens(&self) -> Option<u64> {
-        self.price_threshold_input_tokens
-    }
     /// The working window: the price threshold where it is below the full
     /// input window, else the full input window.
     #[must_use]
@@ -134,27 +114,17 @@ impl XaiApiModel {
             _ => full,
         }
     }
-    /// Output bound reserved out of the context. xAI publishes none.
-    #[must_use]
-    pub const fn max_tokens(&self) -> u32 {
-        self.max_tokens
-    }
 
     /// Canonical facts that bind a session.
     #[must_use]
     pub fn facts_digest(&self) -> String {
-        let efforts = self
-            .efforts
-            .iter()
-            .map(|effort| effort_name(*effort))
-            .collect::<Vec<_>>()
-            .join(",");
-        plakous_model::sha256_hex(&[
+        catalog::facts_digest(
             b"xai.api-model-facts.v2",
-            self.id.as_bytes(),
-            efforts.as_bytes(),
-            &self.max_tokens.to_be_bytes(),
-        ])
+            &self.id,
+            None,
+            &self.efforts,
+            self.max_tokens,
+        )
     }
 }
 
@@ -234,14 +204,7 @@ pub fn xai_api_models(listed: &[XaiListedModel]) -> Result<Vec<XaiApiModel>, Xai
 pub fn accept_xai_listed_models(
     models: &[XaiListedModel],
 ) -> Result<Vec<XaiListedModel>, XaiApiModelError> {
-    crate::exchange::catalog::accept_listed(
-        models,
-        MAX_MODELS,
-        |row| &row.id,
-        |id| Ok(safe_id(id)),
-        |_| Ok(()),
-    )
-    .map_err(list_error)
+    catalog::accept_tokens(models, |row| &row.id).map_err(list_error)
 }
 
 /// Parses one `/v1/models` page. A cursor, `has_more`, an unknown lifecycle
@@ -276,7 +239,7 @@ pub(in crate::xai) fn parse_xai_models_page(
     let rows = data
         .as_array()
         .ok_or_else(|| list_error("has no single model array"))?;
-    if rows.len() > MAX_MODELS {
+    if rows.len() > catalog::MAX_MODELS {
         return Err(list_error("exceeds the row bound"));
     }
     let mut listed = Vec::with_capacity(rows.len());
@@ -392,15 +355,15 @@ async fn list_via(
     client: &Client,
     dial_origin: Origin,
 ) -> Result<Vec<XaiListedModel>, XaiApiModelError> {
-    let authorization = platform_authorization(source)?;
-    let body = get_models(
+    catalog::bearer_listing(
         client,
         dial_origin,
-        authorization,
-        crate::exchange::catalog::listing::deadline().map_err(list_error)?,
+        XAI_MODELS_PATH,
+        platform_authorization(source)?,
+        list_error,
+        parse_xai_models_page,
     )
-    .await?;
-    parse_xai_models_page(&body)
+    .await
 }
 
 /// Non-secret 16-hex-digit fingerprint of the key the route would send.
@@ -430,29 +393,12 @@ pub fn models_probe() -> crate::auth::custody::ProbeRead {
     )
 }
 
-async fn get_models(
-    client: &Client,
-    origin: Origin,
-    authorization: HeaderValue,
-    deadline: Instant,
-) -> Result<Vec<u8>, XaiApiModelError> {
-    crate::exchange::catalog::listing::authorized_page(
-        client,
-        origin,
-        XAI_MODELS_PATH,
-        authorization,
-        deadline,
-    )
-    .await
-    .map_err(|error| list_error(&error.to_string()))
-}
-
 fn classify(
     listed: &XaiListedModel,
     reviewed: Option<&BundledRow>,
 ) -> Result<XaiApiModel, XaiApiModelError> {
     let id = listed.id.as_str();
-    if not_coding(id) {
+    if catalog::has_marker(id, NOT_CODING_MARKERS) {
         return Ok(row_from(
             listed,
             XaiApiModelStatus::NotCodingModel("image, video, speech or embedding model".to_owned()),
@@ -465,7 +411,7 @@ fn classify(
             "the live list publishes a higher window, threshold or effort than the reviewed table"
                 .to_owned(),
         )
-    } else if not_single_agent(id) {
+    } else if catalog::has_marker(id, &["non-reasoning", "multi-agent"]) {
         XaiApiModelStatus::NeedsReview(
             "a non-reasoning or multi-agent variant is not the platform profile".to_owned(),
         )
@@ -505,21 +451,10 @@ fn live_exceeds(listed: &XaiListedModel, reviewed: &BundledRow) -> bool {
     }) {
         return true;
     }
-    let reviewed_efforts = efforts_from(&reviewed.efforts);
     listed
         .efforts
         .iter()
-        .any(|name| effort_from(name).is_none_or(|effort| !reviewed_efforts.contains(&effort)))
-}
-
-fn not_coding(id: &str) -> bool {
-    let id = id.to_ascii_lowercase();
-    NOT_CODING_MARKERS.iter().any(|marker| id.contains(marker))
-}
-
-fn not_single_agent(id: &str) -> bool {
-    let id = id.to_ascii_lowercase();
-    id.contains("non-reasoning") || id.contains("multi-agent")
+        .any(|name| !reviewed.efforts.contains(name))
 }
 
 /// The facts one listed id runs under: the reviewed row narrowed by the live
@@ -559,19 +494,12 @@ fn row_from(
 
 /// The reviewed ladder, cut to the live efforts when the live row publishes any.
 fn narrowed_efforts(listed: &XaiListedModel, reviewed: &BundledRow) -> Vec<ReasoningEffort> {
-    let reviewed = efforts_from(&reviewed.efforts);
-    if listed.efforts.is_empty() {
-        return reviewed;
-    }
-    reviewed
-        .into_iter()
-        .filter(|effort| {
-            listed
-                .efforts
-                .iter()
-                .any(|name| name == effort_name(*effort))
-        })
-        .collect()
+    // live_exceeds already refused any name outside the reviewed ladder.
+    efforts_from(if listed.efforts.is_empty() {
+        &reviewed.efforts
+    } else {
+        &listed.efforts
+    })
 }
 
 fn efforts_from(names: &[String]) -> Vec<ReasoningEffort> {
@@ -580,21 +508,6 @@ fn efforts_from(names: &[String]) -> Vec<ReasoningEffort> {
 
 fn effort_from(name: &str) -> Option<ReasoningEffort> {
     crate::exchange::catalog::effort_from(name, EFFORT_LADDER)
-}
-
-fn effort_name(effort: ReasoningEffort) -> &'static str {
-    match effort {
-        ReasoningEffort::None => "none",
-        ReasoningEffort::Low => "low",
-        ReasoningEffort::Medium => "medium",
-        ReasoningEffort::High => "high",
-        ReasoningEffort::XHigh => "xhigh",
-        _ => "other",
-    }
-}
-
-fn safe_id(id: &str) -> bool {
-    crate::exchange::catalog::safe_id(id, MAX_ID_BYTES, b"-._:")
 }
 
 #[derive(Debug, Deserialize)]

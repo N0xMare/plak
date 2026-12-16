@@ -10,9 +10,7 @@
 //! lists. `ultra` is Codex-client-only and is not an API effort. `none` is
 //! an explicit effort; an omitted effort stays refused.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
-
+use crate::exchange::catalog::reviewed::{self as catalog, ReviewedTable};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::{Client, Origin, sensitive_header_value};
 use plakous_model::{ModelErrorKind, ReasoningEffort};
@@ -32,8 +30,6 @@ pub(in crate::openai) const OPENAI_MODELS_PATH: &str = "/v1/models";
 pub(in crate::openai) const REVIEWED_OUTPUT_BOUND: u32 = 128_000;
 
 const BUNDLED_TABLE: &str = include_str!("api_models.json");
-const MAX_MODELS: usize = 2048;
-const MAX_ID_BYTES: usize = 128;
 const EFFORT_LADDER: &[(&str, ReasoningEffort)] = &[
     ("none", ReasoningEffort::None),
     ("low", ReasoningEffort::Low),
@@ -89,7 +85,7 @@ pub(in crate::openai) fn parse_openai_models_page(
         .get("data")
         .and_then(Value::as_array)
         .ok_or_else(|| list_error("has no data array"))?;
-    if rows.len() > MAX_MODELS {
+    if rows.len() > catalog::MAX_MODELS {
         return Err(list_error("exceeds the row bound"));
     }
     let mut models = Vec::with_capacity(rows.len());
@@ -112,18 +108,7 @@ pub(in crate::openai) fn parse_openai_models_page(
 pub fn accept_openai_listed_models(
     models: &[OpenAiListedModel],
 ) -> Result<Vec<OpenAiListedModel>, OpenAiError> {
-    crate::exchange::catalog::accept_listed(
-        models,
-        MAX_MODELS,
-        |row| &row.id,
-        |id| Ok(safe_id(id)),
-        |_| Ok(()),
-    )
-    .map_err(list_error)
-}
-
-fn safe_id(id: &str) -> bool {
-    crate::exchange::catalog::safe_id(id, MAX_ID_BYTES, b"-._:")
+    catalog::accept_tokens(models, |row| &row.id).map_err(list_error)
 }
 
 fn list_error(reason: &str) -> OpenAiError {
@@ -192,14 +177,17 @@ async fn list_via(
     dial_origin: Origin,
 ) -> Result<Vec<OpenAiListedModel>, OpenAiError> {
     let credential = platform_credential(reference, source)?;
-    let body = get_models(
+    let authorization = sensitive_header_value(credential.into_header_bytes())
+        .map_err(|_| list_error("credential is not a header value"))?;
+    catalog::bearer_listing(
         client,
         dial_origin,
-        credential,
-        crate::exchange::catalog::listing::deadline().map_err(list_error)?,
+        OPENAI_MODELS_PATH,
+        authorization,
+        list_error,
+        parse_openai_models_page,
     )
-    .await?;
-    parse_openai_models_page(&body)
+    .await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -225,40 +213,10 @@ pub fn models_probe() -> crate::auth::custody::ProbeRead {
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-async fn get_models(
-    client: &Client,
-    origin: Origin,
-    credential: crate::auth::custody::CredentialField,
-    deadline: Instant,
-) -> Result<Vec<u8>, OpenAiError> {
-    let authorization = sensitive_header_value(credential.into_header_bytes())
-        .map_err(|_| list_error("credential is not a header value"))?;
-    crate::exchange::catalog::listing::authorized_page(
-        client,
-        origin,
-        OPENAI_MODELS_PATH,
-        authorization,
-        deadline,
-    )
-    .await
-    .map_err(|error| list_error(&error.to_string()))
-}
-
 /// Hosted-feature names a reviewed row may record. Nothing reads them.
 const HOSTED_FEATURES: &[&str] = &["web_search", "code_execution", "tool_search"];
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BundledTable {
-    #[allow(dead_code, reason = "review metadata the census script rewrites")]
-    revision: String,
-    #[allow(dead_code, reason = "review metadata the census script rewrites")]
-    reviewed_at: String,
-    #[allow(dead_code, reason = "review metadata the census script rewrites")]
-    sources: Vec<String>,
-    models: Vec<BundledRow>,
-}
+type BundledTable = ReviewedTable<BundledRow>;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -336,70 +294,29 @@ pub struct OpenAiApiModel {
 }
 
 impl OpenAiApiModel {
-    /// Exact model id.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        &self.id
-    }
+    catalog::model_accessors!(OpenAiApiModelStatus);
+
     /// Reviewed platform profile id, when a rule admits one.
     #[must_use]
     pub const fn profile(&self) -> Option<&'static str> {
         self.profile
-    }
-    /// Admission status.
-    #[must_use]
-    pub const fn status(&self) -> &OpenAiApiModelStatus {
-        &self.status
-    }
-    /// Published effort levels, in ladder order. `none` is explicit.
-    #[must_use]
-    pub fn efforts(&self) -> &[ReasoningEffort] {
-        &self.efforts
     }
     /// Full input window: documented maximum input, else the context window.
     #[must_use]
     pub const fn max_input_tokens(&self) -> u64 {
         self.max_input_tokens
     }
-    /// Documented max output. GPT-5.x and GPT-6 pages state 128,000.
-    #[must_use]
-    pub const fn max_tokens(&self) -> u32 {
-        self.max_tokens
-    }
-    /// Working-window cap below the full input, when one is reviewed.
-    #[must_use]
-    pub const fn price_threshold_input_tokens(&self) -> Option<u64> {
-        self.price_threshold_input_tokens
-    }
 
     /// Canonical facts that bind a session.
     #[must_use]
     pub fn facts_digest(&self) -> String {
-        let efforts = self
-            .efforts
-            .iter()
-            .map(|effort| effort_name(*effort))
-            .collect::<Vec<_>>()
-            .join(",");
-        plakous_model::sha256_hex(&[
+        catalog::facts_digest(
             b"openai.api-model-facts.v2",
-            self.id.as_bytes(),
-            self.profile.unwrap_or_default().as_bytes(),
-            efforts.as_bytes(),
-            &self.max_tokens.to_be_bytes(),
-        ])
-    }
-}
-
-fn effort_name(effort: ReasoningEffort) -> &'static str {
-    match effort {
-        ReasoningEffort::None => "none",
-        ReasoningEffort::Low => "low",
-        ReasoningEffort::Medium => "medium",
-        ReasoningEffort::High => "high",
-        ReasoningEffort::XHigh => "xhigh",
-        ReasoningEffort::Max => "max",
-        _ => "other",
+            &self.id,
+            Some(self.profile.unwrap_or_default()),
+            &self.efforts,
+            self.max_tokens,
+        )
     }
 }
 
@@ -423,11 +340,6 @@ pub fn openai_api_models(listed: &[OpenAiListedModel]) -> Result<Vec<OpenAiApiMo
     )
 }
 
-fn not_coding(id: &str) -> bool {
-    let id = id.to_ascii_lowercase();
-    NOT_CODING_MARKERS.iter().any(|marker| id.contains(marker))
-}
-
 fn text_responses(id: &str) -> bool {
     let id = id.to_ascii_lowercase();
     id.starts_with("gpt-")
@@ -439,7 +351,7 @@ fn text_responses(id: &str) -> bool {
 
 fn classify(listed: &OpenAiListedModel, reviewed: Option<&BundledRow>) -> OpenAiApiModel {
     let id = listed.id.as_str();
-    if not_coding(id) {
+    if catalog::has_marker(id, NOT_CODING_MARKERS) {
         return row_from(
             id,
             None,

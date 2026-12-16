@@ -12,12 +12,11 @@ use std::num::NonZeroU32;
 use crate::families::responses::ResponsesStreamLimits;
 #[cfg(feature = "openai-native-auth")]
 use crate::families::responses::{
-    PreparedResponsesModelExecution, ResponsesArtifactReplayBridge, ResponsesAttemptDialectData,
-    ResponsesAttemptTarget, ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData,
-    ResponsesHttpService, ResponsesProviderErrorPolicy, ResponsesReplayKind,
-    ResponsesReplayProjection, ResponsesRequestAuthority, ResponsesResponseLimits,
-    ResponsesStreamDialectData, canonical_local_tools, is_native_compaction_request,
-    prepare_responses_attempt, start_prepared_responses_model_call,
+    ResponsesArtifactReplayBridge, ResponsesAttemptDialectData, ResponsesAttemptTarget,
+    ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesHttpService,
+    ResponsesProviderErrorPolicy, ResponsesReplayKind, ResponsesReplayProjection,
+    ResponsesRequestAuthority, ResponsesResponseLimits, ResponsesStreamDialectData,
+    canonical_local_tools, is_native_compaction_request, prepare_responses_attempt,
 };
 use crate::families::responses::{
     ResponsesProviderConfigurationError, ResponsesRequestPolicy, ResponsesStoragePolicy,
@@ -30,21 +29,18 @@ use plakous_model::RuntimeModelAuthorityError as PlatformRuntimeAuthorityError;
 use plakous_model::{
     Capability, CountCertificateKind, CountObservation, Digest, LanguageModel,
     ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelRequest,
-    PreparedCacheUse, PreparedCallRecord, PreparedModelCall, PreparedModelProjection,
-    PreparedOutputLimit, PreparedTokenProjection, ProtocolId, ReplayKindId, RuntimeModelAuthority,
+    PreparedCallRecord, PreparedModelCall, PreparedModelProjection, PreparedOutputLimit,
+    PreparedTokenProjection, ProtocolId, ReplayKindId, RuntimeModelAuthority,
     RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, Support, Timestamp,
     ToolPresentationMode, ValidatedRequestPlan,
-};
-#[cfg(all(feature = "openai-native-auth", test))]
-use plakous_model::{
-    CapacityCertificate, ContextContract, ContextEvidenceClass, ContextEvidenceSource,
-    DigestDomain, EvidenceFreshness, MeasurementCertificate, SafeLimit,
 };
 use plakous_model::{
     CapacityRule, Clock, CompiledProviderConfiguration, ModelAdapterProfileId, ModelFamilyId,
     ModelId, ReasoningEffortDisposition, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
     SelectedProviderConfiguration, SystemClock,
 };
+#[cfg(all(feature = "openai-native-auth", test))]
+use plakous_model::{ContextEvidenceClass, SafeLimit};
 use thiserror::Error;
 
 #[cfg(feature = "openai-native-auth")]
@@ -83,10 +79,6 @@ const RESPONSES_EXACT_WIRE_ACCOUNTING_REVISION: &str = "responses-exact-wire-acc
 /// Pinned Codex CLI estimates ordinary JSON items as `ceil(utf8_bytes / 4)`.
 const CODEX_COMPLETE_INPUT_BYTES_PER_TOKEN: u64 = 4;
 #[cfg(all(feature = "openai-native-auth", test))]
-const TEST_MEASUREMENT_CERTIFICATE_ID: &str = "openai-test-complete-wire-byte-bound";
-#[cfg(all(feature = "openai-native-auth", test))]
-const TEST_MEASUREMENT_CERTIFICATE_REVISION: &str = "fixture-v1";
-#[cfg(all(feature = "openai-native-auth", test))]
 const TEST_OUTPUT_HARD_CAP: u32 = 64;
 
 /// Installs exact synthetic context evidence on one test-only resolved descriptor.
@@ -95,44 +87,17 @@ pub(in crate::openai) fn with_test_context_contract(
     descriptor: ResolvedModelDescriptor,
     observed_at: Timestamp,
 ) -> Result<ResolvedModelDescriptor, Box<dyn std::error::Error + Send + Sync>> {
-    let expires_at = Timestamp::new(observed_at.seconds().saturating_add(3_600), 0)?;
-    let freshness = EvidenceFreshness::new(observed_at, Some(expires_at))?;
-    let corpus = Digest::sha256(
-        DigestDomain::Blob,
-        1,
-        &[b"openai-test-complete-wire-byte-bound-corpus-v1"],
-    )?;
-    let capacity = CapacityCertificate::new(
-        &plakous_model::StandardIntegrationAuthority::release_owned(),
-        "openai-test-capacity",
-        "fixture-v1",
-        ContextEvidenceSource::ReleaseCertificate,
+    let contract = crate::families::responses::subscription::fixture::context(
+        "openai",
+        observed_at,
         CapacityRule::SharedWindowWithOutputCap {
             total: SafeLimit::Exact(10_000_000),
             output: SafeLimit::Exact(u64::from(TEST_OUTPUT_HARD_CAP)),
         },
-        None,
-        freshness,
-    )?;
-    let measurement = MeasurementCertificate::standard(
-        &plakous_model::StandardIntegrationAuthority::release_owned(),
-        TEST_MEASUREMENT_CERTIFICATE_ID,
-        TEST_MEASUREMENT_CERTIFICATE_REVISION,
-        "complete-wire-byte-upper-bound",
-        "fixture-v1",
-        ContextEvidenceSource::ReleaseCertificate,
-        CountCertificateKind::ReleaseVerifiedUpperBound { corpus },
-        None,
-        freshness,
-    )?;
-    Ok(descriptor.with_context_contract(ContextContract::new(
-        ProtocolId::new(RESPONSES_FAMILY_ID)?,
         RESPONSES_EXACT_WIRE_ACCOUNTING_REVISION,
         RESPONSES_CANONICAL_PROJECTION_REVISION,
-        "openai-test-output-reservation-v1",
-        capacity,
-        vec![measurement],
-    )?))
+    )?;
+    Ok(descriptor.with_context_contract(contract))
 }
 
 /// Immutable logical-operation and stream bounds for OpenAI Responses.

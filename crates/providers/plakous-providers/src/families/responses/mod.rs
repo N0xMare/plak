@@ -56,6 +56,14 @@ pub use stream::{
 
 mod attempt;
 mod images;
+#[cfg(any(
+    feature = "openai",
+    all(
+        any(not(target_arch = "wasm32"), feature = "gateway-client"),
+        any(feature = "openrouter", feature = "xai")
+    )
+))]
+pub(crate) mod model;
 mod model_host;
 #[cfg(all(
     feature = "gateway-client",
@@ -72,6 +80,14 @@ mod request;
 mod response;
 mod retrieval;
 mod stream;
+#[cfg(any(
+    feature = "openai-native-auth",
+    all(
+        any(not(target_arch = "wasm32"), feature = "gateway-client"),
+        feature = "xai-native-auth"
+    )
+))]
+pub(crate) mod subscription;
 mod wire_accounting;
 
 #[cfg(test)]

@@ -19,13 +19,12 @@ use crate::transport::{Limits, Origin};
 use plakous_model::SystemClock;
 use plakous_model::{
     Capability, CapacityCertificate, CapacityRule, Clock, ConfiguredLanguageModel, ContextContract,
-    ContextEvidenceSource, CountCertificateKind, CountObservation, CredentialSelectionId, Digest,
-    DigestDomain, EvidenceFreshness, FactSource, LanguageModel, MeasurementCertificate,
-    ModelAdapterProfileId, ModelCacheAffinity, ModelCallContext, ModelError, ModelErrorKind,
-    ModelFamilyId, ModelId, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, OutputBoundDisposition, PreparedCacheUse, PreparedCallRecord,
-    PreparedModelCall, PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection,
-    ProtocolId, ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ContextEvidenceSource, CountCertificateKind, CredentialSelectionId, Digest, DigestDomain,
+    EvidenceFreshness, FactSource, LanguageModel, MeasurementCertificate, ModelAdapterProfileId,
+    ModelCacheAffinity, ModelCallContext, ModelError, ModelErrorKind, ModelFamilyId, ModelId,
+    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind,
+    OutputBoundDisposition, PreparedCacheUse, PreparedCallRecord, PreparedModelCall, ProtocolId,
+    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
     ProviderRouteSelection, ProviderSemanticEvidence, ReasoningEffortDisposition,
     ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, RuntimeModelAuthority,
     RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, SelectedProviderConfiguration,
@@ -35,8 +34,8 @@ use std::{fmt, num::NonZeroU64, sync::Arc};
 
 const WIRE_DOMAIN: &[u8] = b"plakous-anthropic/platform-messages-wire-v1";
 const LOWERING_REVISION: &str = "anthropic.platform.lowering.v2";
-const PROJECTION_REVISION: &str = "messages.projection.v3";
-const ACCOUNTING_REVISION: &str = "messages.accounting.v1";
+pub(super) const PROJECTION_REVISION: &str = "messages.projection.v3";
+pub(super) const ACCOUNTING_REVISION: &str = "messages.accounting.v1";
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
 #[cfg(feature = "anthropic-test-clock")]
@@ -498,23 +497,7 @@ impl fmt::Debug for AnthropicLanguageModel {
 
 impl LanguageModel for AnthropicLanguageModel {
     #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-    fn recover_round(
-        self: Arc<Self>,
-        prepared: PreparedCallRecord,
-        locator: plakous_model::ModelJournalLocator,
-        cancellation: plakous_model::CancellationToken,
-    ) -> plakous_model::ModelJournalRecoveryOperation {
-        Box::pin(async move {
-            Box::pin(super::journal::recover(
-                &self.client,
-                self.resolved.descriptor(),
-                prepared,
-                locator,
-                cancellation,
-            ))
-            .await
-        })
-    }
+    super::journal::messages_recovery!();
 
     #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
@@ -579,59 +562,23 @@ impl LanguageModel for AnthropicLanguageModel {
                 context.previous_response_metadata(),
             )
             .map_err(|error| rejection(error.preparation_error_kind(), error))?;
-        let wire_size = u64::try_from(prepared.body().len()).map_err(|_| {
-            rejection(
-                ModelPreparationErrorKind::ResourceLimit,
-                "Anthropic API Messages request exceeded the size bound",
-            )
-        })?;
-        let wire_digest = Digest::sha256(DigestDomain::Blob, 1, &[WIRE_DOMAIN, prepared.body()])
-            .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
         let max_tokens = plan.request().limits().max_output_tokens().ok_or_else(|| {
             rejection(
                 ModelPreparationErrorKind::InvalidConfiguration,
                 "Anthropic API max_tokens was zero",
             )
         })?;
-        let observation = wire_observation(self.resolved.descriptor(), wire_size)?;
-        let token_projection =
-            PreparedTokenProjection::new(wire_digest, wire_size, Some(observation))?
-                .with_wire_analysis(prepared.body(), Some(CLAUDE_IMAGE_MAX_TOKENS), &context)?;
-        let output_limit = PreparedOutputLimit::enforced_wire_maximum(
+        let (record, deadline) = messages_record(
+            self.resolved.descriptor(),
+            &plan,
+            &context,
+            prepared.body(),
             max_tokens,
-            "max_tokens",
-            wire_digest,
+            WIRE_DOMAIN,
             LOWERING_REVISION,
-        )
-        .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
-        let protocol = ProtocolId::new("messages")
-            .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
-        let projection = PreparedModelProjection::new(
-            self.resolved.descriptor(),
-            &plan,
-            &context,
-            protocol,
-            LOWERING_REVISION,
-            PROJECTION_REVISION,
-            ACCOUNTING_REVISION,
-            wire_digest,
-            wire_size,
-            token_projection,
-            PreparedCacheUse::None,
-            Some(output_limit),
-        )
-        .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
-        let record = PreparedCallRecord::for_prepared(
-            self.resolved.descriptor(),
-            &plan,
-            projection,
-            &context,
+            DEFAULT_TIMEOUT_SECS,
+            "Anthropic context measurement unavailable",
         )?;
-        let deadline =
-            AnthropicHttpDeadline::new(std::time::Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-                .map_err(|error| {
-                    rejection(ModelPreparationErrorKind::InvalidConfiguration, error)
-                })?;
         let descriptor = self.resolved.descriptor().clone();
         let model = self.clone();
         let route = self.resolved.route().clone();
@@ -796,25 +743,47 @@ fn configuration_error(error: impl fmt::Display) -> AnthropicError {
         error.to_string(),
     )
 }
-fn rejection(kind: ModelPreparationErrorKind, error: impl fmt::Display) -> ModelPreparationError {
+pub(super) fn rejection(
+    kind: ModelPreparationErrorKind,
+    error: impl fmt::Display,
+) -> ModelPreparationError {
     ModelPreparationError::rejected(kind, error.to_string())
 }
-fn wire_observation(
+
+pub(super) fn messages_record(
     descriptor: &ResolvedModelDescriptor,
-    bytes: u64,
-) -> Result<CountObservation, ModelPreparationError> {
-    let measurement = descriptor
-        .context_contract()
-        .and_then(|c| c.measurements().first())
-        .ok_or_else(|| {
-            rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "Anthropic context measurement unavailable",
-            )
-        })?;
-    CountObservation::new(measurement.certificate_id(), measurement.revision(), bytes)
-        .map_err(|e| rejection(ModelPreparationErrorKind::InvalidConfiguration, e))
+    plan: &ValidatedRequestPlan,
+    context: &ModelPreparationContext,
+    body: &[u8],
+    max_tokens: std::num::NonZeroU32,
+    wire_domain: &'static [u8],
+    lowering_revision: &'static str,
+    timeout_secs: u64,
+    missing_measurement: &str,
+) -> Result<(PreparedCallRecord, AnthropicHttpDeadline), ModelPreparationError> {
+    let wire = crate::exchange::model::WireProjection {
+        wire_domain,
+        family_id: "messages",
+        lowering_revision,
+        projection_revision: PROJECTION_REVISION,
+        accounting_revision: ACCOUNTING_REVISION,
+        image_maximum: Some(CLAUDE_IMAGE_MAX_TOKENS),
+    };
+    let record = wire.record(
+        descriptor,
+        plan,
+        context,
+        body,
+        max_tokens,
+        PreparedCacheUse::None,
+        Some(missing_measurement),
+        |error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error),
+    )?;
+    let deadline = AnthropicHttpDeadline::new(std::time::Duration::from_secs(timeout_secs))
+        .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
+    Ok((record, deadline))
 }
+
 fn caller_context(
     account: Digest,
     credential: Digest,

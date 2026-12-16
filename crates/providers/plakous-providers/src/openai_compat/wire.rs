@@ -20,13 +20,12 @@ use crate::transport::{
 };
 use futures_util::{Stream, stream};
 use plakous_model::{
-    Clock, CompiledProviderConfiguration, CountObservation, Digest, DigestDomain, LanguageModel,
-    ModelError, ModelErrorContext, ModelErrorKind, ModelErrorPhase, ModelHttpStatus,
-    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelRetryRisk,
-    ModelRetryability, ModelStream, PreparedCacheUse, PreparedCallRecord, PreparedModelCall,
-    PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection, ProtocolId,
-    ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityOperation,
-    SystemIdGenerator, Timestamp, ValidatedRequestPlan,
+    Clock, CompiledProviderConfiguration, LanguageModel, ModelError, ModelErrorContext,
+    ModelErrorKind, ModelErrorPhase, ModelHttpStatus, ModelPreparationContext,
+    ModelPreparationError, ModelPreparationErrorKind, ModelRetryRisk, ModelRetryability,
+    ModelStream, PreparedCacheUse, PreparedModelCall, ResolvedModelDescriptor,
+    RuntimeModelAuthority, RuntimeModelAuthorityOperation, SystemIdGenerator, Timestamp,
+    ValidatedRequestPlan,
 };
 
 use super::{ACCOUNTING, ChatProfile, Endpoint, FAMILY, LOWERING, PROJECTION};
@@ -142,35 +141,24 @@ impl LanguageModel for ChatModel {
             ModelPreparationError::rejected(kind, error.message())
         })?;
         let body = lowered.body();
-        let digest = Digest::sha256(DigestDomain::Blob, 1, &[LOWERING.as_bytes(), body])
-            .map_err(|_| invalid())?;
-        let size = body.len() as u64;
-        let measurement = descriptor
-            .context_contract()
-            .and_then(|contract| contract.measurements().first())
-            .ok_or_else(invalid)?;
-        let observed =
-            CountObservation::new(measurement.certificate_id(), measurement.revision(), size)
-                .map_err(|_| invalid())?;
-        let tokens = PreparedTokenProjection::new(digest, size, Some(observed))?
-            .with_wire_analysis(body, None, &context)?;
-        let output =
-            PreparedOutputLimit::enforced_wire_maximum(output, "max_tokens", digest, LOWERING)?;
-        let projection = PreparedModelProjection::new(
+        let wire = crate::exchange::model::WireProjection {
+            wire_domain: LOWERING.as_bytes(),
+            family_id: FAMILY,
+            lowering_revision: LOWERING,
+            projection_revision: PROJECTION,
+            accounting_revision: ACCOUNTING,
+            image_maximum: None,
+        };
+        let record = wire.record(
             descriptor,
             &plan,
             &context,
-            ProtocolId::new(FAMILY).map_err(|_| invalid())?,
-            LOWERING,
-            PROJECTION,
-            ACCOUNTING,
-            digest,
-            size,
-            tokens,
+            body,
+            output,
             PreparedCacheUse::None,
-            Some(output),
+            Some("foreign compatible Chat request"),
+            ModelPreparationError::from,
         )?;
-        let record = PreparedCallRecord::for_prepared(descriptor, &plan, projection, &context)?;
         let stream_binding = PreparedChatStreamBinding::new(
             plan.digest(),
             descriptor.protocol().clone(),

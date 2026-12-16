@@ -1,20 +1,21 @@
 #[cfg(feature = "openai-native-auth")]
 use super::{
-    Arc, CapacityRule, CodexDispatchTarget, CountCertificateKind, CountObservation, Duration,
-    LanguageModel, ModelFamilyId, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiLanguageModel,
-    PreparedCacheUse, PreparedCallRecord, PreparedModelCall, PreparedModelProjection,
-    PreparedOutputLimit, PreparedResponsesModelExecution, PreparedTokenProjection, ProtocolId,
+    Arc, CapacityRule, CodexDispatchTarget, CountCertificateKind, CountObservation, LanguageModel,
+    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind,
+    OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiLanguageModel, PreparedCallRecord, PreparedModelCall,
+    PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection, ProtocolId,
     RESPONSES_CANONICAL_PROJECTION_REVISION, RESPONSES_EXACT_WIRE_ACCOUNTING_REVISION,
     RESPONSES_FAMILY_ID, ResponsesArtifactReplayBridge, ResponsesCanonicalDialectData,
     RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, Timestamp, ValidatedRequestPlan,
     canonical_local_tools, codex_artifact_replay_bridge, codex_dispatch_service,
     codex_reference_client_input_tokens, codex_request_authority, is_native_compaction_request,
-    preparation_rejection, prepare_responses_attempt, start_prepared_responses_model_call,
-    usage_limit, validate_codex_preparation_authority,
+    preparation_rejection, prepare_responses_attempt, usage_limit,
+    validate_codex_preparation_authority,
 };
 #[cfg(all(feature = "openai-native-auth", test))]
 use super::{ContextEvidenceClass, NonZeroU32, TEST_OUTPUT_HARD_CAP};
+#[cfg(feature = "openai-native-auth")]
+use crate::families::responses::subscription;
 
 #[cfg(feature = "openai-native-auth")]
 impl LanguageModel for OpenAiLanguageModel {
@@ -82,63 +83,46 @@ impl LanguageModel for OpenAiLanguageModel {
         self: Arc<Self>,
     ) -> plakous_model::RuntimeModelAuthorityWaitOperation {
         Box::pin(async move {
-            let stale = self.current_target()?;
-            let mut delay = Duration::from_millis(250);
-            let mut previous = None;
-            loop {
-                if !Arc::ptr_eq(&self.current_target()?, &stale) {
-                    return Ok(());
-                }
-                let observation = self.receipt_renewal.ready_selection(&stale.target).await;
-                if previous.as_ref() != Some(&observation) {
-                    delay = Duration::from_millis(250);
-                }
-                previous = Some(observation);
-                match observation {
-                    Ok(selection) => {
-                        let _renewal = self.renewal.lock().await;
-                        if !Arc::ptr_eq(&self.current_target()?, &stale) {
-                            return Ok(());
-                        }
-                        self.renewal_floor.note(stale.target.clock().now());
-                        let result = self
-                            .receipt_renewal
-                            .renew_selection(
-                                &stale.target,
-                                self.admitted_until,
-                                &self.renewal_floor,
-                                selection,
-                            )
-                            .await;
-                        self.renewal_floor.clear();
-                        match result {
-                            Ok(target) => {
-                                let service = codex_dispatch_service(
-                                    &target,
-                                    &self.client,
-                                    &self.attempt_data,
-                                )
-                                .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
-                                *self
-                                    .target
-                                    .lock()
-                                    .map_err(|_| RuntimeModelAuthorityError::Unavailable)? =
-                                    Arc::new(CodexDispatchTarget { target, service });
-                                return Ok(());
-                            }
-                            Err(RuntimeModelAuthorityError::AwaitingCredential) => {}
-                            Err(error) => return Err(error),
-                        }
+            let model = &self;
+            let stale = &self.current_target()?;
+            let replaced = || Ok(!Arc::ptr_eq(&self.current_target()?, stale));
+            subscription::wait_for_ready(
+                replaced,
+                || async { Ok(self.receipt_renewal.ready_selection(&stale.target).await) },
+                |selection| async move {
+                    let _renewal = model.renewal.lock().await;
+                    if replaced()? {
+                        return Ok(true);
                     }
-                    Err(
-                        RuntimeModelAuthorityError::AwaitingCredential
-                        | RuntimeModelAuthorityError::Stale,
-                    ) => {}
-                    Err(error) => return Err(error),
-                }
-                crate::exchange::time::sleep(delay).await;
-                delay = (delay * 2).min(Duration::from_secs(2));
-            }
+                    model.renewal_floor.note(stale.target.clock().now());
+                    let result = model
+                        .receipt_renewal
+                        .renew_selection(
+                            &stale.target,
+                            model.admitted_until,
+                            &model.renewal_floor,
+                            selection,
+                        )
+                        .await;
+                    model.renewal_floor.clear();
+                    match result {
+                        Ok(target) => {
+                            let service =
+                                codex_dispatch_service(&target, &model.client, &model.attempt_data)
+                                    .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
+                            *model
+                                .target
+                                .lock()
+                                .map_err(|_| RuntimeModelAuthorityError::Unavailable)? =
+                                Arc::new(CodexDispatchTarget { target, service });
+                            Ok(true)
+                        }
+                        Err(RuntimeModelAuthorityError::AwaitingCredential) => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                },
+            )
+            .await
         })
     }
 
@@ -149,24 +133,7 @@ impl LanguageModel for OpenAiLanguageModel {
     ) -> Result<PreparedModelCall, ModelPreparationError> {
         let current = self.current_target()?;
         let target = &current.target;
-        if let Some(projection) = plan.request().tool_projection() {
-            let target = projection.target();
-            if target.protocol() != self.descriptor.protocol().as_str()
-                || target.integration_profile() != self.descriptor.profile().as_str()
-                || target.family()
-                    != self
-                        .descriptor
-                        .model_family()
-                        .map_or("", ModelFamilyId::as_str)
-                || target.requested_model() != self.descriptor.requested_model().as_str()
-                || target.effective_model() != self.descriptor.requested_model().as_str()
-            {
-                return Err(preparation_rejection(
-                    ModelPreparationErrorKind::InvalidConfiguration,
-                    "Codex compiled tool projection does not match the admitted exact target",
-                ));
-            }
-        }
+        subscription::validate_tool_target(&self.descriptor, &plan, "Codex")?;
         target.validate_current_route_evidence().map_err(|_| {
             preparation_rejection(
                 ModelPreparationErrorKind::InvalidConfiguration,
@@ -226,21 +193,19 @@ impl LanguageModel for OpenAiLanguageModel {
                 format!("Codex Responses request could not be prepared: {error}"),
             )
         })?;
-        let cache_use = match (replay_bridge.as_ref(), context.active_family_artifact()) {
-            (Some(_), Some(active)) => PreparedCacheUse::ActiveFamilyArtifactAndRuntimeAffinity {
-                artifact: active.integrity(),
-                affinity: affinity_identity,
-            },
-            (None, _) => PreparedCacheUse::RuntimeAffinity {
-                affinity: affinity_identity,
-            },
-            (Some(_), None) => {
-                return Err(preparation_rejection(
-                    ModelPreparationErrorKind::InvalidConfiguration,
-                    "Codex replay bridge omitted its active family artifact",
-                ));
-            }
-        };
+        let replayed = replay_bridge
+            .as_ref()
+            .map(|_| {
+                context.active_family_artifact().ok_or_else(|| {
+                    preparation_rejection(
+                        ModelPreparationErrorKind::InvalidConfiguration,
+                        "Codex replay bridge omitted its active family artifact",
+                    )
+                })
+            })
+            .transpose()?;
+        let cache_use =
+            crate::families::responses::model::cache_use(replayed, Some(cache_affinity));
 
         let wire_digest = prepared_attempt.wire_digest();
         let wire_size = u64::try_from(prepared_attempt.wire_size()).map_err(|_| {
@@ -395,53 +360,30 @@ impl LanguageModel for OpenAiLanguageModel {
                 canonical
             }
         };
-        let artifact_binding = prepared_attempt.authority().artifact_binding().clone();
-        let clock = target.clock();
         let content_filter_retry = !is_native_compaction_request(plan.request());
-        let prepared_execution = PreparedResponsesModelExecution::new(
-            prepared_attempt,
-            canonical,
-            crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(&clock)),
-            crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(&clock)),
-            plan,
-            artifact_binding,
-            Arc::clone(&clock),
-            self.descriptor.clone(),
-            self.config.event_channel_capacity(),
-            Some(usage_limit::model_error),
-        )
-        .map_err(|_| {
-            preparation_rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "Codex prepared model execution binding is invalid",
-            )
-        })?;
-        let prepared_execution = prepared_execution.with_content_filter_retry(content_filter_retry);
         let config = self.config;
-        #[cfg(feature = "gateway-client")]
-        let deferred = self.client.journals_relay();
-        #[cfg(not(feature = "gateway-client"))]
-        let deferred = false;
-        Ok(PreparedModelCall::new(record, move |call_context| {
-            Box::pin(async move {
-                let service = Arc::clone(
-                    &self
-                        .current_target()
-                        .map_err(ModelPreparationError::from)
-                        .map_err(plakous_model::ModelError::from)?
-                        .service,
-                );
+        subscription::Execution {
+            attempt: prepared_attempt,
+            canonical,
+            plan,
+            descriptor: self.descriptor.clone(),
+            clock: target.clock(),
+            capacity: config.event_channel_capacity(),
+            error_hook: Some(usage_limit::model_error),
+            content_filter_retry: Some(content_filter_retry),
+            invalid_binding: "Codex prepared model execution binding is invalid",
+            #[cfg(feature = "gateway-client")]
+            deferred: self.client.journals_relay(),
+            #[cfg(not(feature = "gateway-client"))]
+            deferred: false,
+        }
+        .prepare_call(
+            record,
+            move || {
                 let now = crate::exchange::time::Instant::now();
-                let deadline = now.checked_add(config.operation_timeout()).unwrap_or(now);
-                start_prepared_responses_model_call(
-                    prepared_execution,
-                    service,
-                    call_context,
-                    deadline,
-                )
-                .await
-            })
-        })
-        .with_deferred_dispatch(deferred))
+                now.checked_add(config.operation_timeout()).unwrap_or(now)
+            },
+            move || Ok(Arc::clone(&self.current_target()?.service)),
+        )
     }
 }

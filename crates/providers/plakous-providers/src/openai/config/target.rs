@@ -25,14 +25,6 @@ impl OpenAiTarget {
     /// Production Platform targets are issued only through
     /// [`crate::openai::OpenAiPlatformModelBuilder`]. Offline codec targets remain
     /// available through [`Self::new_offline_codec`].
-    ///
-    /// ```compile_fail
-    /// # use crate::openai::{OpenAiRoute, OpenAiTarget};
-    /// # use plakous_model::ResolvedModelDescriptor;
-    /// # fn bypass(route: OpenAiRoute, descriptor: ResolvedModelDescriptor) {
-    /// let _ = OpenAiTarget::new(route, descriptor);
-    /// # }
-    /// ```
     pub(in crate::openai) fn new_platform_manifest_target(
         route: OpenAiRoute,
         descriptor: ResolvedModelDescriptor,
