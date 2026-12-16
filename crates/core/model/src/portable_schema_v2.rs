@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{Digest, DigestDomain, SemanticJsonError, SemanticJsonV1};
@@ -21,15 +21,26 @@ const PORTABLE_SCHEMA_MAX_STRING_BYTES: usize = 4_096;
 const MAX_SAFE_INTEGER_F64: f64 = 9_007_199_254_740_991.0;
 const DRAFT_2020_12_URI: &str = "https://json-schema.org/draft/2020-12/schema";
 
-/// Bounded portable schema for exact-model tool projections.
-///
-/// V2 retains V1's closed-object, no-reference, no-combinator contract while
-/// permitting a duplicate-free `required` subset and validating `integer`
-/// separately from general `number`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct PortableToolSchemaV2 {
-    document: SemanticJsonV1,
-    digest: Digest,
+validated_struct! {
+    /// Bounded portable schema for exact-model tool projections.
+    ///
+    /// V2 retains V1's closed-object, no-reference, no-combinator contract while
+    /// permitting a duplicate-free `required` subset and validating `integer`
+    /// separately from general `number`.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PortableToolSchemaV2 {
+        document: SemanticJsonV1,
+        digest: Digest,
+    }
+    |wire| {
+        let schema =
+            Self::new(wire.document.value().as_ref().clone()).map_err(serde::de::Error::custom)?;
+        if schema.digest != wire.digest {
+            return Err(serde::de::Error::custom(SemanticJsonError::Integrity));
+        }
+        Ok(schema)
+    }
 }
 
 impl PortableToolSchemaV2 {
@@ -103,28 +114,6 @@ impl PortableToolSchemaV2 {
             object.remove("$schema");
         }
         document
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PortableSchemaV2Wire {
-    document: SemanticJsonV1,
-    digest: Digest,
-}
-
-impl<'de> Deserialize<'de> for PortableToolSchemaV2 {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = PortableSchemaV2Wire::deserialize(deserializer)?;
-        let schema =
-            Self::new(wire.document.value().as_ref().clone()).map_err(serde::de::Error::custom)?;
-        if schema.digest != wire.digest {
-            return Err(serde::de::Error::custom(SemanticJsonError::Integrity));
-        }
-        Ok(schema)
     }
 }
 

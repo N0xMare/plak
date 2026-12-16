@@ -176,12 +176,6 @@ fn retired_attempt_counter_is_root_bound_authenticated_and_reconstructive() -> T
             .is_err()
     );
     let ledger = ledger.with_retired_attempts(Some((turn, 5_100)))?;
-    assert_eq!(
-        ledger.retired_attempts_bytes(),
-        [
-            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x29, 0, 0, 0, 0, 0, 0, 0x13, 0xec,
-        ]
-    );
     assert_ne!(source_identity, ledger.authority_identity()?);
     assert_eq!(ledger.retired_attempts(turn), 5_100);
     assert_eq!(ledger.retired_attempts(foreign), 0);

@@ -4,7 +4,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::{Digest, DigestDomain, ResolvedModelDescriptor, Timestamp};
@@ -19,27 +19,31 @@ pub const MAX_RUNTIME_ADMISSION_WITNESS_BYTES: usize = 8 * 1024;
 
 const MAX_RUNTIME_ADMISSION_WITNESS_KIND_BYTES: usize = 128;
 
-/// Bounded opaque provider-owned admission evidence.
-///
-/// Plakous treats the payload semantically as an exact byte string. The owning
-/// adapter defines its canonical codec and must reproduce the same witness on
-/// every fresh revalidation. This preserves provider neutrality without
-/// flattening provider-specific catalog semantics into the runtime.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-pub struct RuntimeAdmissionWitness {
-    kind: String,
-    revision: u32,
-    payload: Vec<u8>,
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RuntimeAdmissionWitnessWire {
-    kind: String,
-    revision: u32,
-    payload: Vec<u8>,
-    identity: Digest,
+validated_struct! {
+    /// Bounded opaque provider-owned admission evidence.
+    ///
+    /// Plakous treats the payload semantically as an exact byte string. The owning
+    /// adapter defines its canonical codec and must reproduce the same witness on
+    /// every fresh revalidation. This preserves provider neutrality without
+    /// flattening provider-specific catalog semantics into the runtime.
+    #[derive(Clone, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct RuntimeAdmissionWitness {
+        kind: String,
+        revision: u32,
+        payload: Vec<u8>,
+        identity: Digest,
+    }
+    |wire| {
+        let witness =
+            Self::new(wire.kind, wire.revision, wire.payload).map_err(serde::de::Error::custom)?;
+        if witness.identity != wire.identity {
+            return Err(serde::de::Error::custom(
+                RuntimeModelAuthorityError::Invalid,
+            ));
+        }
+        Ok(witness)
+    }
 }
 
 impl RuntimeAdmissionWitness {
@@ -111,23 +115,6 @@ impl RuntimeAdmissionWitness {
     }
 }
 
-impl<'de> Deserialize<'de> for RuntimeAdmissionWitness {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = RuntimeAdmissionWitnessWire::deserialize(deserializer)?;
-        let witness =
-            Self::new(wire.kind, wire.revision, wire.payload).map_err(serde::de::Error::custom)?;
-        if witness.identity != wire.identity {
-            return Err(serde::de::Error::custom(
-                RuntimeModelAuthorityError::Invalid,
-            ));
-        }
-        Ok(witness)
-    }
-}
-
 impl fmt::Debug for RuntimeAdmissionWitness {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -153,42 +140,26 @@ pub type RuntimeModelAuthorityOperation = Pin<
 pub type RuntimeModelAuthorityWaitOperation =
     Pin<Box<dyn Future<Output = Result<(), RuntimeModelAuthorityError>> + Send + 'static>>;
 
-/// Fresh credential-free authority facts owned by the selected model adapter.
-///
-/// The account and credential-authority values are one-way digests. Raw
-/// account identifiers, credential references, tokens, and payloads cannot be
-/// represented by this value. The agent combines these facts with the actual
-/// descriptor, profile, tools, workspace, environment, and effect policy; this
-/// value alone grants no dispatch authority.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-pub struct RuntimeModelAuthority {
-    descriptor_binding: Digest,
-    account_binding: Digest,
-    credential_authority_binding: Digest,
-    credential_generation: u64,
-    observed_at: Timestamp,
-    valid_until: Option<Timestamp>,
-    admission_witness: Option<RuntimeAdmissionWitness>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RuntimeModelAuthorityWire {
-    descriptor_binding: Digest,
-    account_binding: Digest,
-    credential_authority_binding: Digest,
-    credential_generation: u64,
-    observed_at: Timestamp,
-    valid_until: Option<Timestamp>,
-    admission_witness: Option<RuntimeAdmissionWitness>,
-}
-
-impl<'de> Deserialize<'de> for RuntimeModelAuthority {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = RuntimeModelAuthorityWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Fresh credential-free authority facts owned by the selected model adapter.
+    ///
+    /// The account and credential-authority values are one-way digests. Raw
+    /// account identifiers, credential references, tokens, and payloads cannot be
+    /// represented by this value. The agent combines these facts with the actual
+    /// descriptor, profile, tools, workspace, environment, and effect policy; this
+    /// value alone grants no dispatch authority.
+    #[derive(Clone, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct RuntimeModelAuthority {
+        descriptor_binding: Digest,
+        account_binding: Digest,
+        credential_authority_binding: Digest,
+        credential_generation: u64,
+        observed_at: Timestamp,
+        valid_until: Option<Timestamp>,
+        admission_witness: Option<RuntimeAdmissionWitness>,
+    }
+    |wire| {
         if wire.credential_generation == 0
             || wire.descriptor_binding.domain() != DigestDomain::ModelBinding
             || wire.account_binding.domain() != DigestDomain::ModelBinding
@@ -201,15 +172,7 @@ impl<'de> Deserialize<'de> for RuntimeModelAuthority {
                 RuntimeModelAuthorityError::Invalid,
             ));
         }
-        Ok(Self {
-            descriptor_binding: wire.descriptor_binding,
-            account_binding: wire.account_binding,
-            credential_authority_binding: wire.credential_authority_binding,
-            credential_generation: wire.credential_generation,
-            observed_at: wire.observed_at,
-            valid_until: wire.valid_until,
-            admission_witness: wire.admission_witness,
-        })
+        Ok(wire)
     }
 }
 

@@ -1,6 +1,6 @@
 //! Ordered canonical conversation, content, and replay values.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{DigestError, EntryId, McpServerId, ToolName};
@@ -191,36 +191,21 @@ impl ContentBlock {
 /// Host-only presentation label bound. Not projected to a provider.
 const PRESENTATION_SUBJECT_BYTES: usize = 240;
 
-/// One ordered canonical conversation item.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ConversationItem {
-    id: EntryId,
-    actor: Actor,
-    blocks: Vec<ContentBlock>,
-    provenance: Provenance,
-    /// Host-only label for a surface. Never a block, never part of
-    /// [`ToolResultBlock`], and omitted from the encoding when absent.
-    /// Provider projectors read [`Self::blocks`] and do not send this.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    presentation_subject: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ConversationItemWire {
-    id: EntryId,
-    actor: Actor,
-    blocks: Vec<ContentBlock>,
-    provenance: Provenance,
-    #[serde(default)]
-    presentation_subject: Option<String>,
-}
-
-impl<'de> Deserialize<'de> for ConversationItem {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ConversationItemWire::deserialize(deserializer)?;
+validated_struct! {
+    /// One ordered canonical conversation item.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct ConversationItem {
+        id: EntryId,
+        actor: Actor,
+        blocks: Vec<ContentBlock>,
+        provenance: Provenance,
+        /// Host-only label for a surface. Never a block, never part of
+        /// [`ToolResultBlock`], and omitted from the encoding when absent.
+        /// Provider projectors read [`Self::blocks`] and do not send this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        presentation_subject: Option<String>,
+    }
+    |wire| {
         Self::new(wire.id, wire.actor, wire.blocks, wire.provenance)
             .map(|item| item.with_stored_presentation_subject(wire.presentation_subject))
             .map_err(serde::de::Error::custom)

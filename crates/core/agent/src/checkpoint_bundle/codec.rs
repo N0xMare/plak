@@ -218,7 +218,6 @@ impl RuntimeCheckpointCodec {
         checkpoint: &RuntimeCheckpoint,
         prior: Option<&CheckpointObjectBundle>,
     ) -> Result<CheckpointObjectBundle, CheckpointBundleError> {
-        require_writer_checkpoint(checkpoint)?;
         if let Some(prior) = prior {
             return Self::advance(checkpoint, prior);
         }
@@ -228,11 +227,7 @@ impl RuntimeCheckpointCodec {
     pub(super) fn bundle_full(
         checkpoint: &RuntimeCheckpoint,
     ) -> Result<CheckpointObjectBundle, CheckpointBundleError> {
-        let mut builder = BundleBuilder {
-            objects: BTreeMap::new(),
-            visited: 0,
-            epoch: checkpoint.encoding_epoch(),
-        };
+        let mut builder = BundleBuilder::default();
         let built = builder.checkpoint(checkpoint)?;
         let root = built.root;
         builder.retain_candidate_closure(root, None)?;
@@ -292,31 +287,12 @@ impl RuntimeCheckpointCodec {
         checkpoint: &RuntimeCheckpoint,
         prior: &CheckpointObjectBundle,
     ) -> Result<CheckpointObjectBundle, CheckpointBundleError> {
-        require_writer_checkpoint(checkpoint)?;
         let prior_checkpoint = prior.validated_checkpoint()?;
-        let epoch = checkpoint.encoding_epoch();
-        if prior.root.codec_revision() != epoch {
-            if !checkpoint
-                .manifest()
-                .ledger()
-                .is_retained_successor_of(prior_checkpoint.manifest().ledger())
-            {
-                return Err(CheckpointBundleError::IncrementalBaseMismatch);
-            }
-            let mut publication = Self::bundle(checkpoint, None)?;
-            // The base is a relational proof, not an edge in the new graph.
-            publication.base_root = Some(prior.root);
-            return Ok(publication);
-        }
         let prior_reuse = prior
             .reuse
             .as_deref()
             .ok_or(CheckpointBundleError::IncrementalBaseMismatch)?;
-        let mut builder = BundleBuilder {
-            objects: BTreeMap::new(),
-            visited: 0,
-            epoch,
-        };
+        let mut builder = BundleBuilder::default();
         let built = builder.advance(checkpoint, &prior_checkpoint, prior, prior_reuse)?;
         builder.retain_candidate_closure(built.root, Some(prior))?;
         let candidates = builder.objects.into_values().collect::<Vec<_>>();
@@ -390,13 +366,6 @@ impl RuntimeCheckpointCodec {
     }
 }
 
-fn require_writer_checkpoint(checkpoint: &RuntimeCheckpoint) -> Result<(), CheckpointBundleError> {
-    if !reads_checkpoint_epoch(checkpoint.encoding_epoch()) {
-        return Err(CheckpointBundleError::UnsupportedRevision);
-    }
-    Ok(())
-}
-
 fn materialize_checkpoint(
     bundle: &CheckpointObjectBundle,
     index: &ObjectIndex<'_>,
@@ -444,7 +413,7 @@ fn materialize_checkpoint(
         tools,
         ledger,
         family_artifact,
-        crate::manifest::NamedState::from_values_at(
+        crate::manifest::NamedState::from_values(
             root.named_state
                 .into_iter()
                 .map(|(key, address)| {
@@ -452,13 +421,12 @@ fn materialize_checkpoint(
                     Ok((key, object.canonical_bytes.clone()))
                 })
                 .collect::<Result<_, CheckpointBundleError>>()?,
-            bundle.root.codec_revision(),
         )?,
     )?;
     if manifest.topology().checkpoint_id != checkpoint_id {
         return Err(CheckpointBundleError::SemanticDisagreement);
     }
-    let checkpoint = RuntimeCheckpoint::from_decoded_manifest(manifest)?;
+    let checkpoint = RuntimeCheckpoint::new(manifest)?;
     if checkpoint.integrity() != checkpoint_integrity {
         return Err(CheckpointBundleError::SemanticDisagreement);
     }
@@ -584,7 +552,7 @@ fn materialize_ledger(
     {
         return Err(CheckpointBundleError::InvalidTopology);
     }
-    RuntimeOperationLedger::new_at(commands, operations, address.codec_revision())?
+    RuntimeOperationLedger::new(commands, operations)?
         .with_retired_attempts(spec.retired_local_tool_attempts)
         .map_err(Into::into)
 }

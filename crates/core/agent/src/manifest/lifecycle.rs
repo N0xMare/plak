@@ -9,7 +9,9 @@
 use super::*;
 
 /// Closed unresolved-obligation class.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub enum RecoveryObligationKind {
     /// Command acknowledgement or safe-point handoff.
     Command,
@@ -32,7 +34,9 @@ pub enum RecoveryObligationKind {
 }
 
 /// Closed fail-closed recovery action.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub enum RecoveryAction {
     /// Load/reconcile the exact commit operation identity.
     CommitRecovery,
@@ -58,7 +62,9 @@ pub enum RecoveryAction {
 ///
 /// Instance identities are deliberately absent; the obligation binds the
 /// signature to its persisted operation.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct RecoveryHandlerSignature {
     pub(super) kind: RecoveryObligationKind,
     pub(super) action: RecoveryAction,
@@ -85,7 +91,9 @@ impl RecoveryHandlerSignature {
 }
 
 /// One recovery-only obligation bound to an exact ledger operation.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct RecoveryObligation {
     pub(super) operation_id: u64,
     pub(super) signature: RecoveryHandlerSignature,
@@ -127,7 +135,9 @@ impl RecoveryObligation {
 }
 
 /// Closed working-recovery phase. A recovery-scope row must match it exactly.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub enum WorkingRecoveryPhase {
     /// Reconcile commands/attempts which may have crossed dispatch.
     DispatchEvidence,
@@ -144,7 +154,7 @@ pub enum WorkingRecoveryPhase {
 }
 
 /// Quiescent or recovery-only working lifecycle authority.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeLifecycle {
     /// A safe checkpoint may admit ordinary resume/fork/rebind after revalidation.
     Quiescent,

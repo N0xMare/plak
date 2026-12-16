@@ -8,9 +8,12 @@
 
 use super::*;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RuntimeManifestBundleMetadata {
     provenance: ProducerProvenance,
     pub(crate) topology: RuntimeTopology,
+    #[serde(with = "lifecycle_envelope")]
     pub(crate) lifecycle: RuntimeLifecycle,
     interpreter_observation: Option<InterpreterObservation>,
     pub(crate) jobs: JobLedger,
@@ -33,177 +36,39 @@ pub(crate) fn encode_bundle_metadata(
 pub(crate) fn encode_bundle_metadata_value(
     metadata: &RuntimeManifestBundleMetadata,
 ) -> Result<Vec<u8>, RuntimeManifestError> {
-    let mut writer = Writer::default();
-    writer.string(&metadata.provenance.producer, MAX_PROVENANCE_BYTES)?;
-    writer.string(&metadata.provenance.build, MAX_PROVENANCE_BYTES)?;
-    writer.string(&metadata.provenance.features, MAX_PROVENANCE_BYTES)?;
-    writer.topology(metadata.topology)?;
-    writer.lifecycle(&metadata.lifecycle)?;
-    writer.u32(metadata.jobs.next_id());
-    writer.usize(metadata.jobs.rows().len())?;
-    for row in metadata.jobs.rows() {
-        writer.u32(row.number);
-        writer.string(&row.command, 1024)?;
-        writer.u64(row.started_at.seconds());
-        writer.u32(row.started_at.nanoseconds());
-        write_job_owner(&mut writer, row.owner);
-        writer.bytes.extend_from_slice(&row.session_id.as_bytes());
-        writer.u64(row.owner_generation.get());
-        writer.optional(row.terminal.is_some());
-        if let Some(terminal) = &row.terminal {
-            write_job_terminal(&mut writer, terminal)?;
-        }
+    json(metadata)
+}
+
+mod lifecycle_envelope {
+    use super::{RuntimeLifecycle, RuntimeLifecycleCodec};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde_json::value::RawValue;
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &RuntimeLifecycle,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let bytes = RuntimeLifecycleCodec::encode(value).map_err(serde::ser::Error::custom)?;
+        let raw: &RawValue = serde_json::from_slice(&bytes).map_err(serde::ser::Error::custom)?;
+        raw.serialize(serializer)
     }
-    writer.optional(metadata.interpreter_observation.is_some());
-    if let Some(observation) = &metadata.interpreter_observation {
-        writer.u64(observation.generation);
-        writer.u8(match observation.availability {
-            InterpreterAvailability::Available => 1,
-            InterpreterAvailability::Reset => 2,
-        });
-        writer.optional(observation.reset_reason.is_some());
-        if let Some(reason) = observation.reset_reason {
-            writer.u8(match reason {
-                InterpreterResetReason::ProcessReopen => 1,
-                InterpreterResetReason::HostLost => 2,
-                InterpreterResetReason::ProtocolViolation => 3,
-                InterpreterResetReason::Cancellation => 4,
-                InterpreterResetReason::Drift => 5,
-                InterpreterResetReason::AgentShutdown => 6,
-            });
-        }
-        writer.optional(observation.affected_cell.is_some());
-        if let Some(cell) = &observation.affected_cell {
-            writer.string(cell, MAX_ID_BYTES)?;
-        }
-        writer.optional(observation.last_acknowledged.is_some());
-        if let Some(boundary) = observation.last_acknowledged {
-            writer.u8(match boundary {
-                InterpreterAcknowledgedBoundary::Launch => 1,
-                InterpreterAcknowledgedBoundary::SourceAccepted => 2,
-                InterpreterAcknowledgedBoundary::ChildResultAccepted => 3,
-                InterpreterAcknowledgedBoundary::Terminal => 4,
-                InterpreterAcknowledgedBoundary::Join => 5,
-            });
-        }
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        decoder: D,
+    ) -> Result<RuntimeLifecycle, D::Error> {
+        let raw = <&RawValue>::deserialize(decoder)?;
+        RuntimeLifecycleCodec::decode(raw.get().as_bytes()).map_err(serde::de::Error::custom)
     }
-    writer.u8(match metadata.durability {
-        RuntimeDurability::Required => 1,
-        RuntimeDurability::BestEffort => 2,
-        RuntimeDurability::Disabled => 3,
-    });
-    Ok(writer.bytes)
 }
 
 pub(crate) fn decode_bundle_metadata(
     bytes: &[u8],
 ) -> Result<RuntimeManifestBundleMetadata, RuntimeManifestError> {
-    let mut reader = Reader::new(bytes);
-    let provenance = ProducerProvenance::new(
-        reader.string(MAX_PROVENANCE_BYTES)?,
-        reader.string(MAX_PROVENANCE_BYTES)?,
-        reader.string(MAX_PROVENANCE_BYTES)?,
-    )?;
-    let topology = reader.topology()?;
-    let lifecycle = reader.lifecycle()?;
-    let next_id = reader.u32()?;
-    let count = reader.count()?;
-    if count > MAX_JOB_ROWS {
-        return Err(RuntimeManifestError::RecordLimit);
+    if bytes.len() > MAX_RUNTIME_MANIFEST_BYTES {
+        return Err(RuntimeManifestError::EnvelopeSize);
     }
-    let mut rows = Vec::with_capacity(count);
-    for _ in 0..count {
-        rows.push(JobRow {
-            number: reader.u32()?,
-            command: reader.string(1024)?,
-            started_at: Timestamp::new(reader.u64()?, reader.u32()?)
-                .map_err(|_| RuntimeManifestError::Malformed)?,
-            owner: read_job_owner(&mut reader)?,
-            session_id: reader.process_session_id()?,
-            owner_generation: reader.process_session_owner_generation()?,
-            terminal: reader
-                .optional()?
-                .then(|| read_job_terminal(&mut reader))
-                .transpose()?,
-        });
-    }
-    let jobs = JobLedger::new(next_id, rows)?;
-    let interpreter_observation = reader
-        .optional()?
-        .then(|| {
-            let generation = reader.u64()?;
-            let availability = match reader.u8()? {
-                1 => InterpreterAvailability::Available,
-                2 => InterpreterAvailability::Reset,
-                tag => {
-                    return Err(RuntimeManifestError::UnknownTag {
-                        field: "interpreter availability",
-                        tag,
-                    });
-                }
-            };
-            let reset_reason = reader
-                .optional()?
-                .then(|| match reader.u8()? {
-                    1 => Ok(InterpreterResetReason::ProcessReopen),
-                    2 => Ok(InterpreterResetReason::HostLost),
-                    3 => Ok(InterpreterResetReason::ProtocolViolation),
-                    4 => Ok(InterpreterResetReason::Cancellation),
-                    5 => Ok(InterpreterResetReason::Drift),
-                    6 => Ok(InterpreterResetReason::AgentShutdown),
-                    tag => Err(RuntimeManifestError::UnknownTag {
-                        field: "interpreter reset reason",
-                        tag,
-                    }),
-                })
-                .transpose()?;
-            let affected_cell = reader
-                .optional()?
-                .then(|| reader.string(MAX_ID_BYTES))
-                .transpose()?;
-            let last_acknowledged = reader
-                .optional()?
-                .then(|| match reader.u8()? {
-                    1 => Ok(InterpreterAcknowledgedBoundary::Launch),
-                    2 => Ok(InterpreterAcknowledgedBoundary::SourceAccepted),
-                    3 => Ok(InterpreterAcknowledgedBoundary::ChildResultAccepted),
-                    4 => Ok(InterpreterAcknowledgedBoundary::Terminal),
-                    5 => Ok(InterpreterAcknowledgedBoundary::Join),
-                    tag => Err(RuntimeManifestError::UnknownTag {
-                        field: "interpreter acknowledged boundary",
-                        tag,
-                    }),
-                })
-                .transpose()?;
-            InterpreterObservation::new(
-                generation,
-                availability,
-                reset_reason,
-                affected_cell,
-                last_acknowledged,
-            )
-        })
-        .transpose()?;
-    let durability = match reader.u8()? {
-        1 => RuntimeDurability::Required,
-        2 => RuntimeDurability::BestEffort,
-        3 => RuntimeDurability::Disabled,
-        tag => {
-            return Err(RuntimeManifestError::UnknownTag {
-                field: "durability",
-                tag,
-            });
-        }
-    };
-    reader.finish()?;
-    Ok(RuntimeManifestBundleMetadata {
-        provenance,
-        topology,
-        lifecycle,
-        interpreter_observation,
-        jobs,
-        durability,
-    })
+    let metadata: RuntimeManifestBundleMetadata = parse(bytes)?;
+    metadata.topology.validate()?;
+    Ok(metadata)
 }
 
 pub(crate) fn assemble_bundle_manifest(
@@ -271,117 +136,110 @@ pub(crate) fn decode_bundle_provider_configuration(
         .map_err(|_| RuntimeManifestError::InvalidProviderConfiguration)
 }
 
-macro_rules! bundle_value_codec {
-    ($encode:ident, $decode:ident, $ty:ty, $write:ident, $read:ident) => {
-        pub(crate) fn $encode(value: &$ty) -> Result<Vec<u8>, RuntimeManifestError> {
-            let mut writer = Writer::default();
-            writer.$write(value)?;
-            Ok(writer.bytes)
-        }
-
-        pub(crate) fn $decode(bytes: &[u8]) -> Result<$ty, RuntimeManifestError> {
-            let mut reader = Reader::new(bytes);
-            let value = reader.$read()?;
-            reader.finish()?;
-            Ok(value)
-        }
-    };
+pub(crate) fn encode_bundle_stable_prefix(
+    value: &StableRequestPrefix,
+) -> Result<Vec<u8>, RuntimeManifestError> {
+    if value.canonical_bytes().len() > MAX_RUNTIME_COMPONENT_BYTES {
+        return Err(RuntimeManifestError::ComponentSize);
+    }
+    json(value)
 }
 
-bundle_value_codec!(
-    encode_bundle_stable_prefix,
-    decode_bundle_stable_prefix,
-    StableRequestPrefix,
-    stable_prefix,
-    stable_prefix
-);
-bundle_value_codec!(
-    encode_bundle_history_segment,
-    decode_bundle_history_segment,
-    HistorySegment,
-    segment,
-    segment
-);
-bundle_value_codec!(
-    encode_bundle_binding,
-    decode_bundle_binding,
-    ModelRouteBinding,
-    binding,
-    binding
-);
-bundle_value_codec!(
-    encode_bundle_tools,
-    decode_bundle_tools,
-    ToolRuntimeManifest,
-    tools,
-    tools
-);
-bundle_value_codec!(
-    encode_bundle_family_artifact,
-    decode_bundle_family_artifact,
-    FamilyArtifact,
-    family_artifact,
-    family_artifact
-);
+pub(crate) fn decode_bundle_stable_prefix(
+    bytes: &[u8],
+) -> Result<StableRequestPrefix, RuntimeManifestError> {
+    if bytes.len() > MAX_RUNTIME_COMPONENT_BYTES + 512 {
+        return Err(RuntimeManifestError::ComponentSize);
+    }
+    serde_json::from_slice(bytes).map_err(|_| RuntimeManifestError::InvalidModelComponent)
+}
+
+pub(crate) fn encode_bundle_history_segment(
+    segment: &HistorySegment,
+) -> Result<Vec<u8>, RuntimeManifestError> {
+    if segment.canonical_bytes().len() > MAX_CHECKPOINT_HISTORY_SEGMENT_BYTES {
+        return Err(RuntimeManifestError::ComponentSize);
+    }
+    Ok(segment.canonical_bytes().to_vec())
+}
+
+pub(crate) fn decode_bundle_history_segment(
+    bytes: &[u8],
+) -> Result<HistorySegment, RuntimeManifestError> {
+    if bytes.len() > MAX_CHECKPOINT_HISTORY_SEGMENT_BYTES {
+        return Err(RuntimeManifestError::ComponentSize);
+    }
+    HistorySegment::from_canonical(bytes).map_err(|error| match error {
+        plakous_model::HistoryError::IntegrityMismatch { .. } => {
+            RuntimeManifestError::IntegrityMismatch
+        }
+        _ => RuntimeManifestError::InvalidModelComponent,
+    })
+}
 
 pub(crate) fn encode_bundle_component(
     component: &ReconstructiveComponent,
 ) -> Result<Vec<u8>, RuntimeManifestError> {
-    let mut writer = Writer::default();
-    writer.component(component)?;
-    Ok(writer.bytes)
+    if component.bytes.is_empty() || component.bytes.len() > component.kind.max_bytes() {
+        return Err(RuntimeManifestError::ComponentSize);
+    }
+    json(&(
+        component.kind,
+        component.codec_revision,
+        binary::encode(&component.bytes),
+        component.integrity,
+    ))
 }
 
 pub(crate) fn decode_bundle_component(
     bytes: &[u8],
 ) -> Result<ReconstructiveComponent, RuntimeManifestError> {
-    let expected =
-        RuntimeComponentKind::from_tag(*bytes.first().ok_or(RuntimeManifestError::Malformed)?)?;
-    let mut reader = Reader::new(bytes);
-    let value = reader.component(expected)?;
-    reader.finish()?;
-    Ok(value)
+    if bytes.len() > MAX_RUNTIME_OPERATION_COMPONENT_BYTES.div_ceil(3) * 4 + 512 {
+        return Err(RuntimeManifestError::ComponentSize);
+    }
+    let (kind, revision, data, integrity): (RuntimeComponentKind, u32, &str, Digest) =
+        serde_json::from_slice(bytes).map_err(|_| RuntimeManifestError::Malformed)?;
+    ReconstructiveComponent::from_recorded(kind, revision, binary::decode(data)?.into(), integrity)
 }
 
-pub(crate) fn encode_bundle_command_record(
-    record: &DurableCommandRecord,
+pub(crate) fn encode_bundle_family_artifact(
+    artifact: &FamilyArtifact,
 ) -> Result<Vec<u8>, RuntimeManifestError> {
-    encode_command_record_body(record)
+    json(&(
+        &artifact.family,
+        artifact.schema_revision,
+        artifact.codec_revision,
+        &artifact.binding_component,
+        binary::encode(&artifact.bytes),
+        artifact.integrity,
+    ))
 }
 
-pub(crate) fn decode_bundle_command_record(
+pub(crate) fn decode_bundle_family_artifact(
     bytes: &[u8],
-) -> Result<DurableCommandRecord, RuntimeManifestError> {
-    let mut reader = Reader::new(bytes);
-    let record = reader.command_record()?;
-    reader.finish()?;
-    Ok(record)
+) -> Result<FamilyArtifact, RuntimeManifestError> {
+    let (family, schema, codec, binding, data, integrity): (
+        String,
+        u32,
+        u32,
+        ReconstructiveComponent,
+        String,
+        Digest,
+    ) = parse(bytes)?;
+    FamilyArtifact::from_recorded(
+        family,
+        schema,
+        codec,
+        &binding,
+        binary::decode(&data)?.into(),
+        integrity,
+    )
 }
 
-/// Encodes the persisted record, naming each component by its object digest.
-#[cfg(test)]
 pub(crate) fn encode_bundle_operation_record(
     record: &DurableOperationRecord,
 ) -> Result<Vec<u8>, RuntimeManifestError> {
-    encode_bundle_operation_record_at(record, crate::checkpoint_bundle::RUNTIME_FORMAT_EPOCH)
-}
-
-pub(super) fn encode_bundle_operation_record_at(
-    record: &DurableOperationRecord,
-    epoch: u32,
-) -> Result<Vec<u8>, RuntimeManifestError> {
-    OperationRecordWire::new(record, |component| {
-        crate::checkpoint_bundle::component_object_digest_at(component, epoch)
-    })?
-    .encode()
-}
-
-pub(super) fn encode_command_record_body(
-    record: &DurableCommandRecord,
-) -> Result<Vec<u8>, RuntimeManifestError> {
-    let mut writer = Writer::default();
-    writer.command_record(record)?;
-    Ok(writer.bytes)
+    OperationRecordWire::new(record, crate::checkpoint_bundle::component_object_digest)?.encode()
 }
 
 pub(super) fn ledger_prefix_identity(
@@ -404,145 +262,13 @@ pub(super) fn ledger_prefix_identity(
     .map_err(|_| RuntimeManifestError::InvalidDigest)
 }
 
-pub(crate) fn encode_bundle_digest(digest: Digest) -> Result<Vec<u8>, RuntimeManifestError> {
-    let mut writer = Writer::default();
-    writer.digest(digest)?;
-    Ok(writer.bytes)
-}
-
-pub(crate) fn decode_bundle_digest(bytes: &[u8]) -> Result<Digest, RuntimeManifestError> {
-    let mut reader = Reader::new(bytes);
-    let digest = reader.digest(None)?;
-    reader.finish()?;
-    Ok(digest)
-}
-
-fn write_job_owner(writer: &mut Writer, owner: plakous_tools::JobOwner) {
-    writer.id(owner.line.as_uuid());
-    writer.u64(owner.generation);
-    writer.id(owner.session_id.as_uuid());
-    writer.id(owner.branch_id.as_uuid());
-    writer.u64(owner.fence);
-}
-
-fn read_job_owner(
-    reader: &mut Reader<'_>,
-) -> Result<plakous_tools::JobOwner, RuntimeManifestError> {
-    Ok(plakous_tools::JobOwner {
-        line: reader.line_id()?,
-        generation: reader.u64()?,
-        session_id: reader.session_id()?,
-        branch_id: reader.branch_id()?,
-        fence: reader.u64()?,
-    })
-}
-
-fn write_job_terminal(
-    writer: &mut Writer,
-    terminal: &JobTerminal,
-) -> Result<(), RuntimeManifestError> {
-    writer.u8(match terminal.status {
-        JobTerminalStatus::Exited => 1,
-        JobTerminalStatus::Stopped => 2,
-        JobTerminalStatus::Released => 3,
-    });
-    writer.optional(terminal.exit_code.is_some());
-    if let Some(code) = terminal.exit_code {
-        writer.u32(u32::from_be_bytes(code.to_be_bytes()));
-    }
-    writer.optional(terminal.stopper.is_some());
-    if let Some(stopper) = terminal.stopper {
-        writer.u8(match stopper {
-            plakous_tools::JobStopReason::Model => 1,
-            plakous_tools::JobStopReason::User => 2,
-            plakous_tools::JobStopReason::SessionExit => 3,
-            plakous_tools::JobStopReason::AttemptEnded => 4,
-            plakous_tools::JobStopReason::HardCap => 5,
-        });
-    }
-    writer.u64(terminal.elapsed.as_secs());
-    writer.u32(terminal.elapsed.subsec_nanos());
-    writer.string(&terminal.tail, 4096)
-}
-
-fn read_job_terminal(reader: &mut Reader<'_>) -> Result<JobTerminal, RuntimeManifestError> {
-    let status = match reader.u8()? {
-        1 => JobTerminalStatus::Exited,
-        2 => JobTerminalStatus::Stopped,
-        3 => JobTerminalStatus::Released,
-        tag => {
-            return Err(RuntimeManifestError::UnknownTag {
-                field: "job terminal status",
-                tag,
-            });
-        }
-    };
-    let exit_code = reader
-        .optional()?
-        .then(|| {
-            reader
-                .u32()
-                .map(|code| i32::from_be_bytes(code.to_be_bytes()))
-        })
-        .transpose()?;
-    let stopper = reader
-        .optional()?
-        .then(|| {
-            Ok(match reader.u8()? {
-                1 => plakous_tools::JobStopReason::Model,
-                2 => plakous_tools::JobStopReason::User,
-                3 => plakous_tools::JobStopReason::SessionExit,
-                4 => plakous_tools::JobStopReason::AttemptEnded,
-                5 => plakous_tools::JobStopReason::HardCap,
-                tag => {
-                    return Err(RuntimeManifestError::UnknownTag {
-                        field: "job stopper",
-                        tag,
-                    });
-                }
-            })
-        })
-        .transpose()?;
-    let seconds = reader.u64()?;
-    let nanos = reader.u32()?;
-    if nanos >= 1_000_000_000 {
-        return Err(RuntimeManifestError::Malformed);
-    }
-    Ok(JobTerminal {
-        status,
-        exit_code,
-        stopper,
-        elapsed: std::time::Duration::new(seconds, nanos),
-        tail: reader.string(4096)?,
-    })
-}
-
-/// Canonical bytes of one line job terminal's evidence.
-pub(crate) fn encode_line_job_terminal(
-    terminal: &LineJobTerminal,
-) -> Result<Vec<u8>, RuntimeManifestError> {
-    let mut writer = Writer::default();
-    writer.u32(terminal.number);
-    writer
-        .bytes
-        .extend_from_slice(&terminal.session_id.as_bytes());
-    writer.u64(terminal.owner_generation.get());
-    write_job_terminal(&mut writer, &terminal.terminal)?;
-    Ok(writer.bytes)
-}
-
-/// Decodes and validates canonical line job terminal evidence.
 pub(crate) fn decode_line_job_terminal(
     bytes: &[u8],
 ) -> Result<LineJobTerminal, RuntimeManifestError> {
-    let mut reader = Reader::new(bytes);
-    let terminal = LineJobTerminal {
-        number: reader.u32()?,
-        session_id: reader.process_session_id()?,
-        owner_generation: reader.process_session_owner_generation()?,
-        terminal: read_job_terminal(&mut reader)?,
-    };
-    reader.finish()?;
+    let terminal: LineJobTerminal = parse(bytes)?;
     terminal.validate()?;
+    if json(&terminal)? != bytes {
+        return Err(RuntimeManifestError::Malformed);
+    }
     Ok(terminal)
 }

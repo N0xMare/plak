@@ -1,10 +1,4 @@
-use super::codec::{
-    obligation_kind, obligation_kind_tag, recovery_action, recovery_action_tag, recovery_phase,
-    recovery_phase_tag,
-};
-use super::context_state::{
-    compaction_provenance_identity, read_compaction_provenance, write_compaction_provenance_fields,
-};
+use super::context_state::compaction_provenance_identity;
 use super::*;
 use crate::checkpoint_bundle::RUNTIME_FORMAT_EPOCH;
 use crate::{
@@ -56,7 +50,7 @@ fn million_command_links_drop_on_a_small_stack() -> TestResult {
 
 #[test]
 fn million_operation_mutations_drop_on_a_small_stack() -> TestResult {
-    let entry = AuthenticatedOperationRecord::new(prepared_operation(1)?, RUNTIME_FORMAT_EPOCH)?;
+    let entry = AuthenticatedOperationRecord::new(prepared_operation(1)?)?;
     std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
@@ -151,9 +145,7 @@ fn numeric_tool_arguments_round_trip_checkpoint_segment() -> TestResult {
         r#"{"nested":[-0.0,1e2,1.5,9007199254740993,18446744073709551615]}"#,
     ] {
         let segment = numeric_tool_segment(raw)?;
-        let mut writer = Writer::default();
-        writer.segment(&segment)?;
-        let decoded = Reader::new(&writer.bytes).segment()?;
+        let decoded = decode_bundle_history_segment(&encode_bundle_history_segment(&segment)?)?;
         assert_eq!(decoded, segment);
         assert_eq!(decoded.canonical_bytes(), segment.canonical_bytes());
         assert_eq!(decoded.identity(), segment.identity());
@@ -172,14 +164,7 @@ fn numeric_tool_segment_persisted_bytes_and_digest_are_unchanged() -> TestResult
     assert_eq!(segment.canonical_bytes(), canonical);
     assert_eq!(segment.identity().bytes(), &digest);
 
-    // Pin the checkpoint segment framing as well as the model-owned bytes.
-    let mut expected = u32::try_from(canonical.len())?.to_be_bytes().to_vec();
-    expected.extend_from_slice(canonical);
-    expected.extend_from_slice(&[1, 16, 0, 0, 0, 2]);
-    expected.extend_from_slice(&digest);
-    let mut writer = Writer::default();
-    writer.segment(&segment)?;
-    assert_eq!(writer.bytes, expected);
+    assert_eq!(encode_bundle_history_segment(&segment)?, canonical);
     Ok(())
 }
 
@@ -1281,10 +1266,7 @@ fn native_provenance_names_the_summary_and_its_trailing_tail() -> TestResult {
     let mut forged = provenance.clone();
     forged.trailing_segment_count = 1;
     forged.identity = compaction_provenance_identity(&forged)?;
-    let mut writer = Writer::default();
-    write_compaction_provenance_fields(&mut writer, &forged)?;
-    writer.digest(forged.identity)?;
-    let forged = read_compaction_provenance(&mut Reader::new(&writer.bytes))?;
+    let forged: CompactionProvenance = parse(&json(&forged)?)?;
     assert_eq!(
         forged.validate_history_prefix(&successor),
         Err(RuntimeManifestError::InvalidCompactionProvenance),
@@ -1374,7 +1356,11 @@ fn runtime_context_codec_recomputes_identities_and_is_bounded() -> TestResult {
     assert!(encoded.len() < MAX_RUNTIME_CONTEXT_STATE_BYTES);
 
     let mut tampered = encoded.clone();
-    tampered[16] ^= 1;
+    let index = tampered
+        .windows(8)
+        .position(|s| s == b"affinity")
+        .ok_or("affinity")?;
+    tampered[index] ^= 1;
     assert_eq!(
         RuntimeContextState::decode(&tampered),
         Err(RuntimeManifestError::IntegrityMismatch)
@@ -1386,11 +1372,9 @@ fn runtime_context_codec_recomputes_identities_and_is_bounded() -> TestResult {
         MAX_RUNTIME_CONTEXT_STATE_BYTES,
         b"runtime-context-state",
     )?;
-    let mut forged_identity = body.to_vec();
-    let last = forged_identity
-        .last_mut()
-        .ok_or("context codec body must not be empty")?;
-    *last ^= 1;
+    let mut forged_state: RuntimeContextState = parse(body)?;
+    forged_state.identity = digest(DigestDomain::ContextBudget, b"forged identity")?;
+    let forged_identity = json(&forged_state)?;
     let forged = encode_envelope(
         CONTEXT_STATE_MAGIC,
         RUNTIME_CONTEXT_STATE_CODEC_REVISION,
@@ -1543,7 +1527,7 @@ fn historical_semantic_compaction_rotation_decodes_and_stays_constant_sized() ->
     let small_size = small.encode()?.len();
     let large_size = large.encode()?.len();
     assert!(small_size.abs_diff(large_size) <= 16);
-    assert!(large_size < 2 * 1024);
+    assert!(large_size < 4 * 1024, "{small_size} {large_size}");
 
     let not_summary = small_history.segments()[0].clone();
     let small_projection =
@@ -2977,8 +2961,8 @@ fn effect_decision_pause_is_exact_pre_dispatch_and_closed() -> TestResult {
 
 #[test]
 fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestResult {
-    assert_eq!(RUNTIME_FORMAT_EPOCH, 40);
-    assert_eq!(RUNTIME_LIFECYCLE_CODEC_REVISION, 3);
+    assert_eq!(RUNTIME_FORMAT_EPOCH, 41);
+    assert_eq!(RUNTIME_LIFECYCLE_CODEC_REVISION, 4);
     let signature = RecoveryHandlerSignature::new;
     let command = RecoveryObligation::new(
         11,
@@ -3033,8 +3017,8 @@ fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestR
         (
             "quiescent",
             RuntimeLifecycle::Quiescent,
-            55,
-            "3f2ec9246e958af728dfd194148edc2a0a531d1dcc9168d909f8db218d4c7d9c",
+            209,
+            "82233f1edf6b023b68d4e805c9d35b457705d3dd41719659b6ae65cfd885ea78",
         ),
         (
             "dispatch-evidence",
@@ -3046,8 +3030,8 @@ fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestR
                 recovery_phase: WorkingRecoveryPhase::DispatchEvidence,
                 obligations: vec![command, provider],
             },
-            105,
-            "ff52f6a1a9fc69fd2dabae3f3033e50e3422f0c9e540ae7990c7be58f6b08f2b",
+            531,
+            "7ddce6fb11d354c54474aa9fbf574b1975c059f7abe3aa54dfa47d2f6e63d3ed",
         ),
         (
             "effect-reconciliation",
@@ -3059,8 +3043,8 @@ fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestR
                 recovery_phase: WorkingRecoveryPhase::EffectReconciliation,
                 obligations: vec![decision, effect],
             },
-            105,
-            "885f2d6b626ab9c148305a6c14e45fecf5215780ee52babf4db405f37681cfb9",
+            529,
+            "91a58c0ceb292d03ba71de5a488f7e434cb2146d66082200bfe960d5cbb70afe",
         ),
         (
             "commit-recovery",
@@ -3072,8 +3056,8 @@ fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestR
                 recovery_phase: WorkingRecoveryPhase::CommitRecovery,
                 obligations: vec![commit],
             },
-            95,
-            "8aa3d6ea300ced8ba2d4ce650569244ee8431beca83d2f400e2d1776690c571d",
+            422,
+            "d3509d1d589efccc2f03eb2b5eb0f9cde2f0b00764d4cde58a905a48f91ace2f",
         ),
         (
             "finalization",
@@ -3085,8 +3069,8 @@ fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestR
                 recovery_phase: WorkingRecoveryPhase::Finalization,
                 obligations: vec![finalization],
             },
-            95,
-            "c16e42eef9108fb19f05c5b133995e7486faf7b8b4d8f8b0b2f94667db057bde",
+            437,
+            "7065e684d6a968da9e20e406e15e0cfe953692b2e26d125f197896be8279ccc4",
         ),
         (
             "session-workflow",
@@ -3095,8 +3079,8 @@ fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestR
                 recovery_phase: WorkingRecoveryPhase::DispatchEvidence,
                 obligations: vec![compaction],
             },
-            107,
-            "fd03c57bffa7f41f65b86a6b486d4dceaa15c37e16a8175b5d5523923751d589",
+            482,
+            "ced60b9c1570c56342c39e0b748d8383291b8e2e2064dfdfccb398425118a922",
         ),
     ];
 
@@ -3113,7 +3097,11 @@ fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestR
 
     let valid = RuntimeLifecycleCodec::encode(&cases[1].1)?;
     let mut tampered = valid.clone();
-    tampered[16] ^= 1;
+    let index = tampered
+        .windows(7)
+        .position(|s| s == b"Working")
+        .ok_or("working lifecycle")?;
+    tampered[index] ^= 1;
     assert_eq!(
         RuntimeLifecycleCodec::decode(&tampered),
         Err(RuntimeManifestError::IntegrityMismatch)
@@ -3140,41 +3128,34 @@ fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestR
             MAX_RUNTIME_LIFECYCLE_BYTES,
         )
     };
-    for (offset, field) in [
-        (0, "lifecycle"),
-        (1, "working operation root"),
-        (22, "working recovery phase"),
-        (39, "recovery obligation"),
-        (40, "recovery action"),
+    for path in [
+        "",
+        "/Working/root",
+        "/Working/recovery_phase",
+        "/Working/obligations/0/signature/kind",
+        "/Working/obligations/0/signature/action",
     ] {
-        let mut unknown = body.to_vec();
-        unknown[offset] = u8::MAX;
+        let mut unknown: serde_json::Value = parse(body)?;
+        *unknown.pointer_mut(path).ok_or("missing lifecycle field")? = "Unknown".into();
         assert_eq!(
-            RuntimeLifecycleCodec::decode(&rewrap(&unknown)?),
-            Err(RuntimeManifestError::UnknownTag {
-                field,
-                tag: u8::MAX,
-            })
+            RuntimeLifecycleCodec::decode(&rewrap(&json(&unknown)?)?),
+            Err(RuntimeManifestError::Malformed)
         );
     }
-    let mut zero_operation = body.to_vec();
-    zero_operation[31..39].fill(0);
+    let mut zero_operation = cases[1].1.clone();
+    if let RuntimeLifecycle::Working { obligations, .. } = &mut zero_operation {
+        obligations[0].operation_id = 0;
+    }
     assert_eq!(
-        RuntimeLifecycleCodec::decode(&rewrap(&zero_operation)?),
+        RuntimeLifecycleCodec::decode(&rewrap(&json(&zero_operation)?)?),
         Err(RuntimeManifestError::InvalidLifecycle)
     );
-    let workflow = RuntimeLifecycleCodec::encode(&cases[5].1)?;
-    let workflow_body = decode_envelope(
-        &workflow,
-        LIFECYCLE_MAGIC,
-        RUNTIME_LIFECYCLE_CODEC_REVISION,
-        MAX_RUNTIME_LIFECYCLE_BYTES,
-        b"runtime-lifecycle",
-    )?;
-    let mut zero_workflow = workflow_body.to_vec();
-    zero_workflow[2..34].fill(0);
+    let mut workflow = serde_json::to_value(&cases[5].1)?;
+    *workflow
+        .pointer_mut("/Working/root/SessionWorkflow")
+        .ok_or("missing workflow")? = serde_json::to_value([0u8; 32])?;
     assert_eq!(
-        RuntimeLifecycleCodec::decode(&rewrap(&zero_workflow)?),
+        RuntimeLifecycleCodec::decode(&rewrap(&json(&workflow)?)?),
         Err(RuntimeManifestError::Malformed)
     );
     assert_eq!(
@@ -3209,72 +3190,25 @@ fn hosted_lifecycle_tags_are_explicit_closed_goldens() -> TestResult {
                 turn_id,
                 attempt_id,
             },
-            11,
+            "ToolBatchContinuation",
         ),
         (
             DurableOperationKind::ServerPauseContinuation {
                 turn_id,
                 attempt_id,
             },
-            12,
+            "ServerPauseContinuation",
         ),
     ] {
-        let mut writer = Writer { bytes: Vec::new() };
-        writer.operation_kind(&kind)?;
-        assert_eq!(writer.bytes[0], expected);
-        let mut reader = Reader::new(&writer.bytes);
-        assert_eq!(reader.operation_kind()?, kind);
-        reader.finish()?;
-    }
-
-    assert_eq!(
-        obligation_kind_tag(RecoveryObligationKind::HostedContinuation),
-        9
-    );
-    assert_eq!(
-        obligation_kind(9)?,
-        RecoveryObligationKind::HostedContinuation
-    );
-    assert_eq!(recovery_action_tag(RecoveryAction::RestoreToolBatch), 8);
-    assert_eq!(recovery_action(8)?, RecoveryAction::RestoreToolBatch);
-    assert_eq!(recovery_action_tag(RecoveryAction::RestoreServerPause), 9);
-    assert_eq!(recovery_action(9)?, RecoveryAction::RestoreServerPause);
-    assert_eq!(
-        recovery_phase_tag(WorkingRecoveryPhase::HostedContinuation),
-        6
-    );
-    assert_eq!(recovery_phase(6)?, WorkingRecoveryPhase::HostedContinuation);
-
-    for (actual, field) in [
-        (
-            obligation_kind(u8::MAX).expect_err("unknown obligation tag"),
-            "recovery obligation",
-        ),
-        (
-            recovery_action(u8::MAX).expect_err("unknown action tag"),
-            "recovery action",
-        ),
-        (
-            recovery_phase(u8::MAX).expect_err("unknown phase tag"),
-            "working recovery phase",
-        ),
-    ] {
-        assert_eq!(
-            actual,
-            RuntimeManifestError::UnknownTag {
-                field,
-                tag: u8::MAX,
-            }
+        let wire = json(&kind)?;
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&wire)?
+                .get(expected)
+                .is_some()
         );
+        assert_eq!(parse::<DurableOperationKind>(&wire)?, kind);
     }
-    let mut reader = Reader::new(&[u8::MAX]);
-    assert_eq!(
-        reader.operation_kind(),
-        Err(RuntimeManifestError::UnknownTag {
-            field: "operation kind",
-            tag: u8::MAX,
-        })
-    );
+    assert!(parse::<DurableOperationKind>(br#""Unknown""#).is_err());
     Ok(())
 }
 
@@ -3377,10 +3311,24 @@ fn oversized_reconstructive_component_fails_closed() {
 
 #[test]
 fn reconstructive_component_bounds_are_per_kind_and_preserve_the_codec() -> TestResult {
+    use RuntimeComponentKind as Kind;
+
     const OPERATION_LIMIT: usize = 64 * 1024 * 1024;
     assert_eq!(MAX_RUNTIME_COMPONENT_BYTES, 4 * 1024 * 1024);
-    for tag in 1..=12 {
-        let kind = RuntimeComponentKind::from_tag(tag)?;
+    for kind in [
+        Kind::HarnessPlan,
+        Kind::ContextState,
+        Kind::ModelDescriptor,
+        Kind::AdmissionEvidence,
+        Kind::ProfileBinding,
+        Kind::ToolRegistry,
+        Kind::ToolExposure,
+        Kind::ExecutionEnvironment,
+        Kind::EffectPolicy,
+        Kind::Command,
+        Kind::Operation,
+        Kind::FamilyBinding,
+    ] {
         let limit = if kind == RuntimeComponentKind::Operation {
             OPERATION_LIMIT
         } else {
@@ -3395,15 +3343,7 @@ fn reconstructive_component_bounds_are_per_kind_and_preserve_the_codec() -> Test
         ] {
             let bytes = vec![0x5a; length];
             let integrity = component_integrity(kind, 1, &bytes)?;
-            // Construct the exact existing wire shape independently of the writer,
-            // including rejected payloads, so a reader-only bound regression fails.
-            let mut wire = vec![tag];
-            wire.extend_from_slice(&1_u32.to_be_bytes());
-            wire.extend_from_slice(&u32::try_from(length)?.to_be_bytes());
-            wire.extend_from_slice(&bytes);
-            let mut digest_writer = Writer::default();
-            digest_writer.digest(integrity)?;
-            wire.extend_from_slice(&digest_writer.bytes);
+            let wire = json(&(kind, 1, binary::encode(&bytes), integrity))?;
             if length == 0 || length > limit {
                 assert_eq!(
                     ReconstructiveComponent::new(kind, 1, bytes),
@@ -3562,14 +3502,8 @@ fn a_round_tripped_records_absent_field_shape_is_frozen() -> TestResult {
 
 #[test]
 fn removed_runtime_context_transition_tags_are_refused() {
-    for tag in [3, 4] {
-        assert_eq!(
-            RuntimeContextTransitionKind::from_tag(tag),
-            Err(RuntimeManifestError::UnknownTag {
-                field: "runtime context transition",
-                tag
-            })
-        );
+    for tag in [b"3", b"4"] {
+        assert!(parse::<RuntimeContextTransitionKind>(tag).is_err());
     }
 }
 
@@ -3587,7 +3521,7 @@ fn job_row(number: u32) -> TestResult<JobRow> {
 
 #[test]
 fn quiescent_job_ledger_and_terminal_evidence_round_trip() -> TestResult {
-    assert_eq!(RUNTIME_FORMAT_EPOCH, 40);
+    assert_eq!(RUNTIME_FORMAT_EPOCH, 41);
     let mut manifest = manifest(ProducerProvenance::new("plakous", "jobs", "offline")?, None)?;
     let mut row = job_row(3)?;
     row.terminal = Some(JobTerminal {
@@ -3695,7 +3629,7 @@ fn released_job_terminal_round_trips_without_inventing_exit_or_stopper() -> Test
 }
 
 #[test]
-fn replay_omission_strategy_codec_tag_is_four_and_round_trips() -> TestResult {
+fn replay_omission_strategy_round_trips() -> TestResult {
     let source = RuntimeContextState::genesis(id(83_001)?, id(83_002)?, [0x63; 32])?;
     let (compacted, _, _) =
         compact_context(&source, &context_history(4)?, id(83_003)?, [0x64; 32])?;
@@ -3706,19 +3640,10 @@ fn replay_omission_strategy_codec_tag_is_four_and_round_trips() -> TestResult {
     provenance.strategy = RuntimeCompactionStrategy::ReplayOmissionV1;
     provenance.selected_group_count = 1;
     provenance.identity = compaction_provenance_identity(&provenance)?;
-    assert_eq!(provenance.strategy.tag(), 4);
-    let mut writer = Writer::default();
-    write_compaction_provenance_fields(&mut writer, &provenance)?;
-    writer.digest(provenance.identity)?;
-    let mut tag_reader = Reader::new(&writer.bytes);
-    tag_reader.checkpoint_id()?;
-    for _ in 0..6 {
-        tag_reader.digest(None)?;
-    }
-    assert_eq!(tag_reader.u8()?, 4);
-    let mut reader = Reader::new(&writer.bytes);
-    assert_eq!(read_compaction_provenance(&mut reader)?, provenance);
-    reader.finish()?;
+    assert_eq!(
+        parse::<CompactionProvenance>(&json(&provenance)?)?,
+        provenance
+    );
     Ok(())
 }
 
@@ -3735,10 +3660,7 @@ fn replay_omission_provenance_rejects_nonunit_groups() -> TestResult {
     for groups in [0, 2] {
         provenance.selected_group_count = groups;
         provenance.identity = compaction_provenance_identity(&provenance)?;
-        let mut writer = Writer::default();
-        write_compaction_provenance_fields(&mut writer, &provenance)?;
-        writer.digest(provenance.identity)?;
-        assert!(read_compaction_provenance(&mut Reader::new(&writer.bytes)).is_err());
+        assert!(parse::<CompactionProvenance>(&json(&provenance)?).is_err());
     }
     provenance.strategy = RuntimeCompactionStrategy::ToolResultPlaceholdersV1;
     provenance.selected_group_count = 0;

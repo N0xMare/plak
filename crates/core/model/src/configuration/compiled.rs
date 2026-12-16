@@ -1,35 +1,24 @@
 use super::{
-    CachePolicy, ConfiguredRuntimeAuthority, Deserialize, Deserializer, Digest, DigestDomain,
-    EffectiveProviderConfiguration, EffectiveProviderConfigurationId, NonZeroU32,
-    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProviderBehaviorConfiguration,
-    ProviderConfigurationError, ReasoningEffortDisposition, ReasoningIncludeDisposition,
-    ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
-    ResponseStateDisposition, RuntimeModelAuthority, SELECTED_PROVIDER_CONFIGURATION_REVISION,
-    SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS, SelectedProviderConfiguration,
-    SelectedProviderConfigurationId, Serialize, Timestamp, ToolChoice, ToolPresentationMode,
-    configuration_digest, effective_identity, validate_resolution,
+    CachePolicy, ConfiguredRuntimeAuthority, Digest, DigestDomain, EffectiveProviderConfiguration,
+    EffectiveProviderConfigurationId, NonZeroU32, OutputBoundDisposition, OutputPolicy,
+    ParallelToolDisposition, ProviderBehaviorConfiguration, ProviderConfigurationError,
+    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
+    ReplayDisposition, ResolvedModelDescriptor, ResponseStateDisposition, RuntimeModelAuthority,
+    SELECTED_PROVIDER_CONFIGURATION_REVISION, SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS,
+    SelectedProviderConfiguration, SelectedProviderConfigurationId, Serialize, Timestamp,
+    ToolChoice, ToolPresentationMode, configuration_digest, effective_identity,
+    validate_resolution,
 };
 
-/// Complete selected and effective provider configuration authority.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct CompiledProviderConfiguration {
-    selected: SelectedProviderConfiguration,
-    effective: EffectiveProviderConfiguration,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CompiledProviderConfigurationWire {
-    selected: SelectedProviderConfiguration,
-    effective: EffectiveProviderConfiguration,
-}
-
-impl<'de> Deserialize<'de> for CompiledProviderConfiguration {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = CompiledProviderConfigurationWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Complete selected and effective provider configuration authority.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct CompiledProviderConfiguration {
+        selected: SelectedProviderConfiguration,
+        effective: EffectiveProviderConfiguration,
+    }
+    |wire| {
         Self::new(wire.selected, wire.effective).map_err(serde::de::Error::custom)
     }
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use plakous_model::{CheckpointId, Digest, DigestDomain, HistorySegment, WorkingProjectionLimits};
 use thiserror::Error;
 
-use crate::manifest::{RuntimeManifestError, decode_bundle_digest, encode_bundle_digest};
+use crate::manifest::RuntimeManifestError;
 use crate::{MAX_RUNTIME_CHECKPOINT_BYTES, MAX_RUNTIME_RECORDS, RuntimeCheckpoint};
 
 mod builder;
@@ -17,23 +17,17 @@ mod object;
 mod operation_tree;
 mod wire;
 
-#[cfg(test)]
 pub(crate) use object::component_object_digest;
-pub(crate) use object::{component_object_digest_at, object_address_at};
+pub(crate) use object::object_address;
 
 /// Encoding epoch of newly published checkpoint object graphs.
 /// This is independent of the product's offline runtime format cut.
-pub const RUNTIME_FORMAT_EPOCH: u32 = 40;
-
-/// The single preceding checkpoint epoch this decoder retains.
-pub const PREVIOUS_RUNTIME_FORMAT_EPOCH: u32 = 39;
+pub const RUNTIME_FORMAT_EPOCH: u32 = 41;
 
 /// Whether a retained checkpoint object payload has an implemented decoder.
 #[must_use]
 pub const fn reads_checkpoint_epoch(epoch: u32) -> bool {
-    // Both decoders share the frozen leaf grammar. Address framing and all
-    // derived proofs use the closure's epoch, not the active writer's epoch.
-    matches!(epoch, RUNTIME_FORMAT_EPOCH | PREVIOUS_RUNTIME_FORMAT_EPOCH)
+    epoch == RUNTIME_FORMAT_EPOCH
 }
 
 const OBJECT_ADDRESS_BYTES: usize = 1 + 4 + 32;
@@ -45,7 +39,9 @@ const MAX_CHECKPOINT_OBJECT_BYTES: usize = 1024 * 1024 * 1024;
 const OBJECT_ADDRESS_DOMAIN: &[u8] = b"plakous-agent/runtime-object-v3";
 
 /// Closed semantic kind of one immutable checkpoint object.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 #[repr(u8)]
 pub enum RuntimeObjectKind {
     /// Small checkpoint envelope naming the manifest root and semantic integrity.
@@ -91,7 +87,11 @@ pub enum RuntimeObjectKind {
 }
 
 /// Complete content address of one immutable runtime object.
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(
+    try_from = "(RuntimeObjectKind, wire::CompactDigest)",
+    into = "(RuntimeObjectKind, wire::CompactDigest)"
+)]
 pub struct RuntimeObjectAddress {
     kind: RuntimeObjectKind,
     codec_revision: u32,
@@ -268,10 +268,10 @@ pub enum CheckpointBundleError {
     Malformed,
 }
 
+#[derive(Default)]
 struct BundleBuilder {
     objects: BTreeMap<RuntimeObjectAddress, RuntimeObject>,
     visited: usize,
-    epoch: u32,
 }
 
 struct BuiltCheckpoint {

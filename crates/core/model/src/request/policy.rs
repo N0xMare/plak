@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -28,25 +28,14 @@ pub enum InstructionSource {
     Harness,
 }
 
-/// One ordered instruction kept separate from conversation history.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct InstructionBlock {
-    source: InstructionSource,
-    text: String,
-}
-
-#[derive(Deserialize)]
-struct InstructionBlockWire {
-    source: InstructionSource,
-    text: String,
-}
-
-impl<'de> Deserialize<'de> for InstructionBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = InstructionBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// One ordered instruction kept separate from conversation history.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    pub struct InstructionBlock {
+        source: InstructionSource,
+        text: String,
+    }
+    |wire| {
         Self::new(wire.source, wire.text).map_err(serde::de::Error::custom)
     }
 }
@@ -113,25 +102,14 @@ impl OutputFormat {
     }
 }
 
-/// Portable output intent.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct OutputPolicy {
-    format: OutputFormat,
-    requirement: CapabilityRequirement,
-}
-
-#[derive(Deserialize)]
-struct OutputPolicyWire {
-    format: OutputFormat,
-    requirement: CapabilityRequirement,
-}
-
-impl<'de> Deserialize<'de> for OutputPolicy {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = OutputPolicyWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Portable output intent.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct OutputPolicy {
+        format: OutputFormat,
+        requirement: CapabilityRequirement,
+    }
+    |wire| {
         Self::new(wire.format, wire.requirement).map_err(serde::de::Error::custom)
     }
 }
@@ -246,25 +224,14 @@ pub enum CachePolicy {
     },
 }
 
-/// Portable generation limits.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
-pub struct GenerationLimits {
-    max_output_tokens: Option<NonZeroU32>,
-    stop_sequences: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct GenerationLimitsWire {
-    max_output_tokens: Option<NonZeroU32>,
-    stop_sequences: Vec<String>,
-}
-
-impl<'de> Deserialize<'de> for GenerationLimits {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = GenerationLimitsWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Portable generation limits.
+    #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+    pub struct GenerationLimits {
+        max_output_tokens: Option<NonZeroU32>,
+        stop_sequences: Vec<String>,
+    }
+    |wire| {
         Self::new(wire.max_output_tokens, wire.stop_sequences).map_err(serde::de::Error::custom)
     }
 }

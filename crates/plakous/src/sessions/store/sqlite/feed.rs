@@ -212,7 +212,7 @@ fn codec_error(error: FeedCodecError) -> SessionStoreError {
     }
 }
 
-/// Both readable checkpoint epochs use the same in-band feed version.
+/// The feed version is independent of checkpoint encoding.
 /// Ordinary admission checks framing only; reads authenticate the whole row.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn require_readable_versions(

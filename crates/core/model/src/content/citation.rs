@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::EntryId;
 
@@ -18,27 +18,15 @@ pub enum CitationUnit {
     Utf16CodeUnit,
 }
 
-/// An explicit citation span.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct CitationRange {
-    start: u64,
-    end: u64,
-    unit: CitationUnit,
-}
-
-#[derive(Deserialize)]
-struct CitationRangeWire {
-    start: u64,
-    end: u64,
-    unit: CitationUnit,
-}
-
-impl<'de> Deserialize<'de> for CitationRange {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = CitationRangeWire::deserialize(deserializer)?;
+validated_struct! {
+    /// An explicit citation span.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    pub struct CitationRange {
+        start: u64,
+        end: u64,
+        unit: CitationUnit,
+    }
+    |wire| {
         Self::new(wire.start, wire.end, wire.unit).map_err(serde::de::Error::custom)
     }
 }
@@ -102,29 +90,16 @@ impl CitationTarget {
     }
 }
 
-/// Citation source identity and presentation metadata.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct CitationSource {
-    source_id: String,
-    annotation_id: String,
-    uri: Option<String>,
-    title: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CitationSourceWire {
-    source_id: String,
-    annotation_id: String,
-    uri: Option<String>,
-    title: Option<String>,
-}
-
-impl<'de> Deserialize<'de> for CitationSource {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = CitationSourceWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Citation source identity and presentation metadata.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    pub struct CitationSource {
+        source_id: String,
+        annotation_id: String,
+        uri: Option<String>,
+        title: Option<String>,
+    }
+    |wire| {
         Self::new(wire.source_id, wire.annotation_id, wire.uri, wire.title)
             .map_err(serde::de::Error::custom)
     }

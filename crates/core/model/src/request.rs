@@ -782,22 +782,17 @@ impl TurnOrigin {
 }
 
 /// A private-fielded, validated, provider-neutral model request.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "ModelRequestWire")]
 pub struct ModelRequest {
     prefix: StableRequestPrefix,
     input: ConversationView,
     metadata: RequestMetadata,
+    #[serde(skip)]
     model_input_identity: Digest,
     identity: Digest,
+    #[serde(skip)]
     canonical_bytes: Arc<[u8]>,
-}
-
-#[derive(Serialize)]
-struct ModelRequestWireRef<'a> {
-    prefix: &'a StableRequestPrefix,
-    input: &'a ConversationView,
-    metadata: RequestMetadata,
-    identity: Digest,
 }
 
 #[derive(Serialize)]
@@ -822,35 +817,16 @@ struct ModelRequestWire {
     identity: Digest,
 }
 
-impl<'de> Deserialize<'de> for ModelRequest {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ModelRequestWire::deserialize(deserializer)?;
-        let request = Self::freeze(wire.prefix, wire.input, wire.metadata)
-            .map_err(serde::de::Error::custom)?;
+impl TryFrom<ModelRequestWire> for ModelRequest {
+    type Error = RequestError;
+    fn try_from(wire: ModelRequestWire) -> Result<Self, Self::Error> {
+        let request = Self::freeze(wire.prefix, wire.input, wire.metadata)?;
         if request.identity() != wire.identity {
-            return Err(serde::de::Error::custom(RequestError::IntegrityMismatch {
+            return Err(RequestError::IntegrityMismatch {
                 field: "model request",
-            }));
+            });
         }
         Ok(request)
-    }
-}
-
-impl Serialize for ModelRequest {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        ModelRequestWireRef {
-            prefix: &self.prefix,
-            input: &self.input,
-            metadata: self.metadata,
-            identity: self.identity,
-        }
-        .serialize(serializer)
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::{Digest, DigestDomain, DigestError, ModelFamilyId, ModelId, ProtocolId, ReplayKindId};
@@ -40,17 +40,35 @@ pub enum DataClassification {
     Secret,
 }
 
-/// Sensitive protocol replay material with a verified, scoped digest.
-#[derive(Clone, Serialize)]
-pub struct ReplayEnvelope {
-    protocol: ProtocolId,
-    model_family: Option<ModelFamilyId>,
-    scope: ReplayScope,
-    kind: ReplayKindId,
-    version: u32,
-    classification: DataClassification,
-    digest: Digest,
-    payload: Box<RawValue>,
+validated_struct! {
+    /// Sensitive protocol replay material with a verified, scoped digest.
+    #[derive(Clone, Serialize)]
+    pub struct ReplayEnvelope {
+        protocol: ProtocolId,
+        model_family: Option<ModelFamilyId>,
+        scope: ReplayScope,
+        kind: ReplayKindId,
+        version: u32,
+        classification: DataClassification,
+        digest: Digest,
+        payload: Box<RawValue>,
+    }
+    |wire| {
+        let envelope = Self::new(
+            wire.protocol,
+            wire.model_family,
+            wire.scope,
+            wire.kind,
+            wire.version,
+            wire.classification,
+            wire.payload,
+        )
+        .map_err(serde::de::Error::custom)?;
+        if envelope.digest != wire.digest {
+            return Err(serde::de::Error::custom(ContentError::ReplayDigestMismatch));
+        }
+        Ok(envelope)
+    }
 }
 
 impl PartialEq for ReplayEnvelope {
@@ -214,41 +232,6 @@ impl fmt::Debug for ReplayEnvelope {
     }
 }
 
-#[derive(Deserialize)]
-struct ReplayEnvelopeWire {
-    protocol: ProtocolId,
-    model_family: Option<ModelFamilyId>,
-    scope: ReplayScope,
-    kind: ReplayKindId,
-    version: u32,
-    classification: DataClassification,
-    digest: Digest,
-    payload: Box<RawValue>,
-}
-
-impl<'de> Deserialize<'de> for ReplayEnvelope {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ReplayEnvelopeWire::deserialize(deserializer)?;
-        let envelope = Self::new(
-            wire.protocol,
-            wire.model_family,
-            wire.scope,
-            wire.kind,
-            wire.version,
-            wire.classification,
-            wire.payload,
-        )
-        .map_err(serde::de::Error::custom)?;
-        if envelope.digest != wire.digest {
-            return Err(serde::de::Error::custom(ContentError::ReplayDigestMismatch));
-        }
-        Ok(envelope)
-    }
-}
-
 fn replay_digest(
     protocol: &ProtocolId,
     model_family: Option<&ModelFamilyId>,
@@ -319,25 +302,14 @@ pub enum OpaqueFallback {
     SemanticSummary(String),
 }
 
-/// A scoped opaque content block.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct OpaqueBlock {
-    replay: ReplayEnvelope,
-    fallback: OpaqueFallback,
-}
-
-#[derive(Deserialize)]
-struct OpaqueBlockWire {
-    replay: ReplayEnvelope,
-    fallback: OpaqueFallback,
-}
-
-impl<'de> Deserialize<'de> for OpaqueBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = OpaqueBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A scoped opaque content block.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct OpaqueBlock {
+        replay: ReplayEnvelope,
+        fallback: OpaqueFallback,
+    }
+    |wire| {
         Self::new(wire.replay, wire.fallback).map_err(serde::de::Error::custom)
     }
 }
@@ -503,35 +475,19 @@ pub const PLACEHOLDER_NOTICE_LINE: &str = "Tool result placeholders: tool result
 with bounded placeholders to fit this request's context and size limits. Every tool call and its result remain paired; \
 ask for a new attachment or safely reissue the identified tool to see removed content again.";
 
-/// A canonical compaction marker and semantic summary.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct CompactionBlock {
-    summary: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    native_item: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    native_binding: Option<CompactionReplayBinding>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    summarized_turns: Option<SummarizedTurns>,
-}
-
-#[derive(Deserialize)]
-struct CompactionBlockWire {
-    summary: String,
-    #[serde(default)]
-    native_item: Option<String>,
-    #[serde(default)]
-    native_binding: Option<CompactionReplayBinding>,
-    #[serde(default)]
-    summarized_turns: Option<SummarizedTurns>,
-}
-
-impl<'de> Deserialize<'de> for CompactionBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = CompactionBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A canonical compaction marker and semantic summary.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    pub struct CompactionBlock {
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_item: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_binding: Option<CompactionReplayBinding>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summarized_turns: Option<SummarizedTurns>,
+    }
+    |wire| {
         let mut block = Self::new(wire.summary).map_err(serde::de::Error::custom)?;
         if let Some(native_item) = wire.native_item {
             block = block.with_native_item(native_item);

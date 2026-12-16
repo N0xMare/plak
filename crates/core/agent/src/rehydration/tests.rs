@@ -185,20 +185,23 @@ fn decoder_refuses_unknown_versions_tags_corruption_and_trailing_bytes()
 -> Result<(), Box<dyn std::error::Error>> {
     let (spec, inputs, plan) = fixture()?;
     let bytes = HarnessPlanComponentEnvelope::capture(&spec, &inputs, &plan, 1)?.encode()?;
-    let mut unknown_version = bytes.clone();
-    unknown_version[8..12].copy_from_slice(&2_u32.to_be_bytes());
+    let mut wire: serde_json::Value = serde_json::from_slice(&bytes)?;
+    wire[1] = 3.into();
+    let unknown_version = serde_json::to_vec(&wire)?;
     assert_eq!(
         rehydrate_harness_plan(&unknown_version, 1),
-        Err(HarnessManifestCodecError::UnsupportedEnvelopeVersion { found: 2 })
+        Err(HarnessManifestCodecError::UnsupportedEnvelopeVersion { found: 3 })
     );
-    let mut unknown_tag = bytes.clone();
-    unknown_tag[12] = 7;
+    wire[1] = HARNESS_PLAN_COMPONENT_FORMAT_VERSION.into();
+    wire[2] = 7.into();
+    let unknown_tag = serde_json::to_vec(&wire)?;
     assert_eq!(
         rehydrate_harness_plan(&unknown_tag, 1),
         Err(HarnessManifestCodecError::UnknownTag { tag: 7 })
     );
-    let mut corrupt = bytes.clone();
-    corrupt[17] ^= 1;
+    wire[2] = ENVELOPE_KIND.into();
+    wire[3]["runtime_policy_version"] = 2.into();
+    let corrupt = serde_json::to_vec(&wire)?;
     assert_eq!(
         rehydrate_harness_plan(&corrupt, 1),
         Err(HarnessManifestCodecError::IntegrityMismatch)
@@ -257,11 +260,11 @@ fn oversized_input_is_rejected_before_parsing() {
 fn golden_bytes_and_manifest_digest() -> Result<(), Box<dyn std::error::Error>> {
     let (spec, inputs, plan) = fixture()?;
     let bytes = HarnessPlanComponentEnvelope::capture(&spec, &inputs, &plan, 7)?.encode()?;
-    assert_eq!(&bytes[..17], b"PLAKHPC\0\0\0\0\x01\x01\0\0\x15\x9d");
+    assert!(bytes.starts_with(br#"["PLAKHPC",2,1,{"#));
     let digest = Digest::sha256(DigestDomain::Blob, 1, &[&bytes])?;
     assert_eq!(
         hex(digest.bytes()),
-        "66864dcff183216ee4fec225699aa087c6dc642289c4d04639d80be3643d8248"
+        "fd1cbcbd1979386ae271ebf9195a84f317d17c103bb35517291dad44cc523566"
     );
     Ok(())
 }

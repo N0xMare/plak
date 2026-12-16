@@ -8,15 +8,14 @@ use crate::RuntimeCheckpoint;
 use crate::manifest::{
     DurableCommandRecord, DurableOperationRecord, FamilyArtifact, ModelRouteBinding,
     OperationRecordWire, ReconstructiveComponent, RuntimeCanonicalState, RuntimeOperationLedger,
-    ToolRuntimeManifest, encode_bundle_binding, encode_bundle_command_record,
-    encode_bundle_component, encode_bundle_family_artifact, encode_bundle_history_segment,
-    encode_bundle_metadata, encode_bundle_provider_configuration, encode_bundle_stable_prefix,
-    encode_bundle_tools,
+    ToolRuntimeManifest, encode_bundle_component, encode_bundle_family_artifact,
+    encode_bundle_history_segment, encode_bundle_metadata, encode_bundle_provider_configuration,
+    encode_bundle_stable_prefix, json,
 };
 
-use super::object::{canonical_history_segment, object_address_at};
+use super::object::{canonical_history_segment, object_address};
 use super::wire::{
-    BundleWriter, parse_canonical, parse_checkpoint_root, parse_ledger, parse_manifest_root,
+    self, parse_canonical, parse_checkpoint_root, parse_ledger, parse_manifest_root,
     parse_sequence_node,
 };
 use super::{
@@ -41,24 +40,47 @@ struct BuiltLedger {
 }
 
 impl BundleBuilder {
-    fn named_state(
+    fn checkpoint_root(
         &mut self,
-        state: &crate::manifest::NamedState,
-        writer: &mut BundleWriter,
-        children: &mut Vec<RuntimeObjectAddress>,
-    ) -> Result<(), CheckpointBundleError> {
-        writer.count(state.values().len())?;
-        for (key, value) in state.values() {
-            let address = self.insert(
-                RuntimeObjectKind::NamedStateValue,
-                value.to_vec(),
-                Vec::new(),
-            )?;
-            writer.raw(key.as_bytes())?;
-            writer.address(address);
-            children.push(address);
+        checkpoint: &RuntimeCheckpoint,
+        spec: &wire::ManifestRootSpec,
+        reuse_state: bool,
+    ) -> Result<RuntimeObjectAddress, CheckpointBundleError> {
+        let manifest = checkpoint.manifest();
+        if !reuse_state {
+            for value in manifest.named_state().values().values() {
+                self.insert(
+                    RuntimeObjectKind::NamedStateValue,
+                    value.to_vec(),
+                    Vec::new(),
+                )?;
+            }
         }
-        Ok(())
+        let mut children = vec![
+            spec.metadata,
+            spec.harness,
+            spec.provider_configuration,
+            spec.canonical,
+            spec.binding,
+            spec.tools,
+            spec.ledger,
+        ];
+        children.extend(spec.family);
+        children.extend(spec.named_state.values().copied());
+        let root = self.insert(
+            RuntimeObjectKind::ManifestRoot,
+            wire::encode(spec)?,
+            children,
+        )?;
+        self.insert(
+            RuntimeObjectKind::CheckpointRoot,
+            wire::encode(&(
+                checkpoint.id(),
+                wire::CompactDigest(checkpoint.integrity()),
+                root,
+            ))?,
+            vec![root],
+        )
     }
 
     pub(super) fn retain_candidate_closure(
@@ -103,7 +125,7 @@ impl BundleBuilder {
         prior: RuntimeObjectAddress,
     ) -> Result<RuntimeObjectAddress, CheckpointBundleError> {
         self.visited = self.visited.saturating_add(1);
-        let address = object_address_at(kind, &bytes, self.epoch)?;
+        let address = object_address(kind, &bytes)?;
         if address == prior {
             Ok(prior)
         } else {
@@ -122,7 +144,7 @@ impl BundleBuilder {
         F: FnOnce(&mut Self) -> Result<RuntimeObjectAddress, CheckpointBundleError>,
     {
         self.visited = self.visited.saturating_add(1);
-        if object_address_at(kind, bytes, self.epoch)? == prior {
+        if object_address(kind, bytes)? == prior {
             Ok(prior)
         } else {
             build(self)
@@ -154,48 +176,20 @@ impl BundleBuilder {
             .map(|artifact| self.family_artifact(artifact))
             .transpose()?;
 
-        let mut manifest_writer = BundleWriter::default();
-        for address in [
-            metadata,
-            harness,
-            provider_configuration,
-            canonical,
-            binding,
-            tools,
-            ledger,
-        ] {
-            manifest_writer.address(address);
-        }
-        manifest_writer.optional_address(family);
-        let mut manifest_children = vec![
-            metadata,
-            harness,
-            provider_configuration,
-            canonical,
-            binding,
-            tools,
-            ledger,
-        ];
-        manifest_children.extend(family);
-        self.named_state(
-            manifest.named_state(),
-            &mut manifest_writer,
-            &mut manifest_children,
-        )?;
-        let manifest_root = self.insert(
-            RuntimeObjectKind::ManifestRoot,
-            manifest_writer.finish(),
-            manifest_children,
-        )?;
-
-        let mut root_writer = BundleWriter::default();
-        root_writer.uuid(manifest.topology().checkpoint_id.as_uuid());
-        root_writer.digest(checkpoint.integrity())?;
-        root_writer.address(manifest_root);
-        let root = self.insert(
-            RuntimeObjectKind::CheckpointRoot,
-            root_writer.finish(),
-            vec![manifest_root],
+        let root = self.checkpoint_root(
+            checkpoint,
+            &wire::ManifestRootSpec {
+                metadata,
+                harness,
+                provider_configuration,
+                canonical,
+                binding,
+                tools,
+                ledger,
+                family,
+                named_state: manifest.named_state().addresses().clone(),
+            },
+            false,
         )?;
         let canonical_spec = parse_canonical(
             &self
@@ -268,7 +262,7 @@ impl BundleBuilder {
         )?;
         let binding = self.reuse_or_build(
             RuntimeObjectKind::ModelRouteBinding,
-            &encode_bundle_binding(manifest.binding())?,
+            &json(manifest.binding())?,
             prior.binding,
             |builder| builder.binding(manifest.binding()),
         )?;
@@ -297,56 +291,20 @@ impl BundleBuilder {
             (None, _) => None,
         };
 
-        let mut manifest_writer = BundleWriter::default();
-        for address in [
-            metadata,
-            harness,
-            provider_configuration,
-            canonical.address,
-            binding,
-            tools,
-            ledger.address,
-        ] {
-            manifest_writer.address(address);
-        }
-        manifest_writer.optional_address(family);
-        let mut manifest_children = vec![
-            metadata,
-            harness,
-            provider_configuration,
-            canonical.address,
-            binding,
-            tools,
-            ledger.address,
-        ];
-        manifest_children.extend(family);
-        if manifest.named_state().addresses() == &prior.named_state {
-            manifest_writer.count(prior.named_state.len())?;
-            for (key, address) in &prior.named_state {
-                manifest_writer.raw(key.as_bytes())?;
-                manifest_writer.address(*address);
-                manifest_children.push(*address);
-            }
-        } else {
-            self.named_state(
-                manifest.named_state(),
-                &mut manifest_writer,
-                &mut manifest_children,
-            )?;
-        }
-        let manifest_root = self.insert(
-            RuntimeObjectKind::ManifestRoot,
-            manifest_writer.finish(),
-            manifest_children,
-        )?;
-        let mut root_writer = BundleWriter::default();
-        root_writer.uuid(manifest.topology().checkpoint_id.as_uuid());
-        root_writer.digest(checkpoint.integrity())?;
-        root_writer.address(manifest_root);
-        let root = self.insert(
-            RuntimeObjectKind::CheckpointRoot,
-            root_writer.finish(),
-            vec![manifest_root],
+        let root = self.checkpoint_root(
+            checkpoint,
+            &wire::ManifestRootSpec {
+                metadata,
+                harness,
+                provider_configuration,
+                canonical: canonical.address,
+                binding,
+                tools,
+                ledger: ledger.address,
+                family,
+                named_state: manifest.named_state().addresses().clone(),
+            },
+            manifest.named_state().addresses() == &prior.named_state,
         )?;
         Ok(BuiltCheckpoint {
             root,
@@ -384,15 +342,12 @@ impl BundleBuilder {
         for (index, segment) in canonical.history().segments().iter().enumerate() {
             let segment = self.segment(segment)?;
             let count = index.saturating_add(1);
-            let mut writer = BundleWriter::default();
-            writer.count(count)?;
-            writer.optional_address(history_head);
-            writer.address(segment);
-            let mut children = Vec::with_capacity(2);
-            children.extend(history_head);
-            children.push(segment);
-            history_head =
-                Some(self.insert(RuntimeObjectKind::HistoryNode, writer.finish(), children)?);
+            history_head = Some(self.sequence_node(
+                RuntimeObjectKind::HistoryNode,
+                count,
+                history_head,
+                segment,
+            )?);
         }
         let working = self.working(canonical.working())?;
         let context = self.insert(
@@ -400,17 +355,18 @@ impl BundleBuilder {
             canonical.context().encode()?,
             Vec::new(),
         )?;
-        let mut writer = BundleWriter::default();
-        writer.address(prefix);
-        writer.count(canonical.history().segments().len())?;
-        writer.digest(canonical.history().identity())?;
-        writer.optional_address(history_head);
-        writer.address(working);
-        writer.address(context);
+        let bytes = wire::encode(&wire::CanonicalSpec {
+            prefix,
+            history_count: canonical.history().segments().len(),
+            history_identity: canonical.history().identity(),
+            history_head,
+            working,
+            context,
+        })?;
         let mut children = vec![prefix];
         children.extend(history_head);
         children.extend([working, context]);
-        self.insert(RuntimeObjectKind::CanonicalState, writer.finish(), children)
+        self.insert(RuntimeObjectKind::CanonicalState, bytes, children)
     }
 
     fn advance_canonical(
@@ -465,15 +421,12 @@ impl BundleBuilder {
         for (offset, segment) in segments.iter().enumerate() {
             let segment_address = self.segment(segment)?;
             let count = start.saturating_add(offset).saturating_add(1);
-            let mut writer = BundleWriter::default();
-            writer.count(count)?;
-            writer.optional_address(history_head);
-            writer.address(segment_address);
-            let mut children = Vec::with_capacity(2);
-            children.extend(history_head);
-            children.push(segment_address);
-            history_head =
-                Some(self.insert(RuntimeObjectKind::HistoryNode, writer.finish(), children)?);
+            history_head = Some(self.sequence_node(
+                RuntimeObjectKind::HistoryNode,
+                count,
+                history_head,
+                segment_address,
+            )?);
         }
         let working = if canonical.working() == prior_canonical.working() {
             self.visited = self.visited.saturating_add(1);
@@ -486,25 +439,24 @@ impl BundleBuilder {
             canonical.context().encode()?,
             prior.context,
         )?;
-        let mut writer = BundleWriter::default();
-        writer.address(prefix);
-        writer.count(canonical.history().segments().len())?;
-        writer.digest(canonical.history().identity())?;
-        writer.optional_address(history_head);
-        writer.address(working);
-        writer.address(context);
+        let bytes = wire::encode(&wire::CanonicalSpec {
+            prefix,
+            history_count: canonical.history().segments().len(),
+            history_identity: canonical.history().identity(),
+            history_head,
+            working,
+            context,
+        })?;
         let mut children = vec![prefix];
         children.extend(history_head);
         children.extend([working, context]);
-        let bytes = writer.finish();
-        let address = if object_address_at(RuntimeObjectKind::CanonicalState, &bytes, self.epoch)?
-            == prior.canonical
-        {
-            self.visited = self.visited.saturating_add(1);
-            prior.canonical
-        } else {
-            self.insert(RuntimeObjectKind::CanonicalState, bytes, children)?
-        };
+        let address =
+            if object_address(RuntimeObjectKind::CanonicalState, &bytes)? == prior.canonical {
+                self.visited = self.visited.saturating_add(1);
+                prior.canonical
+            } else {
+                self.insert(RuntimeObjectKind::CanonicalState, bytes, children)?
+            };
         Ok(BuiltCanonical {
             address,
             prefix,
@@ -559,18 +511,17 @@ impl BundleBuilder {
             operation_count = operation_count.saturating_add(usize::from(inserted));
             operation_head = Some(root);
         }
-        let mut writer = BundleWriter::default();
-        writer.count(command_count)?;
-        writer.optional_address(command_head);
-        writer.count(operation_count)?;
-        writer.optional_address(operation_head);
-        writer.raw(&ledger.retired_attempts_bytes())?;
+        let bytes = wire::encode(&wire::LedgerSpec {
+            command_count,
+            command_head,
+            operation_count,
+            operation_head,
+            retired_local_tool_attempts: ledger.retired_counter(),
+        })?;
         let mut children = Vec::with_capacity(2);
         children.extend(command_head);
         children.extend(operation_head);
-        let bytes = writer.finish();
-        let address = if object_address_at(RuntimeObjectKind::OperationLedger, &bytes, self.epoch)?
-            == prior.ledger
+        let address = if object_address(RuntimeObjectKind::OperationLedger, &bytes)? == prior.ledger
         {
             self.visited = self.visited.saturating_add(1);
             prior.ledger
@@ -591,21 +542,16 @@ impl BundleBuilder {
         working: &WorkingProjection,
     ) -> Result<RuntimeObjectAddress, CheckpointBundleError> {
         let limits = working.limits();
-        let mut writer = BundleWriter::default();
-        writer.usize(limits.max_segments())?;
-        writer.usize(limits.max_items())?;
-        writer.usize(limits.max_retained_bytes())?;
-        writer.count(working.segments().len())?;
-        let mut children = Vec::with_capacity(working.segments().len());
-        for segment in working.segments() {
-            let address = self.segment(segment)?;
-            writer.address(address);
-            children.push(address);
-        }
+        let segments = working
+            .segments()
+            .iter()
+            .map(|segment| self.segment(segment))
+            .collect::<Result<_, _>>()?;
+        let spec = wire::WorkingSpec { limits, segments };
         self.insert(
             RuntimeObjectKind::WorkingProjection,
-            writer.finish(),
-            children,
+            wire::encode(&spec)?,
+            spec.segments,
         )
     }
 
@@ -648,7 +594,7 @@ impl BundleBuilder {
         let evidence = self.component(binding.admission().evidence())?;
         self.insert(
             RuntimeObjectKind::ModelRouteBinding,
-            encode_bundle_binding(binding)?,
+            json(binding)?,
             vec![descriptor, evidence],
         )
     }
@@ -666,11 +612,7 @@ impl BundleBuilder {
         .into_iter()
         .map(|component| self.component(component))
         .collect::<Result<Vec<_>, _>>()?;
-        self.insert(
-            RuntimeObjectKind::ToolRuntime,
-            encode_bundle_tools(tools)?,
-            children,
-        )
+        self.insert(RuntimeObjectKind::ToolRuntime, json(tools)?, children)
     }
 
     fn ledger(
@@ -704,20 +646,17 @@ impl BundleBuilder {
             }
             operation_head = Some(root);
         }
-        let mut writer = BundleWriter::default();
-        writer.count(ledger.command_count())?;
-        writer.optional_address(command_head);
-        writer.count(ledger.operation_count())?;
-        writer.optional_address(operation_head);
-        writer.raw(&ledger.retired_attempts_bytes())?;
+        let bytes = wire::encode(&wire::LedgerSpec {
+            command_count: ledger.command_count(),
+            command_head,
+            operation_count: ledger.operation_count(),
+            operation_head,
+            retired_local_tool_attempts: ledger.retired_counter(),
+        })?;
         let mut children = Vec::with_capacity(2);
         children.extend(command_head);
         children.extend(operation_head);
-        let address = self.insert(
-            RuntimeObjectKind::OperationLedger,
-            writer.finish(),
-            children,
-        )?;
+        let address = self.insert(RuntimeObjectKind::OperationLedger, bytes, children)?;
         Ok(BuiltLedger {
             address,
             command_count: ledger.command_count(),
@@ -734,7 +673,7 @@ impl BundleBuilder {
         let component = self.component(record.command_component())?;
         self.insert(
             RuntimeObjectKind::CommandRecord,
-            encode_bundle_command_record(record)?,
+            json(record)?,
             vec![component],
         )
     }
@@ -771,14 +710,15 @@ impl BundleBuilder {
         previous: Option<RuntimeObjectAddress>,
         record: RuntimeObjectAddress,
     ) -> Result<RuntimeObjectAddress, CheckpointBundleError> {
-        let mut writer = BundleWriter::default();
-        writer.count(count)?;
-        writer.optional_address(previous);
-        writer.address(record);
+        let bytes = wire::encode(&wire::SequenceNodeSpec {
+            count,
+            previous,
+            value: record,
+        })?;
         let mut children = Vec::with_capacity(2);
         children.extend(previous);
         children.push(record);
-        self.insert(kind, writer.finish(), children)
+        self.insert(kind, bytes, children)
     }
 
     pub(super) fn insert(
@@ -788,7 +728,7 @@ impl BundleBuilder {
         children: Vec<RuntimeObjectAddress>,
     ) -> Result<RuntimeObjectAddress, CheckpointBundleError> {
         self.visited = self.visited.saturating_add(1);
-        let address = object_address_at(kind, &canonical_bytes, self.epoch)?;
+        let address = object_address(kind, &canonical_bytes)?;
         let mut candidate = RuntimeObject::new_trusted(address, canonical_bytes, children);
         if let Some(existing) = self.objects.get(&address) {
             if existing != &candidate {

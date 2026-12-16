@@ -1,12 +1,12 @@
 use super::{
-    ActiveFamilyArtifact, AttemptId, Deserialize, Deserializer, Digest, DigestDomain,
-    EffectiveProviderConfigurationId, ModelAdapterProfileId, ModelCacheAffinity, ModelId,
-    ModelOperationRoot, ModelPreparationContext, PreparedCacheUse, PreparedCallError,
-    PreparedModelProjection, PreparedModelProjectionContent, PreparedModelProjectionWire,
-    PreparedOutputLimit, PreparedOutputLimitSource, PreparedTokenProjection, ProtocolId,
-    ResolvedModelDescriptor, RouteId, SelectedProviderConfigurationId, ValidatedRequestPlan,
-    prepared_output_scope_identity, prepared_output_scope_identity_from_axes,
-    validate_preparation_label, validate_prepared_digest, validate_prepared_wire,
+    ActiveFamilyArtifact, AttemptId, Digest, DigestDomain, EffectiveProviderConfigurationId,
+    ModelAdapterProfileId, ModelCacheAffinity, ModelId, ModelOperationRoot,
+    ModelPreparationContext, PreparedCacheUse, PreparedCallError, PreparedModelProjection,
+    PreparedModelProjectionContent, PreparedOutputLimit, PreparedOutputLimitSource,
+    PreparedTokenProjection, ProtocolId, ResolvedModelDescriptor, RouteId,
+    SelectedProviderConfigurationId, ValidatedRequestPlan, prepared_output_scope_identity,
+    prepared_output_scope_identity_from_axes, validate_preparation_label, validate_prepared_digest,
+    validate_prepared_wire,
 };
 
 impl PreparedModelProjection {
@@ -197,37 +197,7 @@ impl PreparedModelProjection {
         let effective_model = descriptor
             .reported_model()
             .unwrap_or(descriptor.requested_model());
-        let content = PreparedModelProjectionContent {
-            plan: self.plan,
-            selected_provider_configuration: self.selected_provider_configuration,
-            effective_provider_configuration: self.effective_provider_configuration,
-            descriptor_binding: self.descriptor_binding,
-            request: self.request,
-            model_input: self.model_input,
-            operation_root: self.operation_root,
-            attempt_id: self.attempt_id,
-            protocol_family: &self.protocol_family,
-            dialect: &self.dialect,
-            route: &self.route,
-            authority: self.authority,
-            authority_class: self.authority_class,
-            requested_model: &self.requested_model,
-            effective_model: &self.effective_model,
-            adapter: &self.adapter,
-            lowering_revision: &self.lowering_revision,
-            projection_revision: &self.projection_revision,
-            accounting_revision: &self.accounting_revision,
-            wire_digest: self.wire_digest,
-            wire_size: self.wire_size,
-            token_projection: self.token_projection.identity,
-            active_artifact: self.active_artifact,
-            cache_affinity: self.cache_affinity,
-            cache_use: self.cache_use,
-            output_limit: self
-                .output_limit
-                .as_ref()
-                .map(PreparedOutputLimit::identity),
-        };
+        let content = self.identity_content();
         let output_scope = prepared_output_scope_identity_from_axes(
             self.descriptor_binding,
             &self.protocol_family,
@@ -462,43 +432,44 @@ impl PreparedModelProjection {
     }
 }
 
-impl<'de> Deserialize<'de> for PreparedModelProjection {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = PreparedModelProjectionWire::deserialize(deserializer)?;
-        let value = Self {
-            plan: wire.plan,
-            selected_provider_configuration: wire.selected_provider_configuration,
-            effective_provider_configuration: wire.effective_provider_configuration,
-            descriptor_binding: wire.descriptor_binding,
-            request: wire.request,
-            model_input: wire.model_input,
-            operation_root: wire.operation_root,
-            attempt_id: wire.attempt_id,
-            protocol_family: wire.protocol_family,
-            dialect: wire.dialect,
-            route: wire.route,
-            authority: wire.authority,
-            authority_class: wire.authority_class,
-            requested_model: wire.requested_model,
-            effective_model: wire.effective_model,
-            adapter: wire.adapter,
-            lowering_revision: wire.lowering_revision,
-            projection_revision: wire.projection_revision,
-            accounting_revision: wire.accounting_revision,
-            wire_digest: wire.wire_digest,
-            wire_size: wire.wire_size,
-            token_projection: wire.token_projection,
-            active_artifact: wire.active_artifact,
-            cache_affinity: wire.cache_affinity,
-            cache_use: wire.cache_use,
-            output_limit: wire.output_limit,
-            identity: wire.identity,
-        };
-        validate_prepared_wire(value.wire_digest, value.wire_size)
-            .map_err(serde::de::Error::custom)?;
+impl PreparedModelProjection {
+    fn identity_content(&self) -> PreparedModelProjectionContent<'_> {
+        PreparedModelProjectionContent {
+            plan: self.plan,
+            selected_provider_configuration: self.selected_provider_configuration,
+            effective_provider_configuration: self.effective_provider_configuration,
+            descriptor_binding: self.descriptor_binding,
+            request: self.request,
+            model_input: self.model_input,
+            operation_root: self.operation_root,
+            attempt_id: self.attempt_id,
+            protocol_family: &self.protocol_family,
+            dialect: &self.dialect,
+            route: &self.route,
+            authority: self.authority,
+            authority_class: self.authority_class,
+            requested_model: &self.requested_model,
+            effective_model: &self.effective_model,
+            adapter: &self.adapter,
+            lowering_revision: &self.lowering_revision,
+            projection_revision: &self.projection_revision,
+            accounting_revision: &self.accounting_revision,
+            wire_digest: self.wire_digest,
+            wire_size: self.wire_size,
+            token_projection: self.token_projection.identity,
+            active_artifact: self.active_artifact,
+            cache_affinity: self.cache_affinity,
+            cache_use: self.cache_use,
+            output_limit: self
+                .output_limit
+                .as_ref()
+                .map(PreparedOutputLimit::identity),
+        }
+    }
+
+    pub(super) fn validate_recorded<E: serde::de::Error>(self) -> Result<Self, E> {
+        let value = self;
+        validate_prepared_wire(value.wire_digest, value.wire_size).map_err(E::custom)?;
         validate_prepared_digest(value.plan, DigestDomain::RequestPlan)
             .and_then(|()| {
                 validate_prepared_digest(value.descriptor_binding, DigestDomain::ModelBinding)
@@ -519,42 +490,12 @@ impl<'de> Deserialize<'de> for PreparedModelProjection {
                     validate_prepared_digest(digest, DigestDomain::CacheAffinity)
                 })
             })
-            .map_err(serde::de::Error::custom)?;
+            .map_err(E::custom)?;
         validate_preparation_label(&value.lowering_revision)
             .and_then(|()| validate_preparation_label(&value.projection_revision))
             .and_then(|()| validate_preparation_label(&value.accounting_revision))
-            .map_err(serde::de::Error::custom)?;
-        let content = PreparedModelProjectionContent {
-            plan: value.plan,
-            selected_provider_configuration: value.selected_provider_configuration,
-            effective_provider_configuration: value.effective_provider_configuration,
-            descriptor_binding: value.descriptor_binding,
-            request: value.request,
-            model_input: value.model_input,
-            operation_root: value.operation_root,
-            attempt_id: value.attempt_id,
-            protocol_family: &value.protocol_family,
-            dialect: &value.dialect,
-            route: &value.route,
-            authority: value.authority,
-            authority_class: value.authority_class,
-            requested_model: &value.requested_model,
-            effective_model: &value.effective_model,
-            adapter: &value.adapter,
-            lowering_revision: &value.lowering_revision,
-            projection_revision: &value.projection_revision,
-            accounting_revision: &value.accounting_revision,
-            wire_digest: value.wire_digest,
-            wire_size: value.wire_size,
-            token_projection: value.token_projection.identity,
-            active_artifact: value.active_artifact,
-            cache_affinity: value.cache_affinity,
-            cache_use: value.cache_use,
-            output_limit: value
-                .output_limit
-                .as_ref()
-                .map(PreparedOutputLimit::identity),
-        };
+            .map_err(E::custom)?;
+        let content = value.identity_content();
         let cache_use_matches = match value.cache_use {
             PreparedCacheUse::None => true,
             PreparedCacheUse::ActiveFamilyArtifact { artifact } => {
@@ -568,7 +509,7 @@ impl<'de> Deserialize<'de> for PreparedModelProjection {
             }
         };
         if !cache_use_matches {
-            return Err(serde::de::Error::custom(PreparedCallError::ScopeDrift {
+            return Err(E::custom(PreparedCallError::ScopeDrift {
                 field: "cache use",
             }));
         }
@@ -585,7 +526,7 @@ impl<'de> Deserialize<'de> for PreparedModelProjection {
             &value.projection_revision,
             &value.accounting_revision,
         )
-        .map_err(serde::de::Error::custom)?;
+        .map_err(E::custom)?;
         let output_limit_matches =
             value
                 .output_limit
@@ -604,16 +545,12 @@ impl<'de> Deserialize<'de> for PreparedModelProjection {
                     }
                 });
         if !output_limit_matches {
-            return Err(serde::de::Error::custom(PreparedCallError::ScopeDrift {
+            return Err(E::custom(PreparedCallError::ScopeDrift {
                 field: "output limit",
             }));
         }
-        if prepared_projection_identity(&content).map_err(serde::de::Error::custom)?
-            != value.identity
-        {
-            return Err(serde::de::Error::custom(
-                PreparedCallError::IntegrityMismatch,
-            ));
+        if prepared_projection_identity(&content).map_err(E::custom)? != value.identity {
+            return Err(E::custom(PreparedCallError::IntegrityMismatch));
         }
         Ok(value)
     }

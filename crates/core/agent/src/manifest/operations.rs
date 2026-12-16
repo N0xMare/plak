@@ -83,6 +83,13 @@ impl DurableCommandRecord {
     }
 }
 
+impl TryFrom<[u8; PROCESS_SESSION_ID_BYTES]> for ProcessSessionId {
+    type Error = RuntimeManifestError;
+    fn try_from(bytes: [u8; PROCESS_SESSION_ID_BYTES]) -> Result<Self, Self::Error> {
+        Self::new(bytes)
+    }
+}
+
 impl ProcessSessionId {
     /// Creates one nonzero opaque identity.
     pub fn new(bytes: [u8; PROCESS_SESSION_ID_BYTES]) -> Result<Self, RuntimeManifestError> {
@@ -287,7 +294,7 @@ impl DurableOperationRecord {
         {
             MAX_DURABLE_OPERATION_TRANSITIONS
         } else {
-            super::MAX_LEGACY_OPERATION_TRANSITIONS
+            super::MAX_ORDINARY_OPERATION_TRANSITIONS
         };
         if operation_id == 0 || transitions.is_empty() || transitions.len() > limit {
             return Err(RuntimeManifestError::InvalidLedger);

@@ -557,29 +557,12 @@ impl RuntimeContextState {
         Ok(state)
     }
 
-    pub(super) fn from_recorded(
-        affinity: ModelCacheAffinity,
-        occupancy_anchor: Option<ContextAnchor>,
-        request_anchor: Option<plakous_model::ContextRequestAnchor>,
-        transition: Option<RuntimeContextTransition>,
-        compaction: Option<CompactionProvenance>,
-        imported_compaction: Option<ImportedCompactionSelection>,
-        identity: Digest,
-    ) -> Result<Self, RuntimeManifestError> {
-        let state = Self {
-            affinity,
-            occupancy_anchor,
-            request_anchor,
-            transition,
-            compaction,
-            imported_compaction: imported_compaction.map(Box::new),
-            identity,
-        };
-        state.validate_shape()?;
-        if runtime_context_state_identity(&state)? != identity {
+    pub(super) fn check_identity(self) -> Result<Self, RuntimeManifestError> {
+        self.validate_shape()?;
+        if runtime_context_state_identity(&self)? != self.identity {
             return Err(RuntimeManifestError::IntegrityMismatch);
         }
-        Ok(state)
+        Ok(self)
     }
 
     pub(crate) fn compaction_affinity(

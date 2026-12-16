@@ -1912,7 +1912,7 @@ async fn durable_reopen_rejects_malformed_admission_evidence() -> TestResult {
 }
 
 #[tokio::test]
-async fn decoded_previous_epoch_does_not_relax_credential_authority() -> TestResult {
+async fn decoded_checkpoint_does_not_relax_credential_authority() -> TestResult {
     use crate::runtime::admission::refreshed_reopen_admission;
 
     let directory = tempfile::tempdir()?;
@@ -1929,7 +1929,10 @@ async fn decoded_previous_epoch_does_not_relax_credential_authority() -> TestRes
             durable_artifact_test_builder(Arc::clone(&workspace), Arc::clone(&original)),
         )
         .await?;
-    let old = crate::checkpoint_bundle::tests::previous_epoch_round_trip(&agent.checkpoint())?;
+    let old = RuntimeCheckpointCodec::materialize(&RuntimeCheckpointCodec::bundle(
+        &agent.checkpoint(),
+        None,
+    )?)?;
     agent.shutdown().await?;
 
     let matching = durable_artifact_test_builder(Arc::clone(&workspace), original);
@@ -1955,9 +1958,7 @@ async fn decoded_previous_epoch_does_not_relax_credential_authority() -> TestRes
     let fresh = sealed_runtime_admission(&candidate).await?.fact;
     let refusal =
         refreshed_reopen_admission(old.manifest(), &candidate.provider_configuration, &fresh)
-            .expect_err(
-                "a readable legacy checkpoint must still refuse changed credential authority",
-            );
+            .expect_err("a decoded checkpoint must still refuse changed credential authority");
     assert!(refusal.binding_mismatch());
     assert_eq!(model.prepares.load(Ordering::Acquire), 0);
     assert_eq!(model.calls.load(Ordering::Acquire), 0);

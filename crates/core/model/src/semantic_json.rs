@@ -63,7 +63,8 @@ pub enum SemanticJsonError {
 }
 
 /// One model-owned strict semantic JSON value and its JCS-compatible bytes.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq, Deserialize)]
+#[serde(try_from = "SemanticJsonWire")]
 pub struct SemanticJsonV1 {
     value: Arc<Value>,
     canonical: Arc<[u8]>,
@@ -185,45 +186,45 @@ impl Serialize for SemanticJsonV1 {
     }
 }
 
-#[derive(Serialize)]
-struct SemanticJsonWire<'a> {
-    revision: u32,
-    canonical: &'a [u8],
-    digest: Digest,
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SemanticJsonOwnedWire {
+struct SemanticJsonWire<T = Vec<u8>> {
     revision: u32,
-    canonical: Vec<u8>,
+    canonical: T,
     digest: Digest,
 }
 
-impl<'de> Deserialize<'de> for SemanticJsonV1 {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = SemanticJsonOwnedWire::deserialize(deserializer)?;
+impl TryFrom<SemanticJsonWire> for SemanticJsonV1 {
+    type Error = SemanticJsonError;
+    fn try_from(wire: SemanticJsonWire) -> Result<Self, Self::Error> {
         if wire.revision != SEMANTIC_JSON_REVISION {
-            return Err(serde::de::Error::custom(SemanticJsonError::Integrity));
+            return Err(SemanticJsonError::Integrity);
         }
-        let raw = std::str::from_utf8(&wire.canonical)
-            .map_err(|_| serde::de::Error::custom(SemanticJsonError::Invalid))?;
-        let value = Self::parse(raw).map_err(serde::de::Error::custom)?;
+        let raw = std::str::from_utf8(&wire.canonical).map_err(|_| SemanticJsonError::Invalid)?;
+        let value = Self::parse(raw)?;
         if value.canonical.as_ref() != wire.canonical || value.digest != wire.digest {
-            return Err(serde::de::Error::custom(SemanticJsonError::Integrity));
+            return Err(SemanticJsonError::Integrity);
         }
         Ok(value)
     }
 }
 
-/// Fully validated conservative Draft 2020-12 subset for local tools.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct PortableToolSchemaV1 {
-    document: SemanticJsonV1,
-    digest: Digest,
+validated_struct! {
+    /// Fully validated conservative Draft 2020-12 subset for local tools.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PortableToolSchemaV1 {
+        document: SemanticJsonV1,
+        digest: Digest,
+    }
+    |wire| {
+        let schema =
+            Self::new(wire.document.value().as_ref().clone()).map_err(serde::de::Error::custom)?;
+        if schema.digest != wire.digest {
+            return Err(serde::de::Error::custom(SemanticJsonError::Integrity));
+        }
+        Ok(schema)
+    }
 }
 
 impl PortableToolSchemaV1 {
@@ -284,28 +285,6 @@ impl PortableToolSchemaV1 {
     #[must_use]
     pub const fn digest(&self) -> Digest {
         self.digest
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PortableSchemaWire {
-    document: SemanticJsonV1,
-    digest: Digest,
-}
-
-impl<'de> Deserialize<'de> for PortableToolSchemaV1 {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = PortableSchemaWire::deserialize(deserializer)?;
-        let schema =
-            Self::new(wire.document.value().as_ref().clone()).map_err(serde::de::Error::custom)?;
-        if schema.digest != wire.digest {
-            return Err(serde::de::Error::custom(SemanticJsonError::Integrity));
-        }
-        Ok(schema)
     }
 }
 

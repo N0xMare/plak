@@ -230,7 +230,11 @@ pub(in crate::runtime) fn harness_plan_component(
             "resolved harness plan is not reconstruction-complete",
         )
     })?;
-    runtime_component(RuntimeComponentKind::HarnessPlan, bytes)
+    runtime_component_revision(
+        RuntimeComponentKind::HarnessPlan,
+        crate::HARNESS_PLAN_COMPONENT_FORMAT_VERSION,
+        bytes,
+    )
 }
 
 pub(in crate::runtime) fn runtime_manifest_binding_and_tools(
@@ -441,11 +445,7 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
         durability,
     )
     .map_err(runtime_manifest_error)?;
-    RuntimeCheckpoint::new_at(
-        manifest,
-        crate::checkpoint_bundle::PREVIOUS_RUNTIME_FORMAT_EPOCH,
-    )
-    .map_err(runtime_manifest_error)
+    RuntimeCheckpoint::new(manifest).map_err(runtime_manifest_error)
 }
 
 /// The reopen's stable-prefix mismatch, naming the differing fields when any

@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io::{self, Read};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
@@ -150,38 +150,20 @@ pub enum DigestStreamError {
     LengthMismatch,
 }
 
-/// A complete digest identity, including algorithm, domain, and format version.
-#[derive(Clone, Copy, Eq, Hash, PartialEq, Serialize)]
-pub struct Digest {
-    algorithm: DigestAlgorithm,
-    domain: DigestDomain,
-    version: u32,
-    bytes: [u8; 32],
-}
-
-#[derive(Deserialize)]
-struct DigestWire {
-    algorithm: DigestAlgorithm,
-    domain: DigestDomain,
-    version: u32,
-    bytes: [u8; 32],
-}
-
-impl<'de> Deserialize<'de> for Digest {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = DigestWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A complete digest identity, including algorithm, domain, and format version.
+    #[derive(Clone, Copy, Eq, Hash, PartialEq, Serialize)]
+    pub struct Digest {
+        algorithm: DigestAlgorithm,
+        domain: DigestDomain,
+        version: u32,
+        bytes: [u8; 32],
+    }
+    |wire| {
         if wire.version == 0 {
             return Err(serde::de::Error::custom(DigestError::ZeroVersion));
         }
-        Ok(Self {
-            algorithm: wire.algorithm,
-            domain: wire.domain,
-            version: wire.version,
-            bytes: wire.bytes,
-        })
+        Ok(wire)
     }
 }
 

@@ -107,29 +107,13 @@ fn historical_address_decodes_without_a_payload_decoder() -> TestResult {
 }
 
 #[test]
-fn legacy_bootstrap_refuses_an_idle_writer_then_rebuilds_after_it_closes() -> TestResult {
+fn admission_bootstrap_refuses_an_idle_writer_then_rebuilds_after_it_closes() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("runtime.sqlite3");
     drop(SqliteSessionStore::open(&path)?);
     let incumbent = Connection::open(&path)?;
     remove_admission_revision(&incumbent)?;
-    incumbent.execute_batch(
-        "PRAGMA foreign_keys=OFF;
-         DROP TABLE runtime_writer;
-         DROP TABLE runtime_objects;",
-    )?;
-    let ddl = super::SCHEMA
-        .split(";\n")
-        .find(|sql| {
-            sql.trim_start()
-                .starts_with("CREATE TABLE runtime_objects (")
-        })
-        .ok_or("object table")?
-        .replace(
-            "codec INTEGER NOT NULL, digest",
-            "codec INTEGER NOT NULL CHECK(codec=39), digest",
-        );
-    incumbent.execute_batch(&ddl)?;
+
     assert!(SqliteSessionStore::bootstrap_pending(&path)?);
     assert_eq!(
         SqliteSessionStore::open(&path).err(),
@@ -139,7 +123,11 @@ fn legacy_bootstrap_refuses_an_idle_writer_then_rebuilds_after_it_closes() -> Te
         SqliteSessionStore::bootstrap_stopped(&path, |_| {}).err(),
         Some(SessionStoreError::BootstrapBusy)
     );
-    assert!(!path.with_extension("pre-codec-bootstrap.sqlite3").exists());
+    assert!(
+        !path
+            .with_extension("pre-admission-revision.sqlite3")
+            .exists()
+    );
     let scratch = dir.path().join("copy.sqlite3");
     {
         use rusqlite::backup::{Backup, StepResult};
@@ -164,7 +152,7 @@ fn legacy_bootstrap_refuses_an_idle_writer_then_rebuilds_after_it_closes() -> Te
     assert!(!pending);
     assert!(
         !scratch
-            .with_extension("pre-codec-bootstrap.sqlite3")
+            .with_extension("pre-admission-revision.sqlite3")
             .exists()
     );
     assert!(SqliteSessionStore::bootstrap_pending(&path)?);
@@ -172,7 +160,7 @@ fn legacy_bootstrap_refuses_an_idle_writer_then_rebuilds_after_it_closes() -> Te
     SqliteSessionStore::bootstrap_stopped(&path, |_| {})?;
     drop(SqliteSessionStore::open_verified(&path)?);
     assert!(!SqliteSessionStore::bootstrap_pending(&path)?);
-    let backup = path.with_extension("pre-codec-bootstrap.sqlite3");
+    let backup = path.with_extension("pre-admission-revision.sqlite3");
     assert!(SqliteSessionStore::bootstrap_pending(&backup)?);
     Ok(())
 }

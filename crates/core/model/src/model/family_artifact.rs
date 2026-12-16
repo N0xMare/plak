@@ -351,38 +351,23 @@ impl FamilyArtifactProducerFacts {
     }
 }
 
-/// Immutable, bounded native family state admitted for one model call.
-///
-/// The bytes remain opaque to the neutral runtime. Only the owning protocol
-/// family may decode them and grant a continuation/replay path after checking
-/// the complete generic binding and its family-local contract.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-pub struct ActiveFamilyArtifact {
-    family: String,
-    schema_revision: u32,
-    codec_revision: u32,
-    binding: Digest,
-    bytes: Arc<[u8]>,
-    integrity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ActiveFamilyArtifactWire {
-    family: String,
-    schema_revision: u32,
-    codec_revision: u32,
-    binding: Digest,
-    bytes: Arc<[u8]>,
-    integrity: Digest,
-}
-
-impl<'de> Deserialize<'de> for ActiveFamilyArtifact {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ActiveFamilyArtifactWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Immutable, bounded native family state admitted for one model call.
+    ///
+    /// The bytes remain opaque to the neutral runtime. Only the owning protocol
+    /// family may decode them and grant a continuation/replay path after checking
+    /// the complete generic binding and its family-local contract.
+    #[derive(Clone, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ActiveFamilyArtifact {
+        family: String,
+        schema_revision: u32,
+        codec_revision: u32,
+        binding: Digest,
+        bytes: Arc<[u8]>,
+        integrity: Digest,
+    }
+    |wire| {
         Self::from_recorded(
             wire.family,
             wire.schema_revision,

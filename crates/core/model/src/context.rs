@@ -644,34 +644,19 @@ fn remove_image_payloads(
     content(value, maximum, false)
 }
 
-/// Completed-response authority for item-delta admission on one binding.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ContextRequestAnchor {
-    binding: Digest,
-    route: RouteId,
-    model: ModelId,
-    usage: crate::Usage,
-    input: ContextWireInput,
-    response_items: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ContextRequestAnchorWire {
-    binding: Digest,
-    route: RouteId,
-    model: ModelId,
-    usage: crate::Usage,
-    input: ContextWireInput,
-    response_items: Option<Vec<String>>,
-}
-
-impl<'de> Deserialize<'de> for ContextRequestAnchor {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ContextRequestAnchorWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Completed-response authority for item-delta admission on one binding.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ContextRequestAnchor {
+        binding: Digest,
+        route: RouteId,
+        model: ModelId,
+        usage: crate::Usage,
+        input: ContextWireInput,
+        response_items: Option<Vec<String>>,
+    }
+    |wire| {
         let mut anchor = Self::new(wire.binding, wire.route, wire.model, wire.usage, wire.input)
             .ok_or_else(|| {
                 serde::de::Error::custom("context anchor requires positive input usage")

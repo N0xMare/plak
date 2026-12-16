@@ -487,30 +487,42 @@ pub(super) const fn exceeds_record_bound(bytes: usize) -> bool {
     bytes > MAX_PREPARED_CALL_RECORD_BYTES
 }
 
-/// Bounded serializable recovery record for one exact prepared call.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct PreparedCallRecord {
-    semantic_revision: u32,
-    pub(super) projection: PreparedModelProjection,
-    authority_evidence: RuntimeModelAuthority,
-    context_admission: Digest,
-    context_status: Digest,
-    recovery_locator: Option<ProviderCallRecoveryLocator>,
-    identity: Digest,
-    #[serde(skip)]
-    live_context: LivePreparedContext,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreparedCallRecordWire {
-    semantic_revision: u32,
-    projection: PreparedModelProjection,
-    authority_evidence: RuntimeModelAuthority,
-    context_admission: Digest,
-    context_status: Digest,
-    recovery_locator: Option<ProviderCallRecoveryLocator>,
-    identity: Digest,
+validated_struct! {
+    /// Bounded serializable recovery record for one exact prepared call.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PreparedCallRecord {
+        semantic_revision: u32,
+        pub(super) projection: PreparedModelProjection,
+        authority_evidence: RuntimeModelAuthority,
+        context_admission: Digest,
+        context_status: Digest,
+        recovery_locator: Option<ProviderCallRecoveryLocator>,
+        identity: Digest,
+        #[serde(skip)]
+        live_context: LivePreparedContext,
+    }
+    |wire| {
+        if wire.semantic_revision != PREPARED_CALL_RECORD_SEMANTIC_REVISION {
+            return Err(serde::de::Error::custom(
+                ModelCallRecoveryError::UnsupportedRevision,
+            ));
+        }
+        let value = Self::seal(
+            wire.projection,
+            wire.authority_evidence,
+            wire.context_admission,
+            wire.context_status,
+            wire.recovery_locator,
+        )
+        .map_err(serde::de::Error::custom)?;
+        if value.identity != wire.identity {
+            return Err(serde::de::Error::custom(
+                PreparedCallError::IntegrityMismatch,
+            ));
+        }
+        Ok(value)
+    }
 }
 
 impl PreparedCallRecord {
@@ -904,34 +916,6 @@ impl PreparedCallRecord {
     }
 }
 
-impl<'de> Deserialize<'de> for PreparedCallRecord {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = PreparedCallRecordWire::deserialize(deserializer)?;
-        if wire.semantic_revision != PREPARED_CALL_RECORD_SEMANTIC_REVISION {
-            return Err(serde::de::Error::custom(
-                ModelCallRecoveryError::UnsupportedRevision,
-            ));
-        }
-        let value = Self::seal(
-            wire.projection,
-            wire.authority_evidence,
-            wire.context_admission,
-            wire.context_status,
-            wire.recovery_locator,
-        )
-        .map_err(serde::de::Error::custom)?;
-        if value.identity != wire.identity {
-            return Err(serde::de::Error::custom(
-                PreparedCallError::IntegrityMismatch,
-            ));
-        }
-        Ok(value)
-    }
-}
-
 /// Exact read-only request to reconcile one previously prepared provider call.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelCallRecoveryRequest {
@@ -1073,28 +1057,36 @@ fn model_call_recovery_request_identity(
     )?)
 }
 
-/// Bounded provider-owned evidence for one read-only recovery classification.
-///
-/// This receipt is supplemental only and grants no classification by itself;
-/// the enclosing sealed [`ModelCallRecoveryResult`] binds it to the exact
-/// outcome, response or error, usage, and recovery request.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-pub struct ModelCallRecoveryEvidence {
-    semantic_revision: u32,
-    provider_revision: NonZeroU32,
-    recovery_request: Digest,
-    receipt: [u8; 32],
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelCallRecoveryEvidenceWire {
-    semantic_revision: u32,
-    provider_revision: NonZeroU32,
-    recovery_request: Digest,
-    receipt: [u8; 32],
-    identity: Digest,
+validated_struct! {
+    /// Bounded provider-owned evidence for one read-only recovery classification.
+    ///
+    /// This receipt is supplemental only and grants no classification by itself;
+    /// the enclosing sealed [`ModelCallRecoveryResult`] binds it to the exact
+    /// outcome, response or error, usage, and recovery request.
+    #[derive(Clone, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ModelCallRecoveryEvidence {
+        semantic_revision: u32,
+        provider_revision: NonZeroU32,
+        recovery_request: Digest,
+        receipt: [u8; 32],
+        identity: Digest,
+    }
+    |wire| {
+        if wire.semantic_revision != MODEL_CALL_RECOVERY_EVIDENCE_SEMANTIC_REVISION {
+            return Err(serde::de::Error::custom(
+                ModelCallRecoveryError::UnsupportedRevision,
+            ));
+        }
+        let value = Self::from_receipt(wire.recovery_request, wire.provider_revision, wire.receipt)
+            .map_err(serde::de::Error::custom)?;
+        if value.identity != wire.identity {
+            return Err(serde::de::Error::custom(
+                ModelCallRecoveryError::IntegrityMismatch,
+            ));
+        }
+        Ok(value)
+    }
 }
 
 impl ModelCallRecoveryEvidence {
@@ -1168,28 +1160,6 @@ impl ModelCallRecoveryEvidence {
     }
 }
 
-impl<'de> Deserialize<'de> for ModelCallRecoveryEvidence {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ModelCallRecoveryEvidenceWire::deserialize(deserializer)?;
-        if wire.semantic_revision != MODEL_CALL_RECOVERY_EVIDENCE_SEMANTIC_REVISION {
-            return Err(serde::de::Error::custom(
-                ModelCallRecoveryError::UnsupportedRevision,
-            ));
-        }
-        let value = Self::from_receipt(wire.recovery_request, wire.provider_revision, wire.receipt)
-            .map_err(serde::de::Error::custom)?;
-        if value.identity != wire.identity {
-            return Err(serde::de::Error::custom(
-                ModelCallRecoveryError::IntegrityMismatch,
-            ));
-        }
-        Ok(value)
-    }
-}
-
 impl fmt::Debug for ModelCallRecoveryEvidence {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -1221,28 +1191,36 @@ pub enum ModelCallRecoveryOutcome {
     Unavailable,
 }
 
-/// Sealed result of one read-only provider recovery request.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ModelCallRecoveryResult {
-    semantic_revision: u32,
-    recovery_request: Digest,
-    plan: Digest,
-    outcome: ModelCallRecoveryOutcome,
-    usage: Option<Usage>,
-    evidence: Option<ModelCallRecoveryEvidence>,
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelCallRecoveryResultWire {
-    semantic_revision: u32,
-    recovery_request: Digest,
-    plan: Digest,
-    outcome: ModelCallRecoveryOutcome,
-    usage: Option<Usage>,
-    evidence: Option<ModelCallRecoveryEvidence>,
-    identity: Digest,
+validated_struct! {
+    /// Sealed result of one read-only provider recovery request.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ModelCallRecoveryResult {
+        semantic_revision: u32,
+        recovery_request: Digest,
+        plan: Digest,
+        outcome: ModelCallRecoveryOutcome,
+        usage: Option<Usage>,
+        evidence: Option<ModelCallRecoveryEvidence>,
+        identity: Digest,
+    }
+    |wire| {
+        if wire.semantic_revision != MODEL_CALL_RECOVERY_RESULT_SEMANTIC_REVISION {
+            return Err(serde::de::Error::custom(
+                ModelCallRecoveryError::UnsupportedRevision,
+            ));
+        }
+        let value = wire;
+        validate_recovery_result_without_request(&value).map_err(serde::de::Error::custom)?;
+        if model_call_recovery_result_identity(&value).map_err(serde::de::Error::custom)?
+            != value.identity
+        {
+            return Err(serde::de::Error::custom(
+                ModelCallRecoveryError::IntegrityMismatch,
+            ));
+        }
+        Ok(value)
+    }
 }
 
 impl ModelCallRecoveryResult {
@@ -1454,38 +1432,6 @@ impl ModelCallRecoveryResult {
     #[must_use]
     pub const fn identity(&self) -> Digest {
         self.identity
-    }
-}
-
-impl<'de> Deserialize<'de> for ModelCallRecoveryResult {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ModelCallRecoveryResultWire::deserialize(deserializer)?;
-        if wire.semantic_revision != MODEL_CALL_RECOVERY_RESULT_SEMANTIC_REVISION {
-            return Err(serde::de::Error::custom(
-                ModelCallRecoveryError::UnsupportedRevision,
-            ));
-        }
-        let value = Self {
-            semantic_revision: wire.semantic_revision,
-            recovery_request: wire.recovery_request,
-            plan: wire.plan,
-            outcome: wire.outcome,
-            usage: wire.usage,
-            evidence: wire.evidence,
-            identity: wire.identity,
-        };
-        validate_recovery_result_without_request(&value).map_err(serde::de::Error::custom)?;
-        if model_call_recovery_result_identity(&value).map_err(serde::de::Error::custom)?
-            != value.identity
-        {
-            return Err(serde::de::Error::custom(
-                ModelCallRecoveryError::IntegrityMismatch,
-            ));
-        }
-        Ok(value)
     }
 }
 

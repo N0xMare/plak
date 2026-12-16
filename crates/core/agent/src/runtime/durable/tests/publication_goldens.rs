@@ -235,7 +235,7 @@ async fn recovery_publish_original_code_golden() -> TestResult {
         .map_err(|error| format!("{label} publish: {error}"))?;
     assert_eq!(store.commit_calls.load(Ordering::Acquire), 1);
     assert_publication_pin(
-        "bfaa16dff8c328c9f4410237562cb4e3abfa47fe766c1a6be11929b1e6b135d7",
+        "817867b376bb3e92490ddffe6d422dcd0a54e39c445a00f462132a30064f2772",
         &fingerprint(&store)?,
     );
     Ok(())
@@ -264,7 +264,7 @@ async fn root_abandonment_original_code_golden() -> TestResult {
     .await?;
     assert_eq!(store.commit_calls.load(Ordering::Acquire), 1);
     assert_publication_pin(
-        "b37b5feda3f4fcb79f6b12f6aa08c3014c35cc56a2bbe529adf0077e465c6c19",
+        "820d56f9895f6daf688464274cbda871654464c9b1343637100f10c8ce9117ae",
         &fingerprint(&store)?,
     );
     Ok(())

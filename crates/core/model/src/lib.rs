@@ -11,6 +11,35 @@
 )]
 #![forbid(unsafe_code)]
 
+// Declare the JSON fields once. Keep unchecked input local to Deserialize so
+// callers cannot bypass the constructor or the recorded identity check.
+macro_rules! validated_struct {
+    (
+        $(#[doc = $doc:expr])*
+        $(#[allow($($lint:tt)*)])?
+        #[derive($($derive:path),*)]
+        $(#[serde($($rule:tt)*)])?
+        pub struct $name:ident { $($(#[$attr:meta])* $vis:vis $field:ident: $ty:ty,)* }
+        |$input:ident| $validate:block
+    ) => {
+        $(#[doc = $doc])*
+        $(#[allow($($lint)*)])?
+        #[derive($($derive),*)]
+        pub struct $name { $($(#[$attr])* $vis $field: $ty,)* }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                #[derive(serde::Deserialize)]
+                $(#[serde($($rule)*)])?
+                struct Fields { $($(#[$attr])* $field: $ty,)* }
+                let Fields { $($field,)* } = Fields::deserialize(deserializer)?;
+                let $input = Self { $($field,)* };
+                $validate
+            }
+        }
+    };
+}
+
 mod configuration;
 mod content;
 mod context;

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -7,24 +7,14 @@ use crate::{
 
 use super::{RequestError, ensure_nonempty};
 
-/// Bounded UTF-8 input or output contract, distinct from JSON schema.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
-pub struct Utf8TextContractV1 {
-    max_bytes: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Utf8TextContractV1Wire {
-    max_bytes: u32,
-}
-
-impl<'de> Deserialize<'de> for Utf8TextContractV1 {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = Utf8TextContractV1Wire::deserialize(deserializer)?;
+validated_struct! {
+    /// Bounded UTF-8 input or output contract, distinct from JSON schema.
+    #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Utf8TextContractV1 {
+        max_bytes: u32,
+    }
+    |wire| {
         Self::new(wire.max_bytes).map_err(serde::de::Error::custom)
     }
 }
@@ -96,26 +86,15 @@ impl ToolInputContract {
     }
 }
 
-/// Bounded ordered model-content output contract.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
-pub struct ModelContentContractV1 {
-    max_parts: u32,
-    max_bytes: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelContentContractV1Wire {
-    max_parts: u32,
-    max_bytes: u32,
-}
-
-impl<'de> Deserialize<'de> for ModelContentContractV1 {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ModelContentContractV1Wire::deserialize(deserializer)?;
+validated_struct! {
+    /// Bounded ordered model-content output contract.
+    #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ModelContentContractV1 {
+        max_parts: u32,
+        max_bytes: u32,
+    }
+    |wire| {
         Self::new(wire.max_parts, wire.max_bytes).map_err(serde::de::Error::custom)
     }
 }
@@ -262,38 +241,21 @@ pub enum ToolEffect {
     Mutating,
 }
 
-/// An immutable canonical model-facing tool definition.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ToolDefinition {
-    name: ToolName,
-    semantic_version: String,
-    description: String,
-    input: ToolInputContract,
-    output: ToolOutputContract,
-    concurrency: ToolConcurrency,
-    effect: ToolEffect,
-    digest: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ToolDefinitionWire {
-    name: ToolName,
-    semantic_version: String,
-    description: String,
-    input: ToolInputContract,
-    output: ToolOutputContract,
-    concurrency: ToolConcurrency,
-    effect: ToolEffect,
-    digest: Digest,
-}
-
-impl<'de> Deserialize<'de> for ToolDefinition {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ToolDefinitionWire::deserialize(deserializer)?;
+validated_struct! {
+    /// An immutable canonical model-facing tool definition.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ToolDefinition {
+        name: ToolName,
+        semantic_version: String,
+        description: String,
+        input: ToolInputContract,
+        output: ToolOutputContract,
+        concurrency: ToolConcurrency,
+        effect: ToolEffect,
+        digest: Digest,
+    }
+    |wire| {
         let definition = Self::new(
             wire.name,
             wire.semantic_version,

@@ -225,7 +225,7 @@ fn insert_checkpoint(tx: &Connection, x: &Candidate) -> Result<(), SessionStoreE
     let m = x.checkpoint.manifest();
     let t = m.topology();
     let r = x.reference.root();
-    activate_writer_epoch(tx, r.codec_revision())?;
+    require_writer_epoch(tx)?;
     let integrity = x.reference.integrity();
     let commit = x.checkpoint.checkpoint_commit_identity();
     let fork = t.fork;

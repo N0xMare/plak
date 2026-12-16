@@ -47,36 +47,6 @@ pub(in crate::runtime) fn successor_candidate(
     } = facts;
     let prior = checkpoint.manifest();
     let ledger = validate_successor_ledger(prior, ledger, &lifecycle)?;
-    let epoch = checkpoint.encoding_epoch();
-    let epoch = if epoch == crate::checkpoint_bundle::PREVIOUS_RUNTIME_FORMAT_EPOCH {
-        let journals = |record: &crate::DurableOperationRecord| {
-            record
-                .transitions()
-                .iter()
-                .any(|transition| transition.relay_transmission().is_some())
-        };
-        let changed = ledger.operation_delta_since(prior.ledger()).map_or_else(
-            || ledger.operations().into_iter().any(journals),
-            |delta| {
-                delta
-                    .into_iter()
-                    .any(|mutation| journals(mutation.record()))
-            },
-        );
-        if changed {
-            crate::checkpoint_bundle::RUNTIME_FORMAT_EPOCH
-        } else {
-            epoch
-        }
-    } else {
-        epoch
-    };
-    let ledger = ledger
-        .into_encoding_epoch(epoch)
-        .map_err(runtime_manifest_error)?;
-    let named_state = named_state
-        .into_encoding_epoch(epoch)
-        .map_err(runtime_manifest_error)?;
     let topology = prior.topology();
     let branch_revision = topology.branch_revision.checked_add(1).ok_or_else(|| {
         AgentError::new(
@@ -103,7 +73,7 @@ pub(in crate::runtime) fn successor_candidate(
     )
     .map_err(runtime_manifest_error)?;
     let checkpoint = Arc::new(
-        RuntimeCheckpoint::new_at(
+        RuntimeCheckpoint::new(
             RuntimeManifest::new(
                 prior.provenance().clone(),
                 RuntimeTopology {
@@ -132,7 +102,6 @@ pub(in crate::runtime) fn successor_candidate(
                 prior.durability(),
             )
             .map_err(runtime_manifest_error)?,
-            epoch,
         )
         .map_err(runtime_manifest_error)?,
     );

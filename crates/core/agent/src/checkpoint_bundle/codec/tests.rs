@@ -47,11 +47,7 @@ fn binding_inspection_never_loads_history_or_working_objects() -> TestResult {
 #[test]
 fn an_operation_reference_to_non_operation_evidence_fails_closed() -> TestResult {
     let records = every_state_operation_records()?;
-    let mut builder = BundleBuilder {
-        objects: BTreeMap::new(),
-        visited: 0,
-        epoch: crate::checkpoint_bundle::RUNTIME_FORMAT_EPOCH,
-    };
+    let mut builder = BundleBuilder::default();
     let foreign = builder.component(&component(
         RuntimeComponentKind::Command,
         1,
@@ -101,11 +97,7 @@ fn history_and_working_materializers_share_the_decoded_segment() -> TestResult {
         .ok_or("segment")?
         .clone();
     let working = WorkingProjection::new(vec![segment], WorkingProjection::default().limits())?;
-    let mut builder = BundleBuilder {
-        objects: BTreeMap::new(),
-        visited: 0,
-        epoch: crate::checkpoint_bundle::RUNTIME_FORMAT_EPOCH,
-    };
+    let mut builder = BundleBuilder::default();
     let working_address = builder.working(&working)?;
     SEGMENT_DECODES.set(0);
     let mut index = ObjectIndex::validate(&bundle)?;

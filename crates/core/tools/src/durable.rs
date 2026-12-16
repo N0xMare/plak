@@ -322,6 +322,43 @@ struct RegistrationWireV1 {
     identity: IdentityWireV1,
 }
 
+impl RegistrationWireV1 {
+    fn rebuild_identity(
+        &self,
+        limits: &ToolRegistryLimits,
+        argument_digest: Digest,
+        provenance: Arc<crate::registry::RegistryProvenance>,
+    ) -> Result<RegisteredToolIdentity, ToolDescriptorError> {
+        let tool_id = RegisteredToolId::new(self.registered_tool_id.clone())
+            .map_err(|_| ToolDescriptorError::InvalidSemantics)?;
+        let executor_id = ToolExecutorId::new(self.executor_id.clone())
+            .map_err(|_| ToolDescriptorError::InvalidSemantics)?;
+        let schema =
+            ValidatedToolSchema::compile(&self.definition, limits.schema, limits.arguments)
+                .map_err(invalid_runtime)?;
+        Ok(RegisteredToolIdentity {
+            tool_id,
+            name: self.definition.name().clone(),
+            semantic_version: Arc::from(self.definition.semantic_version()),
+            definition_digest: self.definition.digest(),
+            schema_digest: schema.schema_digest(),
+            argument_limits_digest: argument_digest,
+            executor_id,
+            executor_binding_identity: ToolExecutorBindingIdentity::from_digest(
+                self.executor_binding_identity,
+            ),
+            effect_metadata_digest: crate::registry::effect_metadata_digest(
+                self.definition.effect(),
+            )
+            .map_err(invalid_runtime)?,
+            nested_eligibility: self.nested_eligibility,
+            claims_presented_name: false,
+            owner: ToolOwnerClass::PlakLocal,
+            provenance,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdentityWireV1 {
@@ -391,14 +428,11 @@ impl FrozenToolRegistryDescriptor {
     ///
     /// Returns an error for malformed, noncanonical, unsupported, or invalid bytes.
     pub fn decode_v1(bytes: &[u8]) -> Result<Self, ToolDescriptorError> {
-        let wire = decode_envelope(
+        Self::decode_registry(
             bytes,
             REGISTRY_MAGIC,
             TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
-        )?;
-        let value = Self { wire };
-        value.validate()?;
-        Ok(value)
+        )
     }
 
     /// Encodes the exact target V2 registry representation.
@@ -421,14 +455,11 @@ impl FrozenToolRegistryDescriptor {
     ///
     /// Rejects malformed, noncanonical, predecessor, unknown, or invalid bytes.
     pub fn decode_v2(bytes: &[u8]) -> Result<Self, ToolDescriptorError> {
-        let wire = decode_envelope(
+        Self::decode_registry(
             bytes,
             REGISTRY_V2_MAGIC,
             TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION,
-        )?;
-        let value = Self { wire };
-        value.validate()?;
-        Ok(value)
+        )
     }
 
     /// Returns the exact complete-registry identity witness.
@@ -666,6 +697,18 @@ impl FrozenToolRegistryDescriptor {
         Ok(registry)
     }
 
+    fn decode_registry(
+        bytes: &[u8],
+        magic: [u8; 8],
+        revision: u32,
+    ) -> Result<Self, ToolDescriptorError> {
+        let value = Self {
+            wire: decode_envelope(bytes, magic, revision)?,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
     fn validate(&self) -> Result<ToolRegistryLimits, ToolDescriptorError> {
         let limits = limits_from_wire(&self.wire.limits)?;
         crate::schema::validate_argument_limits(limits.arguments).map_err(invalid_runtime)?;
@@ -695,10 +738,6 @@ impl FrozenToolRegistryDescriptor {
         let provenance = Arc::new(crate::registry::RegistryProvenance);
         let mut identities = Vec::with_capacity(self.wire.registrations.len());
         for entry in &self.wire.registrations {
-            let tool_id = RegisteredToolId::new(entry.registered_tool_id.clone())
-                .map_err(|_| ToolDescriptorError::InvalidSemantics)?;
-            let executor_id = ToolExecutorId::new(entry.executor_id.clone())
-                .map_err(|_| ToolDescriptorError::InvalidSemantics)?;
             if !names.insert(entry.definition.name().clone())
                 || limits
                     .reserved_prefixes
@@ -707,34 +746,13 @@ impl FrozenToolRegistryDescriptor {
             {
                 return Err(ToolDescriptorError::InvalidSemantics);
             }
-            let schema =
-                ValidatedToolSchema::compile(&entry.definition, limits.schema, limits.arguments)
-                    .map_err(invalid_runtime)?;
+            let identity =
+                entry.rebuild_identity(&limits, argument_digest, Arc::clone(&provenance))?;
             if let ToolInputContract::Structured(contract) = entry.definition.input() {
                 total_schema_bytes = total_schema_bytes
                     .checked_add(contract.document().canonical_bytes().len())
                     .ok_or(ToolDescriptorError::InvalidSemantics)?;
             }
-            let identity = RegisteredToolIdentity {
-                tool_id,
-                name: entry.definition.name().clone(),
-                semantic_version: Arc::from(entry.definition.semantic_version()),
-                definition_digest: entry.definition.digest(),
-                schema_digest: schema.schema_digest(),
-                argument_limits_digest: argument_digest,
-                executor_id,
-                executor_binding_identity: ToolExecutorBindingIdentity::from_digest(
-                    entry.executor_binding_identity,
-                ),
-                effect_metadata_digest: crate::registry::effect_metadata_digest(
-                    entry.definition.effect(),
-                )
-                .map_err(invalid_runtime)?,
-                nested_eligibility: entry.nested_eligibility,
-                claims_presented_name: false,
-                owner: ToolOwnerClass::PlakLocal,
-                provenance: Arc::clone(&provenance),
-            };
             if identity_wire(&identity) != entry.identity {
                 return Err(ToolDescriptorError::IntegrityMismatch);
             }
@@ -766,32 +784,11 @@ impl FrozenToolRegistryDescriptor {
             .and_then(|index| self.wire.registrations.get(index))
             .ok_or(ToolDescriptorError::InvalidSemantics)?;
         let limits = limits_from_wire(&self.wire.limits)?;
-        let schema =
-            ValidatedToolSchema::compile(&entry.definition, limits.schema, limits.arguments)
-                .map_err(invalid_runtime)?;
-        let identity = RegisteredToolIdentity {
-            tool_id: RegisteredToolId::new(entry.registered_tool_id.clone())
-                .map_err(|_| ToolDescriptorError::InvalidSemantics)?,
-            name: entry.definition.name().clone(),
-            semantic_version: Arc::from(entry.definition.semantic_version()),
-            definition_digest: entry.definition.digest(),
-            schema_digest: schema.schema_digest(),
-            argument_limits_digest: crate::registry::argument_limits_digest(limits.arguments)
-                .map_err(invalid_runtime)?,
-            executor_id: ToolExecutorId::new(entry.executor_id.clone())
-                .map_err(|_| ToolDescriptorError::InvalidSemantics)?,
-            executor_binding_identity: ToolExecutorBindingIdentity::from_digest(
-                entry.executor_binding_identity,
-            ),
-            effect_metadata_digest: crate::registry::effect_metadata_digest(
-                entry.definition.effect(),
-            )
-            .map_err(invalid_runtime)?,
-            nested_eligibility: entry.nested_eligibility,
-            claims_presented_name: false,
-            owner: ToolOwnerClass::PlakLocal,
-            provenance: Arc::new(crate::registry::RegistryProvenance),
-        };
+        let identity = entry.rebuild_identity(
+            &limits,
+            crate::registry::argument_limits_digest(limits.arguments).map_err(invalid_runtime)?,
+            Arc::new(crate::registry::RegistryProvenance),
+        )?;
         Ok((identity, &entry.definition))
     }
 }

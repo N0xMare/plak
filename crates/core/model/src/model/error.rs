@@ -831,38 +831,22 @@ pub enum ModelPaidRecoveryRequirement {
     PaidRecoveryRequired,
 }
 
-/// Credential-free bounded recovery evidence attached to a terminal model error.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-pub struct ModelPaidRecovery {
-    requirement: ModelPaidRecoveryRequirement,
-    canonical_recovery_bytes: ModelPaidRecoveryBytes,
-    terminal_facts: ModelPaidTerminalFacts,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelPaidRecoveryWire {
-    requirement: ModelPaidRecoveryRequirement,
-    canonical_recovery_bytes: ModelPaidRecoveryBytes,
-    terminal_facts: ModelPaidTerminalFacts,
-}
-
-impl<'de> Deserialize<'de> for ModelPaidRecovery {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ModelPaidRecoveryWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Credential-free bounded recovery evidence attached to a terminal model error.
+    #[derive(Clone, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ModelPaidRecovery {
+        requirement: ModelPaidRecoveryRequirement,
+        canonical_recovery_bytes: ModelPaidRecoveryBytes,
+        terminal_facts: ModelPaidTerminalFacts,
+    }
+    |wire| {
         if wire.requirement != ModelPaidRecoveryRequirement::PaidRecoveryRequired {
             return Err(serde::de::Error::custom(
                 "invalid paid recovery requirement",
             ));
         }
-        Ok(Self {
-            requirement: wire.requirement,
-            canonical_recovery_bytes: wire.canonical_recovery_bytes,
-            terminal_facts: wire.terminal_facts,
-        })
+        Ok(wire)
     }
 }
 
@@ -1020,43 +1004,23 @@ impl fmt::Debug for ModelErrorTarget {
     }
 }
 
-/// Safe provider-neutral context attached to a terminal model failure.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-pub struct ModelErrorContext {
-    protocol: ProtocolId,
-    route: RouteId,
-    model: ModelId,
-    phase: ModelErrorPhase,
-    retryability: ModelRetryability,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    http_status: Option<ModelHttpStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    provider_code: Option<ModelProviderCode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    provider_request_id: Option<ModelProviderRequestId>,
-}
-
-#[derive(Deserialize)]
-struct ModelErrorContextWire {
-    protocol: ProtocolId,
-    route: RouteId,
-    model: ModelId,
-    phase: ModelErrorPhase,
-    retryability: ModelRetryability,
-    #[serde(default)]
-    http_status: Option<ModelHttpStatus>,
-    #[serde(default)]
-    provider_code: Option<ModelProviderCode>,
-    #[serde(default)]
-    provider_request_id: Option<ModelProviderRequestId>,
-}
-
-impl<'de> Deserialize<'de> for ModelErrorContext {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ModelErrorContextWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Safe provider-neutral context attached to a terminal model failure.
+    #[derive(Clone, Eq, PartialEq, Serialize)]
+    pub struct ModelErrorContext {
+        protocol: ProtocolId,
+        route: RouteId,
+        model: ModelId,
+        phase: ModelErrorPhase,
+        retryability: ModelRetryability,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        http_status: Option<ModelHttpStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_code: Option<ModelProviderCode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_request_id: Option<ModelProviderRequestId>,
+    }
+    |wire| {
         let mut context = Self::new(
             wire.protocol,
             wire.route,

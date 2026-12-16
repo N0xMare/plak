@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
@@ -266,46 +266,25 @@ impl CapabilitySet {
     }
 }
 
-/// A minimal immutable descriptor bound to protocol, route, model, and profile identities.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ResolvedModelDescriptor {
-    integration_class: IntegrationClass,
-    protocol: ProtocolId,
-    route: RouteId,
-    requested_model: ModelId,
-    reported_model: Option<ModelId>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    same_served_models: Vec<ModelId>,
-    model_family: Option<ModelFamilyId>,
-    profile: ModelAdapterProfileId,
-    capabilities: CapabilitySet,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    context_contract: Option<ContextContract>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResolvedModelDescriptorWire {
-    integration_class: IntegrationClass,
-    protocol: ProtocolId,
-    route: RouteId,
-    requested_model: ModelId,
-    reported_model: Option<ModelId>,
-    #[serde(default)]
-    same_served_models: Vec<ModelId>,
-    model_family: Option<ModelFamilyId>,
-    profile: ModelAdapterProfileId,
-    capabilities: CapabilitySet,
-    #[serde(default)]
-    context_contract: Option<ContextContract>,
-}
-
-impl<'de> Deserialize<'de> for ResolvedModelDescriptor {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ResolvedModelDescriptorWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A minimal immutable descriptor bound to protocol, route, model, and profile identities.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ResolvedModelDescriptor {
+        integration_class: IntegrationClass,
+        protocol: ProtocolId,
+        route: RouteId,
+        requested_model: ModelId,
+        reported_model: Option<ModelId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        same_served_models: Vec<ModelId>,
+        model_family: Option<ModelFamilyId>,
+        profile: ModelAdapterProfileId,
+        capabilities: CapabilitySet,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_contract: Option<ContextContract>,
+    }
+    |wire| {
         if wire
             .same_served_models
             .windows(2)
@@ -315,18 +294,7 @@ impl<'de> Deserialize<'de> for ResolvedModelDescriptor {
                 "same served models must be sorted and unique",
             ));
         }
-        let value = Self {
-            integration_class: wire.integration_class,
-            protocol: wire.protocol,
-            route: wire.route,
-            requested_model: wire.requested_model,
-            reported_model: wire.reported_model,
-            same_served_models: wire.same_served_models,
-            model_family: wire.model_family,
-            profile: wire.profile,
-            capabilities: wire.capabilities,
-            context_contract: wire.context_contract,
-        };
+        let value = wire;
         value
             .validate_integration_class()
             .map_err(serde::de::Error::custom)?;

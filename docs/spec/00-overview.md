@@ -178,7 +178,7 @@ Remove obsolete paths rather than add compatibility layers, fallbacks or
 migrations. Unshipped APIs and databases have no compatibility claim.
 
 The latest workspace release is **0.0.4**. This build opens only its current
-state key, `r28.e39.p40`, as native authority (chapter 02 §2.5).
+state key, `r28.e41.p40`, as native authority (chapter 02 §2.5).
 Explicit legacy pruning may take schema-blind SQLite and holder locks
 to prove another state directory is unused.
 The 0.0.4 release uses `r28.e38.p38.t11`; migrate its settled sessions
@@ -187,7 +187,7 @@ offline using export and import (chapter 02 §2.5.1).
 | Store | Owner | Current version |
 | --- | --- | --- |
 | Runtime session store (`runtime.sqlite3`), including the change feed | Plakous | SQLite schema **28**, additive admission revision |
-| Runtime checkpoint graph and feed records (inside `runtime.sqlite3`) | Plakous | writes **39** until first locator publication, then admits **40**; reads **40** and **39**, state key component **e39**, context codec **4** |
+| Runtime checkpoint graph and feed records (inside `runtime.sqlite3`) | Plakous | reads and writes **41** only, state key component **e41**, context codec **5** |
 | Product store (`product.sqlite3`): session and tree intents, views and effect records | plakd | generation **40**, revision **40** |
 | Telemetry store (`telemetry/telemetry-v<schema>.sqlite3`) | plakd | schema **22**, disposable, never recovery authority |
 | Session export document | hosted Home and `plak` | writes **15**; admits **15** and **14** by envelope; Home restores **15** only |
@@ -195,26 +195,18 @@ offline using export and import (chapter 02 §2.5.1).
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
 not on a release or protocol cadence. Checkpoint component revisions are
-frozen. Epoch 39 is the last declared runtime format cut. The v3 transmission
-locator changes the runtime ledger encoding. Keep writing epoch 39 on a line
-until it publishes its first epoch-40 locator. In the same transaction admit
-epoch 40 as the store writer; opening or bootstrapping alone does not activate it.
-Once activated, the store requires a 40-capable build even for lines that have
-no locator. Read 40 and 39 in place and keep the key's epoch component at e39. An epoch-39 record
-without a locator is non-resumable. The runtime reads the current and
-immediately previous record epochs in place. No store under
-the epoch-39 key was written with epoch-38 records; stores under the
-epoch-38 key still require offline migration. Non-cut bumps leave the key's
+frozen. Epoch 41 is the last declared runtime format cut. The runtime admits
+only epoch-41 checkpoints. Older stores, including epochs 39 and 40, need
+offline migration. Between cuts, read the current and immediately previous
+epochs in place within the same key. Non-cut bumps leave the key's
 epoch component at the last declared cut, separate from the writer epoch
 (chapter 02 §2.5). Batch incompatible stored-format changes into declared
 cuts. Running host upgrades stay within their current key. Migrate across
 keys offline, never by opening a foreign key as native session authority.
 Settled export and import is the portable carrier (chapter 02 §2.5.1).
 
-Sessions the retired local-composition stack wrote stay under the same key.
-Their checkpoints still decode and read, through decode-only composition
-vocabulary (tool modes, caller lineage, operation and obligation tags, feed
-kinds and evidence labels). Reopening one returns `IncompatibleSession`: a
+Reopening a checkpoint with retired composition semantics returns
+`IncompatibleSession`: a
 non-Direct tool mode, a composition marker in the tool registry, the
 attachment suffix in the execution environment, an interpreter observation,
 a Code Cell obligation or an unfinalized composition operation each refuse
@@ -265,9 +257,8 @@ no build that predates revision admission can run against that key; those
 builds may write before their version checks. Generation changes discard the
 revision steps and require offline migration (chapter 02 §2.5.1).
 
-The runtime has a one-time, same-key exception to rebuild the object table
-into epoch-neutral exact DDL. This is not an additive product or tree revision.
-It requires a stopped store, exclusive SQLite ownership and a synced backup;
+The additive runtime admission revision requires a stopped store, exclusive
+SQLite ownership and a synced backup;
 one transaction changes the shape without rewriting encoded payloads or
 retained authority (chapter 01 §5.2).
 
@@ -279,7 +270,7 @@ retention endpoint. Unrelated native lines remain usable. This exception grants
 no cross-build native-store reader and changes no runtime schema or state key.
 
 Hosted line objects store runtime sessions under the runtime rules above:
-the same schema, format epochs and current-and-previous epoch reads. The
+the same schema, format epochs and cut boundaries. The
 hosted home and tree stores and the object protocol (chapter 02 §4.8)
 carry no compatibility claim across hosted homes; a change that is not an
 additive revision starts a fresh hosted home and moves sessions by export

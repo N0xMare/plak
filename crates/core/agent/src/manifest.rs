@@ -5,6 +5,34 @@
 //! encodings used by that graph. Exact bytes from versioned component codecs
 //! remain mandatory reconstruction data; digests never substitute for them.
 
+// The persisted fields are the constructor arguments. Only the constructor
+// can admit the decoded values, including when nested in another record.
+macro_rules! checked_record {
+    (
+        $(#[doc = $doc:expr])*
+        #[derive($($derive:path),*)]
+        pub struct $name:ident { $($(#[$attr:meta])* $vis:vis $field:ident: $ty:ty,)* }
+        => $constructor:ident
+    ) => {
+        $(#[doc = $doc])*
+        #[derive($($derive),*, serde::Serialize)]
+        pub struct $name { $($(#[$attr])* $vis $field: $ty,)* }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fields { $($(#[$attr])* $field: $ty,)* }
+                let Fields { $($field,)* } = Fields::deserialize(deserializer)?;
+                checked_record!(@admit $constructor, $($field),*).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+    (@admit sealed, $($field:ident),*) => { Self { $($field),* }.check_identity() };
+    (@admit $constructor:ident, $($field:ident),*) => { Self::$constructor($($field),*) };
+}
+
+pub(crate) mod binary;
 mod bindings;
 mod codec;
 mod context_state;
@@ -30,16 +58,12 @@ pub(crate) use encoding::encode_bundle_operation_record;
 )]
 use encoding::*;
 pub(crate) use encoding::{
-    assemble_bundle_manifest, decode_bundle_binding, decode_bundle_command_record,
-    decode_bundle_component, decode_bundle_digest, decode_bundle_family_artifact,
+    assemble_bundle_manifest, decode_bundle_component, decode_bundle_family_artifact,
     decode_bundle_history_segment, decode_bundle_metadata, decode_bundle_provider_configuration,
-    decode_bundle_stable_prefix, decode_bundle_tools, encode_bundle_binding,
-    encode_bundle_command_record, encode_bundle_component, encode_bundle_digest,
-    encode_bundle_family_artifact, encode_bundle_history_segment, encode_bundle_metadata,
-    encode_bundle_metadata_value, encode_bundle_provider_configuration,
-    encode_bundle_stable_prefix, encode_bundle_tools,
+    decode_bundle_stable_prefix, encode_bundle_component, encode_bundle_family_artifact,
+    encode_bundle_history_segment, encode_bundle_metadata, encode_bundle_metadata_value,
+    encode_bundle_provider_configuration, encode_bundle_stable_prefix,
 };
-pub(crate) use jobs::MAX_JOB_ROWS;
 #[cfg(test)]
 pub(crate) use jobs::fixture_job_owner;
 pub use jobs::{JobLedger, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal};
@@ -63,7 +87,8 @@ pub use lifecycle::{
 };
 
 pub(crate) use codec::{OperationRecordWire, RuntimeLifecycleCodec};
-use codec::{Reader, Writer, decode_envelope, encode_envelope};
+use codec::{decode_envelope, encode_envelope};
+pub(crate) use codec::{json, parse};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -90,10 +115,10 @@ use thiserror::Error;
 use crate::{HARNESS_PLAN_COMPONENT_FORMAT_VERSION, RUNTIME_POLICY_REVISION};
 use crate::{HarnessPlanReadiness, ResolvedHarnessPlan, rehydrate_harness_plan};
 
-/// Canonical binary revision for [`RuntimeContextState`].
-pub(crate) const RUNTIME_CONTEXT_STATE_CODEC_REVISION: u32 = 4;
-/// Canonical binary revision for [`RuntimeLifecycle`].
-const RUNTIME_LIFECYCLE_CODEC_REVISION: u32 = 3;
+/// Canonical JSON revision for [`RuntimeContextState`].
+pub(crate) const RUNTIME_CONTEXT_STATE_CODEC_REVISION: u32 = 5;
+/// Canonical JSON revision for [`RuntimeLifecycle`].
+const RUNTIME_LIFECYCLE_CODEC_REVISION: u32 = 4;
 /// Canonical JSON revision for reconstruction-complete provider configuration.
 pub const RUNTIME_PROVIDER_CONFIGURATION_CODEC_REVISION: u32 = 4;
 /// Responses-family artifact schema revision supported by this runtime.
@@ -137,7 +162,7 @@ pub const PROCESS_SESSION_ID_BYTES: usize = 16;
 // A relay may reprepare within each physical retry; all those transmissions
 // share the round's operation record, not the ordinary transition allowance.
 const MAX_DURABLE_OPERATION_TRANSITIONS: usize = 192;
-const MAX_LEGACY_OPERATION_TRANSITIONS: usize = 8;
+const MAX_ORDINARY_OPERATION_TRANSITIONS: usize = 8;
 
 const LIFECYCLE_MAGIC: [u8; 8] = *b"PLAKRLC\0";
 const CONTEXT_STATE_MAGIC: [u8; 8] = *b"PLAKRCS\0";
@@ -146,16 +171,20 @@ const MAX_ID_BYTES: usize = 128;
 const MAX_PROVENANCE_BYTES: usize = 256;
 const INTEGRITY_REVISION: u32 = 1;
 
-/// Non-authoritative producing-build provenance.
-#[derive(Clone, Eq, PartialEq)]
-pub struct ProducerProvenance {
-    producer: String,
-    build: String,
-    features: String,
+checked_record! {
+    /// Non-authoritative producing-build provenance.
+    #[derive(Clone, Eq, PartialEq)]
+    pub struct ProducerProvenance {
+        producer: String,
+        build: String,
+        features: String,
+    } => new
 }
 
 /// Closed meaning of an embedded canonical component.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 #[repr(u8)]
 pub enum RuntimeComponentKind {
     /// Exact harness profile/compiler inputs and resolved plan.
@@ -184,60 +213,71 @@ pub enum RuntimeComponentKind {
     FamilyBinding = 12,
 }
 
-/// Exact bounded bytes from one named, revisioned canonical sub-codec.
-#[derive(Clone, Eq, PartialEq)]
-pub struct ReconstructiveComponent {
-    kind: RuntimeComponentKind,
-    codec_revision: u32,
-    bytes: Arc<[u8]>,
-    integrity: Digest,
+checked_record! {
+    /// Exact bounded bytes from one named, revisioned canonical sub-codec.
+    #[derive(Clone, Eq, PartialEq)]
+    pub struct ReconstructiveComponent {
+        kind: RuntimeComponentKind,
+        codec_revision: u32,
+        #[serde(with = "binary")]
+        bytes: Arc<[u8]>,
+        integrity: Digest,
+    } => from_recorded
 }
 
-/// Stable non-secret reference whose authority owner must revalidate it.
-#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct BindingReference {
-    authority: String,
-    subject: String,
-    revision: u64,
+checked_record! {
+    /// Stable non-secret reference whose authority owner must revalidate it.
+    #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
+    pub struct BindingReference {
+        authority: String,
+        subject: String,
+        revision: u64,
+    } => new
 }
 
-/// Historical admission/revalidation fact retained without credential material.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RevalidationFact {
-    reference: BindingReference,
-    observed_at: Timestamp,
-    valid_until: Option<Timestamp>,
-    evidence: ReconstructiveComponent,
+checked_record! {
+    /// Historical admission/revalidation fact retained without credential material.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct RevalidationFact {
+        reference: BindingReference,
+        observed_at: Timestamp,
+        valid_until: Option<Timestamp>,
+        evidence: ReconstructiveComponent,
+    } => new
 }
 
-/// Complete non-secret model, route, account, and profile binding.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ModelRouteBinding {
-    protocol: ProtocolId,
-    route: RouteId,
-    requested_model: ModelId,
-    reported_model: Option<ModelId>,
-    model_family: Option<ModelFamilyId>,
-    adapter: ModelAdapterProfileId,
-    account: BindingReference,
-    profile: BindingReference,
-    model_binding: Digest,
-    descriptor: ReconstructiveComponent,
-    admission: RevalidationFact,
+checked_record! {
+    /// Complete non-secret model, route, account, and profile binding.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct ModelRouteBinding {
+        protocol: ProtocolId,
+        route: RouteId,
+        requested_model: ModelId,
+        reported_model: Option<ModelId>,
+        model_family: Option<ModelFamilyId>,
+        adapter: ModelAdapterProfileId,
+        account: BindingReference,
+        profile: BindingReference,
+        model_binding: Digest,
+        descriptor: ReconstructiveComponent,
+        admission: RevalidationFact,
+    } => new
 }
 
-/// Exact tool registry/exposure/environment/effect-policy reconstruction data.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ToolRuntimeManifest {
-    registry: ReconstructiveComponent,
-    exposure: ReconstructiveComponent,
-    environment: ReconstructiveComponent,
-    effect_policy: ReconstructiveComponent,
-    policy: BindingReference,
+checked_record! {
+    /// Exact tool registry/exposure/environment/effect-policy reconstruction data.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct ToolRuntimeManifest {
+        registry: ReconstructiveComponent,
+        exposure: ReconstructiveComponent,
+        environment: ReconstructiveComponent,
+        effect_policy: ReconstructiveComponent,
+        policy: BindingReference,
+    } => new
 }
 
 /// Exact root-command acknowledgement retained for idempotent retry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DurableCommandDisposition {
     /// The command entered the state machine.
     Accepted,
@@ -245,16 +285,18 @@ pub enum DurableCommandDisposition {
     Rejected,
 }
 
-/// Reconstruction-complete command ledger record.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DurableCommandRecord {
-    command_id: String,
-    sequence: u64,
-    turn_id: Option<TurnId>,
-    binding: Digest,
-    command: ReconstructiveComponent,
-    disposition: DurableCommandDisposition,
-    rejection_code: Option<String>,
+checked_record! {
+    /// Reconstruction-complete command ledger record.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct DurableCommandRecord {
+        command_id: String,
+        sequence: u64,
+        turn_id: Option<TurnId>,
+        binding: Digest,
+        command: ReconstructiveComponent,
+        disposition: DurableCommandDisposition,
+        rejection_code: Option<String>,
+    } => new
 }
 
 /// Exact stable root shared by model requests and durable runtime operations.
@@ -264,15 +306,20 @@ pub type RuntimeOperationRoot = ModelOperationRoot;
 ///
 /// This is never an operating-system PID or a reconnect capability. The
 /// allocation-local backend identity remains outside the durable manifest.
-#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "[u8; PROCESS_SESSION_ID_BYTES]")]
 pub struct ProcessSessionId([u8; PROCESS_SESSION_ID_BYTES]);
 
 /// Nonzero generation of the process-local owner that minted a session.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct ProcessSessionOwnerGeneration(NonZeroU64);
 
 /// Root-owned progress retained only by a recovery-only Working lifecycle.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeWorkingRoot {
     /// One ordinary turn and its next model-round counter.
     Turn {
@@ -286,7 +333,7 @@ pub enum RuntimeWorkingRoot {
 }
 
 /// Closed durable operation kind.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DurableOperationKind {
     /// Caller command classification or safe-point handoff.
     Command {
@@ -526,7 +573,7 @@ where
 }
 
 /// Exact branch source recorded for a forked checkpoint lineage.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ForkLineage {
     /// Source session.
     pub session_id: SessionId,
@@ -539,7 +586,7 @@ pub struct ForkLineage {
 }
 
 /// Immutable topology and commit authority bound by the manifest.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeTopology {
     /// Session identity.
     pub session_id: SessionId,
@@ -587,7 +634,7 @@ pub struct FamilyArtifact {
 }
 
 /// Durability contract selected for the checkpoint.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeDurability {
     /// Required durable commit acknowledgement.
     Required,
@@ -598,7 +645,7 @@ pub enum RuntimeDurability {
 }
 
 /// Closed availability of one external stateful interpreter generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum InterpreterAvailability {
     /// The named generation is live and may accept a cell.
     Available,
@@ -607,7 +654,7 @@ pub enum InterpreterAvailability {
 }
 
 /// Closed reason an interpreter generation was reset.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum InterpreterResetReason {
     /// A new agent/process incarnation opened durable state.
     ProcessReopen,
@@ -624,7 +671,7 @@ pub enum InterpreterResetReason {
 }
 
 /// Last exact acknowledgement observed from the interpreter boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum InterpreterAcknowledgedBoundary {
     /// The exact generation launched and passed its handshake.
     Launch,
@@ -638,16 +685,18 @@ pub enum InterpreterAcknowledgedBoundary {
     Join,
 }
 
-/// Reconstruction-complete semantic observation of external interpreter state.
-///
-/// Evaluator memory, source, frames, and VM bytes are intentionally absent.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InterpreterObservation {
-    generation: u64,
-    availability: InterpreterAvailability,
-    reset_reason: Option<InterpreterResetReason>,
-    affected_cell: Option<String>,
-    last_acknowledged: Option<InterpreterAcknowledgedBoundary>,
+checked_record! {
+    /// Reconstruction-complete semantic observation of external interpreter state.
+    ///
+    /// Evaluator memory, source, frames, and VM bytes are intentionally absent.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct InterpreterObservation {
+        generation: u64,
+        availability: InterpreterAvailability,
+        reset_reason: Option<InterpreterResetReason>,
+        affected_cell: Option<String>,
+        last_acknowledged: Option<InterpreterAcknowledgedBoundary>,
+    } => new
 }
 
 /// One reopen that applied a freshly derived output bound in place of the one
@@ -896,30 +945,11 @@ pub struct RuntimeCheckpoint {
 impl RuntimeCheckpoint {
     /// Creates a checkpoint around one complete manifest.
     pub fn new(manifest: RuntimeManifest) -> Result<Self, RuntimeManifestError> {
-        Self::new_at(manifest, crate::checkpoint_bundle::RUNTIME_FORMAT_EPOCH)
-    }
-
-    pub(crate) fn new_at(
-        mut manifest: RuntimeManifest,
-        epoch: u32,
-    ) -> Result<Self, RuntimeManifestError> {
-        manifest.ledger = manifest.ledger.into_encoding_epoch(epoch)?;
-        manifest.named_state = manifest.named_state.into_encoding_epoch(epoch)?;
-        Self::from_decoded_manifest(manifest)
-    }
-
-    pub(crate) fn from_decoded_manifest(
-        manifest: RuntimeManifest,
-    ) -> Result<Self, RuntimeManifestError> {
         let integrity = checkpoint_compositional_integrity(&manifest)?;
         Ok(Self {
             manifest: Arc::new(manifest),
             integrity,
         })
-    }
-
-    pub(crate) fn encoding_epoch(&self) -> u32 {
-        self.manifest.ledger.encoding_epoch()
     }
 
     /// Returns the complete manifest.
@@ -1291,16 +1321,19 @@ fn validate_provider_configuration(
 fn canonical_group_integrity(
     canonical: &RuntimeCanonicalState,
 ) -> Result<Digest, RuntimeManifestError> {
-    let mut working = Writer::default();
-    let limits = canonical.working.limits();
-    working.usize(limits.max_segments())?;
-    working.usize(limits.max_items())?;
-    working.usize(limits.max_retained_bytes())?;
-    working.count(canonical.working.segments().len())?;
-    for segment in canonical.working.segments() {
-        working.digest(segment.identity())?;
+    let segments: Vec<_> = canonical
+        .working
+        .segments()
+        .iter()
+        .map(HistorySegment::identity)
+        .collect();
+    if segments.len() > MAX_RUNTIME_RECORDS {
+        return Err(RuntimeManifestError::RecordLimit);
     }
-    let working = root_integrity(b"runtime-working-projection", &working.bytes)?;
+    let working = root_integrity(
+        b"runtime-working-projection",
+        &json(&(canonical.working.limits(), segments))?,
+    )?;
     Digest::sha256(
         DigestDomain::Blob,
         INTEGRITY_REVISION,
@@ -1316,64 +1349,53 @@ fn canonical_group_integrity(
 }
 
 fn binding_group_integrity(binding: &ModelRouteBinding) -> Result<Digest, RuntimeManifestError> {
-    let mut writer = Writer::default();
-    writer.string(binding.protocol.as_str(), MAX_ID_BYTES)?;
-    writer.string(binding.route.as_str(), MAX_ID_BYTES)?;
-    writer.string(binding.requested_model.as_str(), MAX_ID_BYTES)?;
-    writer.optional(binding.reported_model.is_some());
-    if let Some(model) = &binding.reported_model {
-        writer.string(model.as_str(), MAX_ID_BYTES)?;
-    }
-    writer.optional(binding.model_family.is_some());
-    if let Some(family) = &binding.model_family {
-        writer.string(family.as_str(), MAX_ID_BYTES)?;
-    }
-    writer.string(binding.adapter.as_str(), MAX_ID_BYTES)?;
-    writer.binding_reference(&binding.account)?;
-    writer.binding_reference(&binding.profile)?;
-    writer.digest(binding.model_binding)?;
-    writer.digest(binding.descriptor.integrity)?;
-    writer.binding_reference(&binding.admission.reference)?;
-    writer.timestamp(binding.admission.observed_at);
-    writer.optional(binding.admission.valid_until.is_some());
-    if let Some(valid_until) = binding.admission.valid_until {
-        writer.timestamp(valid_until);
-    }
-    writer.digest(binding.admission.evidence.integrity)?;
-    root_integrity(b"runtime-binding-composition", &writer.bytes)
+    root_integrity(
+        b"runtime-binding-composition",
+        &json(&(
+            &binding.protocol,
+            &binding.route,
+            &binding.requested_model,
+            &binding.reported_model,
+            &binding.model_family,
+            &binding.adapter,
+            &binding.account,
+            &binding.profile,
+            binding.model_binding,
+            binding.descriptor.integrity,
+            &binding.admission.reference,
+            binding.admission.observed_at,
+            binding.admission.valid_until,
+            binding.admission.evidence.integrity,
+        ))?,
+    )
 }
 
 fn tool_group_integrity(tools: &ToolRuntimeManifest) -> Result<Digest, RuntimeManifestError> {
-    let mut writer = Writer::default();
-    writer.digest(tools.registry.integrity)?;
-    writer.digest(tools.exposure.integrity)?;
-    writer.digest(tools.environment.integrity)?;
-    writer.digest(tools.effect_policy.integrity)?;
-    writer.binding_reference(&tools.policy)?;
-    root_integrity(b"runtime-tool-composition", &writer.bytes)
+    root_integrity(
+        b"runtime-tool-composition",
+        &json(&(
+            tools.registry.integrity,
+            tools.exposure.integrity,
+            tools.environment.integrity,
+            tools.effect_policy.integrity,
+            &tools.policy,
+        ))?,
+    )
 }
 
 fn ledger_group_integrity(ledger: &RuntimeOperationLedger) -> Result<Digest, RuntimeManifestError> {
-    let mut writer = Writer::default();
-    writer
-        .bytes
-        .extend_from_slice(&ledger.retired_attempts_bytes());
-    writer.usize(ledger.command_count)?;
-    writer.optional(ledger.command_tail.is_some());
-    if let Some(command_tail) = &ledger.command_tail {
-        writer.digest(command_tail.identity)?;
-    }
-    writer.optional(ledger.command_ids.is_some());
-    if let Some(command_ids) = &ledger.command_ids {
-        writer.digest(command_ids.identity)?;
-    }
-    writer.usize(ledger.operation_count)?;
-    writer.usize(ledger.unresolved_operation_count())?;
-    writer.optional(ledger.operation_root.is_some());
-    if let Some(operation_root) = &ledger.operation_root {
-        writer.digest(operation_root.identity)?;
-    }
-    root_integrity(b"runtime-ledger-composition", &writer.bytes)
+    root_integrity(
+        b"runtime-ledger-composition",
+        &json(&(
+            ledger.retired_counter(),
+            ledger.command_count,
+            ledger.command_tail.as_ref().map(|node| node.identity),
+            ledger.command_ids.as_ref().map(|node| node.identity),
+            ledger.operation_count,
+            ledger.unresolved_operation_count(),
+            ledger.operation_root.as_ref().map(|node| node.identity),
+        ))?,
+    )
 }
 
 fn validate_digest(digest: Digest, domain: DigestDomain) -> Result<(), RuntimeManifestError> {

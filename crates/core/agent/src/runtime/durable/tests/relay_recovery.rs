@@ -239,12 +239,10 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
             !matches!(cut, Cut::Oversized),
         );
         assert_eq!(
-            checkpoint.encoding_epoch(),
-            if matches!(cut, Cut::Oversized) {
-                39
-            } else {
-                40
-            }
+            RuntimeCheckpointCodec::bundle(&checkpoint, None)?
+                .root()
+                .codec_revision(),
+            41
         );
         let position = checkpoint.manifest().topology();
         let source =

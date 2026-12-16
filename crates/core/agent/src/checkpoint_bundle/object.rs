@@ -18,15 +18,12 @@ use plakous_model::{
 use crate::manifest::{
     DurableCommandRecord, FamilyArtifact, ModelRouteBinding, OperationRecordWire,
     ReconstructiveComponent, RuntimeContextState, RuntimeManifestError, ToolRuntimeManifest,
-    decode_bundle_binding, decode_bundle_command_record, decode_bundle_component,
-    decode_bundle_family_artifact, decode_bundle_history_segment, decode_bundle_metadata,
-    decode_bundle_provider_configuration, decode_bundle_stable_prefix, decode_bundle_tools,
-    encode_bundle_binding, encode_bundle_command_record, encode_bundle_component,
-    encode_bundle_family_artifact, encode_bundle_metadata_value,
-    encode_bundle_provider_configuration, encode_bundle_stable_prefix, encode_bundle_tools,
+    decode_bundle_component, decode_bundle_family_artifact, decode_bundle_history_segment,
+    decode_bundle_metadata, decode_bundle_provider_configuration, decode_bundle_stable_prefix,
+    encode_bundle_component, encode_bundle_family_artifact, encode_bundle_metadata_value,
+    encode_bundle_provider_configuration, encode_bundle_stable_prefix, json, parse,
 };
 
-#[cfg(test)]
 use super::RUNTIME_FORMAT_EPOCH;
 use super::wire::{
     parse_canonical, parse_checkpoint_root, parse_ledger, parse_manifest_root,
@@ -266,15 +263,14 @@ impl fmt::Debug for RuntimeObject {
     }
 }
 
-#[cfg(test)]
-pub(super) fn object_address(
+pub(crate) fn object_address(
     kind: RuntimeObjectKind,
     canonical_bytes: &[u8],
 ) -> Result<RuntimeObjectAddress, CheckpointBundleError> {
     object_address_at(kind, canonical_bytes, RUNTIME_FORMAT_EPOCH)
 }
 
-pub(crate) fn object_address_at(
+pub(super) fn object_address_at(
     kind: RuntimeObjectKind,
     canonical_bytes: &[u8],
     codec_revision: u32,
@@ -484,6 +480,12 @@ pub(super) fn canonical_child_specs(
             )]
         }
     };
+    if children
+        .iter()
+        .any(|(address, _)| address.codec_revision != epoch)
+    {
+        return Err(CheckpointBundleError::UnsupportedRevision);
+    }
     Ok(children)
 }
 
@@ -500,18 +502,10 @@ fn component_address(
 
 /// Content digest of the reconstructive-component object holding `component`;
 /// an operation record names its components by this digest.
-#[cfg(test)]
 pub(crate) fn component_object_digest(
     component: &ReconstructiveComponent,
 ) -> Result<Digest, RuntimeManifestError> {
-    component_object_digest_at(component, RUNTIME_FORMAT_EPOCH)
-}
-
-pub(crate) fn component_object_digest_at(
-    component: &ReconstructiveComponent,
-    epoch: u32,
-) -> Result<Digest, RuntimeManifestError> {
-    component_address(component, epoch)
+    component_address(component, RUNTIME_FORMAT_EPOCH)
         .map(|address| address.digest)
         .map_err(|error| match error {
             CheckpointBundleError::Manifest(error) => error,
@@ -586,24 +580,9 @@ canonical_value!(
     decode_bundle_provider_configuration,
     encode_bundle_provider_configuration
 );
-canonical_value!(
-    canonical_binding,
-    ModelRouteBinding,
-    decode_bundle_binding,
-    encode_bundle_binding
-);
-canonical_value!(
-    canonical_tools,
-    ToolRuntimeManifest,
-    decode_bundle_tools,
-    encode_bundle_tools
-);
-canonical_value!(
-    canonical_command,
-    DurableCommandRecord,
-    decode_bundle_command_record,
-    encode_bundle_command_record
-);
+canonical_value!(canonical_binding, ModelRouteBinding, parse, json);
+canonical_value!(canonical_tools, ToolRuntimeManifest, parse, json);
+canonical_value!(canonical_command, DurableCommandRecord, parse, json);
 canonical_value!(
     canonical_family_artifact,
     FamilyArtifact,

@@ -117,7 +117,7 @@ def runtime_epoch() -> None:
     assert len(rows) == 4 and all(len(row) == 3 for row in rows)
     assert all(re.fullmatch(r"[a-f0-9]{64}", digest) for row in rows for digest in row)
     pins = (
-        "const EXACT_40: ClosurePins = [\n"
+        "const EXACT_41: ClosurePins = [\n"
         + "".join(
             "    [\n" + "".join(f'        "{digest}",\n' for digest in row) + "    ],\n"
             for row in rows

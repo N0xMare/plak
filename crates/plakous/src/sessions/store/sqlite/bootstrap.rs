@@ -10,10 +10,9 @@ use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use super::{
-    ADMISSION_REVISION, AdmissionRevision, SCHEMA, SessionStoreError, SqliteSessionStore,
-    admit_readable_records, classify_bootstrap_connection, initialize_writer_epoch, map_io,
-    map_sqlite, require_readable_writer, validate_admission_counts, verify_contents,
-    verify_exact_schema, verify_foreign_keys, verify_sqlite_runtime,
+    ADMISSION_REVISION, AdmissionRevision, SessionStoreError, SqliteSessionStore,
+    admit_readable_records, classify_bootstrap_connection, map_io, map_sqlite,
+    require_writer_epoch, validate_admission_counts, verify_exact_schema, verify_sqlite_runtime,
 };
 
 const LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -81,16 +80,16 @@ fn run_with_deadline(
             Err(SessionStoreError::BootstrapBusy) if Instant::now() < deadline => {
                 std::thread::sleep(LOCK_RETRY);
             }
-            Ok(Some((mut writer, revision))) => {
+            Ok(Some(mut writer)) => {
                 if live {
-                    return migrate_with_backup(&mut writer, path, revision, cut);
+                    return migrate_with_backup(&mut writer, path, cut);
                 }
                 if let Some(deadline) = work_deadline {
                     writer
                         .progress_handler(4096, Some(move || Instant::now() >= deadline))
                         .map_err(map_sqlite)?;
                 }
-                return migrate(&mut writer, revision, true, || Ok(()), cut);
+                return migrate(&mut writer, || Ok(()), cut);
             }
             Ok(None) => return Ok(()),
             Err(error) => return Err(error),
@@ -98,10 +97,7 @@ fn run_with_deadline(
     }
 }
 
-fn retain_exclusive(
-    path: &Path,
-    live: bool,
-) -> Result<Option<(Connection, AdmissionRevision)>, SessionStoreError> {
+fn retain_exclusive(path: &Path, live: bool) -> Result<Option<Connection>, SessionStoreError> {
     let mut writer = open_writer(path)?;
     if !live {
         // A detached SQLite backup may not inherit the source's journal mode.
@@ -123,18 +119,14 @@ fn retain_exclusive(
         .map_err(bootstrap_lock_error)?;
     let (_, revision) = classify_bootstrap_connection(&lock)?;
     if revision == AdmissionRevision::Neutral {
-        require_readable_writer(&lock)?;
+        require_writer_epoch(&lock)?;
     }
     lock.commit().map_err(bootstrap_lock_error)?;
     if revision == AdmissionRevision::Indexed {
         return Ok(None);
     }
-    if revision == AdmissionRevision::Legacy {
-        writer
-            .execute_batch("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;")
-            .map_err(map_sqlite)?;
-    }
-    Ok(Some((writer, revision)))
+
+    Ok(Some(writer))
 }
 
 fn open_writer(path: &Path) -> Result<Connection, SessionStoreError> {
@@ -157,26 +149,18 @@ fn bootstrap_lock_error(error: rusqlite::Error) -> SessionStoreError {
 
 fn migrate(
     writer: &mut Connection,
-    revision: AdmissionRevision,
-    full_verification: bool,
     publish_backup: impl FnOnce() -> Result<(), SessionStoreError>,
     cut: impl Fn(&str),
 ) -> Result<(), SessionStoreError> {
     let tx = writer
         .transaction_with_behavior(TransactionBehavior::Exclusive)
         .map_err(bootstrap_lock_error)?;
-    if revision == AdmissionRevision::Legacy {
-        rebuild_objects(&tx)?;
-    }
+
     tx.execute_batch(ADMISSION_REVISION).map_err(map_sqlite)?;
     verify_exact_schema(&tx)?;
     admit_readable_records(&tx, AdmissionRevision::Indexed)?;
     validate_admission_counts(&tx)?;
-    match (revision, full_verification) {
-        (AdmissionRevision::Legacy, true) => verify_contents(&tx)?,
-        (AdmissionRevision::Legacy, false) => verify_foreign_keys(&tx)?,
-        _ => {}
-    }
+
     publish_backup()?;
     cut("before-commit");
     tx.commit().map_err(map_sqlite)?;
@@ -184,51 +168,9 @@ fn migrate(
     Ok(())
 }
 
-fn rebuild_objects(tx: &rusqlite::Transaction<'_>) -> Result<(), SessionStoreError> {
-    tx.execute_batch("ALTER TABLE runtime_objects RENAME TO runtime_objects_legacy;")
-        .map_err(map_sqlite)?;
-    tx.execute_batch(table_ddl("runtime_objects")?)
-        .map_err(map_sqlite)?;
-    tx.execute_batch(
-        "INSERT INTO runtime_objects(id,kind,codec,digest,byte_len)
-         SELECT id,kind,codec,digest,byte_len FROM runtime_objects_legacy;",
-    )
-    .map_err(map_sqlite)?;
-    let same_rows: bool = tx
-        .query_row(
-            "SELECT (SELECT count(*) FROM runtime_objects_legacy) =
-                    (SELECT count(*) FROM runtime_objects)
-                AND NOT EXISTS (
-                    SELECT id,kind,codec,digest,byte_len FROM runtime_objects_legacy
-                    EXCEPT SELECT id,kind,codec,digest,byte_len FROM runtime_objects
-                )",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite)?;
-    if !same_rows {
-        return Err(SessionStoreError::corrupt());
-    }
-    tx.execute_batch("DROP TABLE runtime_objects_legacy;")
-        .map_err(map_sqlite)?;
-    tx.execute_batch(table_ddl("runtime_writer")?)
-        .map_err(map_sqlite)?;
-    initialize_writer_epoch(tx)
-}
-
-fn table_ddl(name: &str) -> Result<&'static str, SessionStoreError> {
-    let prefix = format!("CREATE TABLE {name} (");
-    SCHEMA
-        .split(";\n")
-        .map(str::trim_start)
-        .find(|ddl| ddl.starts_with(&prefix))
-        .ok_or_else(SessionStoreError::corrupt)
-}
-
 fn migrate_with_backup(
     writer: &mut Connection,
     database: &Path,
-    revision: AdmissionRevision,
     cut: impl Fn(&str),
 ) -> Result<(), SessionStoreError> {
     let parent = database
@@ -238,17 +180,10 @@ fn migrate_with_backup(
     let staging = private_staging(parent)?;
     let pending = staging.join("copy.sqlite3");
     let result = copy_into(writer, &pending).and_then(|()| {
-        let stem = if revision == AdmissionRevision::Legacy {
-            "pre-codec-bootstrap"
-        } else {
-            "pre-admission-revision"
-        };
         migrate(
             writer,
-            revision,
-            false,
             || {
-                publish_copy(&pending, database, stem)?;
+                publish_copy(&pending, database, "pre-admission-revision")?;
                 File::open(parent)
                     .and_then(|directory| directory.sync_all())
                     .map_err(map_io)

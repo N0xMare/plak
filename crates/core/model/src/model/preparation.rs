@@ -4,7 +4,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::authority::{RuntimeModelAuthority, RuntimeModelAuthorityError};
@@ -19,36 +19,42 @@ use crate::{
 
 mod projection;
 
-/// Inspectable non-secret projection of one exact provider preparation.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct PreparedModelProjection {
-    pub(super) plan: Digest,
-    selected_provider_configuration: SelectedProviderConfigurationId,
-    effective_provider_configuration: EffectiveProviderConfigurationId,
-    pub(super) descriptor_binding: Digest,
-    pub(super) request: Digest,
-    pub(super) model_input: Digest,
-    pub(super) operation_root: ModelOperationRoot,
-    pub(super) attempt_id: AttemptId,
-    protocol_family: ProtocolId,
-    pub(super) dialect: ProtocolId,
-    pub(super) route: RouteId,
-    pub(super) authority: Digest,
-    pub(super) authority_class: Digest,
-    requested_model: ModelId,
-    pub(super) effective_model: ModelId,
-    adapter: ModelAdapterProfileId,
-    pub(super) lowering_revision: String,
-    projection_revision: String,
-    accounting_revision: String,
-    wire_digest: Digest,
-    wire_size: u64,
-    pub(super) token_projection: PreparedTokenProjection,
-    active_artifact: Option<Digest>,
-    cache_affinity: Option<Digest>,
-    cache_use: PreparedCacheUse,
-    output_limit: Option<PreparedOutputLimit>,
-    pub(super) identity: Digest,
+validated_struct! {
+    /// Inspectable non-secret projection of one exact provider preparation.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PreparedModelProjection {
+        pub(super) plan: Digest,
+        selected_provider_configuration: SelectedProviderConfigurationId,
+        effective_provider_configuration: EffectiveProviderConfigurationId,
+        pub(super) descriptor_binding: Digest,
+        pub(super) request: Digest,
+        pub(super) model_input: Digest,
+        pub(super) operation_root: ModelOperationRoot,
+        pub(super) attempt_id: AttemptId,
+        protocol_family: ProtocolId,
+        pub(super) dialect: ProtocolId,
+        pub(super) route: RouteId,
+        pub(super) authority: Digest,
+        pub(super) authority_class: Digest,
+        requested_model: ModelId,
+        pub(super) effective_model: ModelId,
+        adapter: ModelAdapterProfileId,
+        pub(super) lowering_revision: String,
+        projection_revision: String,
+        accounting_revision: String,
+        wire_digest: Digest,
+        wire_size: u64,
+        pub(super) token_projection: PreparedTokenProjection,
+        active_artifact: Option<Digest>,
+        cache_affinity: Option<Digest>,
+        cache_use: PreparedCacheUse,
+        output_limit: Option<PreparedOutputLimit>,
+        pub(super) identity: Digest,
+    }
+    |value| {
+        value.validate_recorded()
+    }
 }
 
 #[derive(Serialize)]
@@ -81,66 +87,42 @@ struct PreparedModelProjectionContent<'a> {
     output_limit: Option<Digest>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreparedModelProjectionWire {
-    plan: Digest,
-    selected_provider_configuration: SelectedProviderConfigurationId,
-    effective_provider_configuration: EffectiveProviderConfigurationId,
-    descriptor_binding: Digest,
-    request: Digest,
-    model_input: Digest,
-    operation_root: ModelOperationRoot,
-    attempt_id: AttemptId,
-    protocol_family: ProtocolId,
-    dialect: ProtocolId,
-    route: RouteId,
-    authority: Digest,
-    authority_class: Digest,
-    requested_model: ModelId,
-    effective_model: ModelId,
-    adapter: ModelAdapterProfileId,
-    lowering_revision: String,
-    projection_revision: String,
-    accounting_revision: String,
-    wire_digest: Digest,
-    wire_size: u64,
-    token_projection: PreparedTokenProjection,
-    active_artifact: Option<Digest>,
-    cache_affinity: Option<Digest>,
-    cache_use: PreparedCacheUse,
-    output_limit: Option<PreparedOutputLimit>,
-    identity: Digest,
-}
-
 /// Maximum exact credential-free wire body represented by one preparation.
 pub const MAX_PREPARED_WIRE_BYTES: u64 = 32_000_000;
 
 const MAX_PREPARATION_LABEL_BYTES: usize = 128;
 
-/// Runtime-owned, redaction-protected identity for one branch cache epoch.
-///
-/// The bounded opaque value is retained and serialized so decode can recompute
-/// the session/branch/epoch binding; `Debug` and ordinary accessors never expose
-/// it. The derived identity is deliberately separate from account and credential
-/// authority: it grants neither authentication nor route access.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-pub struct ModelCacheAffinity {
-    session: SessionId,
-    branch: BranchId,
-    epoch: u64,
-    opaque: [u8; 32],
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelCacheAffinityWire {
-    session: SessionId,
-    branch: BranchId,
-    epoch: u64,
-    opaque: [u8; 32],
-    identity: Digest,
+validated_struct! {
+    /// Runtime-owned, redaction-protected identity for one branch cache epoch.
+    ///
+    /// The bounded opaque value is retained and serialized so decode can recompute
+    /// the session/branch/epoch binding; `Debug` and ordinary accessors never expose
+    /// it. The derived identity is deliberately separate from account and credential
+    /// authority: it grants neither authentication nor route access.
+    #[derive(Clone, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ModelCacheAffinity {
+        session: SessionId,
+        branch: BranchId,
+        epoch: u64,
+        opaque: [u8; 32],
+        identity: Digest,
+    }
+    |wire| {
+        if wire.opaque.iter().all(|byte| *byte == 0) {
+            return Err(serde::de::Error::custom(
+                ModelCacheAffinityError::InvalidEntropy,
+            ));
+        }
+        let expected = cache_affinity_identity(wire.session, wire.branch, wire.epoch, &wire.opaque)
+            .map_err(serde::de::Error::custom)?;
+        if expected != wire.identity {
+            return Err(serde::de::Error::custom(
+                PreparedCallError::IntegrityMismatch,
+            ));
+        }
+        Ok(wire)
+    }
 }
 
 impl ModelCacheAffinity {
@@ -190,34 +172,6 @@ impl ModelCacheAffinity {
     #[must_use]
     pub const fn identity(&self) -> Digest {
         self.identity
-    }
-}
-
-impl<'de> Deserialize<'de> for ModelCacheAffinity {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ModelCacheAffinityWire::deserialize(deserializer)?;
-        if wire.opaque.iter().all(|byte| *byte == 0) {
-            return Err(serde::de::Error::custom(
-                ModelCacheAffinityError::InvalidEntropy,
-            ));
-        }
-        let expected = cache_affinity_identity(wire.session, wire.branch, wire.epoch, &wire.opaque)
-            .map_err(serde::de::Error::custom)?;
-        if expected != wire.identity {
-            return Err(serde::de::Error::custom(
-                PreparedCallError::IntegrityMismatch,
-            ));
-        }
-        Ok(Self {
-            session: wire.session,
-            branch: wire.branch,
-            epoch: wire.epoch,
-            opaque: wire.opaque,
-            identity: wire.identity,
-        })
     }
 }
 
@@ -490,30 +444,74 @@ pub enum PreparedCacheUse {
     },
 }
 
-/// Complete prepared token projection plus an optional release-verified count fact.
-///
-/// The projection identity is derived from the exact credential-free wire body,
-/// not from a caller estimate or a generic canonical request.
-#[derive(Clone, Debug, Serialize)]
-pub struct PreparedTokenProjection {
-    wire_digest: Digest,
-    wire_size: u64,
-    observation: Option<CountObservation>,
-    identity: Digest,
-    /// Byte composition of the same wire body, when the preparing provider
-    /// measured it. Presentation-only and outside the identity: the digest
-    /// and size already bind the exact body the parts describe.
-    input_parts: Option<crate::ContextInputParts>,
-    /// Item measurements of the same body, held only by the live preparation.
-    /// A round's record references them by `wire_input_identity`, so a
-    /// persisted projection costs O(1) in the request's item count.
-    #[serde(skip)]
-    wire_input: Option<crate::ContextWireInput>,
-    wire_input_identity: Option<Digest>,
-    #[serde(skip)]
-    request_anchor: Option<crate::ContextRequestAnchor>,
-    request_anchor_identity: Option<Digest>,
-    require_input_bound: bool,
+validated_struct! {
+    /// Complete prepared token projection plus an optional release-verified count fact.
+    ///
+    /// The projection identity is derived from the exact credential-free wire body,
+    /// not from a caller estimate or a generic canonical request.
+    #[derive(Clone, Debug, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PreparedTokenProjection {
+        wire_digest: Digest,
+        wire_size: u64,
+        observation: Option<CountObservation>,
+        identity: Digest,
+        /// Byte composition of the same wire body, when the preparing provider
+        /// measured it. Presentation-only and outside the identity: the digest
+        /// and size already bind the exact body the parts describe.
+        input_parts: Option<crate::ContextInputParts>,
+        /// Item measurements of the same body, held only by the live preparation.
+        /// A round's record references them by `wire_input_identity`, so a
+        /// persisted projection costs O(1) in the request's item count.
+        #[serde(skip)]
+        wire_input: Option<crate::ContextWireInput>,
+        wire_input_identity: Option<Digest>,
+        #[serde(skip)]
+        request_anchor: Option<crate::ContextRequestAnchor>,
+        request_anchor_identity: Option<Digest>,
+        require_input_bound: bool,
+    }
+    |wire| {
+        let mut value = Self::new(wire.wire_digest, wire.wire_size, wire.observation)
+            .map_err(serde::de::Error::custom)?;
+        let measured = |digest: Option<Digest>| {
+            digest.is_none_or(|digest| {
+                validate_prepared_digest(digest, DigestDomain::TokenMeasurement).is_ok()
+                    && digest.version() == 5
+            })
+        };
+        let consistent = match wire.wire_input_identity {
+            // An unmeasured projection binds no item, anchor or bound
+            // authority, so its identity is recomputed from the body facts.
+            None => {
+                value.identity == wire.identity
+                    && wire.request_anchor_identity.is_none()
+                    && !wire.require_input_bound
+            }
+            // A measured identity binds the item list this record references
+            // but does not carry, so it is not re-derived here: the enclosing
+            // record identity integrity-binds it with every retained byte. The
+            // three references name distinct objects and never coincide.
+            Some(reference) => {
+                measured(Some(reference))
+                    && measured(Some(wire.identity))
+                    && measured(wire.request_anchor_identity)
+                    && wire.identity != reference
+                    && wire.request_anchor_identity != Some(reference)
+                    && wire.request_anchor_identity != Some(wire.identity)
+            }
+        };
+        if !consistent {
+            return Err(serde::de::Error::custom(
+                PreparedCallError::IntegrityMismatch,
+            ));
+        }
+        value.wire_input_identity = wire.wire_input_identity;
+        value.request_anchor_identity = wire.request_anchor_identity;
+        value.require_input_bound = wire.require_input_bound;
+        value.identity = wire.identity;
+        Ok(value.with_input_parts(wire.input_parts))
+    }
 }
 
 impl PartialEq for PreparedTokenProjection {
@@ -522,20 +520,6 @@ impl PartialEq for PreparedTokenProjection {
     }
 }
 impl Eq for PreparedTokenProjection {}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreparedTokenProjectionWire {
-    wire_digest: Digest,
-    wire_size: u64,
-    observation: Option<CountObservation>,
-    identity: Digest,
-    #[serde(default)]
-    input_parts: Option<crate::ContextInputParts>,
-    wire_input_identity: Option<Digest>,
-    request_anchor_identity: Option<Digest>,
-    require_input_bound: bool,
-}
 
 impl PreparedTokenProjection {
     /// Binds count evidence, when present, to one exact complete lowered body.
@@ -742,54 +726,6 @@ impl PreparedTokenProjection {
     }
 }
 
-impl<'de> Deserialize<'de> for PreparedTokenProjection {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = PreparedTokenProjectionWire::deserialize(deserializer)?;
-        let mut value = Self::new(wire.wire_digest, wire.wire_size, wire.observation)
-            .map_err(serde::de::Error::custom)?;
-        let measured = |digest: Option<Digest>| {
-            digest.is_none_or(|digest| {
-                validate_prepared_digest(digest, DigestDomain::TokenMeasurement).is_ok()
-                    && digest.version() == 5
-            })
-        };
-        let consistent = match wire.wire_input_identity {
-            // An unmeasured projection binds no item, anchor or bound
-            // authority, so its identity is recomputed from the body facts.
-            None => {
-                value.identity == wire.identity
-                    && wire.request_anchor_identity.is_none()
-                    && !wire.require_input_bound
-            }
-            // A measured identity binds the item list this record references
-            // but does not carry, so it is not re-derived here: the enclosing
-            // record identity integrity-binds it with every retained byte. The
-            // three references name distinct objects and never coincide.
-            Some(reference) => {
-                measured(Some(reference))
-                    && measured(Some(wire.identity))
-                    && measured(wire.request_anchor_identity)
-                    && wire.identity != reference
-                    && wire.request_anchor_identity != Some(reference)
-                    && wire.request_anchor_identity != Some(wire.identity)
-            }
-        };
-        if !consistent {
-            return Err(serde::de::Error::custom(
-                PreparedCallError::IntegrityMismatch,
-            ));
-        }
-        value.wire_input_identity = wire.wire_input_identity;
-        value.request_anchor_identity = wire.request_anchor_identity;
-        value.require_input_bound = wire.require_input_bound;
-        value.identity = wire.identity;
-        Ok(value.with_input_parts(wire.input_parts))
-    }
-}
-
 /// Provider-owned source of one authoritative prepared output limit.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -812,20 +748,41 @@ pub enum PreparedOutputLimitSource {
     },
 }
 
-/// Proof of one authoritative nonzero output maximum for a prepared call.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct PreparedOutputLimit {
-    tokens: NonZeroU32,
-    source: PreparedOutputLimitSource,
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreparedOutputLimitWire {
-    tokens: NonZeroU32,
-    source: PreparedOutputLimitSource,
-    identity: Digest,
+validated_struct! {
+    /// Proof of one authoritative nonzero output maximum for a prepared call.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PreparedOutputLimit {
+        tokens: NonZeroU32,
+        source: PreparedOutputLimitSource,
+        identity: Digest,
+    }
+    |wire| {
+        match &wire.source {
+            PreparedOutputLimitSource::EnforcedWireMaximum {
+                wire_field,
+                wire_digest,
+                lowering_revision,
+            } => {
+                validate_preparation_label(wire_field)
+                    .and_then(|()| validate_preparation_label(lowering_revision))
+                    .and_then(|()| validate_prepared_digest(*wire_digest, DigestDomain::Blob))
+                    .map_err(serde::de::Error::custom)?;
+            }
+            PreparedOutputLimitSource::ReleaseVerifiedHardCap { certificate, scope } => {
+                validate_prepared_digest(*certificate, DigestDomain::ContextBudget)
+                    .and_then(|()| validate_prepared_digest(*scope, DigestDomain::ContextBudget))
+                    .map_err(serde::de::Error::custom)?;
+            }
+        }
+        let value = Self::seal(wire.tokens, wire.source).map_err(serde::de::Error::custom)?;
+        if value.identity != wire.identity {
+            return Err(serde::de::Error::custom(
+                PreparedCallError::IntegrityMismatch,
+            ));
+        }
+        Ok(value)
+    }
 }
 
 impl PreparedOutputLimit {
@@ -928,39 +885,6 @@ impl PreparedOutputLimit {
     #[must_use]
     pub const fn identity(&self) -> Digest {
         self.identity
-    }
-}
-
-impl<'de> Deserialize<'de> for PreparedOutputLimit {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = PreparedOutputLimitWire::deserialize(deserializer)?;
-        match &wire.source {
-            PreparedOutputLimitSource::EnforcedWireMaximum {
-                wire_field,
-                wire_digest,
-                lowering_revision,
-            } => {
-                validate_preparation_label(wire_field)
-                    .and_then(|()| validate_preparation_label(lowering_revision))
-                    .and_then(|()| validate_prepared_digest(*wire_digest, DigestDomain::Blob))
-                    .map_err(serde::de::Error::custom)?;
-            }
-            PreparedOutputLimitSource::ReleaseVerifiedHardCap { certificate, scope } => {
-                validate_prepared_digest(*certificate, DigestDomain::ContextBudget)
-                    .and_then(|()| validate_prepared_digest(*scope, DigestDomain::ContextBudget))
-                    .map_err(serde::de::Error::custom)?;
-            }
-        }
-        let value = Self::seal(wire.tokens, wire.source).map_err(serde::de::Error::custom)?;
-        if value.identity != wire.identity {
-            return Err(serde::de::Error::custom(
-                PreparedCallError::IntegrityMismatch,
-            ));
-        }
-        Ok(value)
     }
 }
 

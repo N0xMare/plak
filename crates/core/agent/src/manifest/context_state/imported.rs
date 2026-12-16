@@ -1,13 +1,13 @@
 //! Semantic committed selections, never reconstructed historical admission evidence.
 use super::{
     CanonicalHistory, CheckpointId, Digest, DigestDomain, EntryId, HistorySegment,
-    HistorySegmentKind, MAX_RUNTIME_RECORDS, Reader, RuntimeCompactionStrategy,
-    RuntimeContextState, RuntimeManifestError, Writer, validate_digest,
+    HistorySegmentKind, MAX_RUNTIME_RECORDS, RuntimeCompactionStrategy, RuntimeContextState,
+    RuntimeManifestError, validate_digest,
 };
 
 /// Semantic facts decoded from a persisted imported compaction selection.
 #[doc(hidden)]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ImportedCompactionFacts {
     pub source_checkpoint: CheckpointId,
     pub source_operation: Option<Digest>,
@@ -20,7 +20,7 @@ pub struct ImportedCompactionFacts {
 
 /// Current-native identities derived from semantic imported facts.
 #[doc(hidden)]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ImportedCompactionSelection {
     facts: ImportedCompactionFacts,
     prefix: Digest,
@@ -119,64 +119,6 @@ impl ImportedCompactionSelection {
             return Err(RuntimeManifestError::InvalidCompactionProvenance);
         }
         Ok(())
-    }
-
-    pub(super) fn write(&self, writer: &mut Writer) -> Result<(), RuntimeManifestError> {
-        self.validate()?;
-        writer.id(self.facts.source_checkpoint.as_uuid());
-        writer.optional(self.facts.source_operation.is_some());
-        if let Some(operation) = self.facts.source_operation {
-            writer.digest(operation)?;
-        }
-        writer.id(self.facts.summary_entry.as_uuid());
-        writer.u32(self.facts.prefix_segments);
-        writer.u32(self.facts.trailing_segments);
-        writer.optional(self.facts.strategy.is_some());
-        if let Some(strategy) = self.facts.strategy {
-            writer.u8(strategy.tag());
-            writer.u32(
-                self.facts
-                    .replaced_segments
-                    .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?,
-            );
-        }
-        writer.digest(self.prefix)?;
-        writer.digest(self.summary)
-    }
-
-    pub(super) fn read(reader: &mut Reader<'_>) -> Result<Self, RuntimeManifestError> {
-        let source_checkpoint = reader.checkpoint_id()?;
-        let source_operation = reader
-            .optional()?
-            .then(|| reader.digest(Some(DigestDomain::ProviderOperation)))
-            .transpose()?;
-        let summary_entry = reader.entry_id()?;
-        let prefix_segments = reader.u32()?;
-        let trailing_segments = reader.u32()?;
-        let recorded = reader
-            .optional()?
-            .then(|| {
-                Ok::<_, RuntimeManifestError>((
-                    RuntimeCompactionStrategy::from_tag(reader.u8()?)?,
-                    reader.u32()?,
-                ))
-            })
-            .transpose()?;
-        let selection = Self {
-            facts: ImportedCompactionFacts {
-                source_checkpoint,
-                source_operation,
-                summary_entry,
-                prefix_segments,
-                trailing_segments,
-                strategy: recorded.map(|(strategy, _)| strategy),
-                replaced_segments: recorded.map(|(_, count)| count),
-            },
-            prefix: reader.digest(Some(DigestDomain::CanonicalHistory))?,
-            summary: reader.digest(Some(DigestDomain::CanonicalHistorySegment))?,
-        };
-        selection.validate()?;
-        Ok(selection)
     }
 }
 

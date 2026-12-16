@@ -782,7 +782,7 @@ fn checkpoint_commit_identity_golden_matrix_is_debug_independent() -> TestResult
     let cases = [
         (
             RuntimeLifecycle::Quiescent,
-            "43a06133f79f1ff2c1a67163c29d767dc015befb13c0d71bc48230efde527262",
+            "d96a275f7f1907e5db6934fd416e78930c4441339a2d13ddefab85237acae8a1",
         ),
         (
             RuntimeLifecycle::Working {
@@ -804,7 +804,7 @@ fn checkpoint_commit_identity_golden_matrix_is_debug_independent() -> TestResult
                     )?,
                 ],
             },
-            "0a64c87d70a88d59bb1705f0a4366b1456d6bdd5628241b23f9b467793e00025",
+            "1afa7ba66297dc45f90961c0f47df44c9ef9bdd548033335e3a223b6a655535b",
         ),
         (
             RuntimeLifecycle::Working {
@@ -826,7 +826,7 @@ fn checkpoint_commit_identity_golden_matrix_is_debug_independent() -> TestResult
                     )?,
                 ],
             },
-            "71f651558db06e9bd1f8518f6876b6fd4e00a2df4738edb12de0a6c76835cd95",
+            "3ed37dd806faf0d49edfd7ac323e28b2f85c5074111961e4a523b5cb43e22765",
         ),
         (
             RuntimeLifecycle::Working {
@@ -841,7 +841,7 @@ fn checkpoint_commit_identity_golden_matrix_is_debug_independent() -> TestResult
                     RecoveryAction::CommitRecovery,
                 )?],
             },
-            "3b3132ca5a45944f52c77e92bb3b59d71013a611e61f890de10f733874134ea9",
+            "ec31046312b1579729b6b653769deb635e8bb786b7cc4b3d9e4049a8d62e6bd5",
         ),
         (
             RuntimeLifecycle::Working {
@@ -856,7 +856,7 @@ fn checkpoint_commit_identity_golden_matrix_is_debug_independent() -> TestResult
                     RecoveryAction::FinalizationRequired,
                 )?],
             },
-            "43afc529aeec7e74d2918e29206ab265ea8ac631cbe6a95f4c13d20926f205cb",
+            "f043ff4f7babb2f9d4b9ee7a198ed184d9dbec3081608f3f5b28c1e8a73cfa68",
         ),
     ];
     let checkpoint_id = CheckpointId::try_from(uuid::Uuid::from_u128(0x600))?;
@@ -879,7 +879,7 @@ fn checkpoint_commit_identity_golden_matrix_is_debug_independent() -> TestResult
         family_artifact: None,
     })?;
     publication_goldens::assert_publication_pin(
-        "cfb28d77c343169bc42484b630242a4caf31007f8fecc8f770b9b8758139d7a4",
+        "05337e691cf4c8747fee39790dbdbaef7695dcd1dff0abcfecda230ac4aea81f",
         &named_identity.to_string(),
     );
     let actual = cases

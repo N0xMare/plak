@@ -63,27 +63,6 @@ impl RuntimeComponentKind {
             _ => MAX_RUNTIME_COMPONENT_BYTES,
         }
     }
-
-    pub(super) fn from_tag(tag: u8) -> Result<Self, RuntimeManifestError> {
-        match tag {
-            1 => Ok(Self::HarnessPlan),
-            2 => Ok(Self::ContextState),
-            3 => Ok(Self::ModelDescriptor),
-            4 => Ok(Self::AdmissionEvidence),
-            5 => Ok(Self::ProfileBinding),
-            6 => Ok(Self::ToolRegistry),
-            7 => Ok(Self::ToolExposure),
-            8 => Ok(Self::ExecutionEnvironment),
-            9 => Ok(Self::EffectPolicy),
-            10 => Ok(Self::Command),
-            11 => Ok(Self::Operation),
-            12 => Ok(Self::FamilyBinding),
-            _ => Err(RuntimeManifestError::UnknownTag {
-                field: "runtime component",
-                tag,
-            }),
-        }
-    }
 }
 
 impl ReconstructiveComponent {

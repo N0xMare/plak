@@ -1,6 +1,5 @@
 //! Bounded canonical persistence for the harness-plan component of rehydration.
 //!
-//! This is deliberately not the full session rehydration manifest promised by
 //! It preserves only immutable profile-compiler facts and carries no
 //! session topology, conversation state, providers, credentials, callbacks,
 //! executors, or trait objects.
@@ -22,21 +21,21 @@ use crate::profile::{
 /// Application/runtime-policy interpretation bound into the harness-plan
 /// component. Frozen; a change bumps the runtime format epoch instead.
 pub const RUNTIME_POLICY_REVISION: u32 = 5;
-/// Canonical binary envelope format emitted by this codec.
-pub const HARNESS_PLAN_COMPONENT_FORMAT_VERSION: u32 = 1;
+/// Canonical JSON envelope format emitted by this codec.
+pub const HARNESS_PLAN_COMPONENT_FORMAT_VERSION: u32 = 2;
 /// Hard limit for one encoded envelope.
 pub(crate) const MAX_HARNESS_PLAN_COMPONENT_BYTES: usize = 2 * 1024 * 1024;
 
-const MAGIC: &[u8; 8] = b"PLAKHPC\0";
+const MAGIC: &str = "PLAKHPC";
 const ENVELOPE_KIND: u8 = 1;
-const DIGEST_ALGORITHM_SHA256: u8 = 1;
 const MANIFEST_DIGEST_VERSION: u32 = 1;
 const MAX_PROFILE_BYTES: usize = 256 * 1024;
 const MAX_INPUT_BYTES: usize = 512 * 1024;
 const MAX_PLAN_BYTES: usize = 1024 * 1024;
 
 /// Reconstructible neutral facts for one harness plan, not a session snapshot.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HarnessPlanComponentManifest {
     profile_schema_version: u32,
     compiler_revision: u32,
@@ -45,11 +44,30 @@ pub struct HarnessPlanComponentManifest {
     profile_encoding_version: u32,
     compiler_input_encoding_version: u32,
     resolved_plan_encoding_version: u32,
+    #[serde(with = "canonical_json")]
     profile_bytes: Vec<u8>,
+    #[serde(with = "canonical_json")]
     compiler_input_bytes: Vec<u8>,
+    #[serde(with = "canonical_json")]
     resolved_plan_bytes: Vec<u8>,
     profile_digest: Digest,
     resolved_plan_digest: Digest,
+}
+
+// These three codecs already emit JSON. Embed their exact bytes without
+// charging a second encoding against the plan's envelope limit.
+mod canonical_json {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde_json::value::RawValue;
+
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        let raw: &RawValue = serde_json::from_slice(bytes).map_err(serde::ser::Error::custom)?;
+        raw.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<Vec<u8>, D::Error> {
+        Ok(<&RawValue>::deserialize(decoder)?.get().as_bytes().to_vec())
+    }
 }
 
 impl fmt::Debug for HarnessPlanComponentManifest {
@@ -161,7 +179,7 @@ impl HarnessPlanComponentEnvelope {
         })
     }
 
-    /// Encodes this component in its sole canonical binary representation.
+    /// Encodes this component in its sole canonical JSON representation.
     ///
     /// # Errors
     ///
@@ -169,19 +187,14 @@ impl HarnessPlanComponentEnvelope {
     pub fn encode(&self) -> Result<Vec<u8>, HarnessManifestCodecError> {
         let body = encode_manifest(&self.manifest)?;
         let integrity = digest_manifest_bytes(&body)?;
-        let body_len =
-            u32::try_from(body.len()).map_err(|_| HarnessManifestCodecError::EnvelopeTooLarge)?;
-        let mut bytes = Vec::with_capacity(8 + 4 + 1 + 4 + body.len() + 1 + 4 + 32);
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&HARNESS_PLAN_COMPONENT_FORMAT_VERSION.to_be_bytes());
-        bytes.push(ENVELOPE_KIND);
-        bytes.extend_from_slice(&body_len.to_be_bytes());
-        bytes.extend_from_slice(&body);
-        write_digest_payload(
-            &mut bytes,
-            &integrity,
-            DigestDomain::HarnessPlanComponentManifest,
-        )?;
+        let bytes = serde_json::to_vec(&(
+            MAGIC,
+            HARNESS_PLAN_COMPONENT_FORMAT_VERSION,
+            ENVELOPE_KIND,
+            &self.manifest,
+            integrity,
+        ))
+        .map_err(|_| HarnessManifestCodecError::Malformed)?;
         if bytes.len() > MAX_HARNESS_PLAN_COMPONENT_BYTES {
             return Err(HarnessManifestCodecError::EnvelopeTooLarge);
         }
@@ -355,75 +368,59 @@ fn encode_manifest(
         &manifest.compiler_input_bytes,
         &manifest.resolved_plan_bytes,
     )?;
-    let mut out = Vec::new();
-    for value in [
-        manifest.profile_schema_version,
-        manifest.compiler_revision,
-        manifest.strategy_catalog_revision,
-        manifest.runtime_policy_version,
-        manifest.profile_encoding_version,
-        manifest.compiler_input_encoding_version,
-        manifest.resolved_plan_encoding_version,
-    ] {
-        out.extend_from_slice(&value.to_be_bytes());
+    if manifest.profile_encoding_version == 0
+        || manifest.compiler_input_encoding_version == 0
+        || manifest.resolved_plan_encoding_version == 0
+    {
+        return Err(HarnessManifestCodecError::ZeroVersion);
     }
-    write_bounded_bytes(&mut out, &manifest.profile_bytes, MAX_PROFILE_BYTES)?;
-    write_bounded_bytes(&mut out, &manifest.compiler_input_bytes, MAX_INPUT_BYTES)?;
-    write_bounded_bytes(&mut out, &manifest.resolved_plan_bytes, MAX_PLAN_BYTES)?;
-    write_digest_payload(
-        &mut out,
-        &manifest.profile_digest,
-        DigestDomain::HarnessProfileSpec,
-    )?;
-    write_digest_payload(
-        &mut out,
-        &manifest.resolved_plan_digest,
-        DigestDomain::ResolvedHarnessPlan,
-    )?;
-    Ok(out)
+    if manifest.profile_digest.domain() != DigestDomain::HarnessProfileSpec
+        || manifest.resolved_plan_digest.domain() != DigestDomain::ResolvedHarnessPlan
+    {
+        return Err(HarnessManifestCodecError::InvalidDigest);
+    }
+    serde_json::to_vec(manifest).map_err(|_| HarnessManifestCodecError::Malformed)
 }
 
 fn decode_envelope(
     bytes: &[u8],
 ) -> Result<HarnessPlanComponentEnvelope, HarnessManifestCodecError> {
+    use serde::Deserialize;
     if bytes.len() > MAX_HARNESS_PLAN_COMPONENT_BYTES {
         return Err(HarnessManifestCodecError::EnvelopeTooLarge);
     }
-    let mut reader = Reader::new(bytes);
-    if reader.take(MAGIC.len())? != MAGIC {
+    let mut decoder = serde_json::Deserializer::from_slice(bytes);
+    let (magic, found, tag, manifest, integrity): (
+        &str,
+        u32,
+        u8,
+        HarnessPlanComponentManifest,
+        Digest,
+    ) = Deserialize::deserialize(&mut decoder).map_err(|_| HarnessManifestCodecError::Malformed)?;
+    decoder
+        .end()
+        .map_err(|_| HarnessManifestCodecError::TrailingBytes)?;
+    if magic != MAGIC {
         return Err(HarnessManifestCodecError::InvalidMagic);
     }
-    let version = reader.u32()?;
-    if version != HARNESS_PLAN_COMPONENT_FORMAT_VERSION {
-        return Err(HarnessManifestCodecError::UnsupportedEnvelopeVersion { found: version });
+    if found != HARNESS_PLAN_COMPONENT_FORMAT_VERSION {
+        return Err(HarnessManifestCodecError::UnsupportedEnvelopeVersion { found });
     }
-    let kind = reader.u8()?;
-    if kind != ENVELOPE_KIND {
-        return Err(HarnessManifestCodecError::UnknownTag { tag: kind });
+    if tag != ENVELOPE_KIND {
+        return Err(HarnessManifestCodecError::UnknownTag { tag });
     }
-    let body_len = reader.length(MAX_HARNESS_PLAN_COMPONENT_BYTES)?;
-    let body = reader.take(body_len)?;
-    let integrity = reader.digest(DigestDomain::HarnessPlanComponentManifest)?;
-    reader.finish()?;
-    if digest_manifest_bytes(body)? != integrity {
+    if integrity.domain() != DigestDomain::HarnessPlanComponentManifest {
+        return Err(HarnessManifestCodecError::InvalidDigest);
+    }
+    if digest_manifest_bytes(&encode_manifest(&manifest)?)? != integrity {
         return Err(HarnessManifestCodecError::IntegrityMismatch);
     }
-    let mut body_reader = Reader::new(body);
-    let manifest = HarnessPlanComponentManifest {
-        profile_schema_version: body_reader.u32()?,
-        compiler_revision: body_reader.u32()?,
-        strategy_catalog_revision: body_reader.u32()?,
-        runtime_policy_version: body_reader.nonzero_u32()?,
-        profile_encoding_version: body_reader.nonzero_u32()?,
-        compiler_input_encoding_version: body_reader.nonzero_u32()?,
-        resolved_plan_encoding_version: body_reader.nonzero_u32()?,
-        profile_bytes: body_reader.bytes(MAX_PROFILE_BYTES)?,
-        compiler_input_bytes: body_reader.bytes(MAX_INPUT_BYTES)?,
-        resolved_plan_bytes: body_reader.bytes(MAX_PLAN_BYTES)?,
-        profile_digest: body_reader.digest(DigestDomain::HarnessProfileSpec)?,
-        resolved_plan_digest: body_reader.digest(DigestDomain::ResolvedHarnessPlan)?,
-    };
-    body_reader.finish()?;
+    if serde_json::to_vec(&(magic, found, tag, &manifest, integrity))
+        .map_err(|_| HarnessManifestCodecError::Malformed)?
+        != bytes
+    {
+        return Err(HarnessManifestCodecError::Malformed);
+    }
     Ok(HarnessPlanComponentEnvelope { manifest })
 }
 
@@ -434,35 +431,6 @@ fn digest_manifest_bytes(bytes: &[u8]) -> Result<Digest, HarnessManifestCodecErr
         &[bytes],
     )
     .map_err(|error| HarnessManifestCodecError::Profile(error.into()))
-}
-
-fn write_bounded_bytes(
-    out: &mut Vec<u8>,
-    bytes: &[u8],
-    max: usize,
-) -> Result<(), HarnessManifestCodecError> {
-    if bytes.len() > max {
-        return Err(HarnessManifestCodecError::ComponentTooLarge);
-    }
-    let len =
-        u32::try_from(bytes.len()).map_err(|_| HarnessManifestCodecError::ComponentTooLarge)?;
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(bytes);
-    Ok(())
-}
-
-fn write_digest_payload(
-    out: &mut Vec<u8>,
-    digest: &Digest,
-    expected_domain: DigestDomain,
-) -> Result<(), HarnessManifestCodecError> {
-    if digest.domain() != expected_domain || digest.version() == 0 {
-        return Err(HarnessManifestCodecError::InvalidDigest);
-    }
-    out.push(DIGEST_ALGORITHM_SHA256);
-    out.extend_from_slice(&digest.version().to_be_bytes());
-    out.extend_from_slice(digest.bytes());
-    Ok(())
 }
 
 fn check_component_bounds(
@@ -477,87 +445,6 @@ fn check_component_bounds(
         return Err(HarnessManifestCodecError::ComponentTooLarge);
     }
     Ok(())
-}
-
-struct Reader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> Reader<'a> {
-    const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8], HarnessManifestCodecError> {
-        let end = self
-            .offset
-            .checked_add(len)
-            .ok_or(HarnessManifestCodecError::Malformed)?;
-        let value = self
-            .bytes
-            .get(self.offset..end)
-            .ok_or(HarnessManifestCodecError::Malformed)?;
-        self.offset = end;
-        Ok(value)
-    }
-
-    fn u8(&mut self) -> Result<u8, HarnessManifestCodecError> {
-        self.take(1).map(|bytes| bytes[0])
-    }
-
-    fn u32(&mut self) -> Result<u32, HarnessManifestCodecError> {
-        let bytes: [u8; 4] = self
-            .take(4)?
-            .try_into()
-            .map_err(|_| HarnessManifestCodecError::Malformed)?;
-        Ok(u32::from_be_bytes(bytes))
-    }
-
-    fn nonzero_u32(&mut self) -> Result<u32, HarnessManifestCodecError> {
-        let value = self.u32()?;
-        if value == 0 {
-            Err(HarnessManifestCodecError::ZeroVersion)
-        } else {
-            Ok(value)
-        }
-    }
-
-    fn length(&mut self, max: usize) -> Result<usize, HarnessManifestCodecError> {
-        let len = usize::try_from(self.u32()?).map_err(|_| HarnessManifestCodecError::Malformed)?;
-        if len > max {
-            Err(HarnessManifestCodecError::ComponentTooLarge)
-        } else {
-            Ok(len)
-        }
-    }
-
-    fn bytes(&mut self, max: usize) -> Result<Vec<u8>, HarnessManifestCodecError> {
-        let len = self.length(max)?;
-        Ok(self.take(len)?.to_vec())
-    }
-
-    fn digest(&mut self, domain: DigestDomain) -> Result<Digest, HarnessManifestCodecError> {
-        let tag = self.u8()?;
-        if tag != DIGEST_ALGORITHM_SHA256 {
-            return Err(HarnessManifestCodecError::UnknownTag { tag });
-        }
-        let version = self.nonzero_u32()?;
-        let bytes: [u8; 32] = self
-            .take(32)?
-            .try_into()
-            .map_err(|_| HarnessManifestCodecError::Malformed)?;
-        Digest::from_sha256_bytes(domain, version, bytes)
-            .map_err(|_| HarnessManifestCodecError::InvalidDigest)
-    }
-
-    fn finish(self) -> Result<(), HarnessManifestCodecError> {
-        if self.offset == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(HarnessManifestCodecError::TrailingBytes)
-        }
-    }
 }
 
 /// Fail-closed framing and validation errors for persisted component bytes.
@@ -582,13 +469,13 @@ pub enum HarnessManifestCodecError {
     /// The fixed envelope magic is absent.
     #[error("invalid harness-plan component magic")]
     InvalidMagic,
-    /// The outer binary envelope version is not implemented.
+    /// The outer JSON envelope version is not implemented.
     #[error("unsupported harness-plan component envelope version {found}")]
     UnsupportedEnvelopeVersion {
         /// Persisted envelope version.
         found: u32,
     },
-    /// A closed binary tag is not implemented.
+    /// A closed JSON tag is not implemented.
     #[error("unknown harness-plan component tag {tag}")]
     UnknownTag {
         /// Persisted tag.

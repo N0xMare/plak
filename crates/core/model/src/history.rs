@@ -8,7 +8,7 @@ use std::slice;
 use std::sync::Arc;
 
 use serde::ser::SerializeSeq;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use thiserror::Error;
 
 use crate::semantic_json::{canonicalize_normalized_prevalidated, canonicalize_prevalidated};
@@ -131,7 +131,8 @@ struct HistorySegmentInner {
 }
 
 /// One immutable, independently shared semantic history group.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "HistorySegmentWire")]
 pub struct HistorySegment {
     inner: Arc<HistorySegmentInner>,
 }
@@ -143,16 +144,9 @@ struct HistorySegmentContent<'a> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct HistorySegmentWire {
+struct HistorySegmentWire<T = Vec<ConversationItem>> {
     kind: HistorySegmentKind,
-    items: Vec<ConversationItem>,
-    identity: Digest,
-}
-
-#[derive(Serialize)]
-struct HistorySegmentWireRef<'a> {
-    kind: HistorySegmentKind,
-    items: &'a [ConversationItem],
+    items: T,
     identity: Digest,
 }
 
@@ -386,7 +380,7 @@ impl Serialize for HistorySegment {
     where
         S: Serializer,
     {
-        HistorySegmentWireRef {
+        HistorySegmentWire {
             kind: self.kind(),
             items: self.items(),
             identity: self.identity(),
@@ -395,17 +389,14 @@ impl Serialize for HistorySegment {
     }
 }
 
-impl<'de> Deserialize<'de> for HistorySegment {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = HistorySegmentWire::deserialize(deserializer)?;
-        let segment = Self::new(wire.kind, wire.items).map_err(serde::de::Error::custom)?;
+impl TryFrom<HistorySegmentWire> for HistorySegment {
+    type Error = HistoryError;
+    fn try_from(wire: HistorySegmentWire) -> Result<Self, Self::Error> {
+        let segment = Self::new(wire.kind, wire.items)?;
         if segment.identity() != wire.identity {
-            return Err(serde::de::Error::custom(HistoryError::IntegrityMismatch {
+            return Err(HistoryError::IntegrityMismatch {
                 field: "history segment",
-            }));
+            });
         }
         Ok(segment)
     }
@@ -640,20 +631,15 @@ impl Drop for CanonicalHistoryInner {
 }
 
 /// Immutable provider-neutral canonical history composed of shared groups.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "CanonicalHistoryWire")]
 pub struct CanonicalHistory {
     inner: Arc<CanonicalHistoryInner>,
 }
 
-#[derive(Deserialize)]
-struct CanonicalHistoryWire {
-    segments: Vec<HistorySegment>,
-    identity: Digest,
-}
-
-#[derive(Serialize)]
-struct CanonicalHistoryWireRef<'a> {
-    segments: CanonicalSegments<'a>,
+#[derive(Deserialize, Serialize)]
+struct CanonicalHistoryWire<T = Vec<HistorySegment>> {
+    segments: T,
     identity: Digest,
 }
 
@@ -1060,7 +1046,7 @@ impl Serialize for CanonicalHistory {
     where
         S: Serializer,
     {
-        CanonicalHistoryWireRef {
+        CanonicalHistoryWire {
             segments: self.segments(),
             identity: self.identity(),
         }
@@ -1068,17 +1054,14 @@ impl Serialize for CanonicalHistory {
     }
 }
 
-impl<'de> Deserialize<'de> for CanonicalHistory {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = CanonicalHistoryWire::deserialize(deserializer)?;
-        let history = Self::new(wire.segments).map_err(serde::de::Error::custom)?;
+impl TryFrom<CanonicalHistoryWire> for CanonicalHistory {
+    type Error = HistoryError;
+    fn try_from(wire: CanonicalHistoryWire) -> Result<Self, Self::Error> {
+        let history = Self::new(wire.segments)?;
         if history.identity() != wire.identity {
-            return Err(serde::de::Error::custom(HistoryError::IntegrityMismatch {
+            return Err(HistoryError::IntegrityMismatch {
                 field: "canonical history",
-            }));
+            });
         }
         Ok(history)
     }

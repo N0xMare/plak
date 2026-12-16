@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -43,25 +43,14 @@ pub enum IdentityError {
     InvalidNanoseconds,
 }
 
-/// A serializable UTC timestamp independent of the local timezone.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-pub struct Timestamp {
-    seconds: u64,
-    nanoseconds: u32,
-}
-
-#[derive(Deserialize)]
-struct TimestampWire {
-    seconds: u64,
-    nanoseconds: u32,
-}
-
-impl<'de> Deserialize<'de> for Timestamp {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = TimestampWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A serializable UTC timestamp independent of the local timezone.
+    #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+    pub struct Timestamp {
+        seconds: u64,
+        nanoseconds: u32,
+    }
+    |wire| {
         Self::new(wire.seconds, wire.nanoseconds).map_err(serde::de::Error::custom)
     }
 }

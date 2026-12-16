@@ -2458,13 +2458,13 @@ async fn compaction_success_fold_is_byte_identical_live_and_after_restart() -> T
         live.ledger
             .commands()
             .into_iter()
-            .map(crate::manifest::encode_bundle_command_record)
+            .map(crate::manifest::json)
             .collect::<Result<Vec<_>, _>>()?,
         restart
             .ledger
             .commands()
             .into_iter()
-            .map(crate::manifest::encode_bundle_command_record)
+            .map(crate::manifest::json)
             .collect::<Result<Vec<_>, _>>()?,
     );
     assert_eq!(

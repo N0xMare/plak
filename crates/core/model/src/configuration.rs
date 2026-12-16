@@ -78,32 +78,18 @@ pub fn semantic_compaction_output_bound(
 pub const SEMANTIC_COMPACTION_INSTRUCTION: &str =
     crate::prompts::PLAKOUS_SEMANTIC_COMPACTION_INSTRUCTION;
 
-/// Immutable executable implementation identity retained across reconstruction.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ModelImplementationIdentity {
-    integration_class: crate::IntegrationClass,
-    implementation: NamespaceId,
-    revision: u32,
-    provenance: NamespaceId,
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelImplementationIdentityWire {
-    integration_class: crate::IntegrationClass,
-    implementation: NamespaceId,
-    revision: u32,
-    provenance: NamespaceId,
-    identity: Digest,
-}
-
-impl<'de> Deserialize<'de> for ModelImplementationIdentity {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ModelImplementationIdentityWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Immutable executable implementation identity retained across reconstruction.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ModelImplementationIdentity {
+        integration_class: crate::IntegrationClass,
+        implementation: NamespaceId,
+        revision: u32,
+        provenance: NamespaceId,
+        identity: Digest,
+    }
+    |wire| {
         let value = Self::from_parts(
             wire.integration_class,
             wire.implementation,
@@ -312,28 +298,16 @@ provider_configuration_id!(
     "Typed identity of one complete compiled semantic provider configuration."
 );
 
-/// Bounded provider-owned semantic evidence with refresh-only fields removed.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ProviderSemanticEvidence {
-    schema_revision: u32,
-    canonical_bytes: Vec<u8>,
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProviderSemanticEvidenceWire {
-    schema_revision: u32,
-    canonical_bytes: Vec<u8>,
-    identity: Digest,
-}
-
-impl<'de> Deserialize<'de> for ProviderSemanticEvidence {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ProviderSemanticEvidenceWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Bounded provider-owned semantic evidence with refresh-only fields removed.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ProviderSemanticEvidence {
+        schema_revision: u32,
+        canonical_bytes: Vec<u8>,
+        identity: Digest,
+    }
+    |wire| {
         let value = Self::new(wire.schema_revision, wire.canonical_bytes)
             .map_err(serde::de::Error::custom)?;
         if value.identity != wire.identity {
@@ -395,32 +369,18 @@ impl ProviderSemanticEvidence {
     }
 }
 
-/// Stable resolved provider authority used by semantic configuration identity.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ResolvedProviderAuthorityBinding {
-    semantic_descriptor_binding: Digest,
-    account_binding: Digest,
-    credential_authority_binding: Digest,
-    semantic_evidence: ProviderSemanticEvidence,
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResolvedProviderAuthorityBindingWire {
-    semantic_descriptor_binding: Digest,
-    account_binding: Digest,
-    credential_authority_binding: Digest,
-    semantic_evidence: ProviderSemanticEvidence,
-    identity: Digest,
-}
-
-impl<'de> Deserialize<'de> for ResolvedProviderAuthorityBinding {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ResolvedProviderAuthorityBindingWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Stable resolved provider authority used by semantic configuration identity.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ResolvedProviderAuthorityBinding {
+        semantic_descriptor_binding: Digest,
+        account_binding: Digest,
+        credential_authority_binding: Digest,
+        semantic_evidence: ProviderSemanticEvidence,
+        identity: Digest,
+    }
+    |wire| {
         let value = Self::from_bindings(
             wire.semantic_descriptor_binding,
             wire.account_binding,
@@ -1068,30 +1028,17 @@ impl ProviderBehaviorConfiguration {
     }
 }
 
-/// A complete caller-selected provider configuration.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct SelectedProviderConfiguration {
-    route: ProviderRouteSelection,
-    behavior: ProviderBehaviorConfiguration,
-    schema_revision: u32,
-    identity: SelectedProviderConfigurationId,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SelectedProviderConfigurationWire {
-    route: ProviderRouteSelection,
-    behavior: ProviderBehaviorConfiguration,
-    schema_revision: u32,
-    identity: SelectedProviderConfigurationId,
-}
-
-impl<'de> Deserialize<'de> for SelectedProviderConfiguration {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = SelectedProviderConfigurationWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A complete caller-selected provider configuration.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct SelectedProviderConfiguration {
+        route: ProviderRouteSelection,
+        behavior: ProviderBehaviorConfiguration,
+        schema_revision: u32,
+        identity: SelectedProviderConfigurationId,
+    }
+    |wire| {
         if wire.schema_revision != SELECTED_PROVIDER_CONFIGURATION_REVISION {
             return Err(serde::de::Error::custom(
                 ProviderConfigurationError::UnsupportedRevision,
@@ -1157,34 +1104,19 @@ impl SelectedProviderConfiguration {
     }
 }
 
-/// Reconstruction-complete canonical family policy compiled by the owning kernel.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct FamilyPolicyEnvelope {
-    family: ModelFamilyId,
-    schema_revision: u32,
-    compiler_revision: u32,
-    dialect_revision: u32,
-    canonical_bytes: Vec<u8>,
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FamilyPolicyEnvelopeWire {
-    family: ModelFamilyId,
-    schema_revision: u32,
-    compiler_revision: u32,
-    dialect_revision: u32,
-    canonical_bytes: Vec<u8>,
-    identity: Digest,
-}
-
-impl<'de> Deserialize<'de> for FamilyPolicyEnvelope {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = FamilyPolicyEnvelopeWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Reconstruction-complete canonical family policy compiled by the owning kernel.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct FamilyPolicyEnvelope {
+        family: ModelFamilyId,
+        schema_revision: u32,
+        compiler_revision: u32,
+        dialect_revision: u32,
+        canonical_bytes: Vec<u8>,
+        identity: Digest,
+    }
+    |wire| {
         let value = Self::new(
             wire.family,
             wire.schema_revision,
@@ -1278,38 +1210,21 @@ impl FamilyPolicyEnvelope {
     }
 }
 
-/// One complete effective provider configuration.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct EffectiveProviderConfiguration {
-    selected_identity: SelectedProviderConfigurationId,
-    descriptor: ResolvedModelDescriptor,
-    model_implementation: ModelImplementationIdentity,
-    authority: ResolvedProviderAuthorityBinding,
-    behavior: ProviderBehaviorConfiguration,
-    family_policy: FamilyPolicyEnvelope,
-    compiler_revision: u32,
-    identity: EffectiveProviderConfigurationId,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EffectiveProviderConfigurationWire {
-    selected_identity: SelectedProviderConfigurationId,
-    descriptor: ResolvedModelDescriptor,
-    model_implementation: ModelImplementationIdentity,
-    authority: ResolvedProviderAuthorityBinding,
-    behavior: ProviderBehaviorConfiguration,
-    family_policy: FamilyPolicyEnvelope,
-    compiler_revision: u32,
-    identity: EffectiveProviderConfigurationId,
-}
-
-impl<'de> Deserialize<'de> for EffectiveProviderConfiguration {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = EffectiveProviderConfigurationWire::deserialize(deserializer)?;
+validated_struct! {
+    /// One complete effective provider configuration.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct EffectiveProviderConfiguration {
+        selected_identity: SelectedProviderConfigurationId,
+        descriptor: ResolvedModelDescriptor,
+        model_implementation: ModelImplementationIdentity,
+        authority: ResolvedProviderAuthorityBinding,
+        behavior: ProviderBehaviorConfiguration,
+        family_policy: FamilyPolicyEnvelope,
+        compiler_revision: u32,
+        identity: EffectiveProviderConfigurationId,
+    }
+    |wire| {
         if wire.compiler_revision != EFFECTIVE_PROVIDER_CONFIGURATION_COMPILER_REVISION {
             return Err(serde::de::Error::custom(
                 ProviderConfigurationError::UnsupportedRevision,
@@ -1331,16 +1246,7 @@ impl<'de> Deserialize<'de> for EffectiveProviderConfiguration {
                 ProviderConfigurationError::Integrity,
             ));
         }
-        Ok(Self {
-            selected_identity: wire.selected_identity,
-            descriptor: wire.descriptor,
-            model_implementation: wire.model_implementation,
-            authority: wire.authority,
-            behavior: wire.behavior,
-            family_policy: wire.family_policy,
-            compiler_revision: wire.compiler_revision,
-            identity,
-        })
+        Ok(wire)
     }
 }
 

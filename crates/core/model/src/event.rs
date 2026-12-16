@@ -5,7 +5,7 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::{
@@ -612,51 +612,26 @@ impl FinishDetails {
     }
 }
 
-/// Bounded terminal native-state candidate sealed by one family kernel.
-///
-/// The neutral runtime can persist this value with a completed provider
-/// operation, verify every exact producer fact, and then atomically promote
-/// its opaque bytes into the manifest. The candidate itself grants no active
-/// continuation, replay, cache, history, or terminal authority.
-#[derive(Clone, Eq, PartialEq, Serialize)]
-pub struct SealedFamilyArtifactCandidate {
-    family: String,
-    schema_revision: u32,
-    codec_revision: u32,
-    binding: Digest,
-    producer: Arc<FamilyArtifactProducerFacts>,
-    bytes: Arc<[u8]>,
-    integrity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SealedFamilyArtifactCandidateWire {
-    family: String,
-    schema_revision: u32,
-    codec_revision: u32,
-    binding: Digest,
-    producer: FamilyArtifactProducerFacts,
-    bytes: Arc<[u8]>,
-    integrity: Digest,
-}
-
-impl<'de> Deserialize<'de> for SealedFamilyArtifactCandidate {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = SealedFamilyArtifactCandidateWire::deserialize(deserializer)?;
-        Self::from_recorded(
-            wire.family,
-            wire.schema_revision,
-            wire.codec_revision,
-            wire.binding,
-            wire.producer,
-            wire.bytes,
-            wire.integrity,
-        )
-        .map_err(serde::de::Error::custom)
+validated_struct! {
+    /// Bounded terminal native-state candidate sealed by one family kernel.
+    ///
+    /// The neutral runtime can persist this value with a completed provider
+    /// operation, verify every exact producer fact, and then atomically promote
+    /// its opaque bytes into the manifest. The candidate itself grants no active
+    /// continuation, replay, cache, history, or terminal authority.
+    #[derive(Clone, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct SealedFamilyArtifactCandidate {
+        family: String,
+        schema_revision: u32,
+        codec_revision: u32,
+        binding: Digest,
+        producer: Arc<FamilyArtifactProducerFacts>,
+        bytes: Arc<[u8]>,
+        integrity: Digest,
+    }
+    |wire| {
+        wire.validate_recorded().map_err(serde::de::Error::custom)
     }
 }
 
@@ -704,29 +679,17 @@ impl SealedFamilyArtifactCandidate {
         })
     }
 
-    #[allow(
-        clippy::large_types_passed_by_value,
-        reason = "the arguments are the exact serialized candidate fields"
-    )]
-    fn from_recorded(
-        family: String,
-        schema_revision: u32,
-        codec_revision: u32,
-        binding: Digest,
-        producer: FamilyArtifactProducerFacts,
-        bytes: Arc<[u8]>,
-        integrity: Digest,
-    ) -> Result<Self, FamilyArtifactError> {
-        validate_family_digest(integrity, DigestDomain::Blob, "integrity")?;
+    fn validate_recorded(self) -> Result<Self, FamilyArtifactError> {
+        validate_family_digest(self.integrity, DigestDomain::Blob, "integrity")?;
         let candidate = Self::new(
-            family,
-            schema_revision,
-            codec_revision,
-            binding,
-            producer,
-            bytes,
+            self.family,
+            self.schema_revision,
+            self.codec_revision,
+            self.binding,
+            Arc::unwrap_or_clone(self.producer),
+            self.bytes,
         )?;
-        if candidate.integrity != integrity {
+        if candidate.integrity != self.integrity {
             return Err(FamilyArtifactError::IntegrityMismatch);
         }
         Ok(candidate)
@@ -823,54 +786,28 @@ impl fmt::Debug for SealedFamilyArtifactCandidate {
     }
 }
 
-/// A complete ordered successful model response.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ModelResponse {
-    output: Vec<ConversationItem>,
-    finish: FinishDetails,
-    usage: Option<Usage>,
-    response_id: Option<String>,
-    plan_digest: Digest,
-    #[serde(default, skip_serializing_if = "ModelResponseMetadata::is_empty")]
-    metadata: ModelResponseMetadata,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    family_artifact_candidate: Option<SealedFamilyArtifactCandidate>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelResponseWire {
-    output: Vec<ConversationItem>,
-    finish: FinishDetails,
-    usage: Option<Usage>,
-    response_id: Option<String>,
-    plan_digest: Digest,
-    #[serde(default)]
-    metadata: ModelResponseMetadata,
-    #[serde(default)]
-    family_artifact_candidate: Option<SealedFamilyArtifactCandidate>,
-}
-
-impl<'de> Deserialize<'de> for ModelResponse {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ModelResponseWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A complete ordered successful model response.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ModelResponse {
+        output: Vec<ConversationItem>,
+        finish: FinishDetails,
+        usage: Option<Usage>,
+        response_id: Option<String>,
+        plan_digest: Digest,
+        #[serde(default, skip_serializing_if = "ModelResponseMetadata::is_empty")]
+        metadata: ModelResponseMetadata,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family_artifact_candidate: Option<SealedFamilyArtifactCandidate>,
+    }
+    |wire| {
         if let Some(candidate) = &wire.family_artifact_candidate {
             candidate
                 .validate_response_binding(wire.plan_digest, wire.output.len())
                 .map_err(serde::de::Error::custom)?;
         }
-        Ok(Self {
-            output: wire.output,
-            finish: wire.finish,
-            usage: wire.usage,
-            response_id: wire.response_id,
-            plan_digest: wire.plan_digest,
-            metadata: wire.metadata,
-            family_artifact_candidate: wire.family_artifact_candidate,
-        })
+        Ok(wire)
     }
 }
 

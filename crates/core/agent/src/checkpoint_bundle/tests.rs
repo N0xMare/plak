@@ -1,13 +1,5 @@
-use super::object::object_address;
+use super::object::object_address_at;
 use super::*;
-
-pub(crate) fn previous_epoch_round_trip(
-    checkpoint: &RuntimeCheckpoint,
-) -> Result<RuntimeCheckpoint, CheckpointBundleError> {
-    let previous =
-        RuntimeCheckpoint::new_at(checkpoint.manifest().clone(), PREVIOUS_RUNTIME_FORMAT_EPOCH)?;
-    RuntimeCheckpointCodec::materialize(&RuntimeCheckpointCodec::bundle_full(&previous)?)
-}
 
 mod epoch_pins;
 use crate::RuntimeComponentKind;
@@ -806,11 +798,17 @@ fn named_state_advance_reuses_prior_value_addresses() -> TestResult {
 }
 
 #[test]
-fn preceding_working_closure_verifies_and_advances_without_old_graph_edges() -> TestResult {
-    let current = compaction_working_fixture(5)?;
-    let previous =
-        RuntimeCheckpoint::new_at(current.manifest().clone(), PREVIOUS_RUNTIME_FORMAT_EPOCH)?;
-    let written = RuntimeCheckpointCodec::bundle_full(&previous)?;
+fn stored_working_closure_verifies_and_exposes_only_current_epoch_requests() -> TestResult {
+    let previous = compaction_working_fixture(5)?;
+    let written = RuntimeCheckpointCodec::bundle(&previous, None)?;
+    for epoch in [39, 40, 42] {
+        let kind = RuntimeObjectKind::CheckpointRoot;
+        let address = object_address_at(kind, b"null", epoch)?;
+        assert_eq!(
+            RuntimeObject::from_store(address, b"null".to_vec(), Vec::new()),
+            Err(CheckpointBundleError::UnsupportedEpoch(epoch))
+        );
+    }
     let objects = written
         .objects()
         .iter()
@@ -851,20 +849,6 @@ fn preceding_working_closure_verifies_and_advances_without_old_graph_edges() -> 
             Some(request),
         );
     }
-    assert_ne!(previous.integrity(), current.integrity());
-    assert_eq!(
-        previous.checkpoint_commit_identity(),
-        current.checkpoint_commit_identity(),
-    );
-    let publication = RuntimeCheckpointCodec::advance(&current, &read)?;
-    assert_eq!(publication.base_root(), Some(read.root()));
-    assert_eq!(publication.stats().reused_object_count(), 0);
-    assert!(publication.objects().iter().all(|object| {
-        std::iter::once(object.address())
-            .chain(object.children().iter().copied())
-            .all(|address| address.codec_revision() == RUNTIME_FORMAT_EPOCH)
-    }));
-    assert_eq!(RuntimeCheckpointCodec::materialize(&publication)?, current);
     Ok(())
 }
 
@@ -1082,8 +1066,11 @@ fn appended_history_reuses_prefix_and_unique_growth_is_linear() -> TestResult {
                 .retained_bytes(),
         );
         let bundle = RuntimeCheckpointCodec::bundle(&checkpoint, prior.as_ref())?;
-        maximum_delta = maximum_delta.max(bundle.stats().new_retained_bytes());
+        if prior.is_none() {
+            assert!(bundle.stats().new_retained_bytes() < 32 * 1024);
+        }
         if prior.is_some() {
+            maximum_delta = maximum_delta.max(bundle.stats().new_retained_bytes());
             maximum_visited = maximum_visited.max(bundle.stats().visited_object_count());
         }
         published_objects = published_objects.saturating_add(bundle.supplied_objects().len());
@@ -1119,7 +1106,7 @@ fn appended_history_reuses_prefix_and_unique_growth_is_linear() -> TestResult {
         .copied()
         .fold(0_usize, usize::saturating_add);
     assert!(unique_bytes.saturating_mul(3) < cold_graph_bytes);
-    assert!(maximum_delta < 17 * 1024);
+    assert!(maximum_delta < 17 * 1024, "{maximum_delta}");
     assert!(maximum_visited <= 20);
     assert!(published_objects <= 128 * 8);
     assert_eq!(
@@ -2010,7 +1997,8 @@ fn operation_record_size_is_independent_of_component_payload_size() -> TestResul
             .count(),
         1
     );
-    assert!(bundle.stats().retained_bytes() < payload_bytes + 64 * 1024);
+    let encoded_payload = payload_bytes.div_ceil(3) * 4;
+    assert!(bundle.stats().retained_bytes() < encoded_payload + 64 * 1024);
     let reopened = CheckpointObjectBundle::from_store(
         bundle.checkpoint_id(),
         bundle.checkpoint_integrity(),
@@ -2252,11 +2240,7 @@ fn live_multi_operation_advance_preserves_root_and_forgets_pruned_objects() -> T
         Some(lifecycle),
     )?;
     // This is the original construction, before candidate pruning.
-    let mut raw = BundleBuilder {
-        objects: BTreeMap::new(),
-        visited: 0,
-        epoch: RUNTIME_FORMAT_EPOCH,
-    };
+    let mut raw = BundleBuilder::default();
     let built = raw.advance(
         &live,
         &source,
@@ -2331,68 +2315,58 @@ fn live_multi_operation_advance_preserves_root_and_forgets_pruned_objects() -> T
 
 #[test]
 fn foreign_or_noncanonical_operation_record_bytes_fail_closed() -> TestResult {
-    // The effect-decision record: id, kind tag 3 and three ids, the request
-    // reference, the count, then Prepared and DecisionRequired transitions first.
-    const REQUEST: usize = 8 + 1 + 48;
-    const FIRST_TAG: usize = REQUEST + 38 + 8 + 16;
-    const SECOND_TAG: usize = FIRST_TAG + 1 + 16;
-    const MINTED: usize = SECOND_TAG + 1 + 38;
     let record = &every_state_operation_records()?[2];
     let valid = encode_bundle_operation_record(record)?;
-    assert_eq!(valid[REQUEST], 1);
-    assert_eq!(valid[REQUEST + 1], 5);
-    assert_eq!(
-        valid[REQUEST + 2..REQUEST + 6],
-        RUNTIME_FORMAT_EPOCH.to_be_bytes()
-    );
-    assert_eq!(valid[FIRST_TAG], 1);
-    assert_eq!(valid[SECOND_TAG], 9);
-    assert_eq!(valid[MINTED], 0);
-
-    let mutate = |change: &dyn Fn(&mut Vec<u8>)| {
-        let mut bytes = valid.clone();
-        change(&mut bytes);
-        bytes
+    let mutate = |path: &str, change: serde_json::Value| -> TestResult<Vec<u8>> {
+        let mut fields: serde_json::Value = serde_json::from_slice(&valid)?;
+        *fields.pointer_mut(path).ok_or("missing field")? = change;
+        Ok(serde_json::to_vec(&fields)?)
     };
-    let cases: [(&str, Vec<u8>, CheckpointBundleError); 6] = [
+    let malformed = CheckpointBundleError::Manifest(RuntimeManifestError::Malformed);
+    let cases = [
         (
             "foreign digest domain",
-            mutate(&|bytes| bytes[REQUEST + 1] = 16),
+            mutate(
+                "/request/0",
+                serde_json::to_value(DigestDomain::CanonicalHistorySegment)?,
+            )?,
             CheckpointBundleError::Manifest(RuntimeManifestError::InvalidDigest),
         ),
         (
             "foreign digest version",
-            mutate(&|bytes| {
-                bytes[REQUEST + 2..REQUEST + 6]
-                    .copy_from_slice(&(RUNTIME_FORMAT_EPOCH - 1).to_be_bytes());
-            }),
-            CheckpointBundleError::UnsupportedRevision,
+            mutate("/request/1", 40.into())?,
+            CheckpointBundleError::Manifest(RuntimeManifestError::InvalidDigest),
         ),
         (
             "minted dispatch capability",
-            mutate(&|bytes| bytes[MINTED] = 1),
+            mutate(
+                "/transitions/1/1/DecisionRequired/dispatch_capability_minted",
+                true.into(),
+            )?,
             CheckpointBundleError::Manifest(RuntimeManifestError::InvalidLedger),
         ),
         (
             "noncanonical optional flag",
-            mutate(&|bytes| bytes[MINTED] = 2),
-            CheckpointBundleError::Manifest(RuntimeManifestError::UnknownTag {
-                field: "optional",
-                tag: 2,
-            }),
+            mutate(
+                "/transitions/1/1/DecisionRequired/dispatch_capability_minted",
+                2.into(),
+            )?,
+            malformed.clone(),
         ),
         (
             "unknown state tag",
-            mutate(&|bytes| bytes[FIRST_TAG] = 15),
-            CheckpointBundleError::Manifest(RuntimeManifestError::UnknownTag {
-                field: "operation state",
-                tag: 15,
-            }),
+            mutate("/transitions/0/1", "Unknown".into())?,
+            malformed.clone(),
         ),
         (
             "trailing bytes",
-            mutate(&|bytes| bytes.push(0)),
-            CheckpointBundleError::Manifest(RuntimeManifestError::TrailingBytes),
+            [valid.as_slice(), b"x"].concat(),
+            malformed,
+        ),
+        (
+            "noncanonical whitespace",
+            [valid.as_slice(), b" "].concat(),
+            CheckpointBundleError::NonCanonical,
         ),
     ];
     for (name, bytes, expected) in cases {
@@ -2465,11 +2439,7 @@ fn trusted_builder_validates_only_new_history_segment_payloads() -> TestResult {
         1
     );
     assert_eq!(SEGMENT_DECODES.get(), 1);
-    let mut builder = BundleBuilder {
-        objects: BTreeMap::new(),
-        visited: 0,
-        epoch: RUNTIME_FORMAT_EPOCH,
-    };
+    let mut builder = BundleBuilder::default();
     assert!(
         builder
             .insert(
@@ -2502,11 +2472,7 @@ fn trusted_publication_refuses_a_lossy_segment_roundtrip() -> TestResult {
             Provenance::ModelOutput,
         )?],
     )?;
-    let mut builder = BundleBuilder {
-        objects: BTreeMap::new(),
-        visited: 0,
-        epoch: RUNTIME_FORMAT_EPOCH,
-    };
+    let mut builder = BundleBuilder::default();
     assert!(matches!(
         builder.segment(&segment),
         Err(CheckpointBundleError::NonCanonical)
@@ -2517,11 +2483,7 @@ fn trusted_publication_refuses_a_lossy_segment_roundtrip() -> TestResult {
 #[test]
 fn builder_just_addressed_segment_is_roundtripped_without_rehashing() -> TestResult {
     let segment = history_segment(0)?;
-    let mut builder = BundleBuilder {
-        objects: BTreeMap::new(),
-        visited: 0,
-        epoch: RUNTIME_FORMAT_EPOCH,
-    };
+    let mut builder = BundleBuilder::default();
     OBJECT_HASHES.set(0);
     ADDRESS_VALIDATIONS.set(0);
     SEGMENT_DECODES.set(0);

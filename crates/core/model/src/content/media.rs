@@ -5,10 +5,20 @@ use super::{
     ensure_maximum, ensure_nonempty,
 };
 
-/// An owned media source.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct MediaSource {
-    kind: MediaSourceKind,
+validated_struct! {
+    /// An owned media source.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    pub struct MediaSource {
+        kind: MediaSourceKind,
+    }
+    |wire| {
+        match wire.kind {
+            MediaSourceKind::Uri(uri) => Self::uri(uri),
+            MediaSourceKind::DataUrl(data_url) => Self::data_url(data_url),
+            MediaSourceKind::Bytes(bytes) => Self::bytes(bytes),
+        }
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -72,26 +82,6 @@ mod canonical_base64 {
         }
 
         deserializer.deserialize_str(Visitor)
-    }
-}
-
-#[derive(Deserialize)]
-struct MediaSourceWire {
-    kind: MediaSourceKind,
-}
-
-impl<'de> Deserialize<'de> for MediaSource {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = MediaSourceWire::deserialize(deserializer)?;
-        match wire.kind {
-            MediaSourceKind::Uri(uri) => Self::uri(uri),
-            MediaSourceKind::DataUrl(data_url) => Self::data_url(data_url),
-            MediaSourceKind::Bytes(bytes) => Self::bytes(bytes),
-        }
-        .map_err(serde::de::Error::custom)
     }
 }
 
@@ -264,28 +254,16 @@ pub enum ImageDetailHint {
     Original,
 }
 
-/// A canonical image block.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ImageBlock {
-    media_type: String,
-    source: MediaSource,
-    detail: Option<ImageDetailHint>,
-}
-
-#[derive(Deserialize)]
-struct ImageBlockWire {
-    media_type: String,
-    source: MediaSource,
-    #[serde(default)]
-    detail: Option<ImageDetailHint>,
-}
-
-impl<'de> Deserialize<'de> for ImageBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ImageBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A canonical image block.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    pub struct ImageBlock {
+        media_type: String,
+        source: MediaSource,
+        #[serde(default)]
+        detail: Option<ImageDetailHint>,
+    }
+    |wire| {
         Self::with_detail(wire.media_type, wire.source, wire.detail)
             .map_err(serde::de::Error::custom)
     }

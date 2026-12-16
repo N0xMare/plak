@@ -71,7 +71,7 @@ impl JobConfig {
 }
 
 /// Attribution for an explicitly stopped process.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum JobStopReason {
     /// Model stop tool.
     Model,
@@ -131,7 +131,7 @@ pub struct JobView {
 /// owner of one line: a rebind advances `generation` and hands the service to
 /// the new head; a same-branch reopen keeps `generation` and takes a higher
 /// `fence`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobOwner {
     /// The agent line that owns the processes.
     pub line: LineId,

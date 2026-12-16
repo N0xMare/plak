@@ -210,36 +210,20 @@ impl ToolCallerLineage {
     }
 }
 
-/// Remote correlation, container, and caller lineage retained for replay.
-#[allow(
-    clippy::struct_field_names,
-    reason = "the ID suffix distinguishes all canonical correlation identities"
-)]
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
-pub struct ToolCorrelation {
-    remote_call_id: Option<String>,
-    container_id: Option<String>,
-    caller_lineage: ToolCallerLineage,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "the correlation wire field names are part of the serialized vocabulary"
-)]
-struct ToolCorrelationWire {
-    remote_call_id: Option<String>,
-    container_id: Option<String>,
-    caller_lineage: ToolCallerLineage,
-}
-
-impl<'de> Deserialize<'de> for ToolCorrelation {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ToolCorrelationWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Remote correlation, container, and caller lineage retained for replay.
+    #[allow(
+        clippy::struct_field_names,
+        reason = "the ID suffix distinguishes all canonical correlation identities"
+    )]
+    #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ToolCorrelation {
+        remote_call_id: Option<String>,
+        container_id: Option<String>,
+        caller_lineage: ToolCallerLineage,
+    }
+    |wire| {
         Self::new(wire.remote_call_id, wire.container_id, wire.caller_lineage)
             .map_err(serde::de::Error::custom)
     }
@@ -293,41 +277,24 @@ impl ToolCorrelation {
     }
 }
 
-/// A canonical tool call retaining raw and parsed arguments.
-///
-/// It records both names of the call: the canonical executable name and the
-/// exact name the model called. A call built from one emitted name records it
-/// as both until the runtime resolves the canonical name at landing.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ToolCallBlock {
-    call_id: CallId,
-    canonical_name: ToolName,
-    exposed_name: ToolName,
-    owner: ToolExecutionOwner,
-    state: ToolCallState,
-    correlation: ToolCorrelation,
-    raw_arguments: String,
-    arguments: Option<Value>,
-}
-
-#[derive(Deserialize)]
-struct ToolCallBlockWire {
-    call_id: CallId,
-    canonical_name: ToolName,
-    exposed_name: ToolName,
-    owner: ToolExecutionOwner,
-    state: ToolCallState,
-    correlation: ToolCorrelation,
-    raw_arguments: String,
-    arguments: Option<Value>,
-}
-
-impl<'de> Deserialize<'de> for ToolCallBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ToolCallBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A canonical tool call retaining raw and parsed arguments.
+    ///
+    /// It records both names of the call: the canonical executable name and the
+    /// exact name the model called. A call built from one emitted name records it
+    /// as both until the runtime resolves the canonical name at landing.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct ToolCallBlock {
+        call_id: CallId,
+        canonical_name: ToolName,
+        exposed_name: ToolName,
+        owner: ToolExecutionOwner,
+        state: ToolCallState,
+        correlation: ToolCorrelation,
+        raw_arguments: String,
+        arguments: Option<Value>,
+    }
+    |wire| {
         let block = Self::new(
             wire.call_id,
             wire.exposed_name,
@@ -493,32 +460,19 @@ pub enum ToolResultPart {
     Opaque(OpaqueBlock),
 }
 
-/// A nonterminal, model-visible update associated with an existing tool call.
-///
-/// Updates are distinct from [`ToolResultBlock`]: any number may be retained,
-/// while exactly one terminal result continues to satisfy the call.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ToolResultUpdateBlock {
-    call_id: CallId,
-    owner: ToolExecutionOwner,
-    text: TextBlock,
-    correlation: ToolCorrelation,
-}
-
-#[derive(Deserialize)]
-struct ToolResultUpdateBlockWire {
-    call_id: CallId,
-    owner: ToolExecutionOwner,
-    text: TextBlock,
-    correlation: ToolCorrelation,
-}
-
-impl<'de> Deserialize<'de> for ToolResultUpdateBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ToolResultUpdateBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A nonterminal, model-visible update associated with an existing tool call.
+    ///
+    /// Updates are distinct from [`ToolResultBlock`]: any number may be retained,
+    /// while exactly one terminal result continues to satisfy the call.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct ToolResultUpdateBlock {
+        call_id: CallId,
+        owner: ToolExecutionOwner,
+        text: TextBlock,
+        correlation: ToolCorrelation,
+    }
+    |wire| {
         Self::new(wire.call_id, wire.owner, wire.text, wire.correlation)
             .map_err(serde::de::Error::custom)
     }
@@ -596,31 +550,17 @@ pub enum ToolResultKind {
     Failure,
 }
 
-/// A canonical tool result correlated to a stable call ID.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ToolResultBlock {
-    call_id: CallId,
-    owner: ToolExecutionOwner,
-    kind: ToolResultKind,
-    parts: Vec<ToolResultPart>,
-    correlation: ToolCorrelation,
-}
-
-#[derive(Deserialize)]
-struct ToolResultBlockWire {
-    call_id: CallId,
-    owner: ToolExecutionOwner,
-    kind: ToolResultKind,
-    parts: Vec<ToolResultPart>,
-    correlation: ToolCorrelation,
-}
-
-impl<'de> Deserialize<'de> for ToolResultBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ToolResultBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A canonical tool result correlated to a stable call ID.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct ToolResultBlock {
+        call_id: CallId,
+        owner: ToolExecutionOwner,
+        kind: ToolResultKind,
+        parts: Vec<ToolResultPart>,
+        correlation: ToolCorrelation,
+    }
+    |wire| {
         Self::new(
             wire.call_id,
             wire.owner,

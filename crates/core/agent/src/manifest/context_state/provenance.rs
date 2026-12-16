@@ -1,27 +1,5 @@
 use super::*;
 
-impl RuntimeContextTransitionKind {
-    pub(super) const fn tag(self) -> u8 {
-        match self {
-            Self::OrdinaryFork => 1,
-            Self::Rebind => 2,
-            Self::SuccessfulCompaction => 5,
-        }
-    }
-
-    pub(in crate::manifest) fn from_tag(tag: u8) -> Result<Self, RuntimeManifestError> {
-        match tag {
-            1 => Ok(Self::OrdinaryFork),
-            2 => Ok(Self::Rebind),
-            5 => Ok(Self::SuccessfulCompaction),
-            _ => Err(RuntimeManifestError::UnknownTag {
-                field: "runtime context transition",
-                tag,
-            }),
-        }
-    }
-}
-
 impl RuntimeContextTransition {
     pub(super) fn new(
         kind: RuntimeContextTransitionKind,
@@ -48,16 +26,12 @@ impl RuntimeContextTransition {
         Ok(transition)
     }
 
-    pub(super) fn from_recorded(
-        mut transition: Self,
-        identity: Digest,
-    ) -> Result<Self, RuntimeManifestError> {
-        transition.validate()?;
-        if runtime_context_transition_identity(&transition)? != identity {
+    pub(super) fn check_identity(self) -> Result<Self, RuntimeManifestError> {
+        self.validate()?;
+        if runtime_context_transition_identity(&self)? != self.identity {
             return Err(RuntimeManifestError::IntegrityMismatch);
         }
-        transition.identity = identity;
-        Ok(transition)
+        Ok(self)
     }
 
     pub(super) fn validate(&self) -> Result<(), RuntimeManifestError> {
@@ -215,29 +189,6 @@ impl ContextEvaluationAudit {
     }
 }
 
-impl RuntimeCompactionStrategy {
-    pub(in crate::manifest) fn from_tag(tag: u8) -> Result<Self, RuntimeManifestError> {
-        match tag {
-            1 => Ok(Self::SemanticSummaryPrefixV1),
-            2 => Ok(Self::NativeResponsesTriggerV1),
-            3 => Ok(Self::ToolResultPlaceholdersV1),
-            4 => Ok(Self::ReplayOmissionV1),
-            5 => Ok(Self::ResidencyPlaceholdersV1),
-            _ => Err(RuntimeManifestError::InvalidCompactionProvenance),
-        }
-    }
-
-    pub(in crate::manifest) const fn tag(self) -> u8 {
-        match self {
-            Self::SemanticSummaryPrefixV1 => 1,
-            Self::NativeResponsesTriggerV1 => 2,
-            Self::ToolResultPlaceholdersV1 => 3,
-            Self::ReplayOmissionV1 => 4,
-            Self::ResidencyPlaceholdersV1 => 5,
-        }
-    }
-}
-
 impl CompactionInvalidation {
     pub(super) fn new(
         source: &ModelCacheAffinity,
@@ -333,16 +284,12 @@ impl SemanticCompactionPublication {
 }
 
 impl CompactionProvenance {
-    pub(super) fn from_recorded(
-        mut provenance: Self,
-        identity: Digest,
-    ) -> Result<Self, RuntimeManifestError> {
-        provenance.validate()?;
-        if compaction_provenance_identity(&provenance)? != identity {
+    pub(super) fn check_identity(self) -> Result<Self, RuntimeManifestError> {
+        self.validate()?;
+        if compaction_provenance_identity(&self)? != self.identity {
             return Err(RuntimeManifestError::IntegrityMismatch);
         }
-        provenance.identity = identity;
-        Ok(provenance)
+        Ok(self)
     }
 
     pub(in crate::manifest) fn validate(&self) -> Result<(), RuntimeManifestError> {

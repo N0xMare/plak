@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use super::{
     ContentError, MAX_CANONICAL_BLOCK_BYTES, ReplayEnvelope, ensure_maximum, ensure_nonempty,
@@ -14,25 +14,14 @@ pub enum TextPhase {
     Final,
 }
 
-/// A validated text content block.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct TextBlock {
-    text: String,
-    phase: Option<TextPhase>,
-}
-
-#[derive(Deserialize)]
-struct TextBlockWire {
-    text: String,
-    phase: Option<TextPhase>,
-}
-
-impl<'de> Deserialize<'de> for TextBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = TextBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A validated text content block.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    pub struct TextBlock {
+        text: String,
+        phase: Option<TextPhase>,
+    }
+    |wire| {
         Self::new(wire.text, wire.phase).map_err(serde::de::Error::custom)
     }
 }
@@ -79,27 +68,15 @@ pub enum ReasoningVisibility {
     OpaqueReplay,
 }
 
-/// A canonical reasoning block without hidden chain-of-thought interpretation.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ReasoningBlock {
-    visibility: ReasoningVisibility,
-    text: Option<String>,
-    replay: Option<ReplayEnvelope>,
-}
-
-#[derive(Deserialize)]
-struct ReasoningBlockWire {
-    visibility: ReasoningVisibility,
-    text: Option<String>,
-    replay: Option<ReplayEnvelope>,
-}
-
-impl<'de> Deserialize<'de> for ReasoningBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ReasoningBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A canonical reasoning block without hidden chain-of-thought interpretation.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct ReasoningBlock {
+        visibility: ReasoningVisibility,
+        text: Option<String>,
+        replay: Option<ReplayEnvelope>,
+    }
+    |wire| {
         Self::new(wire.visibility, wire.text, wire.replay).map_err(serde::de::Error::custom)
     }
 }
@@ -155,23 +132,13 @@ impl ReasoningBlock {
     }
 }
 
-/// An explicit refusal block.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct RefusalBlock {
-    text: String,
-}
-
-#[derive(Deserialize)]
-struct RefusalBlockWire {
-    text: String,
-}
-
-impl<'de> Deserialize<'de> for RefusalBlock {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = RefusalBlockWire::deserialize(deserializer)?;
+validated_struct! {
+    /// An explicit refusal block.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    pub struct RefusalBlock {
+        text: String,
+    }
+    |wire| {
         Self::new(wire.text).map_err(serde::de::Error::custom)
     }
 }

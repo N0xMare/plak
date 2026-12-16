@@ -257,7 +257,8 @@ impl StandardIntegrationAuthority {
 }
 
 /// Closed evidence class for context admission.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub enum ContextEvidenceClass {
     /// Release-owned exact-scope evidence satisfying the release contract.
@@ -268,6 +269,7 @@ pub enum ContextEvidenceClass {
         /// Exact authenticated catalog/reference receipt.
         catalog_receipt: Digest,
         /// Reference-client/API profile revision.
+        #[serde(deserialize_with = "reference_revision")]
         reference_revision: String,
     },
     /// A bounded input envelope declared by the caller.
@@ -277,20 +279,7 @@ pub enum ContextEvidenceClass {
         /// Immutable caller configuration/provenance identity.
         declaration: Digest,
         /// Revision of the declaration contract.
-        declaration_revision: String,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-enum ContextEvidenceClassWire {
-    ReleaseVerified,
-    ReferenceClientEnvelope {
-        catalog_receipt: Digest,
-        reference_revision: String,
-    },
-    CustomEnvelope {
-        declaration: Digest,
+        #[serde(deserialize_with = "declaration_revision")]
         declaration_revision: String,
     },
 }
@@ -309,37 +298,15 @@ impl ContextEvidenceClass {
     }
 }
 
-impl<'de> Deserialize<'de> for ContextEvidenceClass {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        match ContextEvidenceClassWire::deserialize(deserializer)? {
-            ContextEvidenceClassWire::ReleaseVerified => Ok(Self::ReleaseVerified),
-            ContextEvidenceClassWire::ReferenceClientEnvelope {
-                catalog_receipt,
-                reference_revision,
-            } => {
-                validate_label(&reference_revision, "reference revision")
-                    .map_err(serde::de::Error::custom)?;
-                Ok(Self::ReferenceClientEnvelope {
-                    catalog_receipt,
-                    reference_revision,
-                })
-            }
-            ContextEvidenceClassWire::CustomEnvelope {
-                declaration,
-                declaration_revision,
-            } => {
-                validate_label(&declaration_revision, "declaration revision")
-                    .map_err(serde::de::Error::custom)?;
-                Ok(Self::CustomEnvelope {
-                    declaration,
-                    declaration_revision,
-                })
-            }
-        }
-    }
+fn reference_revision<'de, D: Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
+    let revision = String::deserialize(decoder)?;
+    validate_label(&revision, "reference revision").map_err(serde::de::Error::custom)?;
+    Ok(revision)
+}
+fn declaration_revision<'de, D: Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
+    let revision = String::deserialize(decoder)?;
+    validate_label(&revision, "declaration revision").map_err(serde::de::Error::custom)?;
+    Ok(revision)
 }
 
 /// A source allowed to contribute evidence to a resolved model descriptor.
@@ -359,26 +326,15 @@ pub enum ContextEvidenceSource {
     CallerDeclaration,
 }
 
-/// Observation and optional expiry bounds for context evidence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct EvidenceFreshness {
-    observed_at: Timestamp,
-    expires_at: Option<Timestamp>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EvidenceFreshnessWire {
-    observed_at: Timestamp,
-    expires_at: Option<Timestamp>,
-}
-
-impl<'de> Deserialize<'de> for EvidenceFreshness {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = EvidenceFreshnessWire::deserialize(deserializer)?;
+validated_struct! {
+    /// Observation and optional expiry bounds for context evidence.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct EvidenceFreshness {
+        observed_at: Timestamp,
+        expires_at: Option<Timestamp>,
+    }
+    |wire| {
         Self::new(wire.observed_at, wire.expires_at).map_err(serde::de::Error::custom)
     }
 }
@@ -442,36 +398,46 @@ impl EvidenceFreshness {
     }
 }
 
-/// Capacity evidence configured by a model integration.
-///
-/// Constructing this value does not itself authorize dispatch. It becomes
-/// authoritative only when included in a resolved descriptor and subsequently
-/// matched at descriptor admission.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct CapacityCertificate {
-    evidence_id: String,
-    revision: String,
-    source: ContextEvidenceSource,
-    rule: CapacityRule,
-    authority_binding: Option<Digest>,
-    freshness: EvidenceFreshness,
-    evidence_class: ContextEvidenceClass,
-    non_guarantee_disposition: Option<ContextNonGuaranteeDisposition>,
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CapacityCertificateWire {
-    evidence_id: String,
-    revision: String,
-    source: ContextEvidenceSource,
-    rule: CapacityRule,
-    authority_binding: Option<Digest>,
-    freshness: EvidenceFreshness,
-    evidence_class: ContextEvidenceClass,
-    non_guarantee_disposition: Option<ContextNonGuaranteeDisposition>,
-    identity: Digest,
+validated_struct! {
+    /// Capacity evidence configured by a model integration.
+    ///
+    /// Constructing this value does not itself authorize dispatch. It becomes
+    /// authoritative only when included in a resolved descriptor and subsequently
+    /// matched at descriptor admission.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct CapacityCertificate {
+        evidence_id: String,
+        revision: String,
+        source: ContextEvidenceSource,
+        rule: CapacityRule,
+        authority_binding: Option<Digest>,
+        freshness: EvidenceFreshness,
+        evidence_class: ContextEvidenceClass,
+        non_guarantee_disposition: Option<ContextNonGuaranteeDisposition>,
+        identity: Digest,
+    }
+    |wire| {
+        let certificate = Self::with_evidence_class(
+            wire.evidence_id,
+            wire.revision,
+            wire.source,
+            wire.rule,
+            wire.authority_binding,
+            wire.freshness,
+            wire.evidence_class,
+            wire.non_guarantee_disposition,
+        )
+        .map_err(serde::de::Error::custom)?;
+        if certificate.identity != wire.identity {
+            return Err(serde::de::Error::custom(
+                ContextContractError::IntegrityMismatch {
+                    field: "capacity certificate",
+                },
+            ));
+        }
+        Ok(certificate)
+    }
 }
 
 #[derive(Serialize)]
@@ -730,34 +696,6 @@ impl CapacityCertificate {
     }
 }
 
-impl<'de> Deserialize<'de> for CapacityCertificate {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = CapacityCertificateWire::deserialize(deserializer)?;
-        let certificate = Self::with_evidence_class(
-            wire.evidence_id,
-            wire.revision,
-            wire.source,
-            wire.rule,
-            wire.authority_binding,
-            wire.freshness,
-            wire.evidence_class,
-            wire.non_guarantee_disposition,
-        )
-        .map_err(serde::de::Error::custom)?;
-        if certificate.identity != wire.identity {
-            return Err(serde::de::Error::custom(
-                ContextContractError::IntegrityMismatch {
-                    field: "capacity certificate",
-                },
-            ));
-        }
-        Ok(certificate)
-    }
-}
-
 /// The certified behavior of one token-counting method.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
@@ -787,32 +725,42 @@ pub enum CountCertificateKind {
     },
 }
 
-/// A release-owned certificate for one complete-projection count method.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct MeasurementCertificate {
-    certificate_id: String,
-    revision: String,
-    method: String,
-    method_revision: String,
-    source: ContextEvidenceSource,
-    kind: CountCertificateKind,
-    authority_binding: Option<Digest>,
-    freshness: EvidenceFreshness,
-    identity: Digest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MeasurementCertificateWire {
-    certificate_id: String,
-    revision: String,
-    method: String,
-    method_revision: String,
-    source: ContextEvidenceSource,
-    kind: CountCertificateKind,
-    authority_binding: Option<Digest>,
-    freshness: EvidenceFreshness,
-    identity: Digest,
+validated_struct! {
+    /// A release-owned certificate for one complete-projection count method.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct MeasurementCertificate {
+        certificate_id: String,
+        revision: String,
+        method: String,
+        method_revision: String,
+        source: ContextEvidenceSource,
+        kind: CountCertificateKind,
+        authority_binding: Option<Digest>,
+        freshness: EvidenceFreshness,
+        identity: Digest,
+    }
+    |wire| {
+        let certificate = Self::build(
+            wire.certificate_id,
+            wire.revision,
+            wire.method,
+            wire.method_revision,
+            wire.source,
+            wire.kind,
+            wire.authority_binding,
+            wire.freshness,
+        )
+        .map_err(serde::de::Error::custom)?;
+        if certificate.identity != wire.identity {
+            return Err(serde::de::Error::custom(
+                ContextContractError::IntegrityMismatch {
+                    field: "measurement certificate",
+                },
+            ));
+        }
+        Ok(certificate)
+    }
 }
 
 #[derive(Serialize)]
@@ -1008,36 +956,9 @@ impl MeasurementCertificate {
     }
 }
 
-impl<'de> Deserialize<'de> for MeasurementCertificate {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = MeasurementCertificateWire::deserialize(deserializer)?;
-        let certificate = Self::build(
-            wire.certificate_id,
-            wire.revision,
-            wire.method,
-            wire.method_revision,
-            wire.source,
-            wire.kind,
-            wire.authority_binding,
-            wire.freshness,
-        )
-        .map_err(serde::de::Error::custom)?;
-        if certificate.identity != wire.identity {
-            return Err(serde::de::Error::custom(
-                ContextContractError::IntegrityMismatch {
-                    field: "measurement certificate",
-                },
-            ));
-        }
-        Ok(certificate)
-    }
-}
-
 /// A complete revisioned context contract frozen into a model descriptor.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "ContextContractWire")]
 pub struct ContextContract {
     protocol_family: ProtocolId,
     accounting_revision: String,
@@ -1366,12 +1287,9 @@ fn context_contract_semantic_identity(
     )
 }
 
-impl<'de> Deserialize<'de> for ContextContract {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ContextContractWire::deserialize(deserializer)?;
+impl TryFrom<ContextContractWire> for ContextContract {
+    type Error = ContextContractError;
+    fn try_from(wire: ContextContractWire) -> Result<Self, Self::Error> {
         let contract = Self::new(
             wire.protocol_family,
             wire.accounting_revision,
@@ -1379,14 +1297,11 @@ impl<'de> Deserialize<'de> for ContextContract {
             wire.reservation_revision,
             wire.capacity,
             wire.measurements,
-        )
-        .map_err(serde::de::Error::custom)?;
+        )?;
         if contract.identity != wire.identity {
-            return Err(serde::de::Error::custom(
-                ContextContractError::IntegrityMismatch {
-                    field: "context contract",
-                },
-            ));
+            return Err(ContextContractError::IntegrityMismatch {
+                field: "context contract",
+            });
         }
         Ok(contract)
     }

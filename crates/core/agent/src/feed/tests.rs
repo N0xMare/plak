@@ -393,13 +393,6 @@ const V1_PINS: [&str; 7] = [
     "3677bfb459132679a5bea77a252bfae6de8d55a74df49ca67316fc5fb4a935b1",
 ];
 
-pub(crate) fn feed_pins(epoch: u32) -> TestResult<[&'static str; 7]> {
-    match epoch {
-        39 | 40 => Ok(V1_PINS),
-        _ => Err(format!("no feed pin for checkpoint encoding epoch {epoch}").into()),
-    }
-}
-
 fn fingerprints(
     encode: impl Fn(&FeedRecord) -> Result<Vec<u8>, FeedCodecError>,
 ) -> TestResult<Vec<String>> {
@@ -409,17 +402,10 @@ fn fingerprints(
         .collect()
 }
 
-pub(crate) fn fixed_feed_fingerprints() -> TestResult<Vec<String>> {
-    fingerprints(|record| record.encode_at(1))
-}
-
 #[test]
-fn every_record_shape_has_frozen_bytes_by_checkpoint_epoch() -> TestResult {
-    let actual = fingerprints(FeedRecord::encode)?;
-    assert_eq!(
-        actual,
-        feed_pins(crate::checkpoint_bundle::RUNTIME_FORMAT_EPOCH)?
-    );
+fn every_record_shape_has_frozen_v1_bytes() -> TestResult {
+    assert_eq!(fingerprints(FeedRecord::encode)?, V1_PINS);
+    assert_eq!(fingerprints(|record| record.encode_at(1))?, V1_PINS);
     Ok(())
 }
 

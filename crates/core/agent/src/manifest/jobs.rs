@@ -9,7 +9,7 @@ use std::time::Duration;
 pub(crate) const MAX_JOB_ROWS: usize = 128;
 
 /// Durable terminal classification; live authority never comes from a checkpoint.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum JobTerminalStatus {
     /// Natural process exit.
     Exited,
@@ -20,7 +20,7 @@ pub enum JobTerminalStatus {
 }
 
 /// Bounded exact process outcome carried across owner release and reopen.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobTerminal {
     /// Natural exit versus attributed stop.
     pub status: JobTerminalStatus,
@@ -70,7 +70,7 @@ impl JobTerminal {
 
 /// Terminal evidence for one job, recorded under a lease-only open of its
 /// line head and folded into the head's ledger by its next commit.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LineJobTerminal {
     /// The job number, `p<N>`.
     pub number: u32,
@@ -101,7 +101,8 @@ impl LineJobTerminal {
 
     /// Canonical evidence bytes, as the store keeps them.
     pub fn encode(&self) -> Result<Vec<u8>, RuntimeManifestError> {
-        super::encoding::encode_line_job_terminal(self)
+        self.validate()?;
+        super::json(self)
     }
 
     /// Decodes canonical evidence bytes.
@@ -120,7 +121,7 @@ impl LineJobTerminal {
 }
 
 /// Durable metadata for one promoted process, including exact terminal evidence.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobRow {
     /// The vendor handle and the number in `p<N>`.
     pub number: u32,
@@ -187,11 +188,13 @@ impl JobRow {
     }
 }
 
-/// Durable per-session number counter and unconsumed process rows.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct JobLedger {
-    next_id: u32,
-    rows: Vec<JobRow>,
+checked_record! {
+    /// Durable per-session number counter and unconsumed process rows.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct JobLedger {
+        next_id: u32,
+        rows: Vec<JobRow>,
+    } => new
 }
 
 impl Default for JobLedger {

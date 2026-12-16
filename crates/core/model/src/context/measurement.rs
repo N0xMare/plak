@@ -1,6 +1,6 @@
 //! Scope, capacity, counts, measurement, output reservation and status kinds.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Digest, DigestDomain, ModelAdapterProfileId, ModelId, PreparedModelProjection,
@@ -379,31 +379,19 @@ impl CountBound {
     }
 }
 
-/// A non-authoritative count supplied by a model-owned measurement facet.
-///
-/// Descriptor admission resolves the named certificate, scope, revision, and
-/// freshness before this count can authorize dispatch.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct CountObservation {
-    certificate_id: String,
-    certificate_revision: String,
-    tokens: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CountObservationWire {
-    certificate_id: String,
-    certificate_revision: String,
-    tokens: u64,
-}
-
-impl<'de> Deserialize<'de> for CountObservation {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = CountObservationWire::deserialize(deserializer)?;
+validated_struct! {
+    /// A non-authoritative count supplied by a model-owned measurement facet.
+    ///
+    /// Descriptor admission resolves the named certificate, scope, revision, and
+    /// freshness before this count can authorize dispatch.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct CountObservation {
+        certificate_id: String,
+        certificate_revision: String,
+        tokens: u64,
+    }
+    |wire| {
         Self::new(wire.certificate_id, wire.certificate_revision, wire.tokens)
             .map_err(serde::de::Error::custom)
     }

@@ -14,17 +14,13 @@ mod state;
 pub(super) use codec::compaction_provenance_identity;
 use codec::decode_runtime_context_state;
 use codec::encode_runtime_context_state;
-#[cfg(test)]
-pub(super) use codec::read_compaction_provenance;
 use codec::runtime_context_state_identity;
 use codec::runtime_context_transition_identity;
-#[cfg(test)]
-pub(super) use codec::write_compaction_provenance_fields;
 
 use super::*;
 
 /// Closed runtime-owned context transition represented by the typed context state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeContextTransitionKind {
     /// A safe ordinary branch fork with unchanged binding semantics.
     OrdinaryFork,
@@ -34,37 +30,47 @@ pub enum RuntimeContextTransitionKind {
     SuccessfulCompaction,
 }
 
-/// Exact source and target proof for the last context-rotation fence.
-#[derive(Clone, Eq, PartialEq)]
-pub struct RuntimeContextTransition {
-    kind: RuntimeContextTransitionKind,
-    source_session: SessionId,
-    source_branch: BranchId,
-    source_checkpoint: CheckpointId,
-    source_context: Digest,
-    source_affinity: Digest,
-    source_epoch: u64,
-    target_session: SessionId,
-    target_branch: BranchId,
-    target_affinity: Digest,
-    target_epoch: u64,
-    identity: Digest,
+checked_record! {
+    /// Exact source and target proof for the last context-rotation fence.
+    #[derive(Clone, Eq, PartialEq)]
+    pub struct RuntimeContextTransition {
+        kind: RuntimeContextTransitionKind,
+        source_session: SessionId,
+        source_branch: BranchId,
+        source_checkpoint: CheckpointId,
+        #[serde(with = "binary::digest")]
+        source_context: Digest,
+        #[serde(with = "binary::digest")]
+        source_affinity: Digest,
+        source_epoch: u64,
+        target_session: SessionId,
+        target_branch: BranchId,
+        #[serde(with = "binary::digest")]
+        target_affinity: Digest,
+        target_epoch: u64,
+        #[serde(with = "binary::digest")]
+        identity: Digest,
+    } => sealed
 }
 
-/// Non-authoritative audit facts for one fully evaluated projection.
-///
-/// These identities never reconstruct or authorize a [`plakous_model::ContextStatus`].
-/// They are retained only inside compaction provenance together with the exact
-/// observed semantic input-token count.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ContextEvaluationAudit {
-    measurement: Digest,
-    status: Digest,
-    input_tokens: u64,
+checked_record! {
+    /// Non-authoritative audit facts for one fully evaluated projection.
+    ///
+    /// These identities never reconstruct or authorize a [`plakous_model::ContextStatus`].
+    /// They are retained only inside compaction provenance together with the exact
+    /// observed semantic input-token count.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct ContextEvaluationAudit {
+        #[serde(with = "binary::digest")]
+        measurement: Digest,
+        #[serde(with = "binary::digest")]
+        status: Digest,
+        input_tokens: u64,
+    } => new
 }
 
 /// Closed compaction strategies constructible by this release.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeCompactionStrategy {
     /// Driver-owned semantic summary of a closed whole-group prefix.
     SemanticSummaryPrefixV1,
@@ -101,10 +107,12 @@ pub(crate) struct ResidencySelectionAudit {
 const NATIVE_COMPACTION_STRATEGY_REVISION: u32 = 2;
 
 /// Exact invalidation and cache-affinity proof published with compaction.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CompactionInvalidation {
+    #[serde(with = "binary::digest")]
     pub(super) source_affinity: Digest,
     pub(super) source_epoch: u64,
+    #[serde(with = "binary::digest")]
     pub(super) target_affinity: Digest,
     pub(super) target_epoch: u64,
 }
@@ -122,55 +130,73 @@ pub struct SemanticCompactionPublication {
     usage: Option<Usage>,
 }
 
-/// Bounded reconstructive audit provenance for one committed compaction.
-///
-/// Summary content remains solely in the referenced canonical compaction
-/// segment. Measurement/status identities are explicitly audit provenance and
-/// never become reusable admission anchors.
-#[derive(Clone, Eq, PartialEq)]
-pub struct CompactionProvenance {
-    source_checkpoint: CheckpointId,
-    source_history: Digest,
-    operation: Digest,
-    route_binding: Digest,
-    model_binding: Digest,
-    harness_plan: Digest,
-    selection_plan: Digest,
-    pub(super) strategy: RuntimeCompactionStrategy,
-    strategy_revision: u32,
-    source_projection: Digest,
-    selected_start: u32,
-    selected_end: u32,
-    pub(super) selected_group_count: u32,
-    selected_segment_count: u32,
-    selected_identity: Digest,
-    retained_segment_count: u32,
-    /// Retained segments after the summary: a native successor's protected
-    /// current-round tail. Zero for every other strategy.
-    pub(super) trailing_segment_count: u32,
-    retained_tail_identity: Digest,
-    target_history: Digest,
-    target_segment_count: u32,
-    target_projection: Digest,
-    before: ContextEvaluationAudit,
-    after: ContextEvaluationAudit,
-    summary_segment: Digest,
-    usage: Option<Usage>,
-    pub(super) invalidation: CompactionInvalidation,
-    pub(super) identity: Digest,
+checked_record! {
+    /// Bounded reconstructive audit provenance for one committed compaction.
+    ///
+    /// Summary content remains solely in the referenced canonical compaction
+    /// segment. Measurement/status identities are explicitly audit provenance and
+    /// never become reusable admission anchors.
+    #[derive(Clone, Eq, PartialEq)]
+    pub struct CompactionProvenance {
+        source_checkpoint: CheckpointId,
+        #[serde(with = "binary::digest")]
+        source_history: Digest,
+        #[serde(with = "binary::digest")]
+        operation: Digest,
+        #[serde(with = "binary::digest")]
+        route_binding: Digest,
+        #[serde(with = "binary::digest")]
+        model_binding: Digest,
+        #[serde(with = "binary::digest")]
+        harness_plan: Digest,
+        #[serde(with = "binary::digest")]
+        selection_plan: Digest,
+        pub(super) strategy: RuntimeCompactionStrategy,
+        strategy_revision: u32,
+        #[serde(with = "binary::digest")]
+        source_projection: Digest,
+        selected_start: u32,
+        selected_end: u32,
+        pub(super) selected_group_count: u32,
+        selected_segment_count: u32,
+        #[serde(with = "binary::digest")]
+        selected_identity: Digest,
+        retained_segment_count: u32,
+        /// Retained segments after the summary: a native successor's protected
+        /// current-round tail. Zero for every other strategy.
+        pub(super) trailing_segment_count: u32,
+        #[serde(with = "binary::digest")]
+        retained_tail_identity: Digest,
+        #[serde(with = "binary::digest")]
+        target_history: Digest,
+        target_segment_count: u32,
+        #[serde(with = "binary::digest")]
+        target_projection: Digest,
+        before: ContextEvaluationAudit,
+        after: ContextEvaluationAudit,
+        #[serde(with = "binary::digest")]
+        summary_segment: Digest,
+        usage: Option<Usage>,
+        pub(super) invalidation: CompactionInvalidation,
+        #[serde(with = "binary::digest")]
+        pub(super) identity: Digest,
+    } => sealed
 }
 
-/// One compact typed, bounded, versioned runtime context authority.
-#[derive(Clone, Eq, PartialEq)]
-pub struct RuntimeContextState {
-    affinity: ModelCacheAffinity,
-    /// The driver's context-measure anchor as of this checkpoint's
-    /// publication (spec 01, 10.3). Every transition and compaction successor
-    /// starts without one.
-    occupancy_anchor: Option<ContextAnchor>,
-    request_anchor: Option<plakous_model::ContextRequestAnchor>,
-    transition: Option<RuntimeContextTransition>,
-    compaction: Option<CompactionProvenance>,
-    imported_compaction: Option<Box<ImportedCompactionSelection>>,
-    pub(super) identity: Digest,
+checked_record! {
+    /// One compact typed, bounded, versioned runtime context authority.
+    #[derive(Clone, Eq, PartialEq)]
+    pub struct RuntimeContextState {
+        affinity: ModelCacheAffinity,
+        /// The driver's context-measure anchor as of this checkpoint's
+        /// publication (spec 01, 10.3). Every transition and compaction successor
+        /// starts without one.
+        occupancy_anchor: Option<ContextAnchor>,
+        request_anchor: Option<plakous_model::ContextRequestAnchor>,
+        transition: Option<RuntimeContextTransition>,
+        compaction: Option<CompactionProvenance>,
+        imported_compaction: Option<Box<ImportedCompactionSelection>>,
+        #[serde(with = "binary::digest")]
+        pub(super) identity: Digest,
+    } => sealed
 }

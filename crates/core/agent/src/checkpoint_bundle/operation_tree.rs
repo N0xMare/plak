@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use super::object::canonical_operation_wire;
-use super::wire::{BundleWriter, OperationNodeSpec, parse_operation_node};
+use super::wire::{OperationNodeSpec, encode, parse_operation_node};
 use super::{
     BundleBuilder, CheckpointBundleError, CheckpointObjectBundle, ObjectIndex, RuntimeObject,
     RuntimeObjectAddress, RuntimeObjectKind,
@@ -159,18 +159,19 @@ impl BundleBuilder {
             .map_or(0, |node| node.height)
             .max(right_spec.map_or(0, |node| node.height))
             .saturating_add(1);
-        let mut writer = BundleWriter::default();
-        writer.u64(key);
-        writer.count(count)?;
-        writer.u8(height);
-        writer.optional_address(left);
-        writer.address(record);
-        writer.optional_address(right);
+        let bytes = encode(&OperationNodeSpec {
+            key,
+            count,
+            height,
+            left,
+            record,
+            right,
+        })?;
         let mut children = Vec::with_capacity(3);
         children.extend(left);
         children.push(record);
         children.extend(right);
-        self.insert(RuntimeObjectKind::OperationNode, writer.finish(), children)
+        self.insert(RuntimeObjectKind::OperationNode, bytes, children)
     }
 
     fn operation_tree_height(

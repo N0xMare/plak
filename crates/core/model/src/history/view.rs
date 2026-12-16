@@ -6,7 +6,7 @@ use std::ops::Index;
 use std::slice;
 use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::{ConversationItem, Digest, DigestDomain, DigestError};
 
@@ -77,21 +77,27 @@ impl Default for WorkingProjectionLimits {
     }
 }
 
-/// A bounded immutable projection of uncommitted model-visible groups.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WorkingProjection {
-    segments: Arc<[HistorySegment]>,
-    limits: WorkingProjectionLimits,
-    item_count: usize,
-    retained_bytes: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-struct WorkingProjectionWire {
-    segments: Vec<HistorySegment>,
-    limits: WorkingProjectionLimits,
-    item_count: usize,
-    retained_bytes: usize,
+validated_struct! {
+    /// A bounded immutable projection of uncommitted model-visible groups.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct WorkingProjection {
+        segments: Arc<[HistorySegment]>,
+        limits: WorkingProjectionLimits,
+        item_count: usize,
+        retained_bytes: usize,
+    }
+    |wire| {
+        let projection = Self::from_segments(wire.segments, wire.limits)
+            .map_err(serde::de::Error::custom)?;
+        if projection.item_count != wire.item_count
+            || projection.retained_bytes != wire.retained_bytes
+        {
+            return Err(serde::de::Error::custom(HistoryError::IntegrityMismatch {
+                field: "working projection",
+            }));
+        }
+        Ok(projection)
+    }
 }
 
 impl WorkingProjection {
@@ -102,6 +108,13 @@ impl WorkingProjection {
     /// Returns an error when a configured count or retained-byte bound is exceeded.
     pub fn new(
         segments: Vec<HistorySegment>,
+        limits: WorkingProjectionLimits,
+    ) -> Result<Self, HistoryError> {
+        Self::from_segments(segments.into(), limits)
+    }
+
+    fn from_segments(
+        segments: Arc<[HistorySegment]>,
         limits: WorkingProjectionLimits,
     ) -> Result<Self, HistoryError> {
         let item_count = segments.iter().fold(0_usize, |total, segment| {
@@ -128,7 +141,7 @@ impl WorkingProjection {
             }
         }
         Ok(Self {
-            segments: segments.into(),
+            segments,
             limits,
             item_count,
             retained_bytes,
@@ -171,45 +184,23 @@ impl Default for WorkingProjection {
     }
 }
 
-impl Serialize for WorkingProjection {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        WorkingProjectionWire {
-            segments: self.segments().to_vec(),
-            limits: self.limits,
-            item_count: self.item_count,
-            retained_bytes: self.retained_bytes,
-        }
-        .serialize(serializer)
+validated_struct! {
+    /// An immutable segmented model-visible projection.
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct ConversationView {
+        history: CanonicalHistory,
+        working: WorkingProjection,
+        identity: Digest,
     }
-}
-
-impl<'de> Deserialize<'de> for WorkingProjection {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = WorkingProjectionWire::deserialize(deserializer)?;
-        let projection = Self::new(wire.segments, wire.limits).map_err(serde::de::Error::custom)?;
-        if projection.item_count != wire.item_count
-            || projection.retained_bytes != wire.retained_bytes
-        {
+    |wire| {
+        let projection = Self::from_shared(wire.history, wire.working);
+        if projection.identity != wire.identity {
             return Err(serde::de::Error::custom(HistoryError::IntegrityMismatch {
-                field: "working projection",
+                field: "history projection",
             }));
         }
         Ok(projection)
     }
-}
-
-/// An immutable segmented model-visible projection.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ConversationView {
-    history: CanonicalHistory,
-    working: WorkingProjection,
-    identity: Digest,
 }
 
 /// Compact identity of one segment-boundary-aware semantic prefix.
@@ -257,13 +248,6 @@ impl ConversationPrefixIdentity {
     pub const fn identity(self) -> Digest {
         self.identity
     }
-}
-
-#[derive(Deserialize)]
-struct ConversationViewWire {
-    history: CanonicalHistory,
-    working: WorkingProjection,
-    identity: Digest,
 }
 
 impl ConversationView {
@@ -567,22 +551,6 @@ fn fold_projection_segments<'a>(
 impl Default for ConversationView {
     fn default() -> Self {
         Self::from_shared(CanonicalHistory::default(), WorkingProjection::default())
-    }
-}
-
-impl<'de> Deserialize<'de> for ConversationView {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = ConversationViewWire::deserialize(deserializer)?;
-        let projection = Self::from_shared(wire.history, wire.working);
-        if projection.identity != wire.identity {
-            return Err(serde::de::Error::custom(HistoryError::IntegrityMismatch {
-                field: "history projection",
-            }));
-        }
-        Ok(projection)
     }
 }
 
