@@ -257,8 +257,9 @@ change session roles or tool authority.
 **MCP and deployment secrets.** A hosted MCP server is reached over a
 service binding or Fetch, and authenticates only with a bearer token: a
 named Worker secret, or one the credential gateway holds as account
-`mcp-<server>` and relays only by POST to the exact URL its `gateway.toml`
-pins, audited and subject to its kill switch (section 4.8). Plak runs no
+`mcp-<server>` and relays only to the exact URL its `gateway.toml` pins, by
+POST or by the DELETE that closes an MCP session, audited and subject to
+its kill switch (section 4.8). Plak runs no
 MCP OAuth login and stores no MCP login state. A server's binding and secret may not name the
 Worker's own bindings, secrets or variables.
 

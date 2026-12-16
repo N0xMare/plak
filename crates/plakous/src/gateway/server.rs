@@ -48,6 +48,9 @@ struct ConfiguredPin {
     url: String,
     binding: String,
     headers: &'static [&'static str],
+    /// The methods the URL takes: `POST`, and for an MCP endpoint also
+    /// `DELETE`, which closes its session.
+    methods: &'static [&'static str],
 }
 
 /// Each custodied kind's local custodian and exact upstream pin table.
@@ -107,12 +110,38 @@ impl LocalCustody {
     /// no credential and the request is sent without those entries.
     #[must_use]
     pub fn with_exact_post(
+        self,
+        kind: impl Into<String>,
+        custodian: Arc<dyn CredentialCustodian>,
+        url: String,
+        binding: String,
+        headers: &'static [&'static str],
+    ) -> Self {
+        self.with_configured(kind, custodian, url, binding, headers, &["POST"])
+    }
+
+    /// [`Self::with_exact_post`] for an MCP endpoint, whose URL also takes
+    /// the `DELETE` that closes an MCP session.
+    #[must_use]
+    pub fn with_exact_mcp(
+        self,
+        kind: impl Into<String>,
+        custodian: Arc<dyn CredentialCustodian>,
+        url: String,
+        binding: String,
+        headers: &'static [&'static str],
+    ) -> Self {
+        self.with_configured(kind, custodian, url, binding, headers, &["POST", "DELETE"])
+    }
+
+    fn with_configured(
         mut self,
         kind: impl Into<String>,
         custodian: Arc<dyn CredentialCustodian>,
         url: String,
         binding: String,
         headers: &'static [&'static str],
+        methods: &'static [&'static str],
     ) -> Self {
         self.kinds.push(Kind {
             name: kind.into(),
@@ -122,6 +151,7 @@ impl LocalCustody {
                 url,
                 binding,
                 headers,
+                methods,
             }),
         });
         self
@@ -167,7 +197,9 @@ impl LocalCustody {
         let (origin, path_and_query) = envelope::split_upstream_url(&envelope.url)
             .map_err(|_| GatewayRefusal::EnvelopeInvalid {})?;
         let (credential_headers, pool_inference) = match &kind.configured {
-            Some(pin) if envelope.method == "POST" && envelope.url == pin.url => {
+            Some(pin)
+                if pin.methods.contains(&envelope.method.as_str()) && envelope.url == pin.url =>
+            {
                 (pin.headers, false)
             }
             Some(_) => return Err(GatewayRefusal::UpstreamNotPinned {}),

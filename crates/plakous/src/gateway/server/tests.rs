@@ -137,6 +137,8 @@ async fn configured_post_pin_refuses_every_out_of_scope_envelope() {
     wrong_url.url = format!("{URL}?other=1");
     let mut wrong_method = request();
     wrong_method.method = "GET".to_owned();
+    let mut delete = request();
+    delete.method = "DELETE".to_owned();
     let mut named_account = request();
     named_account.account = GatewayAccount::new("openai-compat/x").unwrap();
     let mut wrong_headers = request();
@@ -144,6 +146,7 @@ async fn configured_post_pin_refuses_every_out_of_scope_envelope() {
     for (request, refusal) in [
         (wrong_url, GatewayRefusal::UpstreamNotPinned {}),
         (wrong_method, GatewayRefusal::UpstreamNotPinned {}),
+        (delete, GatewayRefusal::UpstreamNotPinned {}),
         (named_account, GatewayRefusal::AccountUnknown {}),
         (wrong_headers, GatewayRefusal::CustodiedHeadersMismatch {}),
     ] {
@@ -152,6 +155,48 @@ async fn configured_post_pin_refuses_every_out_of_scope_envelope() {
             refusal
         );
     }
+}
+
+/// An MCP endpoint's URL also takes the DELETE that closes its session,
+/// and still no other method.
+#[tokio::test]
+async fn a_configured_mcp_pin_takes_post_and_the_closing_delete() {
+    const ACCOUNT: &str = "mcp-linear";
+    const URL: &str = "https://mcp.example.test/mcp";
+    let custodian = Arc::new(LocalKeyCustodian::new(
+        Arc::new(Keys(Mutex::new("synthetic-key-one"))),
+        |kind| {
+            (kind == ACCOUNT).then_some(KeyInjection {
+                provider: CredentialProviderTag::Mcp,
+                header: "authorization",
+                form: KeyHeaderForm::Bearer,
+            })
+        },
+    ));
+    let expected = fence(&custodian, &CustodySlot::new(ACCOUNT).unwrap()).await;
+    let custody = LocalCustody::new(new_instance().unwrap()).with_exact_mcp(
+        ACCOUNT,
+        custodian,
+        URL.to_owned(),
+        "operator-binding".to_owned(),
+        &["authorization"],
+    );
+    let version = plakous_providers::gateway::protocol::PROTOCOL_VERSION;
+    let request = |method: &str| {
+        let mut request = envelope(ACCOUNT, URL, expected.clone(), &["authorization"]);
+        method.clone_into(&mut request.method);
+        request
+    };
+    for method in ["POST", "DELETE"] {
+        assert!(
+            custody.inject(version, &request(method)).await.is_ok(),
+            "{method}"
+        );
+    }
+    assert_eq!(
+        custody.inject(version, &request("GET")).await.unwrap_err(),
+        GatewayRefusal::UpstreamNotPinned {}
+    );
 }
 
 struct NoKey;

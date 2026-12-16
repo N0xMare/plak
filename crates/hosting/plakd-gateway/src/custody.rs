@@ -83,12 +83,13 @@ pub(crate) fn local_custody(
     for (account, url) in mcp {
         // The bearer is required, and the key and the URL both bind the
         // account fence: a request prepared for one URL or key is never
-        // sent under another, and the relay reaches only this URL by POST.
+        // sent under another, and the relay reaches only this URL, by POST
+        // or by the DELETE that closes an MCP session.
         let binding = plakous::gateway::mcp_pin_binding(url);
         let scope = IdentityDigest::derive(b"plak.mcp-key.v1", &[binding.as_bytes()]);
         let custodian = LocalKeyCustodian::new(Arc::clone(&store) as _, mcp_injection)
             .with_key_binding_scope(scope);
-        custody = custody.with_exact_post(
+        custody = custody.with_exact_mcp(
             account.clone(),
             Arc::new(custodian),
             url.clone(),
