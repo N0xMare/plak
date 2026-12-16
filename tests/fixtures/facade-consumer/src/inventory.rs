@@ -107,12 +107,11 @@ pub(crate) fn exact_supported_root_inventory_is_importable() {
         LanguageModel, ModelDiagnostic, ModelEvent, PortableToolSchemaV2, SummarizedTurns,
         SystemIdGenerator, ToolCallerDisposition, ToolCallerLineage, ToolResultUpdateBlock,
     };
-    use plakous::profiles::{claude, grok, neutral_coding};
+    use plakous::profiles::neutral_coding;
     use plakous::tools::{
-        AlwaysAllowPolicy, FilesToolPack, FrozenToolRegistry, PlanToolPack, ProcessSessionTools,
-        ProcessToolPack, ProcessToolProjectionKind, ProviderModelProjectionIdentityV2,
-        SearchToolPack, ToolProjectionMap, ToolRegistryBuilder, WorkspacePolicy,
-        process_presentation_candidate_v2, process_presentation_candidate_with_extensions_v2,
+        AlwaysAllowPolicy, FilesToolPack, FrozenToolRegistry, ProcessSessionTools,
+        ProcessToolPack, ProviderModelProjectionIdentityV2, ToolProjectionMap,
+        ToolRegistryBuilder, WorkspacePolicy,
     };
 
     fn hold<T: ?Sized>(_: &T) {}
@@ -215,29 +214,19 @@ pub(crate) fn exact_supported_root_inventory_is_importable() {
     hold(&std::any::type_name::<WeakAgent>());
     let f1 = compile_explicit_profile;
     let f2 = neutral_coding;
-    let f3 = grok::recommended;
-    let f4 = claude::recommended;
     hold(&std::any::type_name_of_val(&f1));
     hold(&std::any::type_name_of_val(&f2));
-    hold(&std::any::type_name_of_val(&f3));
-    hold(&std::any::type_name_of_val(&f4));
     hold(&std::any::type_name::<AlwaysAllowPolicy>());
     hold(&std::any::type_name::<FrozenToolRegistry>());
     hold(&std::any::type_name::<ProcessSessionTools>());
-    hold(&std::any::type_name::<ProcessToolProjectionKind>());
     hold(&std::any::type_name::<ProviderModelProjectionIdentityV2>());
     hold(&std::any::type_name::<FilesToolPack>());
-    hold(&std::any::type_name::<SearchToolPack>());
     hold(&std::any::type_name::<ProcessToolPack>());
-    hold(&std::any::type_name::<PlanToolPack>());
     hold(&std::any::type_name::<ToolProjectionMap>());
     hold(&std::any::type_name::<CompiledToolProjectionV2>());
     hold(&std::any::type_name::<PortableToolSchemaV2>());
     hold(&std::any::type_name::<ToolRegistryBuilder>());
     hold(&std::any::type_name::<WorkspacePolicy>());
-    hold(&process_presentation_candidate_v2);
-    hold(&process_presentation_candidate_with_extensions_v2);
-    hold(&std::any::type_name::<plakous::tools::CodingPresentation>());
     hold(&std::any::type_name::<plakous::tools::ToolOwnerClass>());
     hold(&std::any::type_name::<plakous::tools::McpServerName>());
     assert_eq!(plakous::tools::MAX_MCP_SERVER_NAME_BYTES, 32);
