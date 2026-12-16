@@ -153,11 +153,6 @@ pub(in crate::openai) fn codex_responses_preflight<'a>(
                 AuthError::Unreachable => ResponsesDispatchRejection::Transport,
                 _ => ResponsesDispatchRejection::Authentication,
             })?;
-        dialect
-            .target
-            .route()
-            .bind_native_codex_authorization(&mut authorization, request.physical().clone())
-            .map_err(|_| ResponsesDispatchRejection::Authentication)?;
         let permit = dialect
             .target
             .route()
@@ -188,7 +183,7 @@ pub(in crate::openai) fn codex_responses_preflight<'a>(
             HeaderValue::from_static("application/json"),
         );
         authorization
-            .authorize_headers(&dialect.target, &mut headers)
+            .authorize_headers(&dialect.target, request.physical(), &mut headers)
             .map_err(|_| ResponsesDispatchRejection::Authentication)?;
         let compact_headers = codex_compact_compat_headers(&body)?;
         for (name, value) in &compact_headers {
@@ -350,10 +345,6 @@ pub(in crate::openai) async fn codex_side_request(
         ))
         .await
         .map_err(|_| "Codex login could not be authorized")?;
-    target
-        .route()
-        .bind_native_codex_authorization(&mut authorization, physical.clone())
-        .map_err(|_| "Codex login changed")?;
     let mut permit = target
         .route()
         .acquire_native_codex_inference(input_liability)
@@ -368,7 +359,7 @@ pub(in crate::openai) async fn codex_side_request(
         HeaderValue::from_static("application/json"),
     );
     authorization
-        .authorize_headers(target, &mut headers)
+        .authorize_headers(target, &physical, &mut headers)
         .map_err(|_| "Codex login could not be authorized")?;
     let origin =
         Origin::parse(target.route().origin().as_str()).map_err(|_| "Codex origin is invalid")?;

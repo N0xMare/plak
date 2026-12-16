@@ -2,10 +2,10 @@
 
 use super::{
     AuthError, CodexSubscriptionCredentialManager, CredentialFence, CredentialStatus, Digest,
-    NativeCodexAuthorization, NativeCodexCatalogWitness, NativeCodexCredentialAuthority,
-    NativeCodexForcedRefresh, NativeCodexPreflight, NativeCodexPreflightRequest,
-    NativeCodexRuntimeAuthority, OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, ResolvedModelDescriptor,
-    ResponsesPhysicalRequestBinding, SubscriptionLimitError, SubscriptionRequestPermit, Timestamp,
+    NativeCodexCatalogWitness, NativeCodexCredentialAuthority, NativeCodexForcedRefresh,
+    NativeCodexPreflight, NativeCodexPreflightRequest, NativeCodexRuntimeAuthority,
+    OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, ResolvedModelDescriptor, SubscriptionLimitError,
+    SubscriptionRequestPermit, Timestamp,
 };
 
 impl NativeCodexCredentialAuthority for CodexSubscriptionCredentialManager {
@@ -102,37 +102,5 @@ impl NativeCodexCredentialAuthority for CodexSubscriptionCredentialManager {
                 }
                 _ => AuthError::Unavailable,
             })
-    }
-
-    fn bind(
-        &self,
-        authorization: &mut NativeCodexAuthorization,
-        physical_request: ResponsesPhysicalRequestBinding,
-    ) -> Result<(), AuthError> {
-        self.validate_profile_admission()
-            .map_err(|_| AuthError::Unavailable)?;
-        let target = authorization.target();
-        let fence = authorization.held_fence();
-        let expected_epoch = authorization
-            .held_selection_epoch(
-                target.account_binding(),
-                target.credential_authority_binding(),
-            )
-            .map_err(|_| AuthError::BindingMismatch)?;
-        if target.route_id().as_str() != crate::openai::OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID
-            || target.profile().as_str() != OPENAI_CODEX_COMPATIBILITY_PROFILE_ID
-            || target.account_binding() != self.route_account_digest()
-            || target.credential_authority_binding() != self.authority_binding
-            || fence != authorization.expected_fence
-            || expected_epoch != authorization.expected_selection_epoch
-            || !authorization.holds_account(&fence)
-            || fence.account_binding()
-                != &self
-                    .selected_account()
-                    .map_err(|_| AuthError::Unavailable)?
-        {
-            return Err(AuthError::BindingMismatch);
-        }
-        authorization.bind_physical(physical_request)
     }
 }

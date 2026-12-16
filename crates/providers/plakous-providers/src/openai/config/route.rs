@@ -249,21 +249,6 @@ impl OpenAiRoute {
             RouteAuth::Platform { .. } => Err(AuthError::BindingMismatch),
         }
     }
-
-    #[cfg(feature = "openai-native-auth")]
-    pub(in crate::openai) fn bind_native_codex_authorization(
-        &self,
-        authorization: &mut super::NativeCodexAuthorization,
-        physical_request: super::ResponsesPhysicalRequestBinding,
-    ) -> Result<(), AuthError> {
-        authorization.target().validate_route(self)?;
-        match &self.auth {
-            RouteAuth::NativeCodexSubscription { authority } => {
-                authority.bind(authorization, physical_request)
-            }
-            RouteAuth::Platform { .. } => Err(AuthError::BindingMismatch),
-        }
-    }
 }
 
 impl fmt::Debug for OpenAiRoute {

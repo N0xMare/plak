@@ -898,11 +898,6 @@ pub(in crate::openai) trait NativeCodexCredentialAuthority:
         &self,
         input_token_upper_bound: u64,
     ) -> Result<Box<dyn SubscriptionRequestPermit>, AuthError>;
-    fn bind(
-        &self,
-        authorization: &mut NativeCodexAuthorization,
-        physical_request: ResponsesPhysicalRequestBinding,
-    ) -> Result<(), AuthError>;
 }
 
 /// An immutable resolved `OpenAI` route. It contains no fallback route.

@@ -114,9 +114,6 @@ pub enum AuthError {
     /// The credential is not authorized for the route origin or audience.
     #[error("credential is not authorized for the configured route binding")]
     BindingMismatch,
-    /// Credential resolution or exposure did not belong to an active physical request.
-    #[error("subscription authorization requires an active physical request")]
-    NoActivePhysicalRequest,
     /// This physical request already spent its single credential-resolution allowance.
     #[error("subscription authorization was already resolved for this physical request")]
     AuthorizationAlreadyResolved,

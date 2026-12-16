@@ -20,7 +20,6 @@ pub(super) enum AuthorizationMaterial {
     Custodied {
         authorization: HeaderValue,
         account: HeaderValue,
-        selection_epoch: Digest,
     },
 }
 
@@ -30,50 +29,10 @@ pub(in crate::openai) struct NativeCodexAuthorization {
     pub(super) expected_fence: CredentialFence,
     pub(super) expected_selection_epoch: Digest,
     pub(super) preflight: NativeCodexPreflightRequest,
-    pub(super) physical_request: Option<ResponsesPhysicalRequestBinding>,
     pub(super) headers_consumed: bool,
 }
 
 impl NativeCodexAuthorization {
-    /// The fence the credential is held at.
-    pub(super) fn held_fence(&self) -> CredentialFence {
-        match &self.material {
-            AuthorizationMaterial::Local { lease, .. } => lease.fence(),
-            AuthorizationMaterial::Custodied { .. } => self.expected_fence.clone(),
-        }
-    }
-
-    /// Whether the held record belongs to `fence`'s account.
-    pub(super) fn holds_account(&self, fence: &CredentialFence) -> bool {
-        match &self.material {
-            AuthorizationMaterial::Local { credential, .. } => {
-                fence.account_binding().as_str() == credential.account_id
-            }
-            AuthorizationMaterial::Custodied { .. } => true,
-        }
-    }
-
-    /// The held login selection, as a route with `account` and `authority`
-    /// binds it.
-    pub(super) fn held_selection_epoch(
-        &self,
-        account: Digest,
-        authority: Digest,
-    ) -> Result<Digest, super::NativeCodexAuthError> {
-        match &self.material {
-            AuthorizationMaterial::Local { credential, .. } => {
-                super::credential_selection_epoch(account, authority, &credential.selection_epoch)
-            }
-            AuthorizationMaterial::Custodied {
-                selection_epoch, ..
-            } => Ok(*selection_epoch),
-        }
-    }
-
-    pub(in crate::openai) const fn target(&self) -> &OpenAiTarget {
-        self.preflight.target()
-    }
-
     pub(in crate::openai) fn credential_generation(&self) -> CredentialGenerationFingerprint {
         // The login selection is stable across refreshes; the generation
         // keeps one fingerprint per stored credential generation.
@@ -93,48 +52,32 @@ impl NativeCodexAuthorization {
         target: &OpenAiTarget,
         physical: &ResponsesPhysicalRequestBinding,
     ) -> Result<(), AuthError> {
+        self.preflight.target().validate_route(target.route())?;
         if physical != self.preflight.physical()
-            || self.held_fence() != self.expected_fence
-            || !self.holds_account(&self.expected_fence)
+            || target.native_codex_credential_selection()
+                != Some((&self.expected_fence, self.expected_selection_epoch))
         {
             return Err(AuthError::BindingMismatch);
         }
-        validate_bound_credential_selection(
-            target,
-            &self.expected_fence,
-            self.expected_selection_epoch,
-        )
+        if let AuthorizationMaterial::Local { lease, credential } = &self.material
+            && (lease.fence() != self.expected_fence
+                || self.expected_fence.account_binding().as_str() != credential.account_id)
+        {
+            return Err(AuthError::BindingMismatch);
+        }
+        Ok(())
     }
 
     pub(in crate::openai) fn authorize_headers(
         &mut self,
         target: &OpenAiTarget,
+        physical: &ResponsesPhysicalRequestBinding,
         headers: &mut HeaderMap,
     ) -> Result<(), AuthError> {
         if self.headers_consumed {
             return Err(AuthError::AuthorizationAlreadyResolved);
         }
-        let physical_request = self
-            .physical_request
-            .as_ref()
-            .ok_or(AuthError::NoActivePhysicalRequest)?;
-        if physical_request != self.preflight.physical() {
-            return Err(AuthError::BindingMismatch);
-        }
-        validate_bound_credential_selection(
-            target,
-            &self.expected_fence,
-            self.expected_selection_epoch,
-        )?;
-        validate_bound_credential_selection(
-            self.preflight.target(),
-            &self.expected_fence,
-            self.expected_selection_epoch,
-        )?;
-        let fence = self.held_fence();
-        if fence != self.expected_fence || !self.holds_account(&fence) {
-            return Err(AuthError::BindingMismatch);
-        }
+        self.revalidate(target, physical)?;
         let (authorization, account) = match &self.material {
             AuthorizationMaterial::Local { credential, .. } => {
                 let bearer = CredentialField::bearer(credential.access_token.as_bytes());
@@ -148,7 +91,6 @@ impl NativeCodexAuthorization {
             AuthorizationMaterial::Custodied {
                 authorization,
                 account,
-                ..
             } => (authorization.clone(), account.clone()),
         };
         headers.insert(HeaderName::from_static("authorization"), authorization);
@@ -164,37 +106,6 @@ impl NativeCodexAuthorization {
         self.headers_consumed = true;
         Ok(())
     }
-
-    pub(super) fn bind_physical(
-        &mut self,
-        physical_request: ResponsesPhysicalRequestBinding,
-    ) -> Result<(), AuthError> {
-        if self.physical_request.is_some() || physical_request != *self.preflight.physical() {
-            return Err(AuthError::BindingMismatch);
-        }
-        validate_bound_credential_selection(
-            self.preflight.target(),
-            &self.expected_fence,
-            self.expected_selection_epoch,
-        )?;
-        self.physical_request = Some(physical_request);
-        Ok(())
-    }
-}
-
-fn validate_bound_credential_selection(
-    target: &OpenAiTarget,
-    expected_fence: &CredentialFence,
-    expected_selection_epoch: Digest,
-) -> Result<(), AuthError> {
-    let Some((target_fence, target_selection_epoch)) = target.native_codex_credential_selection()
-    else {
-        return Err(AuthError::BindingMismatch);
-    };
-    if target_fence != expected_fence || target_selection_epoch != expected_selection_epoch {
-        return Err(AuthError::BindingMismatch);
-    }
-    Ok(())
 }
 
 impl fmt::Debug for NativeCodexAuthorization {

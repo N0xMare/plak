@@ -1014,7 +1014,6 @@ impl CodexSubscriptionCredentialManager {
                 expected_fence,
                 expected_selection_epoch,
                 preflight: request,
-                physical_request: None,
                 headers_consumed: false,
             });
         }
@@ -1055,7 +1054,6 @@ impl CodexSubscriptionCredentialManager {
                 expected_fence,
                 expected_selection_epoch,
                 preflight: request,
-                physical_request: None,
                 headers_consumed: false,
             })
         }
@@ -1091,7 +1089,6 @@ impl CodexSubscriptionCredentialManager {
         Ok(AuthorizationMaterial::Custodied {
             authorization,
             account,
-            selection_epoch: ready.selection_epoch,
         })
     }
 
