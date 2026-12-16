@@ -487,7 +487,13 @@ fn append_candidates(
 
 /// Home's key of one server's listing.
 fn listing_key(name: &str, server: &HostedMcpServer) -> Result<String, Unresolved> {
-    let definition = serde_json::to_string(server)
+    // How lines present the tools is not what the server lists: toggling
+    // `exposure` keeps the cached listing.
+    let listed = HostedMcpServer {
+        exposure: HostedToolExposure::default(),
+        ..server.clone()
+    };
+    let definition = serde_json::to_string(&listed)
         .map_err(|error| Unresolved::Invalid(format!("mcp server {name}: {error}")))?;
     let digest = digest_parts(&["plak.mcp-listing.v1", name, &definition]);
     Ok(format!("{name}:{}", &digest[..32]))
