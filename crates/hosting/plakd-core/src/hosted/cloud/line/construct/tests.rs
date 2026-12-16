@@ -262,6 +262,45 @@ fn instructions_on(
     Ok(profile.base_instructions().to_owned())
 }
 
+/// An Anthropic API line keeps the stable-prefix cache a Claude
+/// subscription line keeps; another API line caches nothing.
+#[test]
+fn an_anthropic_api_line_prefers_the_stable_prefix_cache() -> TestResult {
+    use plakous::agent::CachePreferenceStrategy;
+
+    let registry = registry(&["spawn_agent", "wait_agents"], false)?;
+    for (kind, model, cache) in [
+        (
+            "anthropic",
+            plakous::anthropic::CLAUDE_SONNET_5_MODEL_ID,
+            CachePreferenceStrategy::PreferStablePrefix,
+        ),
+        ("openai", "gpt-5.5", CachePreferenceStrategy::Disabled),
+    ] {
+        let mut settings = settings(true)?;
+        let lead = settings.templates.get_mut("lead").ok_or("lead")?;
+        kind.clone_into(&mut lead.account);
+        model.clone_into(&mut lead.model);
+        let line = resolve_line(
+            &settings,
+            &settings.templates["lead"],
+            kind.parse()?,
+            "build",
+            None,
+            false,
+            DIRECT_ROW,
+        )?;
+        let surface = prompt_surface(&registry, target()?, false, None, &empty_deferred(), false)?;
+        let profile = line.prompt_profile(
+            true,
+            &surface,
+            PromptWorkspace::new(Path::new("/w"), Path::new("/w"), "linux"),
+        )?;
+        assert_eq!(profile.cache_strategy(), cache, "{kind}");
+    }
+    Ok(())
+}
+
 /// A spawned child's instructions: the tree host does not wake it.
 fn instructions(registry: &FrozenToolRegistry) -> Result<String, Box<dyn std::error::Error>> {
     instructions_on("codex/work", registry, false)

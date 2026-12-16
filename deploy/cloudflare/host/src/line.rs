@@ -1598,7 +1598,8 @@ fn api_key_behavior(
 }
 
 /// Anthropic Messages for a reviewed model with adaptive thinking at the
-/// template's effort, bounded by the model's output limit and its input
+/// template's effort and required prompt caching, bounded by the model's
+/// output limit and its input
 /// window below the long-context price threshold, or its full input window
 /// under `[api] full_window`.
 async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
@@ -1634,14 +1635,21 @@ async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
             )
             .map_err(refused)?,
     );
-    let behavior = api_key_behavior(
-        "anthropic",
-        effort,
-        model.max_tokens(),
-        tools,
-        ReasoningIncludeDisposition::Omit,
-        ProviderStorageDisposition::OmittedRouteContract,
-    )?;
+    // Every bundled model caches natively: the line's stable prefix is
+    // cached as a Claude subscription line's is.
+    let behavior = ProviderBehaviorConfiguration {
+        cache: CachePolicy::Enabled {
+            requirement: CapabilityRequirement::Required,
+        },
+        ..api_key_behavior(
+            "anthropic",
+            effort,
+            model.max_tokens(),
+            tools,
+            ReasoningIncludeDisposition::Omit,
+            ProviderStorageDisposition::OmittedRouteContract,
+        )?
+    };
     let authority = account.source_authority("plak/anthropic");
     let evidence = binding_evidence(&model.facts_digest(), window);
     let window = NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?;

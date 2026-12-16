@@ -4,9 +4,10 @@
 //! `prompts::plan::target_instructions` from the compiled surface and the
 //! composition. Routes differ only mechanically: a subscription route keeps
 //! its provider's default effort, native continuation and, on Claude, the
-//! stable-prefix cache; an API route replays canonical history.
+//! stable-prefix cache; an API route replays canonical history, and on
+//! Anthropic keeps the stable-prefix cache too.
 
-use super::account::AccountRef;
+use super::account::{AccountRef, Vertical};
 use super::binding::{CompositionSelection, ResolvedProtocol};
 use crate::hosted::account::VerticalRoute as _;
 use plakous::agent::{
@@ -96,7 +97,11 @@ pub(crate) fn line_profile(
         None => (
             HarnessProfileProvenance::Operator,
             ContinuationPreferenceStrategy::CanonicalReplayOnly,
-            CachePreferenceStrategy::Disabled,
+            if vertical == Vertical::Anthropic {
+                CachePreferenceStrategy::PreferStablePrefix
+            } else {
+                CachePreferenceStrategy::Disabled
+            },
         ),
     };
     HarnessProfileSpecBuilder::new()
