@@ -21,10 +21,10 @@ use plakous::codemode::{
     NestedCallPhase, NestedCallSite, cell_value, code_mode_pack, code_mode_registrations,
     is_session_key, presentation,
 };
-use plakous::model::{Clock, ToolDefinition};
+use plakous::model::{Clock, Digest, ToolDefinition};
 use plakous::tools::{
-    CompiledSurface, FrozenToolRegistry, ToolContext, ToolPack, ToolPolicy, ToolRegistration,
-    ToolRuntimeError, ToolRuntimeErrorKind,
+    CompiledSurface, DeferredCatalog, FrozenToolRegistry, ToolContext, ToolPack, ToolPolicy,
+    ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde_json::Value;
 
@@ -277,6 +277,10 @@ pub(crate) struct CodeModeLine {
     /// The deferred catalog's `tools.search` and `tools.call`, which no
     /// surface names.
     deferred: Mutex<Vec<NestedTool>>,
+    /// The deferred catalog's identity, when it holds any tool: `exec` and
+    /// `wait` reach its tools, so their binding names it, as Direct's
+    /// `tool_search` and `tool_call` do.
+    deferred_identity: Option<Digest>,
 }
 
 impl CodeModeLine {
@@ -315,14 +319,25 @@ impl CodeModeLine {
             replay_safe,
             direct: Mutex::new(direct),
             deferred: Mutex::new(Vec::new()),
+            deferred_identity: None,
         }
     }
 
-    /// Lets the cells reach the deferred catalog through `tools`, the
-    /// catalog's [`NestedTool::deferred`].
-    pub(crate) fn with_deferred(self, tools: Vec<NestedTool>) -> Self {
+    /// Lets the cells reach `catalog` through `tools`, the catalog's
+    /// [`NestedTool::deferred`].
+    ///
+    /// # Errors
+    /// Returns the catalog's identity error.
+    pub(crate) fn with_deferred(
+        mut self,
+        tools: Vec<NestedTool>,
+        catalog: &DeferredCatalog,
+    ) -> Result<Self, ToolRuntimeError> {
         *self.deferred.lock().unwrap_or_else(PoisonError::into_inner) = tools;
-        self
+        self.deferred_identity = (!catalog.is_empty())
+            .then(|| catalog.identity_digest())
+            .transpose()?;
+        Ok(self)
     }
 
     /// The line's `exec` and `wait` registrations, whose binding identity
@@ -331,11 +346,15 @@ impl CodeModeLine {
         &self,
         nested: &FrozenToolRegistry,
     ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
+        let mut identity = nested.registry_identity_digest()?.identity_bytes();
+        if let Some(deferred) = &self.deferred_identity {
+            identity.extend_from_slice(&deferred.identity_bytes());
+        }
         code_mode_registrations(
             self.tools,
             &self.cells,
             CELL_TOOL_ID_PREFIX.trim_end_matches('.'),
-            &nested.registry_identity_digest()?.identity_bytes(),
+            &identity,
         )
     }
 

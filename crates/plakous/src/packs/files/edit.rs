@@ -21,8 +21,9 @@ use crate::packs::files::mutation::{
 };
 use crate::packs::files::text::{
     PLAKOUS_TOOL_EDIT_AMBIGUOUS, PLAKOUS_TOOL_EDIT_DESCRIPTION, PLAKOUS_TOOL_EDIT_EMPTY,
-    PLAKOUS_TOOL_EDIT_NOT_FOUND, PLAKOUS_TOOL_EDIT_NOT_UTF8, PLAKOUS_TOOL_EDIT_TARGET_TOO_LARGE,
-    PLAKOUS_TOOL_WORKSPACE_CONFLICT, PLAKOUS_TOOL_WRITE_DESCRIPTION,
+    PLAKOUS_TOOL_EDIT_NOT_FOUND, PLAKOUS_TOOL_EDIT_NOT_UTF8, PLAKOUS_TOOL_EDIT_RESULT_TOO_LARGE,
+    PLAKOUS_TOOL_EDIT_TARGET_TOO_LARGE, PLAKOUS_TOOL_WORKSPACE_CONFLICT,
+    PLAKOUS_TOOL_WRITE_DESCRIPTION,
 };
 use crate::packs::files::{file_dispatch_concurrency, relative_workspace_path};
 
@@ -204,17 +205,34 @@ async fn edit_mutation(
     let read = read_whole(context, &path).await?;
     let original =
         std::str::from_utf8(read.bytes()).map_err(|_| invalid(PLAKOUS_TOOL_EDIT_NOT_UTF8))?;
-    let next = match original.matches(args.old_text.as_str()).count() {
-        0 => return Err(invalid(PLAKOUS_TOOL_EDIT_NOT_FOUND)),
-        1 => original.replacen(&args.old_text, &args.new_text, 1),
-        _ if args.replace_all => original.replace(&args.old_text, &args.new_text),
-        _ => return Err(invalid(PLAKOUS_TOOL_EDIT_AMBIGUOUS)),
-    };
+    let next = replaced(original, &args.old_text, &args.new_text, args.replace_all)?;
     mutation(
         path,
         WorkspaceExpectedFileState::Content(read.content()),
         next.into_bytes(),
     )
+}
+
+/// `original` with `old` replaced once, or everywhere with `all`. The
+/// result's length is checked against the bound one change reads whole
+/// before it is built, so a short file cannot expand without bound.
+fn replaced(original: &str, old: &str, new: &str, all: bool) -> Result<String, ToolRuntimeError> {
+    let count = match original.matches(old).count() {
+        0 => return Err(invalid(PLAKOUS_TOOL_EDIT_NOT_FOUND)),
+        1 => 1,
+        count if all => count,
+        _ => return Err(invalid(PLAKOUS_TOOL_EDIT_AMBIGUOUS)),
+    };
+    let length = count
+        .checked_mul(new.len())
+        .and_then(|added| (original.len() - count * old.len()).checked_add(added));
+    let fits = length
+        .and_then(|length| u64::try_from(length).ok())
+        .is_some_and(|length| length <= MAX_STANDARD_TEXT_BYTES);
+    if !fits {
+        return Err(invalid(PLAKOUS_TOOL_EDIT_RESULT_TOO_LARGE));
+    }
+    Ok(original.replace(old, new))
 }
 
 async fn read_whole(
@@ -272,5 +290,38 @@ async fn commit(
             Err(backend_runtime_error(error))
         }
         Err(error) => ToolOutcome::failure_text(error.message().as_str()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
+mod tests {
+    use super::*;
+
+    /// A `replace_all` whose result would pass the bound is refused before
+    /// it is built; one that lands exactly on the bound is not.
+    #[test]
+    fn an_edit_past_the_byte_bound_is_refused_before_it_is_built() {
+        let bound = usize::try_from(MAX_STANDARD_TEXT_BYTES).unwrap();
+        // 1,024 one-byte matches, each grown to fill the bound exactly.
+        let original = "x".repeat(1024);
+        let fill = "y".repeat(bound / 1024);
+        assert_eq!(replaced(&original, "x", &fill, true).unwrap().len(), bound);
+        let over = format!("{fill}y");
+        let refused = replaced(&original, "x", &over, true).unwrap_err();
+        assert_eq!(
+            refused.message().as_str(),
+            PLAKOUS_TOOL_EDIT_RESULT_TOO_LARGE
+        );
+        // A shrinking edit and a single replacement keep their results.
+        assert_eq!(replaced("aXbXc", "X", "", true).unwrap(), "abc");
+        assert_eq!(replaced("aXb", "X", "YY", false).unwrap(), "aYYb");
+        assert_eq!(
+            replaced("aXbX", "X", "Y", false)
+                .unwrap_err()
+                .message()
+                .as_str(),
+            PLAKOUS_TOOL_EDIT_AMBIGUOUS
+        );
     }
 }

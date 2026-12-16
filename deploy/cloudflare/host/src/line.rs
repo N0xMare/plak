@@ -1021,7 +1021,8 @@ async fn configure(
             replay_safe,
             direct,
         )
-        .with_deferred(deferred_cells);
+        .with_deferred(deferred_cells, &deferred)
+        .map_err(refused)?;
         let cell_registry = cell_tools.freeze();
         for registration in cells.registrations(&cell_registry).map_err(refused)? {
             tools.register(registration).map_err(refused)?;

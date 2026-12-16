@@ -4,6 +4,7 @@
 //! `call_id`, which the line answers from its own session feed. A call is
 //! never journaled: it reads, so a replay after a reset simply reads again.
 
+use std::num::NonZeroUsize;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use plakous::model::{
 };
 use plakous::sessions::feed::{
     FeedCall, FeedCallOutcome, FeedCallRequest, FeedCallTarget, FeedCursor, FeedOperationKind,
-    FeedPage, FeedPageRequest, FeedSeq,
+    FeedPage, FeedPageRequest, FeedSeq, MAX_FEED_PAGE_RECORDS,
 };
 use plakous::sessions::{AgentSessions, SessionLocator};
 use plakous::tools::{
@@ -265,9 +266,19 @@ impl CallOutputRead {
     }
 }
 
-/// Most feed pages one `sessions_read` by `call_id` scans for where the
-/// output was whole.
-const CALL_SCAN_PAGES: usize = 64;
+/// How much of the feed one `sessions_read` by `call_id` scans for where
+/// the output was whole: the newest `pages` pages of `records` each.
+#[derive(Clone, Copy, Debug)]
+struct CallScan {
+    pages: usize,
+    records: NonZeroUsize,
+}
+
+/// The scan of a hosted line: 64 pages of 256 records, the newest 16,384.
+const CALL_SCAN: CallScan = CallScan {
+    pages: 64,
+    records: NonZeroUsize::new(MAX_FEED_PAGE_RECORDS).unwrap(),
+};
 
 /// Reads one tool call's original output from the session at `head`.
 ///
@@ -275,17 +286,34 @@ const CALL_SCAN_PAGES: usize = 64;
 /// output is read where it was last whole: the source of a later compaction
 /// pass, which retention keeps for the newest passes, or the commit that
 /// appended it, newest first. The feed scan that finds them is bounded and
-/// starts at the oldest retained record. Pages of [`CALL_OUTPUT_PAGE_BYTES`]
-/// start at `offset`, moved back to a character boundary.
+/// covers the newest retained records, so a recent call is found however
+/// long the session; an older one is found from a compaction source in that
+/// window. Pages of [`CALL_OUTPUT_PAGE_BYTES`] start at `offset`, moved
+/// back to a character boundary.
 pub async fn read_call_output(
     sessions: &AgentSessions,
     head: SessionLocator,
     read: &CallOutputRead,
 ) -> HistoryToolReply {
+    scan_call_output(sessions, head, read, CALL_SCAN).await
+}
+
+async fn scan_call_output(
+    sessions: &AgentSessions,
+    head: SessionLocator,
+    read: &CallOutputRead,
+    scan: CallScan,
+) -> HistoryToolReply {
     let unknown = || {
         HistoryToolReply::refused(
             "unknown_call",
             "no tool call with that call_id in this session",
+        )
+    };
+    let unavailable = |error: &dyn std::fmt::Display| {
+        HistoryToolReply::refused(
+            "unavailable",
+            format!("session history is unavailable: {error}"),
         )
     };
     let Ok(call_id) = CallId::from_str(&read.call_id) else {
@@ -320,13 +348,46 @@ pub async fn read_call_output(
     if let Some(found) = original(head.branch_id(), head.checkpoint_id()).await {
         return call_output_page(read, found);
     }
+    // The retained window, then a start that leaves the newest pages.
+    let window = FeedPageRequest {
+        cursor: FeedCursor::start(session),
+        max_records: NonZeroUsize::MIN,
+    };
+    let (retained_from, tail) = match sessions.feed_page(window).await {
+        Ok(
+            FeedPage::Records {
+                retained_from,
+                tail,
+                ..
+            }
+            | FeedPage::BehindRetention {
+                retained_from,
+                tail,
+                ..
+            },
+        ) => (retained_from.get(), tail.get()),
+        Ok(_) => return unknown(),
+        Err(error) => return unavailable(&error),
+    };
+    let budget = u64::try_from(scan.pages.saturating_mul(scan.records.get())).unwrap_or(u64::MAX);
+    let from = retained_from
+        .saturating_sub(1)
+        .max(tail.saturating_sub(budget));
+    let whole_feed = from < retained_from;
     let mut appended = false;
     let mut candidates = Vec::new();
+    // Compaction sources seen before any append in the window, for a call
+    // appended before it.
+    let mut earlier = Vec::new();
     let mut workflows = Vec::new();
     let mut previous = None;
-    let mut cursor = FeedCursor::start(session);
-    for _ in 0..CALL_SCAN_PAGES {
-        let next = match sessions.feed_page(FeedPageRequest::after(cursor)).await {
+    let mut cursor = FeedCursor::new(session, FeedSeq::new(from));
+    for _ in 0..scan.pages {
+        let request = FeedPageRequest {
+            cursor,
+            max_records: scan.records,
+        };
+        let next = match sessions.feed_page(request).await {
             Ok(FeedPage::Records { records, .. }) => {
                 for record in &records {
                     let Some(checkpoint) = record_checkpoint(record) else {
@@ -345,9 +406,14 @@ pub async fn read_call_output(
                             FeedFact::OperationAdvanced {
                                 kind: FeedOperationKind::Compaction { workflow_id },
                                 ..
-                            } if appended && !workflows.contains(workflow_id) => {
+                            } if !workflows.contains(workflow_id) => {
                                 workflows.push(*workflow_id);
-                                candidates.extend(previous.filter(|(at, _)| *at == branch));
+                                let source = previous.filter(|(at, _)| *at == branch);
+                                if appended {
+                                    candidates.extend(source);
+                                } else {
+                                    earlier.extend(source);
+                                }
                             }
                             _ => {}
                         }
@@ -363,17 +429,20 @@ pub async fn read_call_output(
                 FeedCursor::new(session, FeedSeq::new(retained_from.get().saturating_sub(1)))
             }
             Ok(_) => break,
-            Err(error) => {
-                return HistoryToolReply::refused(
-                    "unavailable",
-                    format!("session history is unavailable: {error}"),
-                );
-            }
+            Err(error) => return unavailable(&error),
         };
         if next.applied() <= cursor.applied() {
             break;
         }
         cursor = next;
+    }
+    if !appended {
+        // Appended before the window, if at all: a pass in it may still
+        // hold it whole.
+        if whole_feed {
+            return unknown();
+        }
+        candidates = earlier;
     }
     candidates.dedup();
     for (branch, checkpoint) in candidates.into_iter().rev() {
@@ -381,16 +450,15 @@ pub async fn read_call_output(
             return call_output_page(read, found);
         }
     }
-    if !appended {
-        return unknown();
-    }
     HistoryToolReply::refused(
         "not_retained",
         "that call's original output is no longer retained",
     )
 }
 
-/// One page of a call's original text output.
+/// One page of a call's original text output, as the JSON of the page
+/// under a first line that frames it as untrusted: the output came from
+/// the tool, not from the user or the harness.
 fn call_output_page(
     read: &CallOutputRead,
     (call, result): (Box<ToolCallBlock>, Box<ToolResultBlock>),
@@ -750,6 +818,103 @@ mod tests {
                 arguments: json!({"session": "s"}),
             })
             .is_none()
+        );
+        session.release().await.unwrap();
+    }
+
+    /// A scan too short to reach the session's oldest records still finds
+    /// a recent call from the newest ones, and an older call from the
+    /// compaction source in them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sessions_read_by_call_id_scans_the_newest_records_first() {
+        use plakous::sessions::{
+            CompactReason, CompactSessionOutcome, CompactSessionRequest, SessionOperationId,
+        };
+        use plakous_offline_crash_harness::script::SCRIPT_VERSION;
+
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path();
+        let mut steps = vec![
+            json!({"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls"});
+            6
+        ];
+        steps.push(json!({"output": {"text": "done"}}));
+        let (sessions, session, controller, plan) = scripted(
+            workspace,
+            json!({ "version": SCRIPT_VERSION, "tool_result_bytes": 2_000, "steps": steps }),
+        )
+        .await;
+        let compaction = plakous_offline_crash_harness::scripted_compaction_runtime_binding(
+            workspace,
+            controller,
+            &plan,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        let CompactSessionOutcome::Compacted { target: head, .. } = sessions
+            .compact(CompactSessionRequest::new(
+                SessionOperationId::new("history-call:scan").unwrap(),
+                session.locator(),
+                CompactReason::Manual,
+                compaction,
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("not compacted");
+        };
+        // Where each call was appended, and the newest sequence.
+        let mut cursor = FeedCursor::start(head.session_id());
+        let (mut appended, mut tail) = (Vec::new(), 0);
+        while let FeedPage::Records { records, .. } = sessions
+            .feed_page(FeedPageRequest::after(cursor))
+            .await
+            .unwrap()
+        {
+            let Some(last) = records.last() else { break };
+            cursor = cursor.advanced_past(last);
+            for record in &records {
+                tail = record.header().seq.get();
+                for fact in record.facts() {
+                    if let FeedFact::HistoryAppended { tool_results, .. } = fact {
+                        appended.extend(tool_results.iter().map(|call| (call.to_string(), tail)));
+                    }
+                }
+            }
+        }
+        let [(first, first_seq), .., (last, last_seq)] = &appended[..] else {
+            panic!("several tool calls");
+        };
+        // Pages of two records that reach back to the last call's append,
+        // and not to the first call's.
+        let records = NonZeroUsize::new(2).unwrap();
+        let pages = usize::try_from(tail - last_seq + 1).unwrap().div_ceil(2);
+        assert!(tail - u64::try_from(pages * 2).unwrap() >= *first_seq);
+        let scan = CallScan { pages, records };
+        let read = |call_id: &str| {
+            let read = CallOutputRead::of(&HistoryToolCall {
+                tool: "sessions_read".to_owned(),
+                arguments: json!({ "call_id": call_id }),
+            })
+            .unwrap();
+            let sessions = &sessions;
+            async move {
+                match scan_call_output(sessions, head, &read, scan).await {
+                    HistoryToolReply::Ok(value) => page(&value),
+                    HistoryToolReply::Error { code, .. } => json!({ "error": code }),
+                }
+            }
+        };
+        for call in [last, first] {
+            let page = read(call).await;
+            assert_eq!(page["call_id"], call.as_str(), "{page}");
+            assert_eq!(page["bytes"], 2_000, "{page}");
+        }
+        // Past the window, an unknown call may have been appended before it.
+        assert_eq!(
+            read("00000000-0000-4000-8000-0000000000ff").await,
+            json!({ "error": "not_retained" })
         );
         session.release().await.unwrap();
     }

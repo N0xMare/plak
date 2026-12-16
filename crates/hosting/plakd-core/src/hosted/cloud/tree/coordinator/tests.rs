@@ -456,15 +456,59 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     );
     drain(&tree, dir, 160);
     assert!(matches!(
-        tool(&tree, 8, "wait-again", wait),
+        tool(&tree, 8, "wait-again", wait.clone()),
         Settlement::Applied(body) if body["kind"] == "completed" && body["result"]["agents"][0]["attempt"].is_object()
             && body["result"]["mail"] == json!([])
     ));
+    // Deferred mail the child left that the root has not read yet.
+    let late = |id: &str| {
+        tree.store
+            .update_with(|_, tree| {
+                tree.hosted_restore_wait_mail(crate::orchestration::tree::MailRecord {
+                    message_id: id.to_owned(),
+                    from: "c1".to_owned(),
+                    to: ID.to_owned(),
+                    body: "one more finding".to_owned(),
+                    purpose: crate::orchestration::protocol::MessagePurpose::Coordinate,
+                    priority: crate::orchestration::protocol::MessagePriority::Deferred,
+                    in_reply_to: None,
+                    disposition: crate::orchestration::tree::MailDisposition::Queued,
+                    durable: crate::orchestration::tree::MailDurableState::Accepted,
+                });
+                Ok(())
+            })
+            .unwrap();
+    };
+    // Deferred mail queued after the result was delivered rides a named
+    // reread at once instead of parking it.
+    late("m90");
+    let reread = tool(&tree, 9, "wait-reread", wait);
+    assert!(
+        matches!(&reread, Settlement::Applied(body) if body["kind"] == "completed"
+            && body["result"]["agents"][0]["attempt"].is_object()
+            && body["result"]["mail"][0]["message_id"] == "m90"),
+        "{reread:?}"
+    );
+    // A bare wait with nothing pending but deferred mail returns the mail
+    // at once; with nothing at all it refuses.
+    let bare = || {
+        TopologyTool::WaitAgents(WaitAgentsRequest {
+            agent_ids: None,
+            timeout_ms: Some(1_000),
+        })
+    };
+    late("m91");
+    let mail_only = tool(&tree, 10, "bare-wait-mail", bare());
+    assert!(
+        matches!(&mail_only, Settlement::Applied(body) if body["kind"] == "completed"
+            && body["result"]["mail"][0]["message_id"] == "m91"),
+        "{mail_only:?}"
+    );
     assert!(matches!(
-        tool(&tree, 9, "bare-wait", TopologyTool::WaitAgents(WaitAgentsRequest { agent_ids: None, timeout_ms: Some(1_000) })),
+        tool(&tree, 11, "bare-wait", bare()),
         Settlement::Applied(body) if body["code"] == "no_pending_children"
     ));
-    tool(&tree, 10, "close", stop(StopMode::Close));
+    tool(&tree, 12, "close", stop(StopMode::Close));
     let tree = reopen(dir, 170);
     let close = tree
         .alarm(170)

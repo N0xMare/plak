@@ -53,6 +53,10 @@ pub(crate) const PLAKOUS_TOOL_EDIT_NOT_UTF8: &str = "the file to edit is not val
 pub(crate) const PLAKOUS_TOOL_EDIT_EMPTY: &str =
     "edit requires a non-empty old_text; use write to create a file";
 
+/// `edit`, when the edited file would pass the bound one change reads whole.
+pub(crate) const PLAKOUS_TOOL_EDIT_RESULT_TOO_LARGE: &str =
+    "the edited file would exceed the configured byte limit; edit a smaller part of it";
+
 /// `read` and `edit`, when the file is past the bound one change reads whole.
 pub(crate) const PLAKOUS_TOOL_EDIT_TARGET_TOO_LARGE: &str =
     "the file to edit exceeds the configured byte limit";

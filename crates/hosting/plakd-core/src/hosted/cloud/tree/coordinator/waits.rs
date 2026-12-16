@@ -449,26 +449,29 @@ fn wait_result(
             ) || mail.priority == MessagePriority::Urgent
         })
     });
-    if named
+    // A named wait on an all-delivered set rereads it at once; any unread
+    // mail rides along, ahead of the rereads in the budget.
+    let reread = named
         && !ids.is_empty()
-        && mail_ids.is_empty()
         && result.agents.iter().all(|row| {
             row.status.settles_a_wait()
                 && tree.attempt(&row.agent_id).is_some_and(|attempt| {
                     tree.operations()
                         .contains_key(&delivery_key(caller, attempt))
                 })
-        })
-    {
-        for index in 0..result.agents.len() {
-            result.agents[index].attempt = tree.attempt(&result.agents[index].agent_id).cloned();
-            if index > 0 && !wait_fits(&result)? {
-                result.agents[index].attempt = None;
-                result.omitted_outputs += 1;
-            }
-        }
+        });
+    if reread && mail_ids.is_empty() {
+        reread_outputs(tree, &mut result)?;
         return Ok(Some((result, Consumption::default())));
     }
+    // Deferred mail that is all a bare wait has pending returns at once.
+    let mail_only = !named
+        && !mail_ids.is_empty()
+        && ids.iter().all(|id| {
+            tree.nodes()
+                .get(id)
+                .is_none_or(|node| node.status.settles_a_wait())
+        });
     let result_mail: BTreeMap<_, _> = mail_ids
         .iter()
         .filter_map(|id| {
@@ -542,7 +545,10 @@ fn wait_result(
             .cmp(&b.message_id.len())
             .then_with(|| a.message_id.cmp(&b.message_id))
     });
-    if !timed_out && delivered.is_empty() && !mail_wakes {
+    if reread {
+        reread_outputs(tree, &mut result)?;
+    }
+    if !timed_out && delivered.is_empty() && !mail_wakes && !reread && !mail_only {
         return Ok(None);
     }
     let mut consumed = Consumption::default();
@@ -564,6 +570,19 @@ fn wait_result(
         });
     }
     Ok(Some((result, consumed)))
+}
+
+/// Fills each row's already-delivered output, in order, while the result
+/// fits; the first item of the result is whole even over the budget.
+fn reread_outputs(tree: &ProductAgentTree, result: &mut WaitResult) -> Result<()> {
+    for index in 0..result.agents.len() {
+        result.agents[index].attempt = tree.attempt(&result.agents[index].agent_id).cloned();
+        if (index > 0 || !result.mail.is_empty()) && !wait_fits(result)? {
+            result.agents[index].attempt = None;
+            result.omitted_outputs += 1;
+        }
+    }
+    Ok(())
 }
 
 fn delivery_key(caller: &str, attempt: &crate::orchestration::tree::AttemptRecord) -> String {

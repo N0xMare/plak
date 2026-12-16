@@ -237,6 +237,44 @@ async fn connect(server: &Arc<Lebop>, token: &str) -> Result<McpClient, super::M
     .await
 }
 
+/// A transport that refuses every request before sending it, as the
+/// gateway does when a named secret is missing.
+struct Unsent;
+
+impl HttpTransport for Unsent {
+    fn send(&self, _: HttpRequest) -> HttpResponseFuture {
+        Box::pin(async {
+            Err(plakous_model::HttpTransportError::new(
+                plakous_model::HttpTransportErrorKind::InvalidRequest,
+                "set the LEBOP_TOKEN secret on the gateway",
+            ))
+        })
+    }
+}
+
+/// A request proven unsent keeps its transport's remedy and cannot have
+/// acted, so a caller may retry it.
+#[tokio::test]
+async fn an_unsent_request_keeps_its_reason_and_is_not_sent() -> TestResult {
+    let refused = McpClient::connect_http(
+        McpServerName::new("lebop")?,
+        lebop_endpoint(TOKEN)?,
+        Arc::new(Unsent),
+        Duration::from_secs(5),
+    )
+    .await
+    .err()
+    .ok_or("the client connected")?;
+    assert!(
+        refused
+            .message()
+            .contains("refused before it was sent: set the LEBOP_TOKEN secret on the gateway"),
+        "{refused}"
+    );
+    assert!(!refused.may_have_acted(), "{refused:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_http_client_keeps_lebops_wire_contract() -> TestResult {
     let server = Lebop::new(Framing::Json);

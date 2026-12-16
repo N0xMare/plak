@@ -48,6 +48,7 @@ use serde_json::Value;
 use wasm_bindgen::prelude::*;
 
 use plakd_core::hosted::cloud::line::cell_heap::{self, CellHeap};
+use plakd_core::hosted::cloud::line::composition;
 
 use crate::codemode::NestedTool;
 use crate::gateway::McpFetchTransport;
@@ -447,15 +448,32 @@ impl LineTools {
         let mut candidates = Vec::new();
         let mut bound = BTreeMap::new();
         for ((server, _), listed) in active.iter().zip(listed) {
-            let Some((client, tools)) = listed? else {
+            let Some((client, mut tools)) = listed? else {
                 continue;
             };
-            bound.insert(
-                server.name.as_str().to_owned(),
-                serde_json::to_value(&tools)?,
-            );
+            // The line pins only the tools it may call.
+            if let Some(allowlist) = &server.allowlist {
+                tools.retain(|tool| allowlist.contains(&tool.name));
+            }
             let client = Arc::new(client);
-            append_candidates(server, &client, &tools, &mut candidates)?;
+            // A listing that does not freeze, such as two tools exposed
+            // under one name, will not freeze on a retry either: a new line
+            // leaves its server out degraded.
+            let mut listed = Vec::new();
+            let pinned = append_candidates(server, &client, &tools, &mut listed)
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    let listing =
+                        serde_json::to_value(&tools).map_err(|error| error.to_string())?;
+                    composition::pin_listing(&mut bound, server.name.as_str(), listing)
+                });
+            match pinned {
+                Ok(()) => candidates.append(&mut listed),
+                Err(error) if existing_line => return Err(error.into()),
+                Err(error) => {
+                    home.degraded(&format!("mcp server {} is degraded: {error}", server.name));
+                }
+            }
         }
         Ok((candidates, bound))
     }

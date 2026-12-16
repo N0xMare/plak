@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::StreamExt as _;
-use plakous_model::{HttpRequest, HttpTransport};
+use plakous_model::{HttpRequest, HttpTransport, HttpTransportErrorKind};
 use serde_json::Value;
 
 use super::error::{McpError, McpErrorKind};
@@ -278,6 +278,13 @@ impl HttpLink {
             .body(body);
         sent.store(true, Ordering::Release);
         let response = self.transport.send(request).await.map_err(|error| {
+            // A request proven unsent keeps its transport's reason, such as
+            // the gateway's remedy, and cannot have acted.
+            if error.kind() == HttpTransportErrorKind::InvalidRequest {
+                sent.store(false, Ordering::Release);
+                let message = format!("the request was refused before it was sent: {error}");
+                return McpError::with_source(McpErrorKind::Request, message, error);
+            }
             McpError::with_source(McpErrorKind::Request, "the http exchange failed", error).sent()
         })?;
         let status = response.status();

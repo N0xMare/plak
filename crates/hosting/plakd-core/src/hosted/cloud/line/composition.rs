@@ -129,14 +129,45 @@ pub fn pinned_mcp<D: Database>(database: &D) -> Result<Option<BTreeMap<String, V
         .transpose()
 }
 
+/// Most bytes of the pinned listings' JSON: half the platform's 2 MiB row
+/// bound, with room for the row and its escapes.
+pub const MAX_PINNED_MCP_BYTES: usize = 1024 * 1024;
+
+/// Adds server `name`'s `listing` to the listings a new line pins, unless
+/// they would then pass [`MAX_PINNED_MCP_BYTES`].
+///
+/// # Errors
+/// Refuses, naming the server, a listing that does not fit or encode;
+/// `pinned` is unchanged.
+pub fn pin_listing(
+    pinned: &mut BTreeMap<String, Value>,
+    name: &str,
+    listing: Value,
+) -> Result<(), String> {
+    pinned.insert(name.to_owned(), listing);
+    let fits = serde_json::to_vec(pinned).is_ok_and(|json| json.len() <= MAX_PINNED_MCP_BYTES);
+    if !fits {
+        pinned.remove(name);
+        return Err(format!(
+            "mcp server {name}'s tool listing does not fit the {MAX_PINNED_MCP_BYTES} bytes a \
+             line pins; allowlist fewer of its tools"
+        ));
+    }
+    Ok(())
+}
+
 /// Records the MCP server tool listings resolved while creating this line.
 /// Call only before the session is created so the bound set is frozen once
 /// the session exists.
 ///
 /// # Errors
-/// Returns a failed SQL or JSON encoding operation.
+/// Returns a failed SQL or JSON encoding operation, or [`Error::Limit`] for
+/// listings past [`MAX_PINNED_MCP_BYTES`].
 pub fn set_mcp<D: Database>(database: &D, listings: &BTreeMap<String, Value>) -> Result<(), Error> {
     let encoded = serde_json::to_string(listings).map_err(|_| Error::Shape)?;
+    if encoded.len() > MAX_PINNED_MCP_BYTES {
+        return Err(Error::Limit);
+    }
     database.transaction(|tx| {
         tx.run(MCP_LISTINGS, &[])?;
         tx.run(
@@ -205,6 +236,26 @@ mod tests {
         listings.insert("lebop".to_owned(), serde_json::json!([{"name": "search"}]));
         set_mcp(&db, &listings)?;
         assert_eq!(pinned_mcp(&db)?, Some(listings));
+        Ok(())
+    }
+
+    /// Listings pin while their JSON fits the bound; the one that would
+    /// pass it is refused by name and the others stay pinned.
+    #[test]
+    fn pinned_mcp_listings_stay_under_the_row_bound() -> Result<(), Box<dyn std::error::Error>> {
+        let tool =
+            |bytes: usize| serde_json::json!([{"name": "t", "description": "d".repeat(bytes)}]);
+        let mut pinned = BTreeMap::new();
+        pin_listing(&mut pinned, "small", tool(1024))?;
+        pin_listing(&mut pinned, "half", tool(MAX_PINNED_MCP_BYTES / 2))?;
+        let refused = pin_listing(&mut pinned, "huge", tool(MAX_PINNED_MCP_BYTES / 2)).unwrap_err();
+        assert!(refused.contains("mcp server huge"), "{refused}");
+        assert_eq!(pinned.keys().collect::<Vec<_>>(), ["half", "small"]);
+        let db = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
+        set_mcp(&db, &pinned)?;
+        pinned.insert("huge".to_owned(), tool(MAX_PINNED_MCP_BYTES));
+        assert!(matches!(set_mcp(&db, &pinned), Err(Error::Limit)));
+        assert_eq!(pinned_mcp(&db)?.map(|kept| kept.len()), Some(2));
         Ok(())
     }
 }

@@ -224,6 +224,16 @@ impl DeferredCatalog {
         Self::new(tools, self.policy)
     }
 
+    /// The content-addressed identity of the catalog's tools, which every
+    /// binding that reaches them names.
+    ///
+    /// # Errors
+    ///
+    /// Returns a resource-limit error when identity encoding exceeds digest bounds.
+    pub fn identity_digest(&self) -> Result<plakous_model::Digest, ToolRuntimeError> {
+        self.registry.registry_identity_digest()
+    }
+
     /// Whether it holds no tool; such a node gets no inventory line and no
     /// discovery tool.
     #[must_use]
@@ -512,7 +522,7 @@ impl DeferredCatalog {
     ///
     /// Returns a definition error when a fixed definition cannot freeze.
     pub fn registrations(self: &Arc<Self>) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
-        let digest = self.registry.registry_identity_digest()?;
+        let digest = self.identity_digest()?;
         [(TOOL_SEARCH_NAME, false), (TOOL_CALL_NAME, true)]
             .into_iter()
             .map(|(name, call)| {

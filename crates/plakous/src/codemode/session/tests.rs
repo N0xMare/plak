@@ -1927,6 +1927,33 @@ async fn exec_py_shows_images_as_result_parts_in_output_order() -> TestResult {
     Ok(())
 }
 
+/// A Python `exec` that names no output budget keeps the default one, four
+/// bytes a token: printed control characters, which escape to six bytes
+/// each, still fit one tool result.
+#[cfg(feature = "coding-tools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_py_without_a_budget_keeps_the_default_output_budget() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let (registry, _) = coding_cells(&store, super::super::CodeMode::Py, false)?;
+    let outer = outer_call(ORIGIN)?;
+    let outcome = call_raw(
+        &registry,
+        "exec",
+        &json!({ "code": "print('\\x01' * 200000)" }).to_string(),
+        &outer,
+    )
+    .await?;
+    let text = outcome.joined_text();
+    assert_eq!(outcome.kind(), plakous_tools::ToolOutcomeKind::Success);
+    let bytes = super::super::presentation::DEFAULT_OUTPUT_TOKENS * 4;
+    assert!(
+        text.ends_with(&format!("[output truncated at {bytes} bytes]")),
+        "{}",
+        &text[text.len().saturating_sub(100)..]
+    );
+    Ok(())
+}
+
 /// A Python `exec` calls the coding tools with keywords through the
 /// bootstrap, yields, and `wait` on a fresh session finishes it; a later
 /// cell sees the globals the first one left.

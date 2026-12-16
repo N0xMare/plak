@@ -356,10 +356,13 @@ impl ToolExecutor for Executor {
                     usize::try_from(budget.unwrap_or(DEFAULT_OUTPUT_TOKENS)).unwrap_or(usize::MAX),
                 ),
                 CodeMode::Py => {
-                    // Four bytes a token.
-                    let bytes = budget.map_or(PYTHON_MAX_OUTPUT_BYTES, |tokens| {
-                        tokens.saturating_mul(4).min(PYTHON_MAX_OUTPUT_BYTES)
-                    });
+                    // Four bytes a token, under the default budget when the
+                    // call names none: a whole observation of escaped text
+                    // would pass the bound on one tool result.
+                    let bytes = budget
+                        .unwrap_or(DEFAULT_OUTPUT_TOKENS)
+                        .saturating_mul(4)
+                        .min(PYTHON_MAX_OUTPUT_BYTES);
                     python_result(observed, usize::try_from(bytes).unwrap_or(usize::MAX))
                 }
             }
