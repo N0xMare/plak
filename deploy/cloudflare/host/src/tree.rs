@@ -54,14 +54,13 @@ impl TreeBinding {
             .map(|coordinator| format!("{key}:{}", coordinator.generation()))
     }
 
-    /// Hands the coordinator the deployment's paired runner names (the
-    /// keys of `RUNNERS`), so a spawn naming another machine is checked
-    /// against them. Malformed configuration pairs none.
-    pub fn pair_machines(&self, runners: &str) {
-        let names = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(runners)
-            .map_or_default(|runners| runners.into_iter().map(|(name, _)| name).collect());
+    /// Hands the coordinator the paired runners Home proved, as Home's
+    /// `pairedRunners` JSON (`{name: stable runner id}`), so a spawn naming
+    /// another machine is checked against them. `null` or a malformed
+    /// reply pairs none.
+    pub fn pair_machines(&self, paired: &str) {
         if let Some(coordinator) = &self.coordinator {
-            coordinator.pair_machines(names);
+            coordinator.pair_machines(serde_json::from_str(paired).ok().flatten());
         }
     }
 

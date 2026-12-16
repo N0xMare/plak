@@ -25,6 +25,25 @@ type Result<T> = std::result::Result<T, TopologyError>;
 /// JSON string encoding stays within `MAX_OUTPUT_JSON_BYTES`.
 const MAX_OUTPUT_TEXT_BYTES: usize = crate::orchestration::protocol::MAX_OUTPUT_JSON_BYTES / 2;
 
+/// The runners a hosted tree names: the session's runner by name, and the
+/// paired runners by name with each one's stable runner id. `paired` is
+/// `None` until the host has read the pairings, which pairs nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HostedRunners<'a> {
+    pub(crate) session: Option<&'a str>,
+    pub(crate) paired: Option<&'a std::collections::BTreeMap<String, String>>,
+}
+
+impl<'a> HostedRunners<'a> {
+    /// The paired runner name of stable runner id `runner_id`.
+    fn name_of(self, runner_id: &str) -> Option<&'a str> {
+        self.paired?
+            .iter()
+            .find(|(_, id)| id.as_str() == runner_id)
+            .map(|(name, _)| name.as_str())
+    }
+}
+
 /// What an admitted hosted send asks its coordinator to stage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HostedDelivery {
@@ -107,29 +126,48 @@ impl ProductAgentTree {
             .find(|node| node.line_id.as_ref() == Some(line))
     }
 
-    /// The paired runner name `id` runs on: a child spawned onto another
-    /// machine records that name; every other node runs on the session's
-    /// runner, `session_runner`.
-    pub(crate) fn hosted_machine<'a>(
-        &'a self,
-        id: &str,
-        session_runner: Option<&'a str>,
-    ) -> Option<&'a str> {
-        let root = self
-            .nodes
+    /// The stable runner id the session's runner, and so the root, runs on.
+    fn hosted_session_runner_id(&self) -> Option<&str> {
+        self.nodes
             .get(&self.root_agent_id)?
             .placement
             .runner_id
-            .as_deref();
+            .as_deref()
+    }
+
+    /// The paired runner name `id` runs on. Every placement records a
+    /// stable runner id: the session's runner's is named `runners.session`,
+    /// another runner's by its pairing, or by the id itself once it is no
+    /// longer paired.
+    pub(crate) fn hosted_machine<'a>(
+        &'a self,
+        id: &str,
+        runners: HostedRunners<'a>,
+    ) -> Option<&'a str> {
         let own = self.nodes.get(id)?.placement.runner_id.as_deref();
-        if own == root { session_runner } else { own }
+        if own == self.hosted_session_runner_id() {
+            return runners.session;
+        }
+        own.map(|own| runners.name_of(own).unwrap_or(own))
+    }
+
+    /// The stable runner ids of the runners other than the session's that
+    /// host a node not yet closed.
+    pub(crate) fn hosted_remote_runner_ids(&self) -> BTreeSet<&str> {
+        let session = self.hosted_session_runner_id();
+        self.nodes
+            .values()
+            .filter(|node| node.status != NodeStatus::Closed)
+            .filter_map(|node| node.placement.runner_id.as_deref())
+            .filter(|runner| Some(*runner) != session)
+            .collect()
     }
 
     pub(crate) fn hosted_spawn(
         &mut self,
         caller: &str,
         request: &SpawnAgentRequest,
-        session_runner: Option<&str>,
+        runners: HostedRunners<'_>,
         now: u64,
     ) -> Result<(SpawnAgentOutput, bool)> {
         request
@@ -231,7 +269,7 @@ impl ProductAgentTree {
                 "hosted spawns run on the caller's runner or a named machine",
             ));
         }
-        let placement = self.spawn_placement(parent, request, session_runner)?;
+        let placement = self.spawn_placement(parent, request, runners)?;
         if !request.workspace.is_inherit()
             && self
                 .nodes
@@ -331,22 +369,41 @@ impl ProductAgentTree {
     /// it inherits the caller's placement, at `workspace_path` when one is
     /// given. Another paired runner needs `workspace_path`, which the child
     /// works in directly: there is no copy carried between runners to fork.
+    /// The placement records that runner's stable id, never its name.
     fn spawn_placement(
         &self,
         parent: &NodeRecord,
         request: &SpawnAgentRequest,
-        session_runner: Option<&str>,
+        runners: HostedRunners<'_>,
     ) -> Result<NodePlacement> {
         let path = request
             .workspace_path
             .as_deref()
             .map(std::path::PathBuf::from);
-        let own = self.hosted_machine(&parent.agent_id, session_runner);
+        let own = self.hosted_machine(&parent.agent_id, runners);
         let machine = request
             .named_machine()
             .filter(|machine| Some(*machine) != own);
+        let runner_id = match machine {
+            Some(machine) if Some(machine) == runners.session => {
+                self.hosted_session_runner_id().map(str::to_owned)
+            }
+            Some(machine) => Some(
+                runners
+                    .paired
+                    .and_then(|paired| paired.get(machine))
+                    .cloned()
+                    .ok_or_else(|| {
+                        TopologyError::new(
+                            Code::RunnerNotConfigured,
+                            format!("machine={machine} is not a paired runner"),
+                        )
+                    })?,
+            ),
+            None => None,
+        };
         // Copies are minted on the session's runner only.
-        let off_session = own != session_runner;
+        let off_session = own != runners.session;
         if (machine.is_some() || path.is_some() || off_session) && !request.workspace.is_inherit() {
             return Err(TopologyError::new(
                 Code::CrossRunnerCopyUnavailable,
@@ -371,7 +428,7 @@ impl ProductAgentTree {
             ));
         };
         Ok(NodePlacement {
-            runner_id: Some(machine.to_owned()),
+            runner_id,
             workspace: Some(NodeWorkspace {
                 root: path.clone(),
                 cwd: path,

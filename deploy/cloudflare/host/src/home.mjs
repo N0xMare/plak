@@ -1248,6 +1248,21 @@ export class Home extends DurableObject {
         }
     }
 
+    /**
+     * Internal Tree RPC: each runner Home holds a proven pin for that the
+     * deployment still routes to the pinned machine, as JSON
+     * `{name: stable runner id}`, or `null` when Home is not admitted.
+     */
+    async pairedRunners() {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return "null";
+        const paired = {};
+        for (const { name, machine } of this.#runnerPins()) {
+            if (this.#pairedRoute(name, { machine })) paired[name] = machine;
+        }
+        return JSON.stringify(paired);
+    }
+
     /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */
     async settingsAt(revision) {
         const admission = await this.#ready;

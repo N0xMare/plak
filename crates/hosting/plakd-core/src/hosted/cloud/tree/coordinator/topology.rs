@@ -11,7 +11,7 @@ use crate::hosted::sessions::{NoticeScope, TranscriptRow, digest_parts};
 use crate::orchestration::protocol::{
     AgentChangesAction, AttemptScopedRequest, AttemptStatus, MessagePurpose, NodeStatus, StopMode,
 };
-use crate::orchestration::tree::hosted::{HostedDelivery, starts_attempt_turn};
+use crate::orchestration::tree::hosted::{HostedDelivery, HostedRunners, starts_attempt_turn};
 use crate::orchestration::tree::{MailRecord, OperationRecord, TopologyError};
 
 use super::super::{
@@ -425,26 +425,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<std::result::Result<Option<Value>, TopologyError>> {
         let session_runner = Self::runner_name(tx, tree)?;
+        let paired = self.paired();
+        let runners = HostedRunners {
+            session: session_runner.as_deref(),
+            paired: paired.as_ref(),
+        };
         let result = match &call.tool {
             TopologyTool::SpawnAgent(request) => {
-                if let Some(machine) = request.named_machine()
-                    && Some(machine) != session_runner.as_deref()
-                    && !self
-                        .machines
-                        .get()
-                        .is_some_and(|paired| paired.contains(machine))
-                {
-                    return Ok(Err(TopologyError::new(
-                        TopologyErrorCode::RunnerNotConfigured,
-                        format!("machine={machine} is not a paired runner"),
-                    )));
-                }
-                match tree.hosted_spawn(
-                    caller,
-                    request,
-                    session_runner.as_deref(),
-                    now.max(0).unsigned_abs(),
-                ) {
+                match tree.hosted_spawn(caller, request, runners, now.max(0).unsigned_abs()) {
                     Ok((output, fresh)) => {
                         if fresh && request.workspace.is_inherit() {
                             self.enqueue_create(tx, tree, &output.agent_id, now)?;
@@ -492,8 +480,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
             }
             TopologyTool::ListAgents(request) => {
-                super::navigator::list_agents(tree, caller, request, session_runner.as_deref())
-                    .map(Some)
+                super::navigator::list_agents(tree, caller, request, runners).map(Some)
             }
             TopologyTool::WaitAgents(request) => {
                 self.wait_tool(tx, tree, line, call, request, record, now)?
@@ -617,7 +604,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 let attempt = tree
                     .attempt(&mail.to)
                     .ok_or_else(|| TreeStoreError::corrupt("followup attempt missing"))?;
-                let text = Self::assignment(tx, tree, &mail.to, &node.prompt, Some(&mail.body))?;
+                let text = self.assignment(tx, tree, &mail.to, &node.prompt, Some(&mail.body))?;
                 (
                     format!("followup:{}", attempt.attempt_id),
                     AgentCommandKind::Followup,
@@ -1059,6 +1046,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// actually has, brief and how it returns its result, in the
     /// composition its line presents, plus a re-task's message.
     fn assignment(
+        &self,
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
         id: &str,
@@ -1070,8 +1058,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         };
         let node = tree.node(id).map_err(topology_error)?;
         let session_runner = Self::runner_name(tx, tree)?;
+        let paired = self.paired();
+        let runners = HostedRunners {
+            session: session_runner.as_deref(),
+            paired: paired.as_ref(),
+        };
         let machine = tree
-            .hosted_machine(id, session_runner.as_deref())
+            .hosted_machine(id, runners)
             .filter(|machine| Some(*machine) != session_runner.as_deref());
         let path = node.path.to_string_lossy();
         let parent_path = node
@@ -1167,7 +1160,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             // The child's first Start is its assignment: template, tier,
             // workspace, brief and how its result is returned.
             let prompt = if tree.attempt(id).is_some() {
-                Self::assignment(tx, tree, id, &prompt, None)?
+                self.assignment(tx, tree, id, &prompt, None)?
             } else {
                 prompt
             };

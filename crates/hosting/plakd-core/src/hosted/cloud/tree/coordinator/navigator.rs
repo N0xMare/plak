@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::orchestration::protocol::{
     AttemptId, ListAgentsRequest, MAX_LIST_AGENTS_BYTES, NodeStatus, WorkspaceMode,
 };
+use crate::orchestration::tree::hosted::HostedRunners;
 use crate::orchestration::tree::{MailDurableState, ProductAgentTree, TopologyError};
 
 /// Maximum UTF-8 bytes carried per node prompt in a navigator snapshot so a
@@ -26,7 +27,7 @@ fn truncate_utf8(text: &str, limit: usize) -> String {
 
 /// The tree in deterministic preorder. Rows carry only what the hosted
 /// roster records; live progress and runner-local waits stay empty.
-pub(super) fn tree_view(tree: &ProductAgentTree) -> TreeView {
+pub(super) fn tree_view(tree: &ProductAgentTree, runners: HostedRunners<'_>) -> TreeView {
     TreeView {
         tree_id: tree.tree_id.clone(),
         revision: tree.revision,
@@ -35,12 +36,12 @@ pub(super) fn tree_view(tree: &ProductAgentTree) -> TreeView {
         nodes: tree
             .preorder_ids()
             .iter()
-            .filter_map(|id| node_view(tree, id))
+            .filter_map(|id| node_view(tree, id, runners))
             .collect(),
     }
 }
 
-fn node_view(tree: &ProductAgentTree, id: &str) -> Option<NodeView> {
+fn node_view(tree: &ProductAgentTree, id: &str, runners: HostedRunners<'_>) -> Option<NodeView> {
     let node = tree.node(id).ok()?;
     let workspace = tree.workspace(&node.workspace_id);
     let attempt = tree.attempt(id);
@@ -55,7 +56,10 @@ fn node_view(tree: &ProductAgentTree, id: &str) -> Option<NodeView> {
         runner: node.placement.runner_id.as_ref().map_or_else(
             plakd_wire_types::wire::RunnerLabel::local,
             |runner_id| plakd_wire_types::wire::RunnerLabel {
-                name: runner_id.clone(),
+                name: tree
+                    .hosted_machine(id, runners)
+                    .unwrap_or(runner_id)
+                    .to_owned(),
                 runner_id: runner_id.clone(),
             },
         ),
@@ -165,7 +169,7 @@ pub(super) fn list_agents(
     tree: &ProductAgentTree,
     caller: &str,
     request: &ListAgentsRequest,
-    session_runner: Option<&str>,
+    runners: HostedRunners<'_>,
 ) -> Result<Value, TopologyError> {
     let grant = tree.grant(caller)?;
     let include_closed = request.include_closed == Some(true);
@@ -224,7 +228,7 @@ pub(super) fn list_agents(
     let mut used = LIST_ENVELOPE_BYTES + inbox_bytes;
     let mut agents = Vec::new();
     for id in ordered.iter().skip(offset).take(limit) {
-        let row = list_row(tree, id, session_runner);
+        let row = list_row(tree, id, runners);
         let bytes = row.to_string().len() + 1;
         if !agents.is_empty() && used + bytes > MAX_LIST_AGENTS_BYTES {
             break;
@@ -240,7 +244,7 @@ pub(super) fn list_agents(
     Ok(page)
 }
 
-fn list_row(tree: &ProductAgentTree, id: &str, session_runner: Option<&str>) -> Value {
+fn list_row(tree: &ProductAgentTree, id: &str, runners: HostedRunners<'_>) -> Value {
     let Some(node) = tree.nodes().get(id) else {
         return Value::Null;
     };
@@ -261,7 +265,7 @@ fn list_row(tree: &ProductAgentTree, id: &str, session_runner: Option<&str>) -> 
         "template": node.template.as_ref().map(crate::orchestration::protocol::TemplateName::as_str),
         "description": crate::orchestration::tree::bounded_text(&node.description, MAX_LIST_FIELD_BYTES),
         "tier": node.tier,
-        "machine": tree.hosted_machine(id, session_runner).unwrap_or("local"),
+        "machine": tree.hosted_machine(id, runners).unwrap_or("local"),
         "workspace_path": crate::orchestration::tree::bounded_text(&path.to_string_lossy(), MAX_LIST_FIELD_BYTES),
     });
     if let Some(parent) = &node.parent_agent_id {

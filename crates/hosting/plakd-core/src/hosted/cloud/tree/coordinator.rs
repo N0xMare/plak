@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use plakous::sessions::feed::FeedFact;
 use serde::Serialize;
 use serde_json::Value;
@@ -6,6 +8,7 @@ use crate::hosted::product::{self, ProductTransaction, line_object};
 use crate::hosted::sessions::projector::SubmissionKind;
 use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::store::DoTreeStore;
+use crate::orchestration::tree::hosted::HostedRunners;
 use crate::orchestration::tree::{
     AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStoreError,
 };
@@ -38,9 +41,10 @@ const BATCH_LIMIT: usize = 32;
 pub struct TreeCoordinator<D> {
     store: DoTreeStore<D>,
     object: Object,
-    /// The deployment's paired runner names, once the host supplied them:
-    /// a spawn onto another machine must name one of them.
-    machines: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// The paired runners Home proved, by name with each stable runner id,
+    /// as the host last read them: a spawn onto another machine must name
+    /// one. `None` until read pairs nothing.
+    machines: std::sync::Mutex<Option<BTreeMap<String, String>>>,
 }
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
@@ -57,7 +61,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let coordinator = Self {
             store,
             object,
-            machines: std::sync::OnceLock::new(),
+            machines: std::sync::Mutex::new(None),
         };
         if coordinator.store.exists(&tree_id)? {
             coordinator.store.update_with(|tx, tree| {
@@ -71,11 +75,23 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(coordinator)
     }
 
-    /// Records the deployment's paired runner names for this activation.
-    /// Without them a named machine is checked only when its line is
-    /// created.
-    pub fn pair_machines(&self, names: std::collections::BTreeSet<String>) {
-        let _ = self.machines.set(names);
+    /// Records the paired runners the host read from Home's proven pins,
+    /// by name with each stable runner id, replacing the last read. `None`
+    /// (an unread or failed read) pairs nothing, so no spawn can name
+    /// another machine.
+    pub fn pair_machines(&self, paired: Option<BTreeMap<String, String>>) {
+        *self
+            .machines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = paired;
+    }
+
+    /// The paired runners as last recorded.
+    fn paired(&self) -> Option<BTreeMap<String, String>> {
+        self.machines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Object admission generation (a local custody fence, not an RPC fence).
@@ -572,8 +588,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         node: &str,
         read: &crate::hosted::cloud::home::wire::AttachmentRead,
     ) -> Result<Option<crate::hosted::cloud::home::wire::AttachmentView>> {
-        use std::collections::BTreeMap;
-
         use crate::hosted::cloud::home::wire::Viewport;
         use crate::hosted::sessions::projector::SessionViews;
         use plakd_wire_types::views::transcript::TranscriptScope;
@@ -796,8 +810,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// The committed tree as the navigator's `TreeView`, re-read on every
     /// call so an explicit refresh answers even when nothing changed.
     pub fn topology_view(&self) -> Result<Option<plakd_wire_types::views::TreeView>> {
-        self.store
-            .coordinate(|_, tree| Ok(tree.as_ref().map(navigator::tree_view)))
+        let paired = self.paired();
+        self.store.coordinate(|tx, tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(None);
+            };
+            let session = Self::runner_name(tx, tree)?;
+            let runners = HostedRunners {
+                session: session.as_deref(),
+                paired: paired.as_ref(),
+            };
+            Ok(Some(navigator::tree_view(tree, runners)))
+        })
     }
 
     /// The exact root turn used to fence a non-attached stop at Tree admission.

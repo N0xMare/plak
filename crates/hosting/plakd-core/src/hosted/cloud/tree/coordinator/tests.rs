@@ -1102,6 +1102,14 @@ fn spawn_agent_offers_only_the_fields_a_hosted_spawn_admits() {
     }
 }
 
+/// Paired runners by name, with each one's stable runner id.
+fn paired(runners: &[(&str, &str)]) -> BTreeMap<String, String> {
+    runners
+        .iter()
+        .map(|(name, id)| ((*name).to_owned(), (*id).to_owned()))
+        .collect()
+}
+
 /// The machine a spawned child's line is created on, from its Create.
 fn created_on(tree: &TreeCoordinator<NativeDatabase>, now: i64, agent: &str) -> Option<String> {
     let line = line_for_node(ID, agent).unwrap();
@@ -1132,7 +1140,10 @@ fn a_child_shares_or_forks_on_the_callers_runner_or_works_in_a_directory_on_a_pa
         .requires_native_mint = true;
     create_with(&tree, None, roster);
     drain(&tree, dir, 10);
-    tree.pair_machines(["fixture".to_owned(), "mac".to_owned()].into());
+    tree.pair_machines(Some(paired(&[
+        ("fixture", "fixture-runner"),
+        ("mac", "mac-runner"),
+    ])));
     let request = |workspace, machine: Option<&str>, path: Option<&str>| {
         let mut request =
             SpawnAgentRequest::test_named("implement", Tier::Mutate, "fix", "fix the bug");
@@ -1234,8 +1245,11 @@ fn a_child_shares_or_forks_on_the_callers_runner_or_works_in_a_directory_on_a_pa
             .unwrap()
     };
     assert_eq!(node("c2").runner.name, "mac");
+    assert_eq!(node("c2").runner.runner_id, "mac-runner");
     assert_eq!(node("c2").workspace_path, "/Users/me/app");
     assert_eq!(node("c3").runner, node(ID).runner);
+    assert_eq!(node(ID).runner.name, "fixture");
+    assert_eq!(node(ID).runner.runner_id, "fixture-runner");
     // A mutate request on a read_only card is clipped, never refused.
     let mut clipped = SpawnAgentRequest::test_named("review", Tier::Mutate, "read", "read it");
     clipped.request_key = Some("clipped".to_owned());
@@ -1248,6 +1262,68 @@ fn a_child_shares_or_forks_on_the_callers_runner_or_works_in_a_directory_on_a_pa
     let native = SpawnAgentRequest::test_named("explore", Tier::ReadOnly, "map", "map it");
     let native = tool(&tree, 10, "native", TopologyTool::SpawnAgent(native));
     assert_eq!(code(&native), "mint_unavailable", "{native:?}");
+}
+
+/// Only the runners Home proved are paired, and a child placed on one
+/// records that runner's stable id: a machine named like the session's
+/// runner id still runs on its own runner, under its own name.
+#[test]
+fn a_named_machine_is_placed_by_the_runner_id_its_pairing_proves() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let request = |machine: &str| {
+        let mut request = SpawnAgentRequest::test_named("implement", Tier::Mutate, "port", "port");
+        request.machine = Some(machine.to_owned());
+        request.workspace_path = Some("/srv/app".to_owned());
+        TopologyTool::SpawnAgent(request)
+    };
+    // Until the host has read Home's pairings, no other machine is paired.
+    let unread = tool(&tree, 1, "unread", request("mac"));
+    assert_eq!(refusal(&unread), "runner_not_configured", "{unread:?}");
+    // A runner Home holds no pin for is not paired either.
+    tree.pair_machines(Some(paired(&[
+        ("fixture", "fixture-runner"),
+        ("fixture-runner", "other-runner"),
+    ])));
+    let unpinned = tool(&tree, 2, "unpinned", request("mac"));
+    assert_eq!(refusal(&unpinned), "runner_not_configured", "{unpinned:?}");
+    let lookalike = tool(&tree, 3, "lookalike", request("fixture-runner"));
+    assert_eq!(refusal(&lookalike), "", "{lookalike:?}");
+    assert_eq!(
+        created_on(&tree, 100, "c1").as_deref(),
+        Some("fixture-runner")
+    );
+    let view = tree.topology_view().unwrap().unwrap();
+    let label = &view
+        .nodes
+        .iter()
+        .find(|node| node.agent_id == "c1")
+        .unwrap()
+        .runner;
+    assert_eq!(
+        (label.name.as_str(), label.runner_id.as_str()),
+        ("fixture-runner", "other-runner")
+    );
+    let listed = tool(&tree, 4, "list", list());
+    let Settlement::Applied(body) = &listed else {
+        panic!("{listed:?}")
+    };
+    let row = body["result"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent_id"] == "c1")
+        .unwrap();
+    assert_eq!(row["machine"], "fixture-runner", "{body}");
+    // Home holds that runner's pin while the child is open.
+    let directory = tree.directory().unwrap().unwrap();
+    assert_eq!(
+        directory.projection.body.unwrap()["remote_runners"],
+        json!(["other-runner"])
+    );
 }
 
 #[test]
@@ -2177,7 +2253,10 @@ fn start_prompts_name_the_childs_composition_and_machine() {
         Some(plakd_wire_types::selection::CompositionSelection::CodeModeJs);
     create_with(&tree, None, roster);
     drain(&tree, dir, 10);
-    tree.pair_machines(["fixture".to_owned(), "mac".to_owned()].into());
+    tree.pair_machines(Some(paired(&[
+        ("fixture", "fixture-runner"),
+        ("mac", "mac-runner"),
+    ])));
     let start = |agent: &str| {
         let line = line_for_node(ID, agent).unwrap();
         effects(&tree, 100)

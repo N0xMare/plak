@@ -1233,6 +1233,26 @@ fn unpair_waits_for_live_sessions_and_frees_the_name_for_a_new_key() {
         assert!(!tx.runner_has_live_sessions("other")?);
         project(&tx, 2, false)?;
         assert!(!tx.runner_has_live_sessions("remote")?);
+        // A busy session on another runner with an open child placed on
+        // this one, by the stable id its pin proves, holds the pin too.
+        let remote_child = |revision, runners: Value| {
+            tx.project_directory(&DirectoryProjection {
+                proto: 1,
+                stream: Stream {
+                    src: format!("tree:{TREE}"),
+                    dst: "home".into(),
+                },
+                revision,
+                body: Some(json!({ "session": SESSION, "runner": { "name": "mac" },
+                    "busy": true, "remote_runners": runners })),
+            })
+        };
+        remote_child(3, json!([pin().machine]))?;
+        assert!(tx.runner_has_live_sessions("remote")?);
+        // Naming the runner, not its proven id, is no placement.
+        remote_child(4, json!(["remote"]))?;
+        assert!(!tx.runner_has_live_sessions("remote")?);
+        project(&tx, 5, false)?;
         // Unpair evidence names the exact current pin.
         assert!(!tx.apply_pairing_proof(
             PairingChange::Unpair("remote"),

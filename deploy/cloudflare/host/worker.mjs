@@ -27,6 +27,8 @@ const PUBLICATION = "home";
 // While a VCS run is in flight, a step it has not yet re-armed stays due;
 // the alarm waits this long instead of firing at once to find it running.
 const VCS_BUSY_MS = 1_000;
+// How long the Tree trusts its last read of Home's proven runner pairings.
+const PAIRED_MS = 10_000;
 
 function admissionReply(result) {
     try {
@@ -51,6 +53,9 @@ export class Tree extends DurableObject {
     // until read; changes run one at a time.
     #owed;
     #owing = Promise.resolve();
+    // When Home's runner pairings were last read, and the read in flight.
+    #pairedAt = -Infinity;
+    #pairing = null;
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -69,7 +74,6 @@ export class Tree extends DurableObject {
             }
             initSync({ module: wasm });
             const tree = new TreeBinding(sqlHost(ctx.storage), id, BigInt(Date.now()));
-            tree.pair_machines(env.RUNNERS ?? "");
             const admission = admissionReply(tree.admission());
             if (admission.kind === "admitted") await this.#schedule(tree);
             return { tree, admission, key: "tree:" + id };
@@ -104,6 +108,7 @@ export class Tree extends DurableObject {
         if (admission.kind !== "admitted") return { kind: "retry_later" };
         if (!Number.isSafeInteger(ack) || ack < 0) throw new Error("invalid tree delivery sequence");
         if (batch === "[]") return "[]";
+        await this.#pairMachines(tree);
         const outcome = await this.ctx.blockConcurrencyWhile(async () => {
             await this.#armFallback();
             let outcome;
@@ -227,6 +232,7 @@ export class Tree extends DurableObject {
     async alarm() {
         const { tree, admission } = await this.#ready;
         if (admission.kind !== "admitted") return;
+        await this.#pairMachines(tree);
         await this.#armFallback();
         let published;
         try {
@@ -249,6 +255,25 @@ export class Tree extends DurableObject {
         if (await this.ctx.storage.get(FORGET) && await this.#erase(tree)) return;
         await published;
         await this.#publishLater(tree);
+    }
+
+    /**
+     * Re-reads the runners Home holds proven pins for once the last read is
+     * stale, so a spawn can name only those. A failed read pairs none.
+     */
+    async #pairMachines(tree) {
+        if (Date.now() - this.#pairedAt < PAIRED_MS) return;
+        this.#pairing ??= (async () => {
+            let paired = "null";
+            try {
+                if (this.env.HOME) paired = await objectStub(this.env.HOME, "home").pairedRunners();
+            } catch {
+                // An unreachable Home pairs nothing until the next read.
+            }
+            tree.pair_machines(typeof paired === "string" ? paired : "null");
+            this.#pairedAt = Date.now();
+        })().finally(() => { this.#pairing = null; });
+        await this.#pairing;
     }
 
     async #deliverToLine(tree, { envelope, ack }) {

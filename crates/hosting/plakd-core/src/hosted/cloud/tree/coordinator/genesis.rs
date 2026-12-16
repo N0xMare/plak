@@ -10,7 +10,7 @@ use crate::hosted::sessions::projector::{OperatorNotice, RowKey, SessionViews};
 use crate::hosted::sessions::{SessionNode, TranscriptRow, digest_parts};
 use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::store::conversations::child_id;
-use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
+use crate::orchestration::tree::hosted::{HostedRunners, line_create_id, line_for_node};
 use crate::orchestration::tree::{NodePlacement, NodeWorkspace, OperationRecord};
 
 use super::super::{CreateTree, CreateTreeReceipt, HistorySeed, TreeProfile, TreeProjection};
@@ -273,8 +273,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         };
         // A child spawned onto another paired runner is created there.
         let session_runner = Self::runner_name(tx, tree)?;
+        let paired = self.paired();
         let runner = tree
-            .hosted_machine(id, session_runner.as_deref())
+            .hosted_machine(
+                id,
+                HostedRunners {
+                    session: session_runner.as_deref(),
+                    paired: paired.as_ref(),
+                },
+            )
             .map(str::to_owned);
         let tools = tree.line_tool_contracts(id).map_err(topology_error)?;
         let line = node
@@ -359,8 +366,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     "profile": context.profile_name,
                     "status": root.status,
                     // A child's turn keeps the session busy too, so its
-                    // runner cannot be unpaired under it.
+                    // runner cannot be unpaired under it, nor can any other
+                    // runner an open child was placed on.
                     "busy": tree.nodes().values().any(|node| node.active_turn),
+                    "remote_runners": tree.hosted_remote_runner_ids(),
                     "archived": session.archived,
                     "created_at": session.created_at,
                     "updated_at": session.updated_at,

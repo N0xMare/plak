@@ -1,7 +1,7 @@
 use plakd_wire_types::HostedSettings;
 use serde::{Deserialize, Serialize};
 
-use super::super::sql::Bind::{Text, U64};
+use super::super::sql::Bind::{Null, Text, U64};
 use super::super::sql::Sql;
 use super::super::{Error, Result};
 use super::{HomeTransaction, IngressIdentity};
@@ -184,24 +184,27 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .collect()
     }
 
-    /// Whether a session placed on runner `name` has a running turn or an
-    /// undelivered Home request. Without such a session, the runner's pin
-    /// is the hosted terminal-job evidence for an unpair; idle sessions keep
-    /// their placement, and new sessions need a new pin.
+    /// Whether a session placed on runner `name`, or with an open child
+    /// placed on it (by the stable runner id its pin proves), has a running
+    /// turn or an undelivered Home request. Without such a session, the
+    /// runner's pin is the hosted terminal-job evidence for an unpair; idle
+    /// sessions keep their placement, and new sessions need a new pin.
     ///
     /// # Errors
     /// Returns an error if SQL fails.
     pub fn runner_has_live_sessions(&self, name: &str) -> Result<bool> {
+        let machine = self.runner_pin(name)?.map(|pin| pin.machine);
         Ok(self
             .object
             .sql()
             .optional(
                 "SELECT tree FROM home_directory WHERE row IS NOT NULL
-                 AND json_extract(row,'$.runner.name')=?1
+                 AND (json_extract(row,'$.runner.name')=?1
+                   OR EXISTS (SELECT 1 FROM json_each(row,'$.remote_runners') WHERE value=?2))
                  AND (json_extract(row,'$.busy')=1
                    OR EXISTS (SELECT 1 FROM object_protocol_outbox WHERE dst=home_directory.tree))
                  LIMIT 1",
-                &[Text(name)],
+                &[Text(name), machine.as_deref().map_or(Null, Text)],
                 |_| Ok(()),
             )?
             .is_some())
