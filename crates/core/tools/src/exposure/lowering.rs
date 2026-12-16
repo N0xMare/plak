@@ -92,7 +92,7 @@ pub const PROCESS_MIN_YIELD_MS: u64 = 250;
 /// Upper bound of one process observation; longer requests are clamped.
 pub const PROCESS_MAX_YIELD_MS: u64 = 600_000;
 
-/// `process_wait` without `timeout` awaits as long as `wait_agent` does.
+/// `process_wait` without `timeout` awaits as long as `wait_agents` does.
 const PROCESS_WAIT_DEFAULT_TIMEOUT_MS: u64 = 300_000;
 /// Every await clamps to one hour.
 const PROCESS_WAIT_MAX_TIMEOUT_MS: u64 = 3_600_000;

@@ -25,7 +25,7 @@ fn distinct_names_resolve_unchanged_in_declaration_order() {
 #[test]
 fn a_different_slot_clash_takes_the_declared_alternate() {
     let resolved = resolve_namespace(&[
-        pack("orchestration", "wait", "wait_agent"),
+        pack("orchestration", "wait", "wait_agents"),
         pack("pi", "wait", "plakous_wait_jobs").with_alternate(name("wait_jobs")),
     ])
     .expect("the alternate resolves the clash");
@@ -35,7 +35,7 @@ fn a_different_slot_clash_takes_the_declared_alternate() {
 #[test]
 fn an_undeclared_clash_fails_with_a_typed_error_naming_both_providers() {
     let clash = resolve_namespace(&[
-        pack("plak.product-extensions.v1", "wait", "wait_agent"),
+        pack("plak.product-extensions.v1", "wait", "wait_agents"),
         pack("pi", "wait", "plakous_wait_jobs"),
     ])
     .expect_err("nothing is shadowed");

@@ -154,7 +154,7 @@ fn wait_facts_map_every_wake_and_count_every_target() -> Result<(), plakous_tool
     let wait = |fact, status| {
         let outcome = ToolOutcome::success_text("{\"mail\":[{\"body\":\"hidden\"}]}")
             .map(|outcome| outcome.with_wait_fact(fact));
-        outcome.map(|outcome| measure_tool_call(None, "wait_agent", status, None, Some(&outcome)))
+        outcome.map(|outcome| measure_tool_call(None, "wait_agents", status, None, Some(&outcome)))
     };
     for (wake, expected) in [
         (WaitWake::Settled, WaitOutcome::Completed),
