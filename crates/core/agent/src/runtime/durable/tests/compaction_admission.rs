@@ -314,7 +314,6 @@ async fn a_summary_cut_off_at_its_output_bound_is_rejected_and_publishes_nothing
         workspace,
         plakous_test_support::ScriptedRecoveryState::new(),
         CompactionFixtureOutcome::LengthSummary,
-        None,
     )?;
     let outcome = agent
         .session_endpoint()

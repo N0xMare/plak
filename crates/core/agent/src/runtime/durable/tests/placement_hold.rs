@@ -89,34 +89,6 @@ fn placed(root: &std::path::Path) -> TestResult<(RunnerServices, Arc<InProcessRu
     ))
 }
 
-/// Holds the placement once the round is prepared, so the wait falls inside
-/// the model operation's own budget window, after its start.
-struct HoldAfterPrepare {
-    inner: Arc<ArtifactModel>,
-    services: RunnerServices,
-    hold: AtomicBool,
-}
-
-impl LanguageModel for HoldAfterPrepare {
-    fn revalidate_runtime_authority(
-        self: Arc<Self>,
-        checked_at: Timestamp,
-    ) -> RuntimeModelAuthorityOperation {
-        Arc::clone(&self.inner).revalidate_runtime_authority(checked_at)
-    }
-
-    fn prepare_call(
-        self: Arc<Self>,
-        plan: ValidatedRequestPlan,
-        context: ModelPreparationContext,
-    ) -> Result<PreparedModelCall, ModelPreparationError> {
-        if self.hold.swap(false, Ordering::AcqRel) {
-            self.services.set_available(false);
-        }
-        Arc::clone(&self.inner).prepare_call(plan, context)
-    }
-}
-
 async fn held_agent(
     model: Arc<ArtifactModel>,
     timeout: Option<Duration>,
@@ -129,11 +101,12 @@ async fn held_agent(
     let mut builder = durable_artifact_test_builder(workspace, Arc::clone(&model))
         .with_runner_services(services.clone());
     if hold_after_prepare {
-        builder.model = Arc::new(HoldAfterPrepare {
-            inner: model,
-            services: services.clone(),
-            hold: AtomicBool::new(true),
-        });
+        let mut hold = Some(services.clone());
+        *lock_mutex(&model.observe_prepare) = Some(Box::new(move |_| {
+            if let Some(services) = hold.take() {
+                services.set_available(false);
+            }
+        }));
     }
     if let Some(timeout) = timeout {
         builder.config = builder.config.with_model_operation_timeout(timeout);
@@ -564,7 +537,6 @@ async fn an_idle_compaction_parked_on_its_placement_observes_interruption() -> T
         workspace,
         plakous_test_support::ScriptedRecoveryState::new(),
         CompactionFixtureOutcome::Summary,
-        None,
     )?;
     let builder = builder.with_runner_services(services.clone());
     let interrupted = Arc::new(AtomicBool::new(false));

@@ -297,7 +297,6 @@ async fn endpoint_compaction_settlement(
         workspace,
         plakous_test_support::ScriptedRecoveryState::new(),
         outcome,
-        None,
     )?;
     agent
         .session_endpoint()
@@ -427,7 +426,6 @@ async fn an_abandoned_compaction_closure_states_its_summary_unsent() -> TestResu
         Arc::clone(&workspace),
         plakous_test_support::ScriptedRecoveryState::new(),
         CompactionFixtureOutcome::Summary,
-        None,
     )?;
     store.halt_after_checkpoint(identity.prepared_checkpoint);
     let outcome = agent

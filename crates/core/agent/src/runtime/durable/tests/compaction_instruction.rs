@@ -18,7 +18,6 @@ async fn fold_once(
         workspace,
         plakous_test_support::ScriptedRecoveryState::new(),
         fixture,
-        None,
     )?;
     if !agent
         .checkpoint()

@@ -1,6 +1,6 @@
 use super::*;
 
-type PreparationObserver = Box<dyn FnMut(&ValidatedRequestPlan) + Send>;
+type PreparationObserver = Box<dyn FnMut(bool) + Send>;
 
 pub(super) type PrepareContextObservation = (
     AttemptId,
@@ -65,22 +65,17 @@ pub(super) fn assert_exact_terminal_result(
     Ok(())
 }
 
-fn native_fixture_error(error: impl fmt::Display) -> ModelError {
-    ModelError::new(ModelErrorKind::InvalidEvent, error.to_string())
-}
-
 #[allow(
     clippy::struct_excessive_bools,
     reason = "the private poison fixture exposes independent orthogonal failure switches to prove Driver fences"
 )]
 pub(super) struct ArtifactModel {
-    pub(super) observe_scheduling_prepare: Mutex<Option<PreparationObserver>>,
+    pub(super) observe_prepare: Mutex<Option<PreparationObserver>>,
     pub(super) descriptor: ResolvedModelDescriptor,
     pub(super) authority: RuntimeModelAuthority,
     pub(super) dispatch_authority: Option<RuntimeModelAuthority>,
     pub(super) authority_checks: AtomicUsize,
     pub(super) candidate_calls: usize,
-    pub(super) native_final_family: Option<&'static str>,
     pub(super) refuse_scheduling_measurement: AtomicBool,
     pub(super) operation_roots: Mutex<Vec<ModelOperationRoot>>,
     pub(super) prepares: AtomicUsize,
@@ -105,7 +100,6 @@ pub(super) struct ArtifactModel {
     pub(super) observed_request_texts: Mutex<Vec<Vec<String>>>,
     pub(super) entry_base: u128,
     pub(super) tamper_coverage: bool,
-    pub(super) tamper_run: bool,
     pub(super) tool_call_on: Option<usize>,
     pub(super) tool_owner: ToolExecutionOwner,
     pub(super) tool_correlation: ToolCorrelation,
@@ -134,8 +128,6 @@ pub(super) struct ArtifactModel {
     pub(super) join_cancellation: Option<Arc<AtomicBool>>,
     pub(super) block_call_after: Option<usize>,
     pub(super) held_call: AtomicUsize,
-    pub(super) held_call_as_stream: AtomicBool,
-    pub(super) held_call_stream_polled: AtomicBool,
     pub(super) held_call_joined: AtomicBool,
     pub(super) held_call_started: Notify,
     pub(super) held_call_release: Mutex<Option<Arc<Notify>>>,
@@ -171,10 +163,6 @@ pub(super) struct ArtifactModel {
     pub(super) compaction_response_bytes: AtomicUsize,
     pub(super) empty_refusal: bool,
     pub(super) response_provenance: bool,
-    /// Reports this served model instead of the requested one.
-    pub(super) served_model: Mutex<Option<ModelId>>,
-    /// Whether each ordinary request was prepared with a request anchor.
-    pub(super) observed_request_anchors: Mutex<Vec<bool>>,
     pub(super) observed_provenance: Mutex<Vec<(ValidatedRequestPlan, ModelPreparationContext)>>,
     /// Preparation contexts for the compaction's own request.
     ///
@@ -203,13 +191,12 @@ impl ArtifactModel {
         tamper_coverage: bool,
     ) -> Self {
         Self {
-            observe_scheduling_prepare: Mutex::new(None),
+            observe_prepare: Mutex::new(None),
             descriptor,
             authority,
             dispatch_authority: None,
             authority_checks: AtomicUsize::new(0),
             candidate_calls,
-            native_final_family: None,
             refuse_scheduling_measurement: AtomicBool::new(false),
             operation_roots: Mutex::new(Vec::new()),
             prepares: AtomicUsize::new(0),
@@ -225,7 +212,6 @@ impl ArtifactModel {
             observed_request_texts: Mutex::new(Vec::new()),
             entry_base,
             tamper_coverage,
-            tamper_run: false,
             tool_call_on: None,
             tool_owner: ToolExecutionOwner::Local,
             tool_correlation: ToolCorrelation::default(),
@@ -248,8 +234,6 @@ impl ArtifactModel {
             join_cancellation: None,
             block_call_after: None,
             held_call: AtomicUsize::new(usize::MAX),
-            held_call_as_stream: AtomicBool::new(false),
-            held_call_stream_polled: AtomicBool::new(false),
             held_call_joined: AtomicBool::new(false),
             held_call_started: Notify::new(),
             held_call_release: Mutex::new(None),
@@ -272,8 +256,6 @@ impl ArtifactModel {
             compaction_response_bytes: AtomicUsize::new(0),
             empty_refusal: false,
             response_provenance: false,
-            served_model: Mutex::new(None),
-            observed_request_anchors: Mutex::new(Vec::new()),
             observed_provenance: Mutex::new(Vec::new()),
             observed_compaction_contexts: Mutex::new(Vec::new()),
             observed_compaction_anchors: Mutex::new(Vec::new()),
@@ -570,10 +552,8 @@ impl LanguageModel for ArtifactModel {
                 })
                 .collect(),
         );
-        if scheduling_measurement
-            && let Some(observer) = lock_mutex(&self.observe_scheduling_prepare).as_mut()
-        {
-            observer(&plan);
+        if let Some(observer) = lock_mutex(&self.observe_prepare).as_mut() {
+            observer(scheduling_measurement);
         }
         if self.response_provenance {
             lock_mutex(&self.observed_provenance).push((plan.clone(), context.clone()));
@@ -782,9 +762,6 @@ impl LanguageModel for ArtifactModel {
         if paid_compaction_request {
             lock_mutex(&self.observed_compaction_anchors)
                 .push(token_projection.request_anchor().is_some());
-        } else if !compaction_request {
-            lock_mutex(&self.observed_request_anchors)
-                .push(token_projection.request_anchor().is_some());
         }
         lock_mutex(&self.prepared_estimates).push((
             compaction_request,
@@ -894,17 +871,9 @@ impl LanguageModel for ArtifactModel {
             {
                 self.held_call_started.notify_one();
                 return Box::pin(async move {
-                    if self.held_call_as_stream.load(Ordering::Acquire) {
-                        Ok(Box::pin(futures::stream::once(async move {
-                            call_context.cancellation().cancelled().await;
-                            self.held_call_joined.store(true, Ordering::Release);
-                            Err(ModelError::cancelled())
-                        })) as ModelStream)
-                    } else {
-                        call_context.cancellation().cancelled().await;
-                        self.held_call_joined.store(true, Ordering::Release);
-                        Err(ModelError::cancelled())
-                    }
+                    call_context.cancellation().cancelled().await;
+                    self.held_call_joined.store(true, Ordering::Release);
+                    Err(ModelError::cancelled())
                 });
             }
             if self.block_call_after.is_some_and(|blocked| call >= blocked) {
@@ -922,11 +891,8 @@ impl LanguageModel for ArtifactModel {
             }
             Box::pin(async move {
                 let release = lock_mutex(&self.held_call_release).clone();
-                let hold_stream = self.held_call.load(Ordering::Acquire) == call
-                    && self.held_call_as_stream.load(Ordering::Acquire);
                 if self.held_call.load(Ordering::Acquire) == call
-                    && !hold_stream
-                    && let Some(release) = release.clone()
+                    && let Some(release) = release
                 {
                     self.held_call_started.notify_one();
                     tokio::select! {
@@ -1075,69 +1041,6 @@ impl LanguageModel for ArtifactModel {
                         })?,
                     ));
                 }
-                if !tool_call && let Some(family) = self.native_final_family {
-                    let native = if family == "messages" {
-                        json!({"type": "thinking", "thinking": "fixture thought", "signature": "fixture-signature"})
-                    } else {
-                        json!({"type": "reasoning", "encrypted_content": "fixture-encrypted-reasoning"})
-                    };
-                    let envelope = plakous_model::ReplayEnvelope::new(
-                        ProtocolId::new(format!("test.{family}")).map_err(native_fixture_error)?,
-                        None,
-                        plakous_model::ReplayScope::Protocol,
-                        plakous_model::ReplayKindId::new("thinking")
-                            .map_err(native_fixture_error)?,
-                        1,
-                        plakous_model::DataClassification::Sensitive,
-                        serde_json::value::RawValue::from_string(native.to_string())
-                            .map_err(native_fixture_error)?,
-                    )
-                    .map_err(native_fixture_error)?;
-                    blocks.insert(
-                        0,
-                        ContentBlock::Reasoning(
-                            ReasoningBlock::new(
-                                ReasoningVisibility::Visible,
-                                Some("fixture thought".to_owned()),
-                                Some(envelope.clone()),
-                            )
-                            .map_err(native_fixture_error)?,
-                        ),
-                    );
-                    blocks.insert(
-                        1,
-                        ContentBlock::Opaque(
-                            plakous_model::OpaqueBlock::new(
-                                envelope,
-                                plakous_model::OpaqueFallback::CompatibleReplay,
-                            )
-                            .map_err(native_fixture_error)?,
-                        ),
-                    );
-                    if family == "responses" {
-                        let native_text = plakous_model::ReplayEnvelope::new(
-                            ProtocolId::new("test.responses").map_err(native_fixture_error)?,
-                            None,
-                            plakous_model::ReplayScope::Protocol,
-                            plakous_model::ReplayKindId::new("message")
-                                .map_err(native_fixture_error)?,
-                            1,
-                            plakous_model::DataClassification::Sensitive,
-                            serde_json::value::RawValue::from_string(
-                                json!({"type": "message", "text": "fixture final"}).to_string(),
-                            )
-                            .map_err(native_fixture_error)?,
-                        )
-                        .map_err(native_fixture_error)?;
-                        blocks.push(ContentBlock::Opaque(
-                            plakous_model::OpaqueBlock::new(
-                                native_text,
-                                plakous_model::OpaqueFallback::CompatibleReplay,
-                            )
-                            .map_err(native_fixture_error)?,
-                        ));
-                    }
-                }
                 let output = ConversationItem::new(
                     EntryId::try_from(uuid::Uuid::from_u128(
                         self.entry_base.saturating_add(entry_offset),
@@ -1190,13 +1093,9 @@ impl LanguageModel for ArtifactModel {
                         .then(|| format!("msg_fixture_{}_{call}", self.entry_base)),
                     plan.digest(),
                 );
-                let served_model = lock_mutex(&self.served_model).clone();
-                if self.response_provenance || served_model.is_some() {
+                if self.response_provenance {
                     response = response.with_metadata(plakous_model::ModelResponseMetadata::new(
-                        Some(
-                            served_model
-                                .unwrap_or_else(|| self.descriptor.requested_model().clone()),
-                        ),
+                        Some(self.descriptor.requested_model().clone()),
                         Some(
                             plakous_model::ModelProviderRequestId::new(format!(
                                 "req_fixture_{}_{call}",
@@ -1233,12 +1132,7 @@ impl LanguageModel for ArtifactModel {
                         request.model_input_identity(),
                         plan.digest(),
                         cache_affinity,
-                        if self.tamper_run {
-                            RunId::try_from(uuid::Uuid::from_u128(0xE8C_FFFF))
-                                .map_err(native_fixture_error)?
-                        } else {
-                            metadata.run_id()
-                        },
+                        metadata.run_id(),
                         metadata.root(),
                         metadata.attempt_id(),
                         source.identity(),
@@ -1306,17 +1200,9 @@ impl LanguageModel for ArtifactModel {
                         )
                     })?;
                     let candidate = SealedFamilyArtifactCandidate::new(
-                        self.native_final_family.unwrap_or("responses"),
-                        if self.native_final_family == Some("messages") {
-                            crate::manifest::MESSAGES_FAMILY_ARTIFACT_SCHEMA_REVISION
-                        } else {
-                            crate::internal::RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION
-                        },
-                        if self.native_final_family == Some("messages") {
-                            crate::manifest::MESSAGES_FAMILY_ARTIFACT_CODEC_REVISION
-                        } else {
-                            crate::internal::RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION
-                        },
+                        "responses",
+                        crate::internal::RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
+                        crate::internal::RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
                         Digest::sha256(
                             DigestDomain::ModelBinding,
                             3,
@@ -1333,9 +1219,7 @@ impl LanguageModel for ArtifactModel {
                             )
                         })?,
                         producer,
-                        if let Some(family) = self.native_final_family {
-                            serde_json::to_vec(&if family == "messages" { json!({"thinking": "fixture thought", "signature": "fixture-signature"}) } else { json!({"encrypted_content": "fixture-encrypted-reasoning"}) }).map_err(native_fixture_error)?
-                        } else { format!("responses-v4-artifact-{}-{call}", self.entry_base).into_bytes() },
+                        format!("responses-v4-artifact-{}-{call}", self.entry_base).into_bytes(),
                     )
                     .map_err(|_| {
                         ModelError::new(
@@ -1433,25 +1317,6 @@ impl LanguageModel for ArtifactModel {
                 if self.duplicate_terminal {
                     events.push(Ok(ModelEvent::ResponseCompleted(response)));
                 }
-                if hold_stream && let Some(release) = release {
-                    // The start future has returned a real stream before this
-                    // gate is first polled. Controls must remain live here too.
-                    let gate = futures_util::stream::once(async move {
-                        self.held_call_stream_polled.store(true, Ordering::Release);
-                        self.held_call_started.notify_one();
-                        tokio::select! {
-                            () = call_context.cancellation().cancelled() => {
-                                self.held_call_joined.store(true, Ordering::Release);
-                                Some(Err(ModelError::cancelled()))
-                            }
-                            () = release.notified() => None,
-                        }
-                    })
-                    .filter_map(std::future::ready);
-                    return Ok(
-                        Box::pin(gate.chain(futures_util::stream::iter(events))) as ModelStream
-                    );
-                }
                 Ok(Box::pin(futures_util::stream::iter(events)) as ModelStream)
             })
         }))
@@ -1473,9 +1338,6 @@ pub(super) enum CompactionFixtureOutcome {
 pub(super) struct RecoveryCompactionModel {
     pub(super) scripted: Arc<plakous_test_support::ScriptedModel>,
     pub(super) outcome: CompactionFixtureOutcome,
-    pub(super) fail_prepare_on: Option<usize>,
-    pub(super) prepares: AtomicUsize,
-    pub(super) prepared_requests: Mutex<Vec<Vec<u8>>>,
     pub(super) starts: AtomicUsize,
     pub(super) recover_calls: AtomicUsize,
 }
@@ -1486,7 +1348,6 @@ impl RecoveryCompactionModel {
         authority: RuntimeModelAuthority,
         recovery: plakous_test_support::ScriptedRecoveryState,
         outcome: CompactionFixtureOutcome,
-        fail_prepare_on: Option<usize>,
     ) -> TestResult<Arc<Self>> {
         let scenario = plakous_test_support::ModelScenario::new(
             plakous_test_support::ExpectedRequest::Any,
@@ -1505,9 +1366,6 @@ impl RecoveryCompactionModel {
         Ok(Arc::new(Self {
             scripted: Arc::new(scripted),
             outcome,
-            fail_prepare_on,
-            prepares: AtomicUsize::new(0),
-            prepared_requests: Mutex::new(Vec::new()),
             starts: AtomicUsize::new(0),
             recover_calls: AtomicUsize::new(0),
         }))
@@ -1535,18 +1393,6 @@ impl LanguageModel for RecoveryCompactionModel {
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        lock_mutex(&self.prepared_requests)
-            .push(serde_json::to_vec(plan.request()).unwrap_or_default());
-        let prepare = self
-            .prepares
-            .fetch_add(1, Ordering::AcqRel)
-            .saturating_add(1);
-        if self.fail_prepare_on == Some(prepare) {
-            return Err(ModelPreparationError::rejected(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "fixture successor measurement infrastructure is unavailable",
-            ));
-        }
         let inert = Arc::clone(&self.scripted).prepare_call(plan.clone(), context)?;
         let record = inert.record().clone();
         let fixture = Arc::clone(&self);

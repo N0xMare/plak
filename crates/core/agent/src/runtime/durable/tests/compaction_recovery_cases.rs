@@ -47,7 +47,6 @@ async fn completed_compaction_recovery_case(large: bool) -> TestResult {
         Arc::clone(&workspace),
         recovery.clone(),
         CompactionFixtureOutcome::Summary,
-        None,
     )?;
     store.halt_after_checkpoint(identity.completed_checkpoint);
     let outcome = agent
@@ -159,7 +158,6 @@ async fn completed_compaction_recovery_case(large: bool) -> TestResult {
         Arc::clone(&workspace),
         restart_state.clone(),
         CompactionFixtureOutcome::Summary,
-        None,
     )?;
     let restart_fold = build_compaction_success_fold(
         completed.checkpoint().manifest(),
@@ -276,7 +274,6 @@ async fn completed_compaction_recovery_case(large: bool) -> TestResult {
         workspace,
         restart_state.clone(),
         CompactionFixtureOutcome::Summary,
-        None,
     )?;
     let repeated =
         Box::pin(sessions.recover_compaction(operation_id, source, repeat_builder)).await?;
@@ -339,7 +336,6 @@ async fn a_definite_provider_failure_fails_the_compaction_without_fencing_the_se
             Arc::clone(&workspace),
             plakous_test_support::ScriptedRecoveryState::new(),
             CompactionFixtureOutcome::AmbiguousFailure(ModelError::new(kind, message)),
-            None,
         )?;
         let outcome = agent
             .session_endpoint()

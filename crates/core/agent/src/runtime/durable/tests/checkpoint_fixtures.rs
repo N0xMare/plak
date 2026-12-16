@@ -1,36 +1,5 @@
 use super::*;
 
-fn recovery_compaction_builder(
-    workspace: Arc<WorkspacePolicy>,
-    model: Arc<RecoveryCompactionModel>,
-    authority: RuntimeModelAuthority,
-) -> AgentBuilder {
-    let descriptor = model.scripted.descriptor().clone();
-    let model: Arc<dyn LanguageModel> = model;
-    let registry = ToolRegistryBuilder::default().freeze();
-    let configured = configured_test_model(
-        model,
-        descriptor,
-        authority,
-        &registry,
-        LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
-    )
-    .expect("valid configured recovery compaction model");
-    AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())
-                .expect("valid fixture generation limits"),
-            ReasoningPolicy::default(),
-        ))
-        .identity_sources(
-            Arc::new(FixedClock::new(
-                Timestamp::new(10, 0).expect("valid fixture timestamp"),
-            )),
-            Arc::new(SystemIdGenerator),
-        )
-}
-
 pub(super) fn recovery_session_builder(
     workspace: Arc<WorkspacePolicy>,
     model: Arc<RecoveryCompactionModel>,
@@ -66,19 +35,12 @@ pub(super) fn recovery_compaction_fixture(
     workspace: Arc<WorkspacePolicy>,
     recovery: plakous_test_support::ScriptedRecoveryState,
     outcome: CompactionFixtureOutcome,
-    fail_prepare_on: Option<usize>,
 ) -> TestResult<(AgentBuilder, Arc<RecoveryCompactionModel>)> {
     let descriptor = durable_test_descriptor("test.route")?;
     let authority = artifact_authority(&descriptor, 1)?;
-    let model = RecoveryCompactionModel::new(
-        descriptor,
-        authority.clone(),
-        recovery,
-        outcome,
-        fail_prepare_on,
-    )?;
+    let model = RecoveryCompactionModel::new(descriptor, authority.clone(), recovery, outcome)?;
     Ok((
-        recovery_compaction_builder(workspace, Arc::clone(&model), authority),
+        recovery_session_builder(workspace, Arc::clone(&model), authority),
         model,
     ))
 }

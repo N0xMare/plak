@@ -944,7 +944,6 @@ async fn manual_compaction_after_a_deferred_fence_check_records_no_threshold() -
         Arc::clone(&workspace),
         plakous_test_support::ScriptedRecoveryState::new(),
         CompactionFixtureOutcome::Summary,
-        None,
     )?;
     agent
         .session_endpoint()

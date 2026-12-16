@@ -550,7 +550,6 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
         Arc::new(WorkspacePolicy::host(directory.path(), ".")?),
         plakous_test_support::ScriptedRecoveryState::new(),
         CompactionFixtureOutcome::Summary,
-        None,
     )?;
     let configured = configured_test_model(
         compaction_model,

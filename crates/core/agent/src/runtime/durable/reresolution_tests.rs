@@ -41,10 +41,11 @@ async fn expired_admission_during_preparation_reresolves_before_the_next_dispatc
         .await?;
     let clock = Arc::clone(&durable.clock);
     let observing = Arc::downgrade(&current);
-    *lock_mutex(&current.observe_scheduling_prepare) = Some(Box::new(move |_| {
-        if observing
-            .upgrade()
-            .is_some_and(|model| model.calls.load(Ordering::Acquire) > 0)
+    *lock_mutex(&current.observe_prepare) = Some(Box::new(move |scheduling| {
+        if scheduling
+            && observing
+                .upgrade()
+                .is_some_and(|model| model.calls.load(Ordering::Acquire) > 0)
         {
             clock.set(PAST_WINDOW);
         }

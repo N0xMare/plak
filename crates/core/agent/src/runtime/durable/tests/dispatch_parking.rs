@@ -252,7 +252,6 @@ async fn a_compaction_dispatch_parked_past_its_bound_still_runs() -> TestResult 
         workspace,
         plakous_test_support::ScriptedRecoveryState::new(),
         CompactionFixtureOutcome::Summary,
-        None,
     )?;
     let model = ParkingModel::new(builder.model.clone(), Duration::from_secs(60), false);
     builder.model = model.clone();

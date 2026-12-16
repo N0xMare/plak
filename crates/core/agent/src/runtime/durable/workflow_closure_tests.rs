@@ -104,7 +104,6 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
             Arc::clone(&workspace),
             plakous_test_support::ScriptedRecoveryState::new(),
             row.outcome,
-            None,
         )?;
         let outcome = agent
             .session_endpoint()
@@ -139,7 +138,6 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
             open_authority.clone(),
             plakous_test_support::ScriptedRecoveryState::new(),
             CompactionFixtureOutcome::Summary,
-            None,
         )?;
         let open_builder = recovery_session_builder(
             Arc::clone(&workspace),
@@ -232,7 +230,6 @@ async fn a_workflow_head_no_row_admits_is_refused() -> TestResult {
         workspace,
         plakous_test_support::ScriptedRecoveryState::new(),
         CompactionFixtureOutcome::Summary,
-        None,
     )?;
     let _ = agent
         .session_endpoint()

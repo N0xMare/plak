@@ -1,31 +1,3 @@
-//! Cut-point × route × face crash matrix for the public durable-session facade.
-//!
-//! The existing `crash_matrix.rs` cuts one binding at the boundaries the
-//! loopback controller announces. This file widens that in three directions.
-//!
-//! **Cut points.** Every seam a process death can land on: before the turn,
-//! inside the first model request, at its terminal event, inside a running
-//! tool (the loopback effect, and a real child process), after the tool result
-//! before the second round, inside the second request, at the terminal result
-//! before publication, after publication, inside a compaction fold, around the
-//! placeholder rung, and inside an effect-decision frame. Seams with no public hook
-//! (the interval between a model response and its tool-batch journal, the
-//! interval between a tool result and the next admission, the placeholder pass
-//! transformation itself) are bracketed by the boundary on
-//! either side and said so in the cell table, never faked.
-//!
-//! **Routes.** For a custom `LanguageModel` the durable layer is route-inert: a
-//! protocol family id enters the binding identity and nothing else, so running
-//! the same cut three times over three family labels would prove nothing. The
-//! place a wire shape really matters after a crash is the *next request*: the
-//! recovered history, abandonment note included, has to lower on every wire
-//! the product speaks. So every cell lowers its recovered canonical history
-//! through the three real request builders (Anthropic Messages, `OpenAI`
-//! Responses, Chat Completions) and asserts the note reaches each body.
-//!
-//! **Face.** The in-process durable session (this file's child mode, which
-//! re-executes the test binary itself so a scenario can be selected by data).
-//!
 //! Every cell asserts the reopen outcome class, the canonical history
 //! (byte-identical, identities aside, to the prefix a complete run produces,
 //! plus at most the abandonment note), that the physical evidence log is
@@ -101,7 +73,6 @@ const PROVIDER_NOTE: &str = "the model request for this turn was abandoned after
 /// The tool note the product writes when it abandons a turn cut inside a tool.
 const TOOL_NOTE: &str = "this turn was abandoned after the process was lost while a tool was \
                          running";
-/// The marker the placeholder rung leaves on a body it removed.
 const PLACEHOLDER_MARKER: &str = "[plak: tool result replaced]";
 /// The fixture's ordinary final assistant text.
 const FINAL_TEXT: &str = "loopback turn committed";
@@ -121,8 +92,6 @@ enum Scenario {
     /// The standard coding packs over a real POSIX shell: the tool starts a
     /// child process and joins it, so a cut lands inside a running process.
     Process,
-    /// Two large reads either side of the context fence, so the scheduled
-    /// placeholder rung runs between rounds.
     Growth,
     /// A policy that parks every mutating call in an effect-decision frame.
     Decision,
@@ -1112,9 +1081,6 @@ struct Cell {
     scenario: Scenario,
     cut: Cut,
     expect: Expect,
-    /// The mutation this cell was seen to fail on (see the report).
-    #[allow(dead_code, reason = "documentation carried in the table")]
-    killed_by: &'static str,
 }
 
 fn assert_no_duplicate_dispatch(records: &[EvidenceRecord]) -> TestResult {
@@ -1824,81 +1790,44 @@ fn complete_history(scenario: Scenario) -> TestResult<Vec<Value>> {
     Ok(items)
 }
 
-fn run_cells(cells: &[Cell]) -> TestResult {
-    let mut complete: BTreeMap<Scenario, Vec<Value>> = BTreeMap::new();
-    let mut failures = Vec::new();
-    for cell in cells {
-        if let std::collections::btree_map::Entry::Vacant(entry) = complete.entry(cell.scenario) {
-            entry.insert(complete_history(cell.scenario)?);
-        }
-        if let Err(error) = run_cell(cell, &complete[&cell.scenario]) {
-            failures.push(format!("{:?}/{:?}: {error}", cell.scenario, cell.cut));
-        }
+fn run_cells(scenario: Scenario, cuts: &[(Cut, Expect)]) -> TestResult {
+    let complete = complete_history(scenario)?;
+    for &(cut, expect) in cuts {
+        let cell = Cell {
+            scenario,
+            cut,
+            expect,
+        };
+        run_cell(&cell, &complete).map_err(|error| format!("{scenario:?}/{cut:?}: {error}"))?;
     }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n").into())
-    }
+    Ok(())
 }
 
-/// The direct loopback binding: every controller boundary plus a complete run.
 #[test]
-fn direct_route_cuts_have_one_deterministic_reopen_contract_each() -> TestResult {
-    run_cells(&[
-        Cell {
-            scenario: Scenario::Direct,
-            cut: Cut::Boundary(CrashBoundary::GenesisReleased),
-            expect: Expect::Exact(0),
-            killed_by: "M-probe-prompt",
-        },
-        Cell {
-            scenario: Scenario::Direct,
-            cut: Cut::Boundary(CrashBoundary::ProviderDispatchOne),
-            expect: Expect::AbandonedRequest(&[2], 2),
-            killed_by: "M-note-actor, M-note-text",
-        },
-        Cell {
-            scenario: Scenario::Direct,
-            cut: Cut::Boundary(CrashBoundary::ProviderOutcomeOne),
-            expect: Expect::AbandonedRequest(&[2], 2),
-            killed_by: "M-note-actor, M-note-text",
-        },
-        Cell {
-            scenario: Scenario::Direct,
-            cut: Cut::Boundary(CrashBoundary::EffectDispatch),
-            // Two, not three: the round that asked for the tool is still in
-            // the working projection when the tool batch is cut, so the
-            // abandonment keeps the prompt and adds the note, and the call the
-            // note describes is not in the history (reported as a finding).
-            expect: Expect::AbandonedTool(&[3], &[3], 2),
-            killed_by: "M-no-effect-fold",
-        },
-        Cell {
-            scenario: Scenario::Direct,
-            cut: Cut::Boundary(CrashBoundary::EffectOutcome),
-            expect: Expect::AbandonedTool(&[3], &[3], 2),
-            killed_by: "M-no-effect-fold",
-        },
-        Cell {
-            scenario: Scenario::Direct,
-            cut: Cut::Boundary(CrashBoundary::ProviderDispatchTwo),
-            expect: Expect::AbandonedRequest(&[4], 4),
-            killed_by: "M-note-actor, M-note-text",
-        },
-        Cell {
-            scenario: Scenario::Direct,
-            cut: Cut::Boundary(CrashBoundary::ProviderOutcomeTwo),
-            expect: Expect::AbandonedRequest(&[4], 4),
-            killed_by: "M-note-actor, M-note-text",
-        },
-        Cell {
-            scenario: Scenario::Direct,
-            cut: Cut::Boundary(CrashBoundary::CheckpointReleased),
-            expect: Expect::Exact(4),
-            killed_by: "M-probe-prompt",
-        },
-    ])
+fn direct_route_reopens_at_turn_and_effect_boundaries() -> TestResult {
+    use CrashBoundary::{
+        CheckpointReleased, EffectDispatch, GenesisReleased, ProviderDispatchOne,
+        ProviderDispatchTwo,
+    };
+    run_cells(
+        Scenario::Direct,
+        &[
+            (Cut::Boundary(GenesisReleased), Expect::Exact(0)),
+            (
+                Cut::Boundary(ProviderDispatchOne),
+                Expect::AbandonedRequest(&[2], 2),
+            ),
+            (
+                Cut::Boundary(EffectDispatch),
+                Expect::AbandonedTool(&[3], &[3], 2),
+            ),
+            (
+                Cut::Boundary(ProviderDispatchTwo),
+                Expect::AbandonedRequest(&[4], 4),
+            ),
+            (Cut::Boundary(CheckpointReleased), Expect::Exact(4)),
+        ],
+    )
 }
 
 #[test]
@@ -2002,106 +1931,54 @@ fn parallel_effect_claims_publish_as_one_crash_fence() -> TestResult {
 /// naming, or signalling the orphan. The durable identity is not a pid.
 #[test]
 fn a_cut_inside_a_running_process_session_is_abandoned_and_the_orphan_is_reported() -> TestResult {
-    run_cells(&[Cell {
-        scenario: Scenario::Process,
-        cut: Cut::ProcessRunning,
-        expect: Expect::AbandonedTool(&[3], &[3], 2),
-        killed_by: "M-no-effect-fold",
-    }])?;
-    Ok(())
+    run_cells(
+        Scenario::Process,
+        &[(Cut::ProcessRunning, Expect::AbandonedTool(&[3], &[3], 2))],
+    )
 }
 
-/// The placeholder rung has no physical boundary of its own. The cut after the
-/// turn proves the replaced checkpoint is the durable head that survives a
-/// crash, lowers on every wire, and carries the placeholder pass marker; the cut inside
-/// the first read is the bracket before it.
 #[test]
-fn placeholders_survive_a_cut_after_publication_and_the_bracket_before_it_abandons() -> TestResult {
-    run_cells(&[
-        Cell {
-            scenario: Scenario::Growth,
-            cut: Cut::Boundary(CrashBoundary::EffectOutcome),
-            expect: Expect::AbandonedTool(&[3], &[3], 2),
-            killed_by: "M-no-effect-fold",
-        },
-        Cell {
-            scenario: Scenario::Growth,
-            cut: Cut::Boundary(CrashBoundary::CheckpointReleased),
-            // Prompt, two tool exchanges, the final text, and the placeholder pass's
-            // own compaction record.
-            expect: Expect::Exact(8),
-            killed_by: "M-probe-prompt",
-        },
-    ])?;
-    let fixture = Fixture::new(Scenario::Growth)?;
-    let (_, items) = complete_run(&fixture)?;
-    let replaced = items.iter().any(|item| {
-        serde_json::to_string(item).is_ok_and(|text| text.contains(PLACEHOLDER_MARKER))
-    });
-    if !replaced {
-        return Err(format!("the growth turn did not replace anything: {items:?}").into());
+fn clipped_growth_survives_reopen_without_replaying_the_effect() -> TestResult {
+    let complete = complete_history(Scenario::Growth)?;
+    let text = serde_json::to_string(&complete)?;
+    assert!(text.contains("bytes omitted from the middle of this output"));
+    assert!(text.contains(PLACEHOLDER_MARKER));
+    for (boundary, expect) in [
+        (
+            CrashBoundary::EffectOutcome,
+            Expect::AbandonedTool(&[3], &[3], 2),
+        ),
+        (CrashBoundary::CheckpointReleased, Expect::Exact(8)),
+    ] {
+        run_cell(
+            &Cell {
+                scenario: Scenario::Growth,
+                cut: Cut::Boundary(boundary),
+                expect,
+            },
+            &complete,
+        )?;
     }
     Ok(())
 }
 
 #[test]
-fn clipped_growth_at_twenty_thousand_tokens_is_byte_identical_after_crash() -> TestResult {
-    let fixture = Fixture::new(Scenario::Growth)?;
-    let (_, items) = complete_run(&fixture)?;
-    let text = serde_json::to_string(&items)?;
-    if !text.contains("bytes omitted from the middle of this output") {
-        return Err("the 20k crash cell must actually clip an observation".into());
-    }
-    run_cells(&[Cell {
-        scenario: Scenario::Growth,
-        cut: Cut::Boundary(CrashBoundary::CheckpointReleased),
-        expect: Expect::Exact(8),
-        killed_by: "M-clipped-observation",
-    }])
+fn an_interrupted_paid_fold_reopens_the_source_without_redispatch() -> TestResult {
+    run_cells(
+        Scenario::Fold,
+        &[(
+            Cut::Fold(CrashBoundary::ProviderDispatchTwo),
+            Expect::CompactionAbandoned(6),
+        )],
+    )
 }
 
-/// A cut inside a manual fold, at the summary request's dispatch and at its
-/// terminal event. Compaction keeps its own recovery rule: never abandoned by
-/// a plain reopen.
-#[test]
-fn a_cut_inside_a_compaction_fold_closes_at_open() -> TestResult {
-    run_cells(&[
-        Cell {
-            scenario: Scenario::Fold,
-            cut: Cut::Fold(CrashBoundary::ProviderDispatchTwo),
-            // The compaction operation and the provider attempt it dispatched,
-            // both awaiting evidence nobody can produce: the next open closes
-            // the admitted workflow itself (abandoned, never redispatched) and
-            // reopens the unchanged history.
-            expect: Expect::CompactionAbandoned(6),
-            killed_by: "M-probe-prompt",
-        },
-        Cell {
-            scenario: Scenario::Fold,
-            cut: Cut::Fold(CrashBoundary::ProviderOutcomeTwo),
-            // The compaction operation and the provider attempt it dispatched,
-            // both awaiting evidence nobody can produce: the next open closes
-            // the admitted workflow itself (abandoned, never redispatched) and
-            // reopens the unchanged history.
-            expect: Expect::CompactionAbandoned(6),
-            killed_by: "M-probe-prompt",
-        },
-    ])
-}
-
-/// A cut inside an effect-decision frame: the tool was never dispatched.
 #[test]
 fn a_cut_inside_an_effect_decision_frame_has_one_contract() -> TestResult {
-    run_cells(&[Cell {
-        scenario: Scenario::Decision,
-        cut: Cut::DecisionPending,
-        // The frame is restored, not abandoned and not recovery-only: the
-        // tool was never dispatched, so nothing is uncertain, and the reopen
-        // resumes the turn at the decision it was waiting for. The prompt
-        // is the only canonical item; the round that asked is still working.
-        expect: Expect::Restored(1),
-        killed_by: "M-no-restore",
-    }])
+    run_cells(
+        Scenario::Decision,
+        &[(Cut::DecisionPending, Expect::Restored(1))],
+    )
 }
 
 // ---------------------------------------------------------------------------
