@@ -197,10 +197,9 @@ use zeroize::{Zeroize as _, Zeroizing};
 use crate::auth::api_key::CredentialGenerationFingerprint;
 use crate::families::responses::ResponsesPhysicalRequestBinding;
 use crate::families::responses::{
-    ResponsesAccountSlot, ResponsesAuthSlot, ResponsesCredentialAuthority,
-    ResponsesDispatchRejection, ResponsesHeaderBinding, ResponsesPreflightFuture,
-    ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest, ResponsesRequestAuthority,
-    ResponsesRevalidationRequest,
+    ResponsesCredentialAuthority, ResponsesDispatchRejection, ResponsesHeaderBinding,
+    ResponsesPreflightFuture, ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest,
+    ResponsesRequestAuthority, ResponsesRevalidationRequest,
 };
 use crate::openai::oauth_pins::{CODEX_OAUTH, CODEX_ORIGINATOR, CODEX_PROFILE};
 use crate::openai::{

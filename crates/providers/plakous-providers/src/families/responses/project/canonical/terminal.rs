@@ -1,30 +1,23 @@
 //! Authoritative terminal projection rebuilt from the complete typed aggregate.
 
 use super::{
-    Actor, BTreeMap, CanonicalIdSources, CitationBlock, CitationRange, CitationSource,
-    CitationTarget, CitationUnit, CompactionBlock, ContentBlock, ConversationItem, Digest, ModelId,
-    ModelResponse, ModelResponseMetadata, OpaqueBlock, OpaqueFallback, ProjectorLimits, Provenance,
+    Actor, CanonicalIdSources, CitationBlock, CitationRange, CitationSource, CitationTarget,
+    CitationUnit, CompactionBlock, ContentBlock, ConversationItem, Digest, ModelId, ModelResponse,
+    ModelResponseMetadata, OpaqueBlock, OpaqueFallback, ProjectorLimits, Provenance,
     ReasoningBlock, ReasoningVisibility, RefusalBlock, ResponsesAnnotation,
     ResponsesCanonicalDialectData, ResponsesCanonicalPolicy, ResponsesCanonicalProjectError,
-    ResponsesCanonicalTool, ResponsesCanonicalToolKind, ResponsesContentPart,
-    ResponsesHostedProgramContext, ResponsesOutputItem, ResponsesReasoningContentPart,
-    ResponsesReasoningSummaryPart, ResponsesResponseStatus, ResponsesTerminalProjection, TextBlock,
-    TextPhase, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName, Value,
+    ResponsesCanonicalTool, ResponsesCanonicalToolKind, ResponsesContentPart, ResponsesOutputItem,
+    ResponsesReasoningContentPart, ResponsesReasoningSummaryPart, ResponsesResponseStatus,
+    ResponsesTerminalProjection, TextBlock, TextPhase, ToolCallBlock, ToolCallState,
+    ToolCorrelation, ToolExecutionOwner, ToolName, Value,
 };
 
-/// Builds the authoritative terminal using exact validated prior hosted-program state.
-///
-/// # Errors
-///
-/// In addition to ordinary terminal errors, rejects caller/output references
-/// to absent or already completed programs and duplicate program terminals.
-pub(in crate::families::responses) fn project_canonical_terminal_with_hosted_programs(
+pub(in crate::families::responses) fn project_canonical_terminal(
     terminal: &ResponsesTerminalProjection,
     data: &ResponsesCanonicalDialectData,
     plan_digest: Digest,
     request: Option<&plakous_model::ModelRequest>,
     ids: &CanonicalIdSources,
-    mut hosted_programs: ResponsesHostedProgramContext,
 ) -> Result<ModelResponse, ResponsesCanonicalProjectError> {
     let response = terminal.response();
     if data.model_binding == crate::families::responses::ResponseModelBinding::ExactRequest
@@ -78,17 +71,9 @@ pub(in crate::families::responses) fn project_canonical_terminal_with_hosted_pro
         response.output().iter().zip(artifact.replay()).enumerate()
     {
         validate_terminal_item_status(response.status(), item)?;
-        hosted_programs.apply_output(item, data.policy)?;
         let entry_id = ids.entry_id()?;
-        let mut blocks = terminal_item_blocks(
-            item,
-            replay.envelope(),
-            output_index,
-            entry_id,
-            data,
-            ids,
-            &mut budget,
-        )?;
+        let mut blocks =
+            terminal_item_blocks(item, output_index, entry_id, data, ids, &mut budget)?;
         budget.add_block(replay.envelope().payload().get().len())?;
         let blank_message = match item {
             ResponsesOutputItem::Message { content, .. } => content.iter().all(|part| match part {
@@ -208,9 +193,8 @@ pub(super) fn validate_router_metadata(
     Ok(())
 }
 
-pub(super) fn terminal_item_blocks(
+fn terminal_item_blocks(
     item: &ResponsesOutputItem,
-    _replay: &plakous_model::ReplayEnvelope,
     output_index: usize,
     entry_id: plakous_model::EntryId,
     data: &ResponsesCanonicalDialectData,
@@ -392,7 +376,7 @@ pub(super) fn terminal_item_blocks(
             )?);
         }
         ResponsesOutputItem::Opaque { kind, .. } => {
-            validate_opaque_kind(kind, data.policy)?;
+            validate_opaque_kind(kind)?;
             require_terminal_policy(
                 data,
                 ResponsesCanonicalPolicy::RETAIN_UNKNOWN,
@@ -409,14 +393,11 @@ pub(super) fn terminal_item_blocks(
                 ResponsesCanonicalPolicy::NATIVE_COMPACTION,
                 "Responses native compaction is not qualified",
             )?;
-            budget.add_block(
-                encrypted_content
-                    .len()
-                    .saturating_add(native.to_string().len()),
-            )?;
+            let native = native.to_string();
+            budget.add_block(encrypted_content.len().saturating_add(native.len()))?;
             blocks.push(ContentBlock::Compaction(
                 CompactionBlock::new(encrypted_content.clone())?
-                    .with_native_item(native.to_string())
+                    .with_native_item(native)
                     .with_native_binding(data.native_compaction_binding.clone().ok_or(
                         ResponsesCanonicalProjectError::InvalidConfiguration(
                             "native compaction producing binding",
@@ -428,7 +409,7 @@ pub(super) fn terminal_item_blocks(
     Ok(blocks)
 }
 
-pub(super) fn terminal_tool_block(
+fn terminal_tool_block(
     remote_call_id: &str,
     name: &str,
     arguments: &str,
@@ -438,11 +419,9 @@ pub(super) fn terminal_tool_block(
     ids: &CanonicalIdSources,
     budget: &mut TerminalBudget,
 ) -> Result<ContentBlock, ResponsesCanonicalProjectError> {
-    let caller_lineage = tool_caller_lineage(native, data.policy)?;
     let name = ToolName::new(name.to_owned())?;
-    let (owner, kind) = local_or_advertised_tool(&data.tools, &name, expected_kind)?;
-    require_lite_advertised_tool(native, data.policy, &data.tools, &name)?;
-    let canonical_arguments = match kind {
+    let owner = data.tool_owner(native, &name, expected_kind)?;
+    let canonical_arguments = match expected_kind {
         ResponsesCanonicalToolKind::Function => {
             let value = crate::families::responses::response::parse_unique_json_value(arguments)
                 .map_err(|_| {
@@ -460,7 +439,11 @@ pub(super) fn terminal_tool_block(
         ResponsesCanonicalToolKind::Custom => serde_json::to_string(arguments)?,
     };
     budget.add_block(canonical_arguments.len())?;
-    let correlation = ToolCorrelation::new(Some(remote_call_id.to_owned()), None, caller_lineage)?;
+    let correlation = ToolCorrelation::new(
+        Some(remote_call_id.to_owned()),
+        None,
+        plakous_model::ToolCallerLineage::Direct,
+    )?;
     let canonical_name = data
         .tools
         .get(&name)
@@ -480,39 +463,39 @@ pub(super) fn terminal_tool_block(
     }))
 }
 
-pub(super) fn local_or_advertised_tool(
-    tools: &BTreeMap<ToolName, ResponsesCanonicalTool>,
-    name: &ToolName,
-    expected_kind: ResponsesCanonicalToolKind,
-) -> Result<(ToolExecutionOwner, ResponsesCanonicalToolKind), ResponsesCanonicalProjectError> {
-    match tools.get(name) {
-        Some(tool) if tool.kind != expected_kind => {
-            Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "tool call kind differs from advertised schema",
-            ))
-        }
-        Some(tool) => Ok((tool.owner.canonical(), tool.kind)),
-        None => Ok((ToolExecutionOwner::Local, expected_kind)),
-    }
-}
-
-pub(super) fn require_lite_advertised_tool(
-    native: &Value,
-    policy: ResponsesCanonicalPolicy,
-    tools: &BTreeMap<ToolName, ResponsesCanonicalTool>,
-    name: &ToolName,
-) -> Result<(), ResponsesCanonicalProjectError> {
-    if policy.has(ResponsesCanonicalPolicy::CODEX_LITE_NAMESPACE)
-        && native
+impl ResponsesCanonicalDialectData {
+    pub(super) fn tool_owner(
+        &self,
+        native: &Value,
+        name: &ToolName,
+        expected_kind: ResponsesCanonicalToolKind,
+    ) -> Result<ToolExecutionOwner, ResponsesCanonicalProjectError> {
+        let namespaced = native
             .get("namespace")
-            .is_some_and(|value| !value.is_null())
-        && !tools.contains_key(name)
-    {
-        return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-            "namespaced Codex tool was not advertised",
-        ));
+            .is_some_and(|value| !value.is_null());
+        if !crate::families::responses::response::direct_call(native)
+            || (namespaced
+                && !self
+                    .policy
+                    .has(ResponsesCanonicalPolicy::CODEX_LITE_NAMESPACE))
+        {
+            return Err(ResponsesCanonicalProjectError::Unsupported(
+                "provider-hosted or namespaced tool call",
+            ));
+        }
+        match self.tools.get(name) {
+            Some(tool) if tool.kind != expected_kind => {
+                Err(ResponsesCanonicalProjectError::InvalidTerminal(
+                    "tool call kind differs from advertised schema",
+                ))
+            }
+            Some(tool) => Ok(tool.owner.canonical()),
+            None if namespaced => Err(ResponsesCanonicalProjectError::InvalidTerminal(
+                "namespaced Codex tool was not advertised",
+            )),
+            None => Ok(ToolExecutionOwner::Local),
+        }
     }
-    Ok(())
 }
 
 pub(super) fn validate_terminal_item_status(
@@ -544,19 +527,6 @@ pub(super) fn validate_terminal_item_status(
     Ok(())
 }
 
-pub(super) fn output_identity(item: &ResponsesOutputItem) -> (Option<&str>, Option<&str>) {
-    match item {
-        ResponsesOutputItem::Message { id, .. }
-        | ResponsesOutputItem::Reasoning { id, .. }
-        | ResponsesOutputItem::Compaction { id, .. } => (id.as_deref(), None),
-        ResponsesOutputItem::FunctionCall { id, call_id, .. }
-        | ResponsesOutputItem::CustomToolCall { id, call_id, .. } => (id.as_deref(), Some(call_id)),
-        ResponsesOutputItem::Opaque { native, .. } => {
-            (native.get("id").and_then(Value::as_str), None)
-        }
-    }
-}
-
 pub(super) fn message_phase(native: &Value) -> Result<TextPhase, ResponsesCanonicalProjectError> {
     match native.get("phase").and_then(Value::as_str) {
         None | Some("final" | "final_answer") => Ok(TextPhase::Final),
@@ -565,71 +535,12 @@ pub(super) fn message_phase(native: &Value) -> Result<TextPhase, ResponsesCanoni
     }
 }
 
-pub(super) fn tool_caller_lineage(
-    native: &Value,
-    policy: ResponsesCanonicalPolicy,
-) -> Result<plakous_model::ToolCallerLineage, ResponsesCanonicalProjectError> {
-    let namespace = native.get("namespace").filter(|value| !value.is_null());
-    if native.get("caller_id").is_some()
-        || native.get("container_id").is_some()
-        || namespace.is_some_and(|value| {
-            !policy.has(ResponsesCanonicalPolicy::CODEX_LITE_NAMESPACE)
-                || value.as_str() != Some("functions")
-        })
-    {
-        return Err(ResponsesCanonicalProjectError::Unsupported(
-            "provider-hosted or namespaced tool call",
-        ));
-    }
-    let Some(caller) = native.get("caller") else {
-        return Ok(plakous_model::ToolCallerLineage::Direct);
-    };
-    if caller.is_null() {
-        return Ok(plakous_model::ToolCallerLineage::Direct);
-    }
-    let Some(object) = caller.as_object() else {
-        return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-            "tool caller is not an object",
-        ));
-    };
-    if object.len() == 1 && object.get("type").and_then(Value::as_str) == Some("direct") {
-        Ok(plakous_model::ToolCallerLineage::Direct)
-    } else if object.len() == 2 && object.get("type").and_then(Value::as_str) == Some("program") {
-        if !policy.has(ResponsesCanonicalPolicy::PROGRAMMATIC_CALLERS) {
-            return Err(ResponsesCanonicalProjectError::Unsupported(
-                "provider-programmatic tool caller",
-            ));
-        }
-        let caller_id = object.get("caller_id").and_then(Value::as_str).ok_or(
-            ResponsesCanonicalProjectError::InvalidTerminal("program caller lacks caller_id"),
-        )?;
-        Ok(plakous_model::ToolCallerLineage::provider_programmatic(
-            plakous_model::NamespaceId::new("openai.responses.program")?,
-            caller_id,
-        )?)
-    } else {
-        Err(ResponsesCanonicalProjectError::Unsupported(
-            "provider-hosted tool caller",
-        ))
-    }
-}
-
-pub(super) fn validate_opaque_kind(
-    kind: &str,
-    policy: ResponsesCanonicalPolicy,
-) -> Result<(), ResponsesCanonicalProjectError> {
-    if matches!(kind, "program" | "program_output") {
-        return if policy.has(ResponsesCanonicalPolicy::PROGRAMMATIC_CALLERS) {
-            Ok(())
-        } else {
-            Err(ResponsesCanonicalProjectError::Unsupported(
-                "provider-programmatic output item",
-            ))
-        };
-    }
+pub(super) fn validate_opaque_kind(kind: &str) -> Result<(), ResponsesCanonicalProjectError> {
     if matches!(
         kind,
-        "computer_call"
+        "program"
+            | "program_output"
+            | "computer_call"
             | "web_search_call"
             | "x_search_call"
             | "file_search_call"

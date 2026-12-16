@@ -813,13 +813,12 @@ fn only_native_grok_length_text_projects_a_single_terminal_without_tools()
     assert!(!platform.policy().allows_grok_length_text());
     let clock = Arc::new(FixedClock::new(Timestamp::new(42, 0)?));
     let ids = CanonicalIdSources::with_clock(clock);
-    let canonical = project_canonical_terminal_with_hosted_programs(
+    let canonical = project_canonical_terminal(
         &projection,
         &grok,
         Digest::sha256(DigestDomain::RequestPlan, 1, &[b"plan"])?,
         None,
         &ids,
-        ResponsesHostedProgramContext::default(),
     )?;
     assert_eq!(canonical.finish().reason(), FinishReason::Length);
     let events = crate::families::responses::test_support::terminal_events(canonical);

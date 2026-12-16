@@ -6,8 +6,8 @@ use plakous_model::{
 
 use super::{
     CanonicalIdSources, ResponsesAttemptTerminal, ResponsesCanonicalDialectData,
-    ResponsesHostedProgramContext, grok_length_text_terminal, incomplete_terminal_failure,
-    model_error, project_canonical_terminal_with_hosted_programs, provider_terminal_error,
+    grok_length_text_terminal, incomplete_terminal_failure, model_error,
+    project_canonical_terminal, provider_terminal_error,
 };
 use crate::exchange::{
     attempt::{ObservationSnapshot, ProviderAcceptance, ReplaySafety, TerminalFacts},
@@ -42,12 +42,26 @@ macro_rules! responses_recovery {
 }
 pub(crate) use responses_recovery;
 
+// Existing direct-call journals store {"live":{},"seen":[]}. Keep the
+// wire field, but reject any journal that would need a hosted continuation.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EmptyContinuation {
+    live: EmptyMap,
+    seen: [(); 0],
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyMap {}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::families::responses) struct Decoder {
     pub(super) descriptor: Digest,
     pub(super) canonical: ResponsesCanonicalDialectData,
-    pub(super) hosted_programs: ResponsesHostedProgramContext,
+    #[serde(rename = "hosted_programs")]
+    pub(super) reserved: EmptyContinuation,
     pub(super) content_filter_retry: Option<bool>,
     pub(super) hosted_effects_possible: bool,
 }
@@ -167,14 +181,9 @@ pub(crate) async fn recover_responses_round(
             }
         };
         let usage = terminal.usage();
-        let Ok(canonical) = project_canonical_terminal_with_hosted_programs(
-            &terminal,
-            &decoder.canonical,
-            projection.plan(),
-            None,
-            ids,
-            decoder.hosted_programs,
-        ) else {
+        let Ok(canonical) =
+            project_canonical_terminal(&terminal, &decoder.canonical, projection.plan(), None, ids)
+        else {
             return ModelJournalRecovery::Unknown;
         };
         ModelJournalRecovery::Response(Box::new(canonical), usage)
@@ -184,4 +193,18 @@ pub(crate) async fn recover_responses_round(
         () = cancellation.cancelled() => ModelJournalRecovery::Unknown,
         result = recover => result,
     }
+}
+
+#[test]
+fn journal_accepts_only_the_direct_call_continuation() -> Result<(), serde_json::Error> {
+    let direct = r#"{"live":{},"seen":[]}"#;
+    let decoded: EmptyContinuation = serde_json::from_str(direct)?;
+    assert_eq!(serde_json::to_string(&decoded)?, direct);
+    for unsupported in [
+        r#"{"live":{"p":{}},"seen":[]}"#,
+        r#"{"live":{},"seen":["p"]}"#,
+    ] {
+        assert!(serde_json::from_str::<EmptyContinuation>(unsupported).is_err());
+    }
+    Ok(())
 }

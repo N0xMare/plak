@@ -103,58 +103,6 @@ fn platform_codec_projects_exact_terminal_without_dispatch() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn platform_ptc_second_pause_aggregate_and_final_stream_preserve_native_lineage() -> TestResult {
-    let aggregate: serde_json::Value =
-        serde_json::from_slice(include_bytes!("../fixtures/platform_ptc_second_pause.json"))?;
-    let parsed = plakous_providers::families::responses::ResponsesResponse::parse(
-        &aggregate,
-        ResponsesUsagePolicy::DeriveTotalWhenOmitted,
-        ResponsesResponseLimits::default(),
-    )?;
-    assert_eq!(parsed.id(), "resp_ptc_second_pause");
-    assert!(matches!(
-        parsed.output(),
-        [ResponsesOutputItem::FunctionCall { native, .. }]
-            if native["call_id"] == "call_ptc_second"
-                && native["caller"]["type"] == "program"
-                && native["caller"]["caller_id"] == "pcall_ptc_root"
-    ));
-    assert_eq!(parsed.native(), &aggregate);
-
-    let mut codec = decoder();
-    let mut events = codec.push(include_bytes!("../fixtures/platform_ptc_final.sse"))?;
-    events.extend(codec.finish()?);
-    let terminal = events
-        .iter()
-        .find_map(|event| match event {
-            ResponsesStreamEventKind::ResponseCompleted(response) => Some(response),
-            _ => None,
-        })
-        .ok_or("OpenAI PTC fixture omitted final terminal")?;
-    assert!(matches!(
-        terminal.output(),
-        [ResponsesOutputItem::Opaque { kind, native }]
-            if kind == "program_output"
-                && native["id"] == "po_ptc_final"
-                && native["call_id"] == "pcall_ptc_root"
-                && native["result"] == "first + second"
-                && native["status"] == "completed"
-    ));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(
-                event,
-                ResponsesStreamEventKind::OutputItemAdded { .. }
-                    | ResponsesStreamEventKind::OutputItemDone { .. }
-            ))
-            .count(),
-        2
-    );
-    Ok(())
-}
-
 const STREAMED_CIPHERTEXT: &str = "synthetic-streamed-ciphertext";
 const TERMINAL_CIPHERTEXT: &str = "synthetic-terminal-ciphertext";
 

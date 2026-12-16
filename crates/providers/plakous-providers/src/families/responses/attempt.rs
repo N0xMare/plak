@@ -17,9 +17,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::exchange::attempt::{
-    AdmissionFirstFuture, AttemptBinding, AuthReservationMask, FailurePoint, FamilyAttemptCore,
-    FamilyCoreError, LedgerPolicy, PhysicalRequestBinding, PhysicalRequestOutcome, ReplaySafety,
-    RetryPolicy, TerminalFacts, retry_after_seconds,
+    Admitted, AttemptBinding, FailurePoint, FamilyAttemptCore, FamilyCoreError,
+    PhysicalRequestBinding, PhysicalRequestOutcome, ReplaySafety, RetryPolicy, TerminalFacts,
+    retry_after_seconds,
 };
 use crate::exchange::family::{FamilyExchange, RetryDelivery};
 use crate::families::responses::{
@@ -29,11 +29,8 @@ use crate::transport::{
     Bytes, CancellationToken as HttpCancellationToken, ErrorKind as HttpErrorKind,
     Failure as HttpFailure, HeaderName, Request, StatusCode,
 };
-pub use authority::{
-    ResponsesAccountSlot, ResponsesAuthSlot, ResponsesAuthSlots, ResponsesCredentialAuthority,
-    ResponsesHeaderBinding,
-};
-use authority::{header_name_requires_secret, validate_auth_slots, validate_header_authority};
+pub use authority::{ResponsesCredentialAuthority, ResponsesHeaderBinding};
+use authority::{header_name_requires_secret, validate_header_authority};
 pub(in crate::families::responses) use dispatch::body_wraps_upstream_overload;
 use dispatch::event_starts_visible_output;
 #[cfg(test)]
@@ -155,8 +152,6 @@ pub struct ResponsesOperationBinding {
     request_authority: Digest,
     execution: Digest,
     request_body: Digest,
-    ledger_policy: LedgerPolicy,
-    auth_slots: ResponsesAuthSlots,
     replay_safety: ReplaySafety,
 }
 
@@ -171,18 +166,6 @@ impl ResponsesOperationBinding {
     #[must_use]
     pub const fn request_body(&self) -> Digest {
         self.request_body
-    }
-
-    /// Returns the admitted physical-observation policy.
-    #[must_use]
-    pub const fn ledger_policy(&self) -> LedgerPolicy {
-        self.ledger_policy
-    }
-
-    /// Returns authorization slots required for the physical generation.
-    #[must_use]
-    pub const fn auth_slots(&self) -> ResponsesAuthSlots {
-        self.auth_slots
     }
 
     /// Returns what replaying the exact request body may cost.
@@ -201,11 +184,7 @@ impl ResponsesOperationBinding {
     /// # Errors
     ///
     /// Fails only when a digest cannot be built.
-    pub fn retrieval_side_request(
-        body: &[u8],
-        ledger_policy: LedgerPolicy,
-        auth_slots: ResponsesAuthSlots,
-    ) -> Result<Self, ResponsesAttemptBuildError> {
+    pub fn retrieval_side_request(body: &[u8]) -> Result<Self, ResponsesAttemptBuildError> {
         let side_request = Digest::sha256(
             DigestDomain::ModelBinding,
             1,
@@ -216,8 +195,6 @@ impl ResponsesOperationBinding {
             request_authority: side_request,
             execution: side_request,
             request_body: request_body_digest(body)?,
-            ledger_policy,
-            auth_slots,
             replay_safety: ReplaySafety::CostOnly,
         })
     }
@@ -235,7 +212,6 @@ pub struct ResponsesPhysicalDispatchBinding {
     physical: ResponsesPhysicalRequestBinding,
     route: Digest,
     credential_authority: ResponsesCredentialAuthority,
-    auth_slots: ResponsesAuthSlots,
     request: Digest,
 }
 
@@ -258,8 +234,7 @@ impl ResponsesPhysicalDispatchBinding {
         self.route
     }
 
-    /// Returns the exact closed slot-to-generation/account authority supplied
-    /// by the owning dialect authority.
+    /// Returns the credential generation and optional account for this route.
     #[must_use]
     pub const fn credential_authority(&self) -> &ResponsesCredentialAuthority {
         &self.credential_authority
@@ -356,39 +331,14 @@ impl fmt::Debug for PreparedResponsesAttempt {
 ///
 /// # Errors
 ///
-/// Returns [`ResponsesAttemptBuildError`] when authority, target, replay, auth
-/// slots, lowering, serialization, or derived request facts fail closed.
+/// Returns [`ResponsesAttemptBuildError`] when authority, target, replay,
+/// lowering, serialization, or derived request facts fail closed.
 pub fn prepare_responses_attempt(
     authority: ResponsesRequestAuthority,
     request: &ModelRequest,
     replay: Option<ResponsesReplayContext<'_>>,
     data: &ResponsesAttemptDialectData,
 ) -> Result<PreparedResponsesAttempt, ResponsesAttemptBuildError> {
-    prepare_responses_attempt_with(
-        authority,
-        request,
-        replay,
-        data,
-        lower_responses_request,
-        LoweredResponsesRequest::body_bytes,
-    )
-}
-
-fn prepare_responses_attempt_with<L, S>(
-    authority: ResponsesRequestAuthority,
-    request: &ModelRequest,
-    replay: Option<ResponsesReplayContext<'_>>,
-    data: &ResponsesAttemptDialectData,
-    mut lower: L,
-    mut serialize: S,
-) -> Result<PreparedResponsesAttempt, ResponsesAttemptBuildError>
-where
-    L: for<'a> FnMut(
-        &ModelRequest,
-        ResponsesRequestConfig<'a>,
-    ) -> Result<LoweredResponsesRequest, ResponsesRequestError>,
-    S: FnMut(&LoweredResponsesRequest) -> Result<Vec<u8>, ResponsesRequestError>,
-{
     if authority.identity().domain() != DigestDomain::ModelBinding
         || data.execution.domain() != DigestDomain::ModelBinding
     {
@@ -407,7 +357,6 @@ where
     ) {
         return Err(ResponsesAttemptBuildError::Binding);
     }
-    validate_auth_slots(data.ledger_policy, data.auth_slots)?;
     let target = authority.artifact_binding();
     let cache_affinity = authority.cache_affinity();
     let account = target.account();
@@ -422,12 +371,12 @@ where
     .with_account_binding(&account);
     validate_authority_for_config(request, request_config, &authority)
         .map_err(ResponsesRequestError::from)?;
-    let lowered = lower(request, request_config)?;
+    let lowered = lower_responses_request(request, request_config)?;
     let lowered = match &data.router_policy {
         Some(policy) => lowered.with_router_policy(policy)?,
         None => lowered,
     };
-    let body = Bytes::from(serialize(&lowered)?);
+    let body = Bytes::from(lowered.body_bytes()?);
     let inspection = inspect_serialized_body(
         &body,
         data.request_policy
@@ -440,8 +389,6 @@ where
         request_authority: authority.identity(),
         execution: data.execution,
         request_body,
-        ledger_policy: data.ledger_policy,
-        auth_slots: data.auth_slots,
         replay_safety,
     };
     let retry_permitted = matches!(request.metadata().root(), ModelOperationRoot::Turn(_));
@@ -650,7 +597,6 @@ impl ResponsesAttempt {
             retry_permitted,
             named_service_tier,
         } = prepared;
-        let ledger_policy = operation.ledger_policy();
         Self {
             authority,
             ordinary_round: false,
@@ -675,8 +621,8 @@ impl ResponsesAttempt {
             hard_deadline: None,
             observations: None,
             physical: None,
+            core: FamilyAttemptCore::default(),
             stream: StreamProgress::default(),
-            core: FamilyAttemptCore::new_with_policy(ledger_policy),
             retry_permitted,
             named_service_tier,
         }
@@ -1051,8 +997,6 @@ pub struct ResponsesAttemptDialectData {
     target: ResponsesAttemptTarget,
     execution: Digest,
     host_behavior: Digest,
-    ledger_policy: LedgerPolicy,
-    auth_slots: ResponsesAuthSlots,
     request_policy: ResponsesRequestPolicy,
     stream: ResponsesStreamDialectData,
     stream_limits: ResponsesStreamLimits,
@@ -1078,8 +1022,6 @@ impl ResponsesAttemptDialectData {
         target: ResponsesAttemptTarget,
         client: &Client,
         authorization: &ResponsesAuthorizationAdapter<D, G>,
-        ledger_policy: LedgerPolicy,
-        auth_slots: ResponsesAuthSlots,
         request_policy: ResponsesRequestPolicy,
         stream: ResponsesStreamDialectData,
         stream_limits: ResponsesStreamLimits,
@@ -1096,14 +1038,11 @@ impl ResponsesAttemptDialectData {
         if !request_and_terminal_storage_agree(request_policy.storage(), storage) {
             return Err(ResponsesAttemptBuildError::DialectIdentity);
         }
-        validate_auth_slots(ledger_policy, auth_slots)?;
         let host_behavior = host_behavior_identity(client, authorization)?;
         let execution = dialect_execution_identity(
             dialect_revision,
             target,
             host_behavior,
-            ledger_policy,
-            auth_slots,
             request_policy,
             &stream,
             stream_limits,
@@ -1118,8 +1057,6 @@ impl ResponsesAttemptDialectData {
             target,
             execution,
             host_behavior,
-            ledger_policy,
-            auth_slots,
             request_policy,
             stream,
             stream_limits,
@@ -1255,35 +1192,29 @@ where
     /// evidence that the request was not fully sent, never an HTTP response.
     pub fn execute(&self, attempt: ResponsesAttempt) -> ResponsesAttemptFuture {
         let data = &self.policy.data;
-        if attempt.binding.operation().execution() != data.execution
-            || attempt.binding.operation().ledger_policy() != data.ledger_policy
-            || attempt.binding.operation().auth_slots() != data.auth_slots
-        {
-            attempt.core.mark_failed();
+        if attempt.binding.operation().execution() != data.execution {
+            attempt.core.close();
             let facts = attempt.facts();
             let physical = attempt.physical();
             return Box::pin(
                 async move { Err(ResponsesAttemptError::Binding { physical, facts }) },
             );
         }
-        let admission = match attempt
+        if let Err(source) = attempt
             .core
             .admit(attempt.binding.operation().replay_safety())
         {
-            Ok(admission) => admission,
-            Err(source) => {
-                attempt.core.mark_failed();
-                let facts = attempt.facts();
-                let physical = attempt.physical();
-                return Box::pin(async move {
-                    Err(ResponsesAttemptError::Observation {
-                        physical,
-                        source,
-                        facts,
-                    })
-                });
-            }
-        };
+            attempt.core.close();
+            let facts = attempt.facts();
+            let physical = attempt.physical();
+            return Box::pin(async move {
+                Err(ResponsesAttemptError::Observation {
+                    physical,
+                    source,
+                    facts,
+                })
+            });
+        }
         let host = FamilyExchange {
             timeout: attempt.dispatch_timeout,
             hard_deadline: attempt.hard_deadline.map(crate::exchange::time::from_model),
@@ -1292,9 +1223,9 @@ where
             retry_delivery: RetryDelivery::DuringDelay,
         };
         let cancellation = attempt.cancellation.clone();
-        Box::pin(AdmissionFirstFuture::new(
+        Box::pin(Admitted::new(
+            attempt.core.clone(),
             self.clone().run(host, attempt, cancellation),
-            Some(admission),
         ))
     }
 }

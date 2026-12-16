@@ -46,6 +46,16 @@ pub(in crate::families::responses) fn parse_output_item(
     value: &Value,
 ) -> Decode<ResponsesOutputItem> {
     let (kind, fields) = typed(value, "output item")?;
+    if matches!(kind, "program" | "program_output") {
+        return Err(ResponsesHostDecodeError::InvalidField(
+            "unsupported output item",
+        ));
+    }
+    if matches!(kind, "function_call" | "custom_tool_call") && !direct_call(value) {
+        return Err(ResponsesHostDecodeError::InvalidField(
+            "tool caller or namespace",
+        ));
+    }
     let label = |key| required_provider_label(fields, key).map(str::to_owned);
     let nullable = |key| optional_provider_label(fields, key).map(|v| v.map(str::to_owned));
     Ok(match kind {
@@ -111,23 +121,6 @@ pub(in crate::families::responses) fn parse_output_item(
         },
         _ => {
             required_provider_label(fields, "id")?;
-            if matches!(kind, "program" | "program_output") {
-                required_provider_label(fields, "call_id")?;
-                if kind == "program" {
-                    required_string(fields, "code")?;
-                    required_string(fields, "fingerprint")?;
-                } else {
-                    required_string(fields, "result")?;
-                    if !matches!(
-                        required_provider_label(fields, "status")?,
-                        "in_progress" | "completed" | "incomplete"
-                    ) {
-                        return Err(ResponsesHostDecodeError::InvalidField(
-                            "program_output status",
-                        ));
-                    }
-                }
-            }
             ResponsesOutputItem::Opaque {
                 kind: kind.to_owned(),
                 native: value.clone(),
@@ -199,84 +192,48 @@ pub(in crate::families::responses) fn output_item_status(
     }
 }
 
-/// Validates assistant roles and unique item/call identities.
-///
-/// # Errors
-///
-/// Returns `ResponsesHostDecodeError` when roles or correlation IDs are inconsistent.
-pub(in crate::families::responses) fn validate_output_identity_roles(
-    output: &[ResponsesOutputItem],
-) -> Result<(), ResponsesHostDecodeError> {
-    let mut item_ids = BTreeSet::new();
-    let mut remote_call_ids = BTreeSet::new();
-    for item in output {
-        let item_id = match item {
-            ResponsesOutputItem::Message { id, role, .. } => {
-                if role != "assistant" {
-                    return Err(ResponsesHostDecodeError::invalid_field("output role"));
-                }
-                id.as_deref()
+pub(in crate::families::responses) fn direct_call(native: &Value) -> bool {
+    native.get("caller_id").is_none()
+        && native.get("container_id").is_none()
+        && native
+            .get("namespace")
+            .is_none_or(|value| value.is_null() || value == "functions")
+        && match native.get("caller") {
+            None | Some(Value::Null) => true,
+            Some(Value::Object(caller)) => {
+                caller.len() == 1 && caller.get("type").and_then(Value::as_str) == Some("direct")
             }
-            ResponsesOutputItem::Reasoning { id, .. }
-            | ResponsesOutputItem::Compaction { id, .. } => id.as_deref(),
-            ResponsesOutputItem::FunctionCall { id, call_id, .. }
-            | ResponsesOutputItem::CustomToolCall { id, call_id, .. } => {
-                if !remote_call_ids.insert(call_id.as_str()) {
-                    return Err(ResponsesHostDecodeError::invalid_field("function call_id"));
-                }
-                validate_program_caller(item.native())?;
-                id.as_deref()
-            }
-            ResponsesOutputItem::Opaque { kind, native } => {
-                if kind == "program" {
-                    let _call_id =
-                        native
-                            .get("call_id")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| {
-                                ResponsesHostDecodeError::missing_field("program call_id")
-                            })?;
-                } else if kind == "program_output" {
-                    let _call_id =
-                        native
-                            .get("call_id")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| {
-                                ResponsesHostDecodeError::missing_field("program_output call_id")
-                            })?;
-                }
-                native.get("id").and_then(Value::as_str)
-            }
-        };
-        if item_id.is_some_and(|item_id| !item_ids.insert(item_id)) {
-            return Err(ResponsesHostDecodeError::invalid_field("output item id"));
+            Some(_) => false,
         }
-    }
-    Ok(())
 }
 
-fn validate_program_caller(native: &Value) -> Result<(), ResponsesHostDecodeError> {
-    let Some(caller) = native.get("caller") else {
-        return Ok(());
-    };
-    if caller.is_null() {
-        return Ok(());
+pub(super) fn parse_output(
+    values: &[Value],
+    limits: ResponsesResponseLimits,
+) -> Decode<Vec<ResponsesOutputItem>> {
+    if values.len() > limits.max_output_items() {
+        return Err(ResponsesHostDecodeError::ResourceLimit("output items"));
     }
-    let object = caller
-        .as_object()
-        .ok_or_else(|| ResponsesHostDecodeError::invalid_field("tool caller"))?;
-    if object.len() == 1 && object.get("type").and_then(Value::as_str) == Some("direct") {
-        return Ok(());
+    let output = values
+        .iter()
+        .map(parse_output_item)
+        .collect::<Decode<Vec<_>>>()?;
+    let mut item_ids = BTreeSet::new();
+    let mut remote_call_ids = BTreeSet::new();
+    for item in &output {
+        if matches!(item, ResponsesOutputItem::Message {role, ..} if role != "assistant") {
+            return Err(ResponsesHostDecodeError::invalid_field("output role"));
+        }
+        let (item_id, call_id) = item.identity();
+        if call_id.is_some_and(|id| !remote_call_ids.insert(id)) {
+            return Err(ResponsesHostDecodeError::invalid_field("function call_id"));
+        }
+        if item_id.is_some_and(|id| !item_ids.insert(id)) {
+            return Err(ResponsesHostDecodeError::invalid_field("output item id"));
+        }
+        validate_bounded_unknown_item(item, limits)?;
     }
-    if object.len() != 2 || object.get("type").and_then(Value::as_str) != Some("program") {
-        return Err(ResponsesHostDecodeError::invalid_field("tool caller"));
-    }
-    let _caller_id = object
-        .get("caller_id")
-        .and_then(Value::as_str)
-        .filter(|caller_id| !caller_id.is_empty())
-        .ok_or_else(|| ResponsesHostDecodeError::missing_field("tool caller_id"))?;
-    Ok(())
+    Ok(output)
 }
 
 /// Parses a bounded provider error using one exact classification allowlist.

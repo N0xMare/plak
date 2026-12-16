@@ -125,9 +125,6 @@ impl fmt::Display for AttemptSummary {
             (None, _) if self.last_point == Some(FailurePoint::RequestIncomplete) => {
                 "request write incomplete"
             }
-            (None, _) if self.last_point == Some(FailurePoint::RecordRejectedInTransit) => {
-                "TLS record rejected"
-            }
             (Some(refusal), _) => refusal.label(),
             (None, Some(AttemptPhase::Resolution)) => "DNS lookup failed",
             (None, Some(AttemptPhase::Connect)) => "could not connect",
@@ -141,7 +138,6 @@ impl fmt::Display for AttemptSummary {
                 Some(FailurePoint::Unreachable) => "provider unreachable",
                 Some(FailurePoint::Refused) => "request refused",
                 Some(FailurePoint::RequestIncomplete) => "request write incomplete",
-                Some(FailurePoint::RecordRejectedInTransit) => "TLS record rejected",
                 Some(FailurePoint::AfterSend) => "after send",
                 Some(FailurePoint::MidStream) => "response stream interrupted",
                 None => "unclassified",

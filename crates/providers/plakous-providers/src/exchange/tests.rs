@@ -148,17 +148,12 @@ fn declines_follow_the_specified_precedence() {
 
 #[test]
 fn a_workflow_still_retries_a_request_proven_unsent() {
-    for cause in [
-        ModelRetryCause::Connect,
-        ModelRetryCause::RecordRejectedInTransit,
-    ] {
-        let unsent = RetryDeclineInput {
-            turn_retry: false,
-            cause,
-            ..input()
-        };
-        assert_eq!(decline(&unsent), None);
-    }
+    let unsent = RetryDeclineInput {
+        turn_retry: false,
+        cause: ModelRetryCause::Connect,
+        ..input()
+    };
+    assert_eq!(decline(&unsent), None);
 }
 
 #[test]

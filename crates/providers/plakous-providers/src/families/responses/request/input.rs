@@ -1,47 +1,26 @@
 //! Conversation-item lowering into Responses input items.
 
+use crate::families::responses::ResponsesCanonicalToolKind as ToolCallKind;
 use std::borrow::Cow;
 
 use super::{
     Actor, BTreeMap, BTreeSet, CallId, CompactionBlock, ContentBlock, ConversationItem,
-    ImageDetailHint, MAX_RESPONSE_ID_BYTES, MediaSource, ModelRequest, OpaqueFallback, Provenance,
-    ReplayAuthority, ResponsesProtectedToolError, ResponsesReplayError, ResponsesReplayPolicy,
-    ResponsesRequestConfig, ResponsesRequestContentError, ResponsesRequestError, ToolCallState,
-    ToolCallerLineage, ToolExecutionOwner, ToolName, ToolResultBlock, ToolResultKind,
-    ToolResultPart, ToolResultUpdateBlock, Value, exact_output_replay, function_call_item,
-    function_call_output_item, input_text_part, json, message_item, output_text_part,
-    replay_authority, replay_output_for_policy, replay_output_item,
+    ImageDetailHint, MediaSource, ModelRequest, OpaqueFallback, Provenance,
+    ResponsesProtectedToolError, ResponsesRequestConfig, ResponsesRequestContentError,
+    ResponsesRequestError, ToolCallState, ToolCallerLineage, ToolExecutionOwner, ToolName,
+    ToolResultBlock, ToolResultKind, ToolResultPart, ToolResultUpdateBlock, Value,
+    exact_output_replay, function_call_item, function_call_output_item, input_text_part, json,
+    message_item, output_text_part, replay_output_for_policy,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ToolCallKind {
-    Function,
-    Custom,
-}
+type CanonicalPosition = (usize, usize);
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct CanonicalPosition {
-    item_index: usize,
-    block_index: usize,
-}
-
-impl CanonicalPosition {
-    const fn new(item_index: usize, block_index: usize) -> Self {
-        Self {
-            item_index,
-            block_index,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ToolCallSource {
     position: CanonicalPosition,
     kind: ToolCallKind,
     call_id: CallId,
     owner: ToolExecutionOwner,
     name: ToolName,
-    caller_lineage: ToolCallerLineage,
     unparsed: bool,
 }
 
@@ -87,22 +66,14 @@ impl<'a> ToolResultMatches<'a> {
                             .correlation()
                             .remote_call_id()
                             .map_or_else(|| result.call_id().to_string(), ToOwned::to_owned);
-                        self.match_result(
-                            &remote_id,
-                            CanonicalPosition::new(item_index, block_index),
-                            result,
-                        )?;
+                        self.match_result(&remote_id, (item_index, block_index), result)?;
                     }
                     ContentBlock::ToolResultUpdate(update) => {
                         let remote_id = update
                             .correlation()
                             .remote_call_id()
                             .map_or_else(|| update.call_id().to_string(), ToOwned::to_owned);
-                        self.match_update(
-                            &remote_id,
-                            CanonicalPosition::new(item_index, block_index),
-                            update,
-                        )?;
+                        self.match_update(&remote_id, (item_index, block_index), update)?;
                     }
                     _ => {}
                 }
@@ -128,10 +99,9 @@ impl<'a> ToolResultMatches<'a> {
             return Err(ResponsesProtectedToolError::CallIdentityMismatch.into());
         }
         if &source.owner != result.owner()
-            || &source.caller_lineage != result.correlation().caller_lineage()
             || !matches!(
-                result.owner(),
-                ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }
+                result.correlation().caller_lineage(),
+                ToolCallerLineage::Direct
             )
         {
             return Err(ResponsesProtectedToolError::OwnerMismatch.into());
@@ -170,7 +140,12 @@ impl<'a> ToolResultMatches<'a> {
         if source.call_id != update.call_id() {
             return Err(ResponsesProtectedToolError::CallIdentityMismatch.into());
         }
-        if &source.owner != update.owner() {
+        if &source.owner != update.owner()
+            || !matches!(
+                update.correlation().caller_lineage(),
+                ToolCallerLineage::Direct
+            )
+        {
             return Err(ResponsesProtectedToolError::OwnerMismatch.into());
         }
         if source.unparsed {
@@ -200,23 +175,9 @@ pub(super) fn derive_tool_calls(
     request: &ModelRequest,
     config: ResponsesRequestConfig<'_>,
     custom_tools: &BTreeSet<ToolName>,
-    first_replay_position: usize,
 ) -> Result<BTreeMap<String, ToolCallSource>, ResponsesRequestError> {
     let mut calls = BTreeMap::new();
     for (item_index, item) in request.input().items().iter().enumerate() {
-        if item_index >= first_replay_position
-            && let Some((block_index, replay)) = exact_output_replay(item_index, item, config)?
-        {
-            if let Some(replayed) = replay_output_for_policy(config, item_index, replay)? {
-                remember_replayed_call(
-                    &replayed,
-                    CanonicalPosition::new(item_index, block_index),
-                    item,
-                    &mut calls,
-                )?;
-            }
-            continue;
-        }
         for (block_index, block) in item.blocks().iter().enumerate() {
             let ContentBlock::ToolCall(call) = block else {
                 continue;
@@ -230,89 +191,46 @@ pub(super) fn derive_tool_calls(
             if !matches!(
                 call.owner(),
                 ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }
+            ) || !matches!(
+                call.correlation().caller_lineage(),
+                ToolCallerLineage::Direct
             ) {
-                return Err(ResponsesProtectedToolError::OwnerMismatch.into());
+                return Err(ResponsesRequestContentError::ProviderHostedCallWithoutReplay.into());
             }
             let remote_id = call
                 .correlation()
                 .remote_call_id()
                 .map_or_else(|| call.call_id().to_string(), ToOwned::to_owned);
-            let kind = if custom_tools.contains(call.exposed_name()) {
+            let kind = if let Some(kind) = config
+                .replay
+                .and_then(|bridge| bridge.coordinate(item_index))
+                .and_then(|coordinate| coordinate.call_kind)
+            {
+                kind
+            } else if custom_tools.contains(call.exposed_name()) {
                 ToolCallKind::Custom
             } else {
                 ToolCallKind::Function
             };
-            remember_tool_call(
-                &mut calls,
-                remote_id,
-                ToolCallSource {
-                    position: CanonicalPosition::new(item_index, block_index),
-                    kind,
-                    call_id: call.call_id(),
-                    owner: call.owner().clone(),
-                    name: call.exposed_name().clone(),
-                    caller_lineage: call.correlation().caller_lineage().clone(),
-                    unparsed: call.arguments().is_none(),
-                },
-            )?;
+            if calls
+                .insert(
+                    remote_id,
+                    ToolCallSource {
+                        position: (item_index, block_index),
+                        kind,
+                        call_id: call.call_id(),
+                        owner: call.owner().clone(),
+                        name: call.exposed_name().clone(),
+                        unparsed: call.arguments().is_none(),
+                    },
+                )
+                .is_some()
+            {
+                return Err(ResponsesProtectedToolError::DuplicateCall.into());
+            }
         }
     }
     Ok(calls)
-}
-
-pub(super) fn remember_replayed_call(
-    replayed: &Value,
-    position: CanonicalPosition,
-    item: &ConversationItem,
-    calls: &mut BTreeMap<String, ToolCallSource>,
-) -> Result<(), ResponsesRequestError> {
-    let kind = match replayed.get("type").and_then(Value::as_str) {
-        Some("function_call") => ToolCallKind::Function,
-        Some("custom_tool_call") => ToolCallKind::Custom,
-        _ => return Ok(()),
-    };
-    let call_id = replayed
-        .get("call_id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= MAX_RESPONSE_ID_BYTES)
-        .ok_or(ResponsesReplayError::MalformedEnvelope)?;
-    let mut canonical_calls = item.blocks().iter().filter_map(|block| match block {
-        ContentBlock::ToolCall(call) => Some(call),
-        _ => None,
-    });
-    let call = canonical_calls
-        .next()
-        .ok_or(ResponsesProtectedToolError::ResultWithoutCall)?;
-    if canonical_calls.next().is_some()
-        || item.actor() != Actor::Assistant
-        || call.state() != ToolCallState::Requested
-    {
-        return Err(ResponsesProtectedToolError::InvalidCallActor.into());
-    }
-    remember_tool_call(
-        calls,
-        call_id.to_owned(),
-        ToolCallSource {
-            position,
-            kind,
-            call_id: call.call_id(),
-            owner: call.owner().clone(),
-            name: call.exposed_name().clone(),
-            caller_lineage: call.correlation().caller_lineage().clone(),
-            unparsed: call.arguments().is_none(),
-        },
-    )
-}
-
-pub(super) fn remember_tool_call(
-    calls: &mut BTreeMap<String, ToolCallSource>,
-    call_id: String,
-    source: ToolCallSource,
-) -> Result<(), ResponsesRequestError> {
-    if calls.insert(call_id, source).is_some() {
-        return Err(ResponsesProtectedToolError::DuplicateCall.into());
-    }
-    Ok(())
 }
 
 pub(super) fn lower_item(
@@ -323,8 +241,8 @@ pub(super) fn lower_item(
     tool_results: &mut ToolResultMatches<'_>,
     output: &mut Vec<Value>,
 ) -> Result<(), ResponsesRequestError> {
-    if let Some((_, replay)) = exact_output_replay(item_index, item, config)? {
-        if let Some(replayed) = replay_output_for_policy(config, item_index, replay)? {
+    if let Some(replay) = exact_output_replay(item_index, item, config)? {
+        if let Some(replayed) = replay_output_for_policy(config, replay)? {
             output.push(replayed);
         }
         return Ok(());
@@ -360,20 +278,6 @@ pub(super) fn lower_item(
             }
             ContentBlock::ToolCall(call) => {
                 flush_message(role, &mut message_parts, output);
-                if item.actor() != Actor::Assistant {
-                    return Err(ResponsesProtectedToolError::InvalidCallActor.into());
-                }
-                if call.state() != ToolCallState::Requested {
-                    return Err(ResponsesProtectedToolError::InvalidCallState.into());
-                }
-                if !matches!(
-                    call.owner(),
-                    ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }
-                ) {
-                    return Err(
-                        ResponsesRequestContentError::ProviderHostedCallWithoutReplay.into(),
-                    );
-                }
                 let remote_id = call
                     .correlation()
                     .remote_call_id()
@@ -388,14 +292,12 @@ pub(super) fn lower_item(
                             );
                         }
                     };
-                    let mut wire = json!({
+                    output.push(json!({
                         "type": "custom_tool_call",
                         "call_id": remote_id,
                         "name": call.exposed_name().as_str(),
                         "input": custom_input,
-                    });
-                    lower_program_caller(&mut wire, call.correlation().caller_lineage())?;
-                    output.push(wire);
+                    }));
                 } else {
                     // The wire requires a JSON-encoded argument string. Keep
                     // historical UTF-8 or refused malformed input in an object,
@@ -407,13 +309,11 @@ pub(super) fn lower_item(
                         None => Cow::Owned(json!({"input": call.raw_arguments()}).to_string()),
                         Some(_) => Cow::Borrowed(call.raw_arguments()),
                     };
-                    let mut wire = function_call_item(
+                    output.push(function_call_item(
                         remote_id,
                         call.exposed_name().as_str(),
                         arguments.as_ref(),
-                    );
-                    lower_program_caller(&mut wire, call.correlation().caller_lineage())?;
-                    output.push(wire);
+                    ));
                 }
             }
             ContentBlock::ToolResult(result) => {
@@ -434,28 +334,20 @@ pub(super) fn lower_item(
                     .remote_call_id()
                     .map_or_else(|| result.call_id().to_string(), ToOwned::to_owned);
                 let parts = lower_tool_result(result.parts())?;
-                match tool_results.match_result(
-                    &remote_id,
-                    CanonicalPosition::new(item_index, block_index),
-                    result,
-                )? {
+                match tool_results.match_result(&remote_id, (item_index, block_index), result)? {
                     ToolCallKind::Custom => {
-                        let mut wire = json!({
-                        "type": "custom_tool_call_output",
-                        "call_id": remote_id,
-                        "output": parts,
-                        });
-                        lower_program_caller(&mut wire, result.correlation().caller_lineage())?;
-                        output.push(wire);
+                        output.push(json!({
+                            "type": "custom_tool_call_output",
+                            "call_id": remote_id,
+                            "output": parts,
+                        }));
                     }
                     ToolCallKind::Function => {
                         let parts = match tool_results.take_folded_updates(&remote_id) {
                             Some(updates) => fold_updates_into_output(updates, parts),
                             None => parts,
                         };
-                        let mut wire = function_call_output_item(remote_id, parts);
-                        lower_program_caller(&mut wire, result.correlation().caller_lineage())?;
-                        output.push(wire);
+                        output.push(function_call_output_item(remote_id, parts));
                     }
                 }
             }
@@ -468,11 +360,9 @@ pub(super) fn lower_item(
                     .correlation()
                     .remote_call_id()
                     .map_or_else(|| update.call_id().to_string(), ToOwned::to_owned);
-                if let Some(name) = tool_results.match_update(
-                    &remote_id,
-                    CanonicalPosition::new(item_index, block_index),
-                    update,
-                )? {
+                if let Some(name) =
+                    tool_results.match_update(&remote_id, (item_index, block_index), update)?
+                {
                     output.push(json!({
                         "type": "custom_tool_call_output",
                         "call_id": remote_id,
@@ -481,49 +371,29 @@ pub(super) fn lower_item(
                     }));
                 }
             }
-            ContentBlock::Reasoning(reasoning) => {
+            ContentBlock::Reasoning(_) => {
                 flush_message(role, &mut message_parts, output);
-                if config.policy.replay == ResponsesReplayPolicy::DropUnreplayableReasoning {
-                    continue;
-                }
-                let Some(replay) = reasoning.replay() else {
-                    continue;
-                };
-                if replay_authority(config, item_index, replay)? == ReplayAuthority::Active {
-                    let replayed = replay_output_for_policy(config, item_index, replay)?
-                        .ok_or(ResponsesReplayError::StrictEncryptedReasoning)?;
-                    output.push(replayed);
-                }
             }
-            ContentBlock::Opaque(opaque) => {
-                if replay_authority(config, item_index, opaque.replay())? == ReplayAuthority::Active
-                {
-                    flush_message(role, &mut message_parts, output);
-                    output.push(replay_output_item(config, item_index, opaque.replay())?);
-                } else {
-                    match opaque.fallback() {
-                        OpaqueFallback::Omit => {}
-                        OpaqueFallback::SemanticSummary(summary) => {
-                            if item.actor() == Actor::Assistant {
-                                message_parts.push(output_text_part(summary));
-                            } else {
-                                message_parts.push(input_text_part(summary));
-                            }
-                        }
-                        OpaqueFallback::CompatibleReplay => {
-                            if !has_complete_portable_item_semantics(item) {
-                                return Err(
-                                    ResponsesRequestContentError::OpaqueOnlyWithoutCompatibleReplay
-                                        .into(),
-                                );
-                            }
-                        }
-                        _ => {
-                            return Err(ResponsesRequestContentError::UnknownCanonicalBlock.into());
-                        }
+            ContentBlock::Opaque(opaque) => match opaque.fallback() {
+                OpaqueFallback::Omit => {}
+                OpaqueFallback::SemanticSummary(summary) => {
+                    if item.actor() == Actor::Assistant {
+                        message_parts.push(output_text_part(summary));
+                    } else {
+                        message_parts.push(input_text_part(summary));
                     }
                 }
-            }
+                OpaqueFallback::CompatibleReplay => {
+                    if !has_complete_portable_item_semantics(item) {
+                        return Err(
+                            ResponsesRequestContentError::OpaqueOnlyWithoutCompatibleReplay.into(),
+                        );
+                    }
+                }
+                _ => {
+                    return Err(ResponsesRequestContentError::UnknownCanonicalBlock.into());
+                }
+            },
             ContentBlock::Document(_) | ContentBlock::Audio(_) => {
                 return Err(ResponsesRequestContentError::DocumentOrAudio.into());
             }
@@ -598,29 +468,6 @@ pub(super) fn bound_native_compaction_item(
         "type": "compaction",
         "encrypted_content": compaction.summary(),
     })))
-}
-
-pub(super) fn lower_program_caller(
-    wire: &mut Value,
-    lineage: &ToolCallerLineage,
-) -> Result<(), ResponsesRequestError> {
-    let (kind, execution_id) = match lineage {
-        ToolCallerLineage::Direct => return Ok(()),
-        ToolCallerLineage::LocalProgrammatic { .. } => {
-            return Err(ResponsesRequestContentError::ProviderHostedCallWithoutReplay.into());
-        }
-        ToolCallerLineage::ProviderProgrammatic { kind, execution_id } => (kind, execution_id),
-    };
-    if kind.as_str() != "openai.responses.program" {
-        return Err(ResponsesRequestContentError::ProviderHostedCallWithoutReplay.into());
-    }
-    wire.as_object_mut()
-        .ok_or(ResponsesRequestError::Serialization)?
-        .insert(
-            "caller".to_owned(),
-            json!({"type":"program", "caller_id":execution_id}),
-        );
-    Ok(())
 }
 
 /// An unbound or foreign native output item may be omitted only when the same

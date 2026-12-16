@@ -9,17 +9,15 @@ use std::time::Duration;
 #[cfg(all(feature = "openai-native-auth", test))]
 use std::num::NonZeroU32;
 
-#[cfg(feature = "openai-native-auth")]
-use crate::exchange::attempt::LedgerPolicy;
 use crate::families::responses::ResponsesStreamLimits;
 #[cfg(feature = "openai-native-auth")]
 use crate::families::responses::{
     PreparedResponsesModelExecution, ResponsesArtifactReplayBridge, ResponsesAttemptDialectData,
-    ResponsesAttemptTarget, ResponsesAuthSlots, ResponsesAuthorizationAdapter,
-    ResponsesCanonicalDialectData, ResponsesHttpService, ResponsesProviderErrorPolicy,
-    ResponsesReplayKind, ResponsesReplayProjection, ResponsesRequestAuthority,
-    ResponsesResponseLimits, ResponsesStreamDialectData, canonical_local_tools,
-    is_native_compaction_request, prepare_responses_attempt, start_prepared_responses_model_call,
+    ResponsesAttemptTarget, ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData,
+    ResponsesHttpService, ResponsesProviderErrorPolicy, ResponsesReplayKind,
+    ResponsesReplayProjection, ResponsesRequestAuthority, ResponsesResponseLimits,
+    ResponsesStreamDialectData, canonical_local_tools, is_native_compaction_request,
+    prepare_responses_attempt, start_prepared_responses_model_call,
 };
 use crate::families::responses::{
     ResponsesProviderConfigurationError, ResponsesRequestPolicy, ResponsesStoragePolicy,
@@ -482,8 +480,6 @@ impl OpenAiLanguageModel {
             attempt_target,
             &client,
             &authorization,
-            LedgerPolicy::OPENAI_STRICT,
-            ResponsesAuthSlots::Secondary,
             request_policy,
             stream,
             config.responses_limits,

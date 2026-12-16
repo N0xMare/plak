@@ -18,7 +18,7 @@ pub enum ResponsesReplayPurpose {
 }
 
 impl ResponsesReplayPurpose {
-    pub(super) const fn is_output(self) -> bool {
+    pub(in crate::families::responses) const fn is_output(self) -> bool {
         matches!(self, Self::OutputItem | Self::OpaqueOutputItem)
     }
 }

@@ -30,12 +30,12 @@ use super::{
     HEADER_GROK_CLIENT_IDENTIFIER, HEADER_GROK_CLIENT_MODE, HEADER_GROK_CLIENT_VERSION,
     HEADER_GROK_CONV_ID, HEADER_USER_AGENT, HEADER_XAI_TOKEN_AUTH, HeaderMap, HeaderValue, Instant,
     Method, Origin, PLAKOUS_XAI_CLIENT_IDENTIFIER, PLAKOUS_XAI_CLIENT_MODE, Request,
-    ResponsesAuthSlot, ResponsesCredentialAuthority, ResponsesDispatchRejection,
-    ResponsesHeaderBinding, ResponsesPreflightFuture, ResponsesPreflightRequest,
-    ResponsesPreparedPhysicalRequest, ResponsesRevalidationRequest,
-    SUBSCRIPTION_INPUT_TOKEN_OVERHEAD, SUPERGROK_CLIENT_COMPATIBILITY_VERSION, SensitiveBytes,
-    SubscriptionRequestPermit, XAI_TOKEN_AUTH_VALUE, XaiDialect, XaiResolvedModel, fmt,
-    insert_subscription_inference_headers, user_agent,
+    ResponsesCredentialAuthority, ResponsesDispatchRejection, ResponsesHeaderBinding,
+    ResponsesPreflightFuture, ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest,
+    ResponsesRevalidationRequest, SUBSCRIPTION_INPUT_TOKEN_OVERHEAD,
+    SUPERGROK_CLIENT_COMPATIBILITY_VERSION, SensitiveBytes, SubscriptionRequestPermit,
+    XAI_TOKEN_AUTH_VALUE, XaiDialect, XaiResolvedModel, fmt, insert_subscription_inference_headers,
+    user_agent,
 };
 
 /// Immutable native SuperGrok construction data used by shared preflight.
@@ -157,7 +157,7 @@ pub(in crate::xai) fn supergrok_responses_preflight<'a>(
             authority.credential_generation(),
             authority.selection_epoch(),
         );
-        let credential_authority = ResponsesCredentialAuthority::primary(generation);
+        let credential_authority = ResponsesCredentialAuthority::new(generation);
         let origin = Origin::parse(identity.origin().as_str())
             .map_err(|_| ResponsesDispatchRejection::Binding)?;
         let mut headers = HeaderMap::new();
@@ -204,12 +204,10 @@ pub(in crate::xai) fn supergrok_responses_preflight<'a>(
             },
             ResponsesHeaderBinding::CredentialSecret {
                 name: HEADER_AUTHORIZATION,
-                slot: ResponsesAuthSlot::Primary,
             },
             ResponsesHeaderBinding::CredentialMarkerExact {
                 name: HEADER_XAI_TOKEN_AUTH,
                 value: XAI_TOKEN_AUTH_VALUE.as_bytes().to_vec(),
-                slot: ResponsesAuthSlot::Primary,
             },
             ResponsesHeaderBinding::PublicExact {
                 name: HEADER_AUTHENTICATE_RESPONSE,
@@ -377,11 +375,7 @@ pub(in crate::xai) fn revalidate_supergrok_responses(
         authority.credential_generation(),
         authority.selection_epoch(),
     );
-    if request
-        .binding()
-        .credential_authority()
-        .generation(ResponsesAuthSlot::Primary)
-        != Some(expected)
+    if request.binding().credential_authority().generation != expected
         || request.binding().route().version() == 0
         || !supergrok_origin_allowed(identity.origin().as_str())
     {

@@ -2,15 +2,15 @@
 
 use super::{
     ATTEMPT_DIALECT_IDENTITY_REVISION, ATTEMPT_TARGET_IDENTITY_REVISION, Client, Digest,
-    DigestDomain, HOST_BEHAVIOR_IDENTITY_REVISION, HeaderName, LedgerPolicy,
-    LoweredResponsesRequest, NonZeroU32, PREPARED_WIRE_DIGEST_REVISION, REQUEST_DIGEST_REVISION,
-    ReplaySafety, Request, ResponsesAttemptBuildError, ResponsesAttemptTarget, ResponsesAuthSlots,
-    ResponsesAuthorizationAdapter, ResponsesCredentialAuthority, ResponsesHeaderBinding,
-    ResponsesPhysicalRequestBinding, ResponsesProviderErrorPolicy, ResponsesReplayProjection,
-    ResponsesRequestAuthority, ResponsesRequestPolicy, ResponsesResponseLimits,
-    ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamDialectData,
-    ResponsesStreamLimits, ResponsesWireOccurrenceCounts, header_name_requires_secret,
-    inspect_wire_occurrences, parse_unique_json_value, validate_header_authority,
+    DigestDomain, HOST_BEHAVIOR_IDENTITY_REVISION, HeaderName, LoweredResponsesRequest, NonZeroU32,
+    PREPARED_WIRE_DIGEST_REVISION, REQUEST_DIGEST_REVISION, ReplaySafety, Request,
+    ResponsesAttemptBuildError, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
+    ResponsesCredentialAuthority, ResponsesHeaderBinding, ResponsesPhysicalRequestBinding,
+    ResponsesProviderErrorPolicy, ResponsesReplayProjection, ResponsesRequestAuthority,
+    ResponsesRequestPolicy, ResponsesResponseLimits, ResponsesSemanticRevisions,
+    ResponsesStorageMode, ResponsesStreamDialectData, ResponsesStreamLimits,
+    ResponsesWireOccurrenceCounts, header_name_requires_secret, inspect_wire_occurrences,
+    parse_unique_json_value, validate_header_authority,
 };
 
 pub(super) fn request_body_digest(bytes: &[u8]) -> Result<Digest, ResponsesAttemptBuildError> {
@@ -135,8 +135,6 @@ pub(super) fn dialect_execution_identity(
     dialect_revision: u32,
     target: ResponsesAttemptTarget,
     host_behavior: Digest,
-    ledger_policy: LedgerPolicy,
-    auth_slots: ResponsesAuthSlots,
     request_policy: ResponsesRequestPolicy,
     stream: &ResponsesStreamDialectData,
     stream_limits: ResponsesStreamLimits,
@@ -154,12 +152,19 @@ pub(super) fn dialect_execution_identity(
     let revision = dialect_revision.to_be_bytes();
     let target = target.identity().identity_bytes();
     let host_behavior = host_behavior.identity_bytes();
-    let ledger = [
-        u8::from(ledger_policy.require_service_admitted_for_dispatch),
-        u8::from(ledger_policy.require_active_request_always),
-        u8::from(ledger_policy.dual_auth_slots),
-        u8::from(ledger_policy.clear_service_on_terminal_success),
-    ];
+    // These two frames are part of the v3 gateway journal key. The dialect
+    // determines them; there is no mutable reservation state to reconstruct.
+    let admission = match provider_error_policy {
+        ResponsesProviderErrorPolicy::OpenAiCompatible => [0, 1, 1, 0],
+        ResponsesProviderErrorPolicy::OpenRouter | ResponsesProviderErrorPolicy::Grok => {
+            [1, 0, 0, 1]
+        }
+    };
+    let credential: &[u8] = if request_policy.uses_codex_instructions() {
+        b"secondary"
+    } else {
+        b"primary"
+    };
     let request_policy = request_policy
         .execution_identity()
         .map_err(|_| ResponsesAttemptBuildError::DialectIdentity)?
@@ -189,8 +194,8 @@ pub(super) fn dialect_execution_identity(
             revision.as_slice(),
             target.as_slice(),
             host_behavior.as_slice(),
-            ledger.as_slice(),
-            auth_slots.identity_label(),
+            &admission,
+            credential,
             request_policy.as_slice(),
             &stream.identity_bytes(),
             frame_bytes.as_slice(),
@@ -306,9 +311,6 @@ pub(super) fn physical_request_digest(
     request: &Request,
     header_bindings: &[ResponsesHeaderBinding],
 ) -> Result<(Digest, Digest), ResponsesAttemptBuildError> {
-    if physical.attempt().operation().auth_slots() != credential_authority.auth_slots() {
-        return Err(ResponsesAttemptBuildError::AuthSlots);
-    }
     validate_header_authority(header_bindings, credential_authority)?;
     if request.headers().len() != header_bindings.len() {
         return Err(ResponsesAttemptBuildError::Binding);
@@ -339,42 +341,27 @@ pub(super) fn physical_request_digest(
                 append_framed(&mut field, value.as_bytes())?;
             }
             ResponsesHeaderBinding::CredentialMarkerExact {
-                value: expected,
-                slot,
-                ..
+                value: expected, ..
             } => {
-                if !header_name_requires_secret(name)
-                    || value.as_bytes() != expected.as_slice()
-                    || credential_authority.generation(*slot).is_none()
-                {
+                if !header_name_requires_secret(name) || value.as_bytes() != expected.as_slice() {
                     return Err(ResponsesAttemptBuildError::Binding);
                 }
                 append_framed(&mut field, b"credential-marker-exact")?;
-                append_framed(&mut field, slot.identity_label())?;
                 append_framed(&mut field, value.as_bytes())?;
             }
-            ResponsesHeaderBinding::CredentialSecret { slot, .. } => {
+            ResponsesHeaderBinding::CredentialSecret { .. } => {
                 if !header_name_requires_secret(name) {
                     return Err(ResponsesAttemptBuildError::Binding);
                 }
-                let generation = credential_authority
-                    .generation(*slot)
-                    .ok_or(ResponsesAttemptBuildError::AuthSlots)?;
+                let generation = credential_authority.generation;
                 append_framed(&mut field, b"credential-secret")?;
-                append_framed(&mut field, slot.identity_label())?;
                 append_framed(&mut field, generation.as_bytes())?;
             }
-            ResponsesHeaderBinding::AccountSecret {
-                slot, authority, ..
-            } => {
+            ResponsesHeaderBinding::AccountSecret { authority, .. } => {
                 if !header_name_requires_secret(name) {
-                    return Err(ResponsesAttemptBuildError::Binding);
-                }
-                if credential_authority.account(*slot) != Some(*authority) {
                     return Err(ResponsesAttemptBuildError::Binding);
                 }
                 append_framed(&mut field, b"account-secret")?;
-                append_framed(&mut field, slot.identity_label())?;
                 append_framed(&mut field, &authority.identity_bytes())?;
             }
         }
@@ -411,7 +398,6 @@ pub(super) fn physical_request_digest(
         route_bytes.as_slice(),
         attempt_id.as_bytes(),
         generation.as_slice(),
-        credential_authority.auth_slots().identity_label(),
         hosted_effect.as_slice(),
         request.method().as_str().as_bytes(),
         request.path_and_query().as_str().as_bytes(),

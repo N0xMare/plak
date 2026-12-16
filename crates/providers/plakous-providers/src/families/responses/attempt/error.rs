@@ -20,9 +20,6 @@ pub enum ResponsesAttemptBuildError {
     /// An identity used the wrong digest domain or could not be constructed.
     #[error("Responses attempt binding is invalid")]
     Binding,
-    /// The selected ledger cannot reserve every required authorization slot.
-    #[error("Responses authorization slots are incompatible with the attempt ledger")]
-    AuthSlots,
     /// The dialect behavior revision was zero or a closed datum was unsupported.
     #[error("Responses attempt dialect behavior identity is invalid")]
     DialectIdentity,

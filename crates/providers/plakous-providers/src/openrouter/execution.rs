@@ -4,18 +4,17 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::exchange::attempt::LedgerPolicy;
 use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
     Preparation, Wire, configuration_matches, dispatch_available, fingerprint_matches, prepare,
     request_authority, seal, stateless_stream_body,
 };
 use crate::families::responses::{
-    ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthSlots,
-    ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesDispatchRejection,
-    ResponsesHttpService, ResponsesPreflightFuture, ResponsesPreflightRequest,
-    ResponsesProviderErrorPolicy, ResponsesReplayKind, ResponsesRequestAuthority,
-    ResponsesResponseLimits, ResponsesRevalidationRequest, canonical_local_tools,
+    ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
+    ResponsesCanonicalDialectData, ResponsesDispatchRejection, ResponsesHttpService,
+    ResponsesPreflightFuture, ResponsesPreflightRequest, ResponsesProviderErrorPolicy,
+    ResponsesReplayKind, ResponsesRequestAuthority, ResponsesResponseLimits,
+    ResponsesRevalidationRequest, canonical_local_tools,
     is_unprojected_string_custom_tool_definition,
 };
 use crate::families::responses::{
@@ -258,8 +257,6 @@ impl OpenRouterResponsesLanguageModel {
             attempt_target,
             &client,
             &authorization,
-            LedgerPolicy::RESPONSES_FAMILY,
-            ResponsesAuthSlots::Primary,
             dialect.request_policy(),
             dialect.stream_data(descriptor.requested_model()),
             config.responses_limits,

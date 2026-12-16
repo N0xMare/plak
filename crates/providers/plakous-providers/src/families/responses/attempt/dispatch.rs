@@ -22,7 +22,7 @@ use super::{
     Digest, DigestDomain, FailurePoint, FamilyCoreError, HeaderName, HttpCancellationToken,
     HttpErrorKind, ModelProviderRequestId, ModelTransportFault, PhysicalRequestBinding,
     PhysicalRequestOutcome, ResponseBody, ResponsesAttempt, ResponsesAttemptDialectData,
-    ResponsesAttemptError, ResponsesAttemptResponse, ResponsesAttemptTerminal, ResponsesAuthSlots,
+    ResponsesAttemptError, ResponsesAttemptResponse, ResponsesAttemptTerminal,
     ResponsesContentPart, ResponsesFamilySseDecoder, ResponsesFamilyStreamError,
     ResponsesFamilyStreamEvent, ResponsesHttpService, ResponsesHttpStatusClass,
     ResponsesObservation, ResponsesOutputItem, ResponsesPhysicalDispatchBinding,
@@ -53,7 +53,7 @@ pub(super) async fn execute_admitted<D: Send + Sync + 'static, G: Send + 'static
     let data = &service.policy.data;
     let authorization = service.policy.authorization;
     let (prepared, dispatch_binding) =
-        prepare_dispatch(dialect, authorization.preflight, data.auth_slots, attempt).await?;
+        prepare_dispatch(dialect, authorization.preflight, attempt).await?;
     *request_log = Some(RetryFailure::request_log(&prepared.request));
     let ResponsesPreparedPhysicalRequest {
         request,
@@ -180,7 +180,6 @@ pub(super) async fn execute_admitted<D: Send + Sync + 'static, G: Send + 'static
 async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
     dialect: &D,
     preflight: ResponsesPreflightFn<D, G>,
-    auth_slots: ResponsesAuthSlots,
     attempt: &mut ResponsesAttempt,
 ) -> Result<
     (
@@ -191,8 +190,8 @@ async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
 > {
     let Some(generation) = attempt
         .core
-        .observation_snapshot()
-        .physical_attempts
+        .terminal_facts()
+        .physical_attempts()
         .checked_add(1)
     else {
         return Err(fail_observation(attempt, FamilyCoreError::InvalidAdmission));
@@ -246,7 +245,6 @@ async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
         physical: expected,
         route: route_digest,
         credential_authority: prepared.credential_authority.clone(),
-        auth_slots,
         request: request_digest,
     };
     attempt.physical = Some(dispatch_binding.clone());
@@ -254,14 +252,6 @@ async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
         .core
         .physical_request_started()
         .map_err(|source| fail_observation(attempt, source))?;
-    if !attempt
-        .core
-        .authorize_generation(generation, auth_slots.mask())
-        .map_err(|source| fail_definite_rejection(attempt, source))?
-    {
-        finish_definite_rejection(attempt);
-        return Err(attempt.request_binding_error());
-    }
     ensure_running_after_start(attempt)?;
     Ok((prepared, dispatch_binding))
 }
@@ -310,7 +300,7 @@ async fn classify_error_response(
     // The status ends this request whether or not a retry follows; a
     // retry evaluation overwrites it with its decision. Exhausted quota
     // names no refusal class.
-    attempt.core.observations_ref().record_failure(
+    attempt.core.record_failure(
         if outcome == PhysicalRequestOutcome::DefiniteRejection {
             FailurePoint::Refused
         } else {
@@ -352,7 +342,7 @@ async fn decode_response(
 ) -> Result<ResponsesAttemptResponse, ResponsesAttemptError> {
     attempt
         .core
-        .observe_provider_accepted()
+        .observe_received_event(false)
         .map_err(|source| fail_observation(attempt, source))?;
     let provider_request_id =
         response_request_id(response.headers(), data.provider_request_id_header.as_ref()).map_err(
@@ -372,10 +362,6 @@ async fn decode_response(
             facts: attempt.facts(),
         });
     }
-    attempt
-        .core
-        .begin_decoding()
-        .map_err(|source| fail_observation(attempt, source))?;
     attempt.stream.started = true;
     let mut body = Some(response.into_body());
     let result = decode_body(
@@ -457,7 +443,7 @@ pub(super) async fn decode_body(
             return Err(attempt.deadline_error());
         }
         Err(Break::Cancelled | Break::Transport(_)) => {
-            let _ = attempt.core.claim_and_close_protocol_failure();
+            attempt.core.close();
             return Err(attempt.cancelled_error());
         }
     }
@@ -471,14 +457,8 @@ pub(super) async fn decode_body(
         && let Some(body) = body_slot.take()
         && let Err(source) = body.close_after_protocol_terminal().await
     {
-        let _ = attempt.core.claim_and_close_protocol_failure();
+        attempt.core.close();
         return Err(attempt.transport_error(source));
-    }
-    if refused_in_band.is_none() {
-        attempt
-            .core
-            .mark_decoded()
-            .map_err(|source| fail_observation(attempt, source))?;
     }
     let (terminal, completed) = ResponsesWire::into_parts(
         ResponsesWire::projection(projector).map_err(|failure| fail_stream(attempt, failure))?,
@@ -487,10 +467,6 @@ pub(super) async fn decode_body(
         attempt
             .core
             .terminal_success()
-            .map_err(|source| fail_observation(attempt, source))?;
-        attempt
-            .core
-            .mark_terminal()
             .map_err(|source| fail_observation(attempt, source))?;
     } else if let Some(fault) = refused_in_band {
         // The retry loop replays it, or ends it with this terminal.
@@ -580,7 +556,6 @@ impl ResponsesProjector {
 
 impl FamilyWire<ResponsesAttemptTerminal> for ResponsesWire {
     const NAME: &'static str = "Responses";
-    const LEDGER_POLICY: super::LedgerPolicy = super::LedgerPolicy::RESPONSES_FAMILY;
     const HOSTED_EFFECTS: bool = true;
     const PROJECTOR_TERMINAL: bool = false;
     const PROVIDER_DEADLINE_REPLAY_ONCE: bool = false;
@@ -935,10 +910,14 @@ pub(super) fn emit_activity(attempt: &mut ResponsesAttempt, force: bool) {
 /// stays open for the replay; the retry loop fails it if it ends.
 fn close_interrupted_stream(attempt: &mut ResponsesAttempt) {
     attempt.stream.observe_gap(monotonic_now());
-    if attempt.core.interrupt_stream().is_ok() {
+    if attempt
+        .core
+        .physical_request_finished(PhysicalRequestOutcome::AcceptedDisconnect)
+        .is_ok()
+    {
         attempt.stream.interrupted = true;
     } else {
-        attempt.core.mark_failed();
+        attempt.core.close();
     }
 }
 
@@ -975,7 +954,7 @@ pub(super) fn fail_stream(
         failure,
         CollectorFailure::Stream(_) | CollectorFailure::MultipleTerminals
     ) {
-        let _ = attempt.core.claim_and_close_protocol_failure();
+        attempt.core.close();
     }
     match failure {
         CollectorFailure::Identity => fail_observation(attempt, FamilyCoreError::InvalidAdmission),
@@ -1003,19 +982,7 @@ pub(super) fn fail_observation(
     attempt: &mut ResponsesAttempt,
     source: FamilyCoreError,
 ) -> ResponsesAttemptError {
-    attempt.core.mark_failed();
-    ResponsesAttemptError::Observation {
-        physical: attempt.physical(),
-        source,
-        facts: attempt.facts(),
-    }
-}
-
-pub(super) fn fail_definite_rejection(
-    attempt: &mut ResponsesAttempt,
-    source: FamilyCoreError,
-) -> ResponsesAttemptError {
-    finish_definite_rejection(attempt);
+    attempt.core.close();
     ResponsesAttemptError::Observation {
         physical: attempt.physical(),
         source,
@@ -1024,7 +991,7 @@ pub(super) fn fail_definite_rejection(
 }
 
 pub(super) fn finish_before_dispatch(attempt: &mut ResponsesAttempt) {
-    attempt.core.mark_failed();
+    attempt.core.close();
 }
 
 pub(super) fn finish_definite_rejection(attempt: &mut ResponsesAttempt) {
@@ -1053,7 +1020,7 @@ fn finish_generation(
 
 pub(super) fn finish_physical(attempt: &mut ResponsesAttempt, outcome: PhysicalRequestOutcome) {
     let _ = attempt.core.physical_request_finished(outcome);
-    attempt.core.mark_failed();
+    attempt.core.close();
 }
 
 #[allow(

@@ -54,54 +54,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const CODEX: ResponsesRequestPolicy =
     ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content");
 
-#[test]
-fn hosted_tool_and_allowed_caller_wire_shapes_are_exact() -> TestResult {
-    assert_eq!(
-        lower_hosted_tool(HostedTool::ProgrammaticComposition),
-        json!({"type":"programmatic_tool_calling"})
-    );
-    assert_eq!(
-        lower_hosted_tool(HostedTool::CodeInterpreter),
-        json!({"type":"code_interpreter"})
-    );
-    for (caller, expected) in [
-        (
-            ToolCallerDisposition::DirectOnly,
-            json!({"type":"function"}),
-        ),
-        (
-            ToolCallerDisposition::ProviderProgrammaticOnly,
-            json!({"type":"function","allowed_callers":["programmatic"]}),
-        ),
-        (
-            ToolCallerDisposition::DirectAndProviderProgrammatic,
-            json!({"type":"function","allowed_callers":["direct","programmatic"]}),
-        ),
-    ] {
-        let mut wire = json!({"type":"function"});
-        lower_allowed_callers(&mut wire, caller)?;
-        assert_eq!(wire, expected);
-    }
-    Ok(())
-}
-
-#[test]
-fn local_programmatic_lineage_is_rejected_at_provider_wire_boundary() -> TestResult {
-    let lineage = ToolCallerLineage::local_programmatic(
-        1,
-        1,
-        "cell-1",
-        1,
-        plakous_model::CallId::try_from(Uuid::from_u128(1))?,
-        1,
-    )?;
-    let mut wire = json!({"type":"function"});
-    let error = lower_program_caller(&mut wire, &lineage).expect_err("local lineage lowered");
-    assert!(error.to_string().contains("provider-hosted"));
-    assert_eq!(wire, json!({"type":"function"}));
-    Ok(())
-}
-
 fn id<T>(value: u128) -> Result<T, plakous_model::IdentityError>
 where
     T: TryFrom<Uuid, Error = plakous_model::IdentityError>,
@@ -1401,12 +1353,7 @@ fn harness_plan_identity() -> Result<Digest, plakous_model::DigestError> {
 }
 
 fn descriptor(route: &str) -> Result<ResolvedModelDescriptor, Box<dyn std::error::Error>> {
-    let (protocol, family, default_model) = target_values()?;
-    let model = if route == "responses-ptc-test-route" {
-        ModelId::new("gpt-5.6-sol")?
-    } else {
-        default_model
-    };
+    let (protocol, family, model) = target_values()?;
     let provenance = FactProvenance::new(
         FactSource::TestFixture,
         Timestamp::new(1_700_000_000, 0)?,
@@ -1421,16 +1368,6 @@ fn descriptor(route: &str) -> Result<ResolvedModelDescriptor, Box<dyn std::error
     ] {
         capabilities.insert(
             capability,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::default(),
-                provenance,
-            ),
-        );
-    }
-    if route == "responses-ptc-test-route" {
-        capabilities.insert(
-            Capability::HostedProgrammaticToolCalling,
             FeatureSupport::new(
                 Support::Native,
                 CapabilityConstraints::default(),
@@ -3950,14 +3887,6 @@ fn result_before_call_fails_with_exact_protected_group_error() -> TestResult {
     Ok(())
 }
 
-// `output_replay_group_is_binding_checked_and_exact` was deleted here: it
-// was `#[cfg(any())]` — compiled out unconditionally and silently green —
-// and it no longer builds, because `ResponsesReplayContext::new` has since
-// grown the request authority, the output coordinates, the provider
-// continuation and an expiry. Reviving it would mean writing a new test
-// against the current contract, not restoring this one; the binding checks
-// it once covered are exercised by the replay tests below.
-
 #[test]
 fn provider_stored_without_active_artifact_replays_full_canonical_request() -> TestResult {
     let request = builder(vec![user(45, "first")?, user(46, "second")?])?.build()?;
@@ -3972,744 +3901,6 @@ fn provider_stored_without_active_artifact_replays_full_canonical_request() -> T
     assert_eq!(lowered.replay_mode(), &ResponsesReplayMode::Full);
     assert_eq!(lowered.body()["input"].as_array().expect("input").len(), 2);
     assert!(lowered.body().get("previous_response_id").is_none());
-    Ok(())
-}
-
-struct ProgrammaticFirstExchange {
-    program_native: Value,
-    call_native: Value,
-    program_replay: ReplayEnvelope,
-    call_replay: ReplayEnvelope,
-    call: ToolCallBlock,
-    program_item: ConversationItem,
-    call_item: ConversationItem,
-    result_item: ConversationItem,
-}
-
-struct ProgrammaticSecondExchange {
-    call_native: Value,
-    call_replay: ReplayEnvelope,
-    call_item: ConversationItem,
-    result_item: ConversationItem,
-}
-
-struct ProgrammaticReplayFixture {
-    protocol: ProtocolId,
-    family: ModelFamilyId,
-    model: ModelId,
-    base_tool: ConfiguredTool,
-    producing_request: ModelRequest,
-    next_request: ModelRequest,
-    final_request: ModelRequest,
-    now: Timestamp,
-    first: ProgrammaticFirstExchange,
-    second: ProgrammaticSecondExchange,
-}
-
-struct ProgrammaticPause {
-    artifact: ResponsesArtifact,
-    active: ActiveFamilyArtifact,
-    bridge: ResponsesArtifactReplayBridge,
-    lowered: LoweredResponsesRequest,
-}
-
-struct ProgrammaticMutation {
-    view: ConversationView,
-    replay: Vec<ReplayEnvelope>,
-}
-
-fn programmatic_replay(
-    protocol: &ProtocolId,
-    family: &ModelFamilyId,
-    model: &ModelId,
-    native: &Value,
-) -> Result<ReplayEnvelope, Box<dyn std::error::Error>> {
-    Ok(ReplayEnvelope::new(
-        protocol.clone(),
-        Some(family.clone()),
-        ReplayScope::ExactAccountModel {
-            model: model.clone(),
-            account: Digest::sha256(
-                DigestDomain::ModelBinding,
-                1,
-                &[b"responses-ptc-test-route"],
-            )?,
-        },
-        ReplayKindId::new("openai.output_item")?,
-        2,
-        DataClassification::Sensitive,
-        RawValue::from_string(native.to_string())?,
-    )?)
-}
-
-fn first_programmatic_exchange(
-    protocol: &ProtocolId,
-    family: &ModelFamilyId,
-    model: &ModelId,
-) -> Result<ProgrammaticFirstExchange, Box<dyn std::error::Error>> {
-    let program_native = json!({
-        "type":"program", "id":"prog_1", "call_id":"pcall_1",
-        "code":"await lookup({q:'x'})", "fingerprint":"opaque-fingerprint-1"
-    });
-    let call_native = json!({
-        "type":"function_call", "id":"fc_1", "call_id":"call_1", "name":"lookup",
-        "arguments":"{\"q\":\"x\"}",
-        "caller":{"type":"program","caller_id":"pcall_1"}
-    });
-    let program_replay = programmatic_replay(protocol, family, model, &program_native)?;
-    let call_replay = programmatic_replay(protocol, family, model, &call_native)?;
-    let lineage = ToolCallerLineage::provider_programmatic(
-        NamespaceId::new("openai.responses.program")?,
-        "pcall_1",
-    )?;
-    let call = ToolCallBlock::new(
-        id::<CallId>(146)?,
-        ToolName::new("lookup")?,
-        ToolExecutionOwner::Local,
-        ToolCallState::Requested,
-        ToolCorrelation::new(Some("call_1".to_owned()), None, lineage.clone())?,
-        r#"{"q":"x"}"#,
-    )?;
-    let program_item = ConversationItem::new(
-        id::<EntryId>(147)?,
-        Actor::Assistant,
-        vec![ContentBlock::Opaque(OpaqueBlock::new(
-            program_replay.clone(),
-            OpaqueFallback::CompatibleReplay,
-        )?)],
-        Provenance::ModelOutput,
-    )?;
-    let call_item = ConversationItem::new(
-        id::<EntryId>(148)?,
-        Actor::Assistant,
-        vec![
-            ContentBlock::ToolCall(call.clone()),
-            ContentBlock::Opaque(OpaqueBlock::new(
-                call_replay.clone(),
-                OpaqueFallback::CompatibleReplay,
-            )?),
-        ],
-        Provenance::ModelOutput,
-    )?;
-    let result_item = ConversationItem::new(
-        id::<EntryId>(149)?,
-        Actor::Tool,
-        vec![ContentBlock::ToolResult(ToolResultBlock::new(
-            call.call_id(),
-            ToolExecutionOwner::Local,
-            ToolResultKind::Success,
-            vec![ToolResultPart::Text(TextBlock::new("found", None)?)],
-            ToolCorrelation::new(Some("call_1".to_owned()), None, lineage)?,
-        )?)],
-        Provenance::ToolExecution,
-    )?;
-    Ok(ProgrammaticFirstExchange {
-        program_native,
-        call_native,
-        program_replay,
-        call_replay,
-        call,
-        program_item,
-        call_item,
-        result_item,
-    })
-}
-
-fn second_programmatic_exchange(
-    protocol: &ProtocolId,
-    family: &ModelFamilyId,
-    model: &ModelId,
-) -> Result<ProgrammaticSecondExchange, Box<dyn std::error::Error>> {
-    let second_call_native = json!({
-        "type":"function_call", "id":"fc_2", "call_id":"call_2", "name":"lookup",
-        "arguments":"{\"q\":\"y\"}",
-        "caller":{"type":"program","caller_id":"pcall_1"}
-    });
-    let second_call_replay = programmatic_replay(protocol, family, model, &second_call_native)?;
-    let second_lineage = ToolCallerLineage::provider_programmatic(
-        NamespaceId::new("openai.responses.program")?,
-        "pcall_1",
-    )?;
-    let second_call = ToolCallBlock::new(
-        id::<CallId>(150)?,
-        ToolName::new("lookup")?,
-        ToolExecutionOwner::Local,
-        ToolCallState::Requested,
-        ToolCorrelation::new(Some("call_2".to_owned()), None, second_lineage.clone())?,
-        r#"{"q":"y"}"#,
-    )?;
-    let second_call_item = ConversationItem::new(
-        id::<EntryId>(151)?,
-        Actor::Assistant,
-        vec![
-            ContentBlock::ToolCall(second_call.clone()),
-            ContentBlock::Opaque(OpaqueBlock::new(
-                second_call_replay.clone(),
-                OpaqueFallback::CompatibleReplay,
-            )?),
-        ],
-        Provenance::ModelOutput,
-    )?;
-    let second_result_item = ConversationItem::new(
-        id::<EntryId>(152)?,
-        Actor::Tool,
-        vec![ContentBlock::ToolResult(ToolResultBlock::new(
-            second_call.call_id(),
-            ToolExecutionOwner::Local,
-            ToolResultKind::Success,
-            vec![ToolResultPart::Text(TextBlock::new("found again", None)?)],
-            ToolCorrelation::new(Some("call_2".to_owned()), None, second_lineage)?,
-        )?)],
-        Provenance::ToolExecution,
-    )?;
-    Ok(ProgrammaticSecondExchange {
-        call_native: second_call_native,
-        call_replay: second_call_replay,
-        call_item: second_call_item,
-        result_item: second_result_item,
-    })
-}
-
-fn programmatic_replay_fixture() -> Result<ProgrammaticReplayFixture, Box<dyn std::error::Error>> {
-    let (protocol, family, _) = target_values()?;
-    let model = ModelId::new("gpt-5.6-sol")?;
-    let base_tool = tool_with_concurrency("lookup", false, ToolConcurrency::Serial)?;
-    let programmatic_tool = ConfiguredTool::new(
-        base_tool.definition().clone(),
-        base_tool.execution(),
-        ToolCallerDisposition::ProviderProgrammaticOnly,
-    );
-    let producing_request = builder(vec![user(145, "look up one value")?])?
-        .tools(vec![programmatic_tool.clone()])
-        .hosted_tools(vec![HostedTool::ProgrammaticComposition])
-        .resolved_harness_plan_identity(harness_plan_identity()?)
-        .build()?;
-    let first = first_programmatic_exchange(&protocol, &family, &model)?;
-    let next_request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_shared(
-            CanonicalHistory::new(vec![
-                HistorySegment::new(
-                    HistorySegmentKind::RecentIntent,
-                    vec![user(145, "look up one value")?],
-                )?,
-                HistorySegment::new(
-                    HistorySegmentKind::ReasoningReplay,
-                    vec![first.program_item.clone()],
-                )?,
-                HistorySegment::new(
-                    HistorySegmentKind::ToolExchange,
-                    vec![first.call_item.clone(), first.result_item.clone()],
-                )?,
-            ])?,
-            WorkingProjection::default(),
-        ),
-        metadata()?,
-    )
-    .tools(vec![programmatic_tool.clone()])
-    .hosted_tools(vec![HostedTool::ProgrammaticComposition])
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
-
-    let second = second_programmatic_exchange(&protocol, &family, &model)?;
-    let mut final_segments = next_request.input().history().segments().to_vec();
-    final_segments.push(HistorySegment::new(
-        HistorySegmentKind::ToolExchange,
-        vec![second.call_item.clone(), second.result_item.clone()],
-    )?);
-    let final_request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_shared(
-            CanonicalHistory::new(final_segments)?,
-            WorkingProjection::default(),
-        ),
-        metadata()?,
-    )
-    .tools(vec![programmatic_tool])
-    .hosted_tools(vec![HostedTool::ProgrammaticComposition])
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
-    let now = Timestamp::new(1_700_000_000, 0)?;
-    Ok(ProgrammaticReplayFixture {
-        protocol,
-        family,
-        model,
-        base_tool,
-        producing_request,
-        next_request,
-        final_request,
-        now,
-        first,
-        second,
-    })
-}
-
-fn programmatic_storage_policy(storage: ResponsesStorageMode) -> ResponsesStoragePolicy {
-    if storage == ResponsesStorageMode::ProviderStored {
-        ResponsesStoragePolicy::ProviderStored
-    } else {
-        ResponsesStoragePolicy::Stateless
-    }
-}
-
-impl ProgrammaticReplayFixture {
-    fn replay(&self, native: &Value) -> Result<ReplayEnvelope, Box<dyn std::error::Error>> {
-        programmatic_replay(&self.protocol, &self.family, &self.model, native)
-    }
-
-    fn first_pause(
-        &self,
-        storage: ResponsesStorageMode,
-    ) -> Result<ProgrammaticPause, Box<dyn std::error::Error>> {
-        let fixture = self;
-        let policy = programmatic_storage_policy(storage);
-        let artifact = output_artifact(
-            &fixture.producing_request,
-            &fixture.next_request,
-            "responses-ptc-test-route",
-            vec![
-                fixture.first.program_replay.clone(),
-                fixture.first.call_replay.clone(),
-            ],
-            storage,
-            "response-ptc-first-pause",
-            None,
-            fixture.now,
-            b"openai-platform-ptc-replay",
-        )?;
-        let active = active_artifact(&artifact)?;
-        let bridge = ResponsesArtifactReplayBridge::from_active_artifact(
-            &active,
-            &fixture.next_request,
-            operation_authority(&fixture.next_request, "responses-ptc-test-route", policy)?,
-            ResponsesReplayKind::new("openai.output_item", 2),
-            None,
-            (storage == ResponsesStorageMode::ProviderStored)
-                .then(|| ResponsesReplayKind::new("openai.previous_response_id", 1)),
-            fixture.now,
-        )?;
-        let continued = lower_responses_request(
-            &fixture.next_request,
-            ResponsesRequestConfig::new(
-                &fixture.protocol,
-                Some(&fixture.family),
-                &fixture.model,
-                ResponsesRequestPolicy::openai_platform(policy, false, false),
-                Some(bridge.context()),
-            ),
-        )?;
-        Ok(ProgrammaticPause {
-            artifact,
-            active,
-            bridge,
-            lowered: continued,
-        })
-    }
-
-    fn second_pause(
-        &self,
-        storage: ResponsesStorageMode,
-    ) -> Result<ProgrammaticPause, Box<dyn std::error::Error>> {
-        let fixture = self;
-        let policy = programmatic_storage_policy(storage);
-        let second_artifact = output_artifact(
-            &fixture.next_request,
-            &fixture.final_request,
-            "responses-ptc-test-route",
-            vec![fixture.second.call_replay.clone()],
-            storage,
-            "response-ptc-second-pause",
-            None,
-            fixture.now,
-            b"openai-platform-ptc-second-replay",
-        )?;
-        let second_active = active_artifact(&second_artifact)?;
-        let second_bridge = ResponsesArtifactReplayBridge::from_active_artifact(
-            &second_active,
-            &fixture.final_request,
-            operation_authority(&fixture.final_request, "responses-ptc-test-route", policy)?,
-            ResponsesReplayKind::new("openai.output_item", 2),
-            None,
-            (storage == ResponsesStorageMode::ProviderStored)
-                .then(|| ResponsesReplayKind::new("openai.previous_response_id", 1)),
-            fixture.now,
-        )?;
-        let final_continuation = lower_responses_request(
-            &fixture.final_request,
-            ResponsesRequestConfig::new(
-                &fixture.protocol,
-                Some(&fixture.family),
-                &fixture.model,
-                ResponsesRequestPolicy::openai_platform(policy, false, false),
-                Some(second_bridge.context()),
-            ),
-        )?;
-        Ok(ProgrammaticPause {
-            artifact: second_artifact,
-            active: second_active,
-            bridge: second_bridge,
-            lowered: final_continuation,
-        })
-    }
-
-    fn mutations(&self) -> Result<Vec<ProgrammaticMutation>, Box<dyn std::error::Error>> {
-        let fixture = self;
-        let wrong_program = fixture.replay(&json!({
-            "type":"program", "id":"prog_1", "call_id":"pcall_1",
-            "code":"await lookup({q:'x'})", "fingerprint":"wrong-fingerprint"
-        }))?;
-        let wrong_caller = fixture.replay(&json!({
-            "type":"function_call", "id":"fc_1", "call_id":"call_1",
-            "name":"lookup", "arguments":"{\"q\":\"x\"}",
-            "caller":{"type":"program","caller_id":"wrong-program"}
-        }))?;
-        let mutated_views = [
-            ConversationView::from_items(vec![
-                user(145, "look up one value")?,
-                ConversationItem::new(
-                    id::<EntryId>(147)?,
-                    Actor::Assistant,
-                    vec![ContentBlock::Opaque(OpaqueBlock::new(
-                        wrong_program.clone(),
-                        OpaqueFallback::CompatibleReplay,
-                    )?)],
-                    Provenance::ModelOutput,
-                )?,
-                fixture.first.call_item.clone(),
-                fixture.first.result_item.clone(),
-            ])?,
-            ConversationView::from_items(vec![
-                user(145, "look up one value")?,
-                fixture.first.program_item.clone(),
-                ConversationItem::new(
-                    id::<EntryId>(148)?,
-                    Actor::Assistant,
-                    vec![
-                        ContentBlock::ToolCall(fixture.first.call.clone()),
-                        ContentBlock::Opaque(OpaqueBlock::new(
-                            wrong_caller.clone(),
-                            OpaqueFallback::CompatibleReplay,
-                        )?),
-                    ],
-                    Provenance::ModelOutput,
-                )?,
-                fixture.first.result_item.clone(),
-            ])?,
-            ConversationView::from_items(vec![
-                user(145, "look up one value")?,
-                fixture.first.call_item.clone(),
-                fixture.first.program_item.clone(),
-                fixture.first.result_item.clone(),
-            ])?,
-        ];
-        let mutated_replays = [
-            vec![wrong_program, fixture.first.call_replay.clone()],
-            vec![fixture.first.program_replay.clone(), wrong_caller],
-            vec![
-                fixture.first.call_replay.clone(),
-                fixture.first.program_replay.clone(),
-            ],
-        ];
-        Ok(mutated_views
-            .into_iter()
-            .zip(mutated_replays)
-            .map(|(view, replay)| ProgrammaticMutation { view, replay })
-            .collect())
-    }
-}
-
-#[test]
-fn programmatic_initial_request_has_exact_tool_contract() -> TestResult {
-    let fixture = programmatic_replay_fixture()?;
-    let initial = lower_responses_request(
-        &fixture.producing_request,
-        ResponsesRequestConfig::new(
-            &fixture.protocol,
-            Some(&fixture.family),
-            &fixture.model,
-            ResponsesRequestPolicy::openai_platform(
-                ResponsesStoragePolicy::Stateless,
-                false,
-                false,
-            ),
-            None,
-        ),
-    )?;
-    assert_eq!(
-        initial.body()["tools"],
-        json!([
-            {
-                "type":"function", "name":"lookup", "description":"lookup description",
-                // No `$schema`: the wire projection strips the dialect URI.
-                "parameters":{
-                    "type":"object", "properties":{"q":{"type":"string"}},
-                    "required":["q"], "additionalProperties":false
-                },
-                "strict":false, "allowed_callers":["programmatic"]
-            },
-            {"type":"programmatic_tool_calling"}
-        ])
-    );
-
-    Ok(())
-}
-
-fn check_programmatic_first_pause(storage: ResponsesStorageMode) -> TestResult {
-    let fixture = programmatic_replay_fixture()?;
-    let ProgrammaticPause {
-        bridge,
-        lowered: continued,
-        ..
-    } = fixture.first_pause(storage)?;
-    assert_eq!(
-        bridge.hosted_programs().live_program("pcall_1"),
-        Some(("prog_1", "opaque-fingerprint-1"))
-    );
-    if storage == ResponsesStorageMode::ProviderStored {
-        assert!(matches!(
-            continued.replay_mode(),
-            ResponsesReplayMode::PreviousResponse {
-                prefix_items: 3,
-                ..
-            }
-        ));
-        assert_eq!(
-            continued.body()["previous_response_id"],
-            "response-ptc-first-pause"
-        );
-        assert_eq!(
-            continued.body()["input"],
-            json!([{"type":"function_call_output","call_id":"call_1","output":"found","caller":{"type":"program","caller_id":"pcall_1"}}])
-        );
-    } else {
-        assert_eq!(continued.replay_mode(), &ResponsesReplayMode::Full);
-        assert_eq!(
-            continued.body()["input"],
-            json!([
-                {"type":"message","role":"user","content":[{"type":"input_text","text":"look up one value"}]},
-                fixture.first.program_native,
-                fixture.first.call_native,
-                {"type":"function_call_output","call_id":"call_1","output":"found","caller":{"type":"program","caller_id":"pcall_1"}}
-            ])
-        );
-        assert_eq!(
-            continued.body()["input"][1]["fingerprint"],
-            "opaque-fingerprint-1"
-        );
-    }
-
-    Ok(())
-}
-
-fn check_programmatic_wrap_up(storage: ResponsesStorageMode) -> TestResult {
-    let fixture = programmatic_replay_fixture()?;
-    let policy = programmatic_storage_policy(storage);
-    let ProgrammaticPause {
-        active,
-        lowered: continued,
-        ..
-    } = fixture.first_pause(storage)?;
-    // The operation-budget wrap-up over this same programmatic history
-    // withdraws tool selection only, so it keeps the bound replay and
-    // continues the live program. Fresh lowering has no form for
-    // hosted program items or provider-programmatic calls.
-    let wrap_up = crate::families::responses::test_support::model_request_builder(
-        fixture.next_request.input().clone(),
-        metadata()?,
-    )
-    .tools(fixture.next_request.tools().to_vec())
-    .hosted_tools(fixture.next_request.hosted_tools().to_vec())
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .tool_choice(ToolChoice::None)
-    .build()?;
-    let wrap_up_bridge = ResponsesArtifactReplayBridge::from_active_artifact(
-        &active,
-        &wrap_up,
-        operation_authority(&wrap_up, "responses-ptc-test-route", policy)?,
-        ResponsesReplayKind::new("openai.output_item", 2),
-        None,
-        (storage == ResponsesStorageMode::ProviderStored)
-            .then(|| ResponsesReplayKind::new("openai.previous_response_id", 1)),
-        fixture.now,
-    )?;
-    assert_eq!(
-        wrap_up_bridge.hosted_programs().live_program("pcall_1"),
-        Some(("prog_1", "opaque-fingerprint-1"))
-    );
-    let wrapped = lower_responses_request(
-        &wrap_up,
-        ResponsesRequestConfig::new(
-            &fixture.protocol,
-            Some(&fixture.family),
-            &fixture.model,
-            ResponsesRequestPolicy::openai_platform(policy, false, false),
-            Some(wrap_up_bridge.context()),
-        ),
-    )?;
-    assert_eq!(wrapped.body()["tool_choice"], "none");
-    assert_eq!(wrapped.body()["tools"], continued.body()["tools"]);
-    assert_eq!(wrapped.body()["input"], continued.body()["input"]);
-    assert_eq!(wrapped.replay_mode(), continued.replay_mode());
-    let fresh = lower_responses_request(
-        &wrap_up,
-        ResponsesRequestConfig::new(
-            &fixture.protocol,
-            Some(&fixture.family),
-            &fixture.model,
-            ResponsesRequestPolicy::openai_platform(policy, false, false),
-            None,
-        ),
-    );
-    assert!(matches!(
-        fresh.map_err(|error| {
-            crate::families::responses::ResponsesAttemptBuildError::Request(error)
-                .preparation_error_kind()
-        }),
-        Err(plakous_model::ModelPreparationErrorKind::ProtectedHistory)
-    ));
-
-    Ok(())
-}
-
-fn check_programmatic_second_pause(storage: ResponsesStorageMode) -> TestResult {
-    let fixture = programmatic_replay_fixture()?;
-    let ProgrammaticPause { artifact, .. } = fixture.first_pause(storage)?;
-    let ProgrammaticPause {
-        artifact: second_artifact,
-        bridge: second_bridge,
-        lowered: final_continuation,
-        ..
-    } = fixture.second_pause(storage)?;
-    assert_ne!(
-        artifact.production().covered_projection(),
-        second_artifact.production().covered_projection(),
-        "the second pause must advance artifact coverage"
-    );
-    assert_eq!(artifact.production().covered_projection_items(), 3);
-    assert_eq!(second_artifact.production().covered_projection_items(), 5);
-    assert_eq!(second_bridge.hosted_programs().live_program_count(), 1);
-    assert_eq!(
-        second_bridge.hosted_programs().live_program("pcall_1"),
-        Some(("prog_1", "opaque-fingerprint-1"))
-    );
-    let final_program_output = json!({
-        "type":"program_output", "id":"program_output_1", "call_id":"pcall_1",
-        "result":"found + found again", "status":"completed"
-    });
-    let mut completed_programs = second_bridge.hosted_programs().clone();
-    completed_programs.admit_replayed_output(
-        &parse_output_item(&final_program_output)?,
-        crate::families::responses::ResponsesCanonicalPolicy::openai_platform(),
-    )?;
-    assert_eq!(completed_programs.live_program_count(), 0);
-    if storage == ResponsesStorageMode::ProviderStored {
-        assert!(matches!(
-            final_continuation.replay_mode(),
-            ResponsesReplayMode::PreviousResponse {
-                prefix_items: 5,
-                ..
-            }
-        ));
-        assert_eq!(
-            final_continuation.body()["previous_response_id"],
-            "response-ptc-second-pause"
-        );
-        assert_eq!(
-            final_continuation.body()["input"],
-            json!([{"type":"function_call_output","call_id":"call_2","output":"found again","caller":{"type":"program","caller_id":"pcall_1"}}])
-        );
-    } else {
-        assert_eq!(final_continuation.replay_mode(), &ResponsesReplayMode::Full);
-        assert!(
-            final_continuation
-                .body()
-                .get("previous_response_id")
-                .is_none()
-        );
-        assert_eq!(
-            final_continuation.body()["input"],
-            json!([
-                {"type":"message","role":"user","content":[{"type":"input_text","text":"look up one value"}]},
-                fixture.first.program_native,
-                fixture.first.call_native,
-                {"type":"function_call_output","call_id":"call_1","output":"found","caller":{"type":"program","caller_id":"pcall_1"}},
-                fixture.second.call_native,
-                {"type":"function_call_output","call_id":"call_2","output":"found again","caller":{"type":"program","caller_id":"pcall_1"}}
-            ])
-        );
-    }
-
-    Ok(())
-}
-
-fn check_programmatic_mutations(storage: ResponsesStorageMode) -> TestResult {
-    let fixture = programmatic_replay_fixture()?;
-    let policy = programmatic_storage_policy(storage);
-    for (mutation_index, row) in fixture.mutations()?.into_iter().enumerate() {
-        let mutated_view = row.view;
-        let mutated_replay = row.replay;
-        let mutated_request = crate::families::responses::test_support::model_request_builder(
-            mutated_view,
-            metadata()?,
-        )
-        .tools(vec![ConfiguredTool::new(
-            fixture.base_tool.definition().clone(),
-            fixture.base_tool.execution(),
-            ToolCallerDisposition::ProviderProgrammaticOnly,
-        )])
-        .hosted_tools(vec![HostedTool::ProgrammaticComposition])
-        .resolved_harness_plan_identity(harness_plan_identity()?)
-        .build()?;
-        let mutated = output_artifact(
-            &fixture.producing_request,
-            &mutated_request,
-            "responses-ptc-test-route",
-            mutated_replay,
-            storage,
-            "response-ptc-first-pause",
-            None,
-            fixture.now,
-            format!("openai-platform-ptc-mutation-{mutation_index}").as_bytes(),
-        )?;
-        assert!(
-            ResponsesArtifactReplayBridge::from_active_artifact(
-                &active_artifact(&mutated)?,
-                if mutation_index == 0 {
-                    &fixture.next_request
-                } else {
-                    &mutated_request
-                },
-                operation_authority(
-                    if mutation_index == 0 {
-                        &fixture.next_request
-                    } else {
-                        &mutated_request
-                    },
-                    "responses-ptc-test-route",
-                    policy,
-                )?,
-                ResponsesReplayKind::new("openai.output_item", 2),
-                None,
-                (storage == ResponsesStorageMode::ProviderStored)
-                    .then(|| ResponsesReplayKind::new("openai.previous_response_id", 1)),
-                fixture.now,
-            )
-            .is_err(),
-            "storage {storage:?} replay mutation {mutation_index} was admitted"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn programmatic_replay_in_both_storage_modes() -> TestResult {
-    for storage in [
-        ResponsesStorageMode::ProviderStored,
-        ResponsesStorageMode::Stateless,
-    ] {
-        check_programmatic_first_pause(storage)?;
-        check_programmatic_wrap_up(storage)?;
-        check_programmatic_second_pause(storage)?;
-        check_programmatic_mutations(storage)?;
-    }
     Ok(())
 }
 
@@ -6196,6 +5387,19 @@ fn replay_account_fixtures() -> Result<(Digest, Digest), Box<dyn std::error::Err
     ))
 }
 
+fn fixture_replay(request: &ModelRequest) -> Result<&ReplayEnvelope, &'static str> {
+    request
+        .input()
+        .items()
+        .get(1)
+        .and_then(|item| {
+            item.blocks()
+                .iter()
+                .find_map(crate::families::responses::artifact::canonical_replay)
+        })
+        .ok_or("replay missing")
+}
+
 fn replay_with_scope(
     source: &ReplayEnvelope,
     scope: ReplayScope,
@@ -6218,11 +5422,7 @@ fn artifact_append_rejects_foreign_account_and_accountless_output() -> TestResul
     let (old_account, new_account) = replay_account_fixtures()?;
     assert_eq!(artifact.binding().account(), old_account);
     let (_, _, model) = target_values()?;
-    let source = replay::exact_replay_for_kind(
-        request.input().items().get(1),
-        ResponsesReplayKind::new("openai.output_item", 2),
-    )?
-    .ok_or("replay missing")?;
+    let source = fixture_replay(&request)?;
     for scope in [
         ReplayScope::ExactAccountModel {
             model: model.clone(),
@@ -6263,8 +5463,7 @@ fn foreign_account_or_accountless_covered_output_prepares_fresh() -> TestResult 
     let (_, _, model) = target_values()?;
     let (old_account, new_account) = replay_account_fixtures()?;
     let kind = ResponsesReplayKind::new("openai.output_item", 2);
-    let source = replay::exact_replay_for_kind(base.input().items().get(1), kind)?
-        .ok_or("replay missing")?;
+    let source = fixture_replay(&base)?;
     let prefix = base.input().history().segments()[0].clone();
     let producing = ModelRequest::from_parts(
         base.stable_prefix().clone(),
@@ -6352,63 +5551,13 @@ fn foreign_account_or_accountless_covered_output_prepares_fresh() -> TestResult 
     Ok(())
 }
 
-#[test]
-fn hosted_programs_ignore_lineage_from_an_earlier_account() -> TestResult {
-    let (protocol, family, model) = target_values()?;
-    let (old_account, new_account) = replay_account_fixtures()?;
-    let envelope = ReplayEnvelope::new(protocol, Some(family), ReplayScope::ExactAccountModel { model, account: old_account },
-        ReplayKindId::new("openai.output_item")?, 2, DataClassification::Sensitive,
-        RawValue::from_string(json!({"type":"program", "id":"old-program", "call_id":"old-call", "code":"test", "fingerprint":"old-fingerprint"}).to_string())?)?;
-    let request = builder(vec![ConversationItem::new(
-        id::<EntryId>(41_000)?,
-        Actor::Assistant,
-        vec![ContentBlock::Opaque(OpaqueBlock::new(
-            envelope,
-            OpaqueFallback::CompatibleReplay,
-        )?)],
-        Provenance::ModelOutput,
-    )?])?
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
-    let old_authority = operation_authority(
-        &request,
-        "responses-test-route",
-        ResponsesStoragePolicy::Stateless,
-    )?;
-    let descriptor = descriptor("responses-test-route")?;
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
-    let new_authority = ResponsesRequestAuthority::from_admitted_operation(
-        &descriptor,
-        &plan,
-        &request,
-        new_account,
-        ResponsesSemanticRevisions::new(1, 1, 1)?,
-        None,
-        ResponsesStoragePolicy::Stateless,
-    )?;
-    let kind = ResponsesReplayKind::new("openai.output_item", 2);
-    let same = replay::validated_hosted_programs(&request, 1, kind, &old_authority)?;
-    assert_eq!(
-        same.live_program("old-call"),
-        Some(("old-program", "old-fingerprint"))
-    );
-    let foreign = replay::validated_hosted_programs(&request, 1, kind, &new_authority)?;
-    assert_eq!(
-        foreign,
-        crate::families::responses::ResponsesHostedProgramContext::default()
-    );
-    Ok(())
-}
-
 /// A Codex native successor that keeps the current round's batch after its
 /// compaction item lowers with no family artifact: unbound reasoning and call
 /// replay fall back to portable semantics, Code Mode `exec` stays a paired
-/// custom call with its cell yield, and program-caller lineage is lowered on
-/// both call and output.
+/// custom call with its cell yield.
 struct NativeSuccessorCalls {
     exec: ToolCallBlock,
     lookup: ToolCallBlock,
-    lineage: ToolCallerLineage,
 }
 struct NativeSuccessorFixture {
     protocol: ProtocolId,
@@ -6431,23 +5580,19 @@ fn native_successor_calls() -> Result<NativeSuccessorCalls, Box<dyn std::error::
         )?,
         serde_json::to_string("const page = await read(2); yield_(page);")?,
     )?;
-    let lineage = ToolCallerLineage::provider_programmatic(
-        NamespaceId::new("openai.responses.program")?,
-        "pcall_1",
-    )?;
     let lookup = ToolCallBlock::new(
         id::<CallId>(961)?,
         ToolName::new("lookup")?,
         ToolExecutionOwner::Local,
         ToolCallState::Requested,
-        ToolCorrelation::new(Some("call_lookup".to_owned()), None, lineage.clone())?,
+        ToolCorrelation::new(
+            Some("call_lookup".to_owned()),
+            None,
+            ToolCallerLineage::Direct,
+        )?,
         r#"{"q":"check word"}"#,
     )?;
-    Ok(NativeSuccessorCalls {
-        exec,
-        lookup,
-        lineage,
-    })
+    Ok(NativeSuccessorCalls { exec, lookup })
 }
 
 fn native_successor_items(
@@ -6455,11 +5600,7 @@ fn native_successor_items(
     calls: NativeSuccessorCalls,
     exec_replay: ReplayEnvelope,
 ) -> Result<Vec<ConversationItem>, Box<dyn std::error::Error>> {
-    let NativeSuccessorCalls {
-        exec,
-        lookup,
-        lineage,
-    } = calls;
+    let NativeSuccessorCalls { exec, lookup } = calls;
     Ok(vec![
         user(962, "read every page")?,
         bound_compaction_prior(
@@ -6502,7 +5643,7 @@ fn native_successor_items(
                     ToolExecutionOwner::Local,
                     ToolResultKind::Success,
                     vec![ToolResultPart::Text(TextBlock::new("found", None)?)],
-                    ToolCorrelation::new(Some("call_lookup".to_owned()), None, lineage)?,
+                    lookup.correlation().clone(),
                 )?),
             ],
             Provenance::ToolExecution,
@@ -6590,10 +5731,8 @@ fn native_successor_tail_lowers_after_the_compaction_item_without_replay() -> Te
     assert_eq!(input[4]["call_id"], "call_exec");
     assert_eq!(input[4]["output"], "page 2 check word: quartz");
     assert_eq!(input[5]["call_id"], "call_exec");
-    let program = json!({"type": "program", "caller_id": "pcall_1"});
-    assert_eq!(input[3]["caller"], program);
+    assert_eq!(input[3]["call_id"], "call_lookup");
     assert_eq!(input[6]["call_id"], "call_lookup");
-    assert_eq!(input[6]["caller"], program);
     let body = lowered.body().to_string();
     assert!(
         !body.contains("tail-encrypted"),

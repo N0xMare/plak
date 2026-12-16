@@ -15,8 +15,8 @@ impl FamilyExchangeHooks for DeclineHooks {
     type Result = bool;
     type Terminal = ();
 
-    fn ledger(&self) -> &crate::exchange::attempt::PhysicalRequestLedger {
-        self.attempt.ledger()
+    fn core(&self) -> &crate::exchange::attempt::FamilyAttemptCore {
+        self.attempt.core()
     }
 
     fn exchange(&mut self, _: Generation) -> impl Future<Output = GenerationEnd<()>> + Send {

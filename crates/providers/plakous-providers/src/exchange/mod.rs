@@ -5,9 +5,7 @@
 //! failures to the same neutral `plakous-model` network facts, read error
 //! bodies under the same bound and cancellation race, and decline a turn retry
 //! with one precedence (spec 01 §13.1). This crate owns those pieces once.
-//! It also owns the family-agnostic attempt lifecycle, observation ledger,
-//! retry decision table and admitted await core, plus bounded catalog
-//! transport and ordered row projection.
+//! It also owns bounded catalog transport and ordered row projection.
 //! All three families share admission, the physical-generation host and wire
 //! driver. Chat and Messages publish canonical events; Responses publishes
 //! native observations and seals an independent terminal aggregate.
@@ -266,21 +264,13 @@ pub(in crate::exchange) fn retry_decline(
         input.established
     } else if !input.redispatch_available {
         Some(Decline::RetryDisabled)
-    } else if !input.turn_retry
-        && !matches!(
-            input.cause,
-            ModelRetryCause::Connect | ModelRetryCause::RecordRejectedInTransit
-        )
-    {
+    } else if !input.turn_retry && input.cause != ModelRetryCause::Connect {
         Some(Decline::Workflow)
     } else if facts.hosted_effects_possible()
         || (facts.replay_safety() == ReplaySafety::ServerEffect
             && !matches!(
                 input.point,
-                FailurePoint::Unreachable
-                    | FailurePoint::Refused
-                    | FailurePoint::RequestIncomplete
-                    | FailurePoint::RecordRejectedInTransit
+                FailurePoint::Unreachable | FailurePoint::Refused | FailurePoint::RequestIncomplete
             ))
     {
         Some(Decline::ServerEffect)

@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use super::canonical::ResponsesCanonicalToolKind as RawToolCallKind;
 use crate::families::responses::{
     RESPONSES_ARTIFACT_CODEC_REVISION, RESPONSES_ARTIFACT_SCHEMA_REVISION, ResponsesArtifact,
     ResponsesArtifactBinding, ResponsesArtifactCodec, ResponsesArtifactError,
@@ -868,7 +869,11 @@ fn validate_call_semantics(
             call.owner(),
             ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }
         )
-        || !raw_caller_matches(native, call.correlation().caller_lineage())
+        || !crate::families::responses::response::direct_call(native)
+        || !matches!(
+            call.correlation().caller_lineage(),
+            plakous_model::ToolCallerLineage::Direct
+        )
         || call.state() != ToolCallState::Requested
     {
         return Err(ResponsesProjectError::CanonicalPair(
@@ -876,29 +881,6 @@ fn validate_call_semantics(
         ));
     }
     Ok(())
-}
-
-fn raw_caller_matches(
-    native: &serde_json::Value,
-    canonical: &plakous_model::ToolCallerLineage,
-) -> bool {
-    match native.get("caller") {
-        None | Some(serde_json::Value::Null) => {
-            matches!(canonical, plakous_model::ToolCallerLineage::Direct)
-        }
-        Some(caller)
-            if caller.get("type").and_then(serde_json::Value::as_str) == Some("direct") =>
-        {
-            matches!(canonical, plakous_model::ToolCallerLineage::Direct)
-        }
-        Some(caller)
-            if caller.get("type").and_then(serde_json::Value::as_str) == Some("program") =>
-        {
-            caller.get("caller_id").and_then(serde_json::Value::as_str)
-                == canonical.provider_programmatic_execution_id()
-        }
-        Some(_) => false,
-    }
 }
 
 fn validate_message_semantics(
@@ -974,26 +956,26 @@ fn validate_annotation_pair(
     citation: &plakous_model::CitationBlock,
     canonical: &ConversationItem,
 ) -> Result<(), ResponsesProjectError> {
-    let ResponsesAnnotation::UrlCitation { .. } = annotation else {
+    let ResponsesAnnotation::UrlCitation {
+        start_index,
+        end_index,
+        url,
+        title,
+        ..
+    } = annotation
+    else {
         return Err(ResponsesProjectError::CanonicalPair(
             "opaque annotation gained canonical semantics",
         ));
     };
-    let native = annotation.native();
-    let start = native
-        .get("start_index")
-        .and_then(serde_json::Value::as_u64);
-    let end = native.get("end_index").and_then(serde_json::Value::as_u64);
-    let uri = native.get("url").and_then(serde_json::Value::as_str);
-    let title = native.get("title").and_then(serde_json::Value::as_str);
     let range_matches = citation.range().is_some_and(|range| {
-        Some(range.start()) == start
-            && Some(range.end()) == end
+        range.start() == *start_index
+            && range.end() == *end_index
             && range.unit() == CitationUnit::UnicodeScalar
     });
     if citation.target().item() != canonical.id()
-        || citation.source().uri() != uri
-        || citation.source().title() != title
+        || citation.source().uri() != Some(url.as_str())
+        || citation.source().title() != Some(title.as_str())
         || !range_matches
     {
         return Err(ResponsesProjectError::CanonicalPair(
@@ -1065,12 +1047,6 @@ fn is_exact_replay_only(block: &ContentBlock, replay: &ReplayEnvelope) -> bool {
         }
         _ => false,
     }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum RawToolCallKind {
-    Function,
-    Custom,
 }
 
 fn canonical_tool_kind(

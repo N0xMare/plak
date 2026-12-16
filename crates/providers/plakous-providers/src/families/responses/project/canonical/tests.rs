@@ -18,14 +18,7 @@ fn project_canonical_terminal(
     plan_digest: Digest,
     ids: &CanonicalIdSources,
 ) -> Result<ModelResponse, ResponsesCanonicalProjectError> {
-    project_canonical_terminal_with_hosted_programs(
-        terminal,
-        data,
-        plan_digest,
-        None,
-        ids,
-        ResponsesHostedProgramContext::default(),
-    )
+    super::project_canonical_terminal(terminal, data, plan_digest, None, ids)
 }
 use crate::families::responses::{
     ResponsesFamilySseDecoder, ResponsesReplayProjection, ResponsesResponse,
@@ -197,7 +190,7 @@ fn observation_projector(
 ) -> ResponsesCanonicalObservationProjector {
     let mut projector = ResponsesCanonicalObservationProjector::new(data, digest(), None, ids());
     let started = projector.project(ResponsesStreamEventKind::ResponseCreated {
-        response_id: Some("resp_stream_ptc".to_owned()),
+        response_id: Some("resp_stream".to_owned()),
         model: Some(MODEL.to_owned()),
     });
     assert!(!started.is_empty(), "response start must be observable");
@@ -454,13 +447,6 @@ fn producing_request() -> ModelRequest {
 }
 
 fn producing_request_with_tool(custom: bool) -> ModelRequest {
-    producing_request_with_tool_and_caller(custom, plakous_model::ToolCallerDisposition::DirectOnly)
-}
-
-fn producing_request_with_tool_and_caller(
-    custom: bool,
-    caller: plakous_model::ToolCallerDisposition,
-) -> ModelRequest {
     crate::families::responses::test_support::model_request_builder(
         plakous_model::ConversationView::default(),
         RequestMetadata::for_turn(
@@ -487,34 +473,15 @@ fn producing_request_with_tool_and_caller(
         )
         .expect("tool definition"),
         plakous_model::ToolExecutionDisposition::Local,
-        caller,
+        plakous_model::ToolCallerDisposition::DirectOnly,
         ),
     ])
-    .hosted_tools(
-        (!matches!(caller, plakous_model::ToolCallerDisposition::DirectOnly))
-            .then_some(plakous_model::HostedTool::ProgrammaticComposition)
-            .into_iter()
-            .collect(),
-    )
     .build()
     .expect("producing request")
 }
 
 #[test]
-fn hosted_programmatic_owner_projection_retains_mcp() {
-    let programmatic = producing_request_with_tool_and_caller(
-        false,
-        plakous_model::ToolCallerDisposition::DirectAndProviderProgrammatic,
-    );
-    let local = ResponsesCanonicalDialectData::openai_platform(
-        ModelId::new(MODEL).expect("model"),
-        [ResponsesCanonicalTool::local_function(
-            ToolName::new("lookup").expect("tool"),
-        )],
-    )
-    .expect("local projection");
-    assert!(local.validate_tool_owner_projection(&programmatic).is_ok());
-
+fn direct_owner_projection_retains_mcp() {
     let mcp = ResponsesCanonicalDialectData::openai_platform(
         ModelId::new(MODEL).expect("model"),
         [ResponsesCanonicalTool::new(
@@ -524,7 +491,6 @@ fn hosted_programmatic_owner_projection_retains_mcp() {
         )],
     )
     .expect("MCP projection");
-    assert!(mcp.validate_tool_owner_projection(&programmatic).is_ok());
     assert!(
         mcp.validate_tool_owner_projection(&producing_request())
             .is_ok(),
@@ -1017,7 +983,7 @@ fn codex_lite_accepts_only_advertised_functions_namespace_calls() {
             .expect("namespaced raw item pairs with exact canonical replay");
         response["output"][0]["namespace"] = json!("foreign");
         assert!(
-            project_canonical_terminal(&terminal_from_json(&response), &lite, digest(), &ids())
+            crate::families::responses::response::parse_output_item(&response["output"][0])
                 .is_err()
         );
         response["output"][0]["namespace"] = json!("functions");
@@ -1183,509 +1149,6 @@ fn live_projector_emits_citations_and_custom_tool_completion() {
 }
 
 #[test]
-fn program_caller_keeps_local_owner_and_direct_lineage_is_neighbor() {
-    let value = json!({
-        "id":"resp_ptc","object":"response","status":"completed","model":MODEL,
-        "output":[
-            {"type":"program","id":"p1","call_id":"pc1","code":"await lookup({q:1})","fingerprint":"opaque"},
-            {"type":"function_call","id":"f1","call_id":"fc1","name":"lookup","arguments":"{\"q\":1}","caller":{"type":"program","caller_id":"pc1"}},
-            {"type":"program_output","id":"o1","call_id":"pc1","result":"ok","status":"completed"}
-        ]
-    });
-    let platform = ResponsesCanonicalDialectData::openai_platform(
-        ModelId::new(MODEL).expect("model"),
-        [ResponsesCanonicalTool::local_function(
-            ToolName::new("lookup").expect("tool"),
-        )],
-    )
-    .expect("platform data");
-    let terminal = terminal_from_json(&value);
-    assert!(project_canonical_terminal(&terminal, &data(), digest(), &ids()).is_err());
-    let projected = project_canonical_terminal(&terminal, &platform, digest(), &ids())
-        .expect("programmatic local tool projection");
-    let call = projected
-        .output()
-        .iter()
-        .flat_map(ConversationItem::blocks)
-        .find_map(|block| {
-            if let ContentBlock::ToolCall(call) = block {
-                Some(call)
-            } else {
-                None
-            }
-        })
-        .expect("nested tool call");
-    assert_eq!(call.owner(), &ToolExecutionOwner::Local);
-    assert_eq!(
-        call.correlation()
-            .caller_lineage()
-            .provider_programmatic_execution_id(),
-        Some("pc1")
-    );
-
-    for caller in [Value::Null, json!({"type":"direct"})] {
-        let direct = json!({
-            "id":"resp_direct","object":"response","status":"completed","model":MODEL,
-            "output":[
-                {"type":"function_call","id":"f1","call_id":"fc1","name":"lookup","arguments":"{}","caller":caller}
-            ]
-        });
-        let projected =
-            project_canonical_terminal(&terminal_from_json(&direct), &data(), digest(), &ids())
-                .expect("direct caller projection");
-        let direct_call = projected
-            .output()
-            .iter()
-            .flat_map(ConversationItem::blocks)
-            .find_map(|block| match block {
-                ContentBlock::ToolCall(call) => Some(call),
-                _ => None,
-            })
-            .expect("direct tool call");
-        assert!(matches!(
-            direct_call.correlation().caller_lineage(),
-            plakous_model::ToolCallerLineage::Direct
-        ));
-    }
-}
-
-#[test]
-fn streaming_program_caller_requires_one_exact_preceding_program_before_tool_emission() {
-    let platform = || {
-        ResponsesCanonicalDialectData::openai_platform(
-            ModelId::new(MODEL).expect("model"),
-            [ResponsesCanonicalTool::local_function(
-                ToolName::new("lookup").expect("tool"),
-            )],
-        )
-        .expect("platform data")
-    };
-
-    for (case, prior, caller_id) in [
-        ("missing", None, "pc_missing"),
-        ("forward", None, "pc_future"),
-        (
-            "foreign",
-            Some(json!({
-                "type":"future_program","id":"foreign","call_id":"pc_foreign"
-            })),
-            "pc_foreign",
-        ),
-    ] {
-        let mut projector = observation_projector(platform());
-        let mut output_index = 0;
-        if let Some(prior) = prior {
-            let _ = add_observed_item(&mut projector, output_index, prior);
-            assert!(!projector.gapped(), "{case} prior must remain admissible");
-            output_index += 1;
-        }
-        let emitted = add_observed_item(
-            &mut projector,
-            output_index,
-            json!({
-                "type":"function_call","id":format!("f_{case}"),
-                "call_id":format!("fc_{case}"),"name":"lookup","arguments":"{}",
-                "caller":{"type":"program","caller_id":caller_id}
-            }),
-        );
-        assert!(emitted.is_empty(), "{case} caller emitted a customer tool");
-        assert!(projector.gapped(), "{case} caller did not fail closed");
-    }
-
-    let mut duplicate = observation_projector(platform());
-    for (index, id) in [(0, "p1"), (1, "p2")] {
-        let emitted = add_observed_item(
-            &mut duplicate,
-            index,
-            json!({
-                "type":"program","id":id,"call_id":"pc_duplicate",
-                "code":"await lookup({})","fingerprint":"opaque"
-            }),
-        );
-        assert!(
-            index == 0 || emitted.is_empty(),
-            "duplicate program emitted an observation"
-        );
-    }
-    assert!(duplicate.gapped(), "duplicate program call_id was admitted");
-
-    let mut ordered = observation_projector(platform());
-    let _ = add_observed_item(
-        &mut ordered,
-        0,
-        json!({
-            "type":"program","id":"p1","call_id":"pc_ordered",
-            "code":"await lookup({})","fingerprint":"opaque"
-        }),
-    );
-    let emitted = add_observed_item(
-        &mut ordered,
-        1,
-        json!({
-            "type":"function_call","id":"f1","call_id":"fc_ordered",
-            "name":"lookup","arguments":"{}",
-            "caller":{"type":"program","caller_id":"pc_ordered"}
-        }),
-    );
-    assert!(!ordered.gapped(), "ordered program caller must be admitted");
-    assert!(emitted.iter().any(|event| matches!(
-        event,
-        ModelEvent::BlockStarted(started)
-            if matches!(started.block(), BlockStart::ToolCall { correlation, .. }
-                if correlation.caller_lineage()
-                    .provider_programmatic_execution_id() == Some("pc_ordered"))
-    )));
-}
-
-fn prior_program_context() -> ResponsesHostedProgramContext {
-    let mut context = ResponsesHostedProgramContext::default();
-    context
-        .admit_replayed_output(
-            &parsed_output_item(json!({
-                "type":"program","id":"p_prior","call_id":"pc_prior",
-                "code":"await lookup({})","fingerprint":"fp-prior"
-            })),
-            ResponsesCanonicalPolicy::openai_platform(),
-        )
-        .expect("validated prior program");
-    context
-}
-
-#[test]
-fn later_aggregate_and_stream_items_require_exact_prior_live_program() {
-    let platform = || {
-        ResponsesCanonicalDialectData::openai_platform(
-            ModelId::new(MODEL).expect("model"),
-            [ResponsesCanonicalTool::local_function(
-                ToolName::new("lookup").expect("tool"),
-            )],
-        )
-        .expect("platform data")
-    };
-    let later_call = json!({
-        "id":"resp_later_call","object":"response","status":"completed","model":MODEL,
-        "output":[{
-            "type":"function_call","id":"f_later","call_id":"fc_later",
-            "name":"lookup","arguments":"{}",
-            "caller":{"type":"program","caller_id":"pc_prior"}
-        }]
-    });
-    assert!(
-        project_canonical_terminal(
-            &terminal_from_json(&later_call),
-            &platform(),
-            digest(),
-            &ids()
-        )
-        .is_err(),
-        "a loose caller string must not become authority"
-    );
-    project_canonical_terminal_with_hosted_programs(
-        &terminal_from_json(&later_call),
-        &platform(),
-        digest(),
-        None,
-        &ids(),
-        prior_program_context(),
-    )
-    .expect("exact prior program caller");
-
-    let later_output = json!({
-        "id":"resp_later_output","object":"response","status":"completed","model":MODEL,
-        "output":[{
-            "type":"program_output","id":"o_later","call_id":"pc_prior",
-            "result":"done","status":"completed"
-        }]
-    });
-    project_canonical_terminal_with_hosted_programs(
-        &terminal_from_json(&later_output),
-        &platform(),
-        digest(),
-        None,
-        &ids(),
-        prior_program_context(),
-    )
-    .expect("one exact prior program terminal");
-
-    let mut stream = ResponsesCanonicalObservationProjector::new_with_hosted_programs(
-        platform(),
-        digest(),
-        None,
-        ids(),
-        prior_program_context(),
-    );
-    let _ = stream.project(ResponsesStreamEventKind::ResponseCreated {
-        response_id: Some("resp_stream_later".to_owned()),
-        model: Some(MODEL.to_owned()),
-    });
-    let emitted = add_observed_item(&mut stream, 0, later_call["output"][0].clone());
-    assert!(!stream.gapped());
-    assert!(emitted.iter().any(|event| matches!(
-        event,
-        ModelEvent::BlockStarted(started)
-            if matches!(started.block(), BlockStart::ToolCall { correlation, .. }
-                if correlation.caller_lineage()
-                    .provider_programmatic_execution_id() == Some("pc_prior"))
-    )));
-
-    let mut final_stream = ResponsesCanonicalObservationProjector::new_with_hosted_programs(
-        platform(),
-        digest(),
-        None,
-        ids(),
-        prior_program_context(),
-    );
-    let _ = final_stream.project(ResponsesStreamEventKind::ResponseCreated {
-        response_id: Some("resp_stream_final".to_owned()),
-        model: Some(MODEL.to_owned()),
-    });
-    let _ = add_observed_item(&mut final_stream, 0, later_output["output"][0].clone());
-    assert!(!final_stream.gapped());
-    assert_eq!(final_stream.hosted_programs.live_program_count(), 0);
-}
-
-#[test]
-fn program_terminal_mutations_fail_one_to_one_correlation() {
-    let platform = ResponsesCanonicalDialectData::openai_platform(
-        ModelId::new(MODEL).expect("model"),
-        [ResponsesCanonicalTool::local_function(
-            ToolName::new("lookup").expect("tool"),
-        )],
-    )
-    .expect("platform data");
-    let mutations = [
-        json!([{
-            "type":"function_call","id":"f","call_id":"fc","name":"lookup",
-            "arguments":"{}","caller":{"type":"program","caller_id":"unmatched"}
-        }]),
-        json!([
-            {"type":"program_output","id":"o","call_id":"pc","result":"early","status":"completed"},
-            {"type":"program","id":"p","call_id":"pc","code":"x","fingerprint":"fp"}
-        ]),
-        json!([
-            {"type":"program","id":"p","call_id":"pc","code":"x","fingerprint":"fp"},
-            {"type":"program_output","id":"o1","call_id":"pc","result":"one","status":"completed"},
-            {"type":"program_output","id":"o2","call_id":"pc","result":"two","status":"completed"}
-        ]),
-    ];
-    for (index, output) in mutations.into_iter().enumerate() {
-        let value = json!({
-            "id":format!("resp_mutation_{index}"),"object":"response",
-            "status":"completed","model":MODEL,"output":output
-        });
-        assert!(
-            project_canonical_terminal(&terminal_from_json(&value), &platform, digest(), &ids())
-                .is_err(),
-            "program mutation {index} was admitted"
-        );
-    }
-}
-
-#[test]
-fn two_live_programs_may_complete_out_of_order_in_aggregate_and_stream() {
-    let platform = ResponsesCanonicalDialectData::openai_platform(
-        ModelId::new(MODEL).expect("model"),
-        [ResponsesCanonicalTool::local_function(
-            ToolName::new("lookup").expect("tool"),
-        )],
-    )
-    .expect("platform data");
-    let output = json!([
-        {"type":"program","id":"p1","call_id":"pc1","code":"x","fingerprint":"fp1"},
-        {"type":"program","id":"p2","call_id":"pc2","code":"y","fingerprint":"fp2"},
-        {"type":"program_output","id":"o2","call_id":"pc2","result":"second first","status":"completed"},
-        {"type":"program_output","id":"o1","call_id":"pc1","result":"first second","status":"completed"}
-    ]);
-    let value = json!({
-        "id":"resp_out_of_order_programs","object":"response",
-        "status":"completed","model":MODEL,"output":output
-    });
-
-    let projected =
-        project_canonical_terminal(&terminal_from_json(&value), &platform, digest(), &ids())
-            .expect("exact call IDs allow non-FIFO program completion");
-    let observed_call_ids = projected
-        .output()
-        .iter()
-        .map(|item| {
-            let opaque = item
-                .blocks()
-                .iter()
-                .find_map(|block| match block {
-                    ContentBlock::Opaque(opaque) => Some(opaque),
-                    _ => None,
-                })
-                .expect("program item replay");
-            let native: Value = serde_json::from_str(opaque.replay().payload().get())
-                .expect("exact native replay JSON");
-            native["call_id"]
-                .as_str()
-                .expect("program call_id")
-                .to_owned()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(observed_call_ids, ["pc1", "pc2", "pc2", "pc1"]);
-
-    let mut stream = observation_projector(platform);
-    for (output_index, item) in output.as_array().expect("output array").iter().enumerate() {
-        let _ = add_observed_item(
-            &mut stream,
-            u32::try_from(output_index).expect("bounded fixture index"),
-            item.clone(),
-        );
-        assert!(
-            !stream.gapped(),
-            "provider-observed item {output_index} gapped"
-        );
-    }
-    assert_eq!(stream.hosted_programs.live_program_count(), 0);
-}
-
-#[test]
-fn inherited_program_terminal_and_caller_mutations_fail_aggregate_and_stream_projection() {
-    let platform = ResponsesCanonicalDialectData::openai_platform(
-        ModelId::new(MODEL).expect("model"),
-        [ResponsesCanonicalTool::local_function(
-            ToolName::new("lookup").expect("tool"),
-        )],
-    )
-    .expect("platform data");
-    let mutations = [
-        json!([
-            {"type":"program_output","id":"o1","call_id":"pc_prior","result":"done","status":"completed"},
-            {"type":"program_output","id":"o2","call_id":"pc_prior","result":"duplicate","status":"completed"}
-        ]),
-        json!([
-            {"type":"program_output","id":"o","call_id":"pc_prior","result":"too early","status":"completed"},
-            {"type":"function_call","id":"f","call_id":"fc","name":"lookup","arguments":"{}","caller":{"type":"program","caller_id":"pc_prior"}}
-        ]),
-        json!([
-            {"type":"program_output","id":"o","call_id":"unmatched","result":"wrong","status":"completed"}
-        ]),
-        json!([
-            {"type":"function_call","id":"f","call_id":"fc","name":"lookup","arguments":"{}","caller":{"type":"program","caller_id":"unmatched"}}
-        ]),
-    ];
-    for (index, output) in mutations.into_iter().enumerate() {
-        let value = json!({
-            "id":format!("resp_inherited_mutation_{index}"),
-            "object":"response", "status":"completed", "model":MODEL,
-            "output":output
-        });
-        assert!(
-            project_canonical_terminal_with_hosted_programs(
-                &terminal_from_json(&value),
-                &platform,
-                digest(),
-                None,
-                &ids(),
-                prior_program_context(),
-            )
-            .is_err(),
-            "inherited aggregate mutation {index} was admitted"
-        );
-
-        let mut stream = ResponsesCanonicalObservationProjector::new_with_hosted_programs(
-            platform.clone(),
-            digest(),
-            None,
-            ids(),
-            prior_program_context(),
-        );
-        let _ = stream.project(ResponsesStreamEventKind::ResponseCreated {
-            response_id: Some(format!("resp_stream_mutation_{index}")),
-            model: Some(MODEL.to_owned()),
-        });
-        for (output_index, item) in value["output"]
-            .as_array()
-            .expect("mutation output")
-            .iter()
-            .enumerate()
-        {
-            let _ = add_observed_item(
-                &mut stream,
-                u32::try_from(output_index).expect("bounded fixture index"),
-                item.clone(),
-            );
-        }
-        assert!(
-            stream.gapped(),
-            "inherited stream mutation {index} was admitted"
-        );
-    }
-}
-
-#[test]
-fn program_artifacts_and_callers_are_openai_platform_only_route_matrix() {
-    let value = json!({
-        "id":"resp_ptc_matrix","object":"response","status":"completed","model":MODEL,
-        "output":[
-            {"type":"program","id":"p1","call_id":"pc1","code":"await lookup({})","fingerprint":"opaque"},
-            {"type":"function_call","id":"f1","call_id":"fc1","name":"lookup","arguments":"{}","caller":{"type":"program","caller_id":"pc1"}},
-            {"type":"program_output","id":"o1","call_id":"pc1","result":"ok","status":"completed"}
-        ]
-    });
-    let terminal = terminal_from_json(&value);
-    let tool = || ResponsesCanonicalTool::local_function(ToolName::new("lookup").expect("tool"));
-    let routes = [
-        (
-            "OpenAI Platform",
-            ResponsesCanonicalDialectData::openai_platform(
-                ModelId::new(MODEL).expect("model"),
-                [tool()],
-            )
-            .expect("OpenAI Platform data"),
-            true,
-        ),
-        (
-            "Codex",
-            ResponsesCanonicalDialectData::codex(ModelId::new(MODEL).expect("model"), [tool()])
-                .expect("Codex data"),
-            false,
-        ),
-        (
-            "Grok/SuperGrok",
-            ResponsesCanonicalDialectData::grok(ModelId::new(MODEL).expect("model"), [tool()])
-                .expect("Grok data"),
-            false,
-        ),
-        (
-            "xAI Platform",
-            ResponsesCanonicalDialectData::xai_platform(ModelId::new(MODEL).expect("model"))
-                .expect("xAI Platform data"),
-            false,
-        ),
-        (
-            "OpenRouter",
-            ResponsesCanonicalDialectData::openrouter(
-                ModelId::new(MODEL).expect("model"),
-                [tool()],
-            )
-            .expect("OpenRouter data"),
-            false,
-        ),
-    ];
-
-    for (route, dialect, admitted) in routes {
-        assert_eq!(
-            project_canonical_terminal(&terminal, &dialect, digest(), &ids()).is_ok(),
-            admitted,
-            "{route} terminal program artifact policy drifted"
-        );
-        let mut projector = observation_projector(dialect);
-        let emitted = add_observed_item(&mut projector, 0, value["output"][0].clone());
-        assert_eq!(
-            !projector.gapped(),
-            admitted,
-            "{route} streaming program artifact policy drifted"
-        );
-        if !admitted {
-            assert!(emitted.is_empty(), "{route} promoted a program artifact");
-        }
-    }
-}
-
-#[test]
 fn bounded_unknown_output_is_provider_neutral() {
     let value = json!({
         "id":"resp_future","object":"response","status":"completed","model":MODEL,
@@ -1725,21 +1188,21 @@ fn bounded_unknown_output_is_provider_neutral() {
 /// Hosted retrieval runs only in isolated side requests: a main exchange
 /// that reports a hosted search call is refused under every policy.
 #[test]
-fn main_exchange_refuses_hosted_search_items_under_every_policy() {
-    for policy in [
-        ResponsesCanonicalPolicy::minimal(),
-        ResponsesCanonicalPolicy::codex(),
-        ResponsesCanonicalPolicy::grok(),
-    ] {
-        for kind in ["web_search_call", "x_search_call"] {
-            assert!(
-                matches!(
-                    validate_opaque_kind(kind, policy),
-                    Err(ResponsesCanonicalProjectError::Unsupported(_))
-                ),
-                "{kind}"
-            );
-        }
+fn main_exchange_refuses_hosted_search_items() {
+    for kind in ["web_search_call", "x_search_call"] {
+        let item = json!({"type":kind,"id":"search-1","status":"completed"});
+        let mut projector = observation_projector(data());
+        assert_eq!(
+            add_observed_item(&mut projector, 0, item.clone()),
+            [] as [ModelEvent; 0]
+        );
+        assert!(projector.gapped());
+        let mut response = terminal_json("completed");
+        response["output"] = json!([item]);
+        assert!(
+            project_canonical_terminal(&terminal_from_json(&response), &data(), digest(), &ids())
+                .is_err()
+        );
     }
 }
 

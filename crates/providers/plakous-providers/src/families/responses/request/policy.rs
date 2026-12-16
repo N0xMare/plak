@@ -206,6 +206,9 @@ fn validate_selected_behavior(
     if !matches!(behavior.cache, CachePolicy::Disabled) {
         return Err(mismatch("cache"));
     }
+    if !behavior.hosted_tools.is_empty() {
+        return Err(mismatch("hosted_tools"));
+    }
     validate_tools(
         &behavior.tools,
         &behavior.tool_choice,
@@ -265,10 +268,10 @@ pub(super) fn validate_tools(
     parallel: ParallelToolDisposition,
     policy: ResponsesRequestPolicy,
 ) -> Result<(), ResponsesProviderConfigurationError> {
-    if tools
-        .iter()
-        .any(|tool| tool.execution() != ToolExecutionDisposition::Local)
-    {
+    if tools.iter().any(|tool| {
+        tool.execution() != ToolExecutionDisposition::Local
+            || tool.caller() != super::ToolCallerDisposition::DirectOnly
+    }) {
         return Err(mismatch("tool_ownership"));
     }
     // The selected configuration records canonical local tools. Their model-

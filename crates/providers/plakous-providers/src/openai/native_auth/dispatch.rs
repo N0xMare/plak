@@ -3,11 +3,11 @@
 use super::{
     AuthError, Client, EndpointOrigin, HeaderMap, HeaderName, HeaderValue, Instant, Method,
     NativeCodexAuthorization, NativeCodexPreflightRequest, OPENAI_CHATGPT_ORIGIN, OpenAiTarget,
-    Origin, Request, ResponsesAccountSlot, ResponsesAuthSlot, ResponsesCredentialAuthority,
-    ResponsesDispatchRejection, ResponsesHeaderBinding, ResponsesPreflightFuture,
-    ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest, ResponsesRequestAuthority,
-    ResponsesRevalidationRequest, SUBSCRIPTION_INPUT_TOKEN_OVERHEAD, SensitiveBytes, StorageMode,
-    SubscriptionRequestPermit, user_agent,
+    Origin, Request, ResponsesCredentialAuthority, ResponsesDispatchRejection,
+    ResponsesHeaderBinding, ResponsesPreflightFuture, ResponsesPreflightRequest,
+    ResponsesPreparedPhysicalRequest, ResponsesRequestAuthority, ResponsesRevalidationRequest,
+    SUBSCRIPTION_INPUT_TOKEN_OVERHEAD, SensitiveBytes, StorageMode, SubscriptionRequestPermit,
+    user_agent,
 };
 
 /// Immutable native Codex facts supplied to the shared Responses attempt host.
@@ -217,9 +217,10 @@ pub(in crate::openai) fn codex_responses_preflight<'a>(
             .route()
             .account_binding()
             .map_err(|_| ResponsesDispatchRejection::Binding)?;
-        let credential_authority = ResponsesCredentialAuthority::secondary(credential_generation)
-            .with_account(ResponsesAccountSlot::Secondary, account_authority)
-            .map_err(|_| ResponsesDispatchRejection::Binding)?;
+        let credential_authority = ResponsesCredentialAuthority {
+            generation: credential_generation,
+            account: Some(account_authority),
+        };
         let mut header_bindings = vec![
             ResponsesHeaderBinding::PublicExact {
                 name: HeaderName::from_static("accept"),
@@ -231,11 +232,9 @@ pub(in crate::openai) fn codex_responses_preflight<'a>(
             },
             ResponsesHeaderBinding::CredentialSecret {
                 name: HeaderName::from_static("authorization"),
-                slot: ResponsesAuthSlot::Secondary,
             },
             ResponsesHeaderBinding::AccountSecret {
                 name: HeaderName::from_static("chatgpt-account-id"),
-                slot: ResponsesAccountSlot::Secondary,
                 authority: account_authority,
             },
             ResponsesHeaderBinding::PublicExact {
@@ -320,12 +319,9 @@ pub(in crate::openai) async fn codex_side_request(
         &plakous_model::SystemIdGenerator,
     )
     .map_err(|_| "Codex side request id could not be generated")?;
-    let operation = crate::families::responses::ResponsesOperationBinding::retrieval_side_request(
-        body,
-        crate::exchange::attempt::LedgerPolicy::OPENAI_STRICT,
-        crate::families::responses::ResponsesAuthSlots::Secondary,
-    )
-    .map_err(|_| "Codex side request binding could not be built")?;
+    let operation =
+        crate::families::responses::ResponsesOperationBinding::retrieval_side_request(body)
+            .map_err(|_| "Codex side request binding could not be built")?;
     let physical = crate::exchange::attempt::PhysicalRequestBinding::new(
         crate::exchange::attempt::AttemptBinding::new(operation, attempt),
         1,
@@ -447,11 +443,7 @@ pub(in crate::openai) fn revalidate_codex_responses(
         .map_err(|_| ResponsesDispatchRejection::Binding)?;
     validate_codex_request_authority(&dialect.target, request.authority())?;
     let physical = request.binding().physical().clone();
-    let credential_generation = request
-        .binding()
-        .credential_authority()
-        .generation(ResponsesAuthSlot::Secondary)
-        .ok_or(ResponsesDispatchRejection::Binding)?;
+    let credential_generation = request.binding().credential_authority().generation;
     let guard = request.response_head_guard_mut();
     if guard.authorization.credential_generation() != credential_generation {
         return Err(ResponsesDispatchRejection::Binding);

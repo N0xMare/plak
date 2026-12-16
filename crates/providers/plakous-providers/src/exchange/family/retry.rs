@@ -9,8 +9,8 @@ use plakous_model::{
 };
 
 use crate::exchange::attempt::{
-    FailurePoint, FailureRisk, Jitter, LongStreamReplayBudget, PhysicalRequestLedger,
-    ProviderRefusal, ReplaySafety, RetryPolicy, RetryWait, TerminalFacts, UnreachableRideOut,
+    FailurePoint, FailureRisk, FamilyAttemptCore, Jitter, LongStreamReplayBudget, ProviderRefusal,
+    ReplaySafety, RetryPolicy, RetryWait, TerminalFacts, UnreachableRideOut,
 };
 use crate::exchange::{RetryDeclineInput, retry_cause_refusal, retry_decline, retry_phase};
 
@@ -21,31 +21,24 @@ pub enum TransportRejection {
     Unreachable,
     /// The peer did not receive the final request byte.
     Incomplete,
-    /// The peer rejected the TLS record, requiring a fresh connection.
-    RecordRejected,
 }
 
 impl TransportRejection {
     /// Reads dispatch evidence, without treating arbitrary local failures as unsent.
     #[must_use]
     pub fn from_failure(failure: Failure) -> Option<Self> {
-        let rejection = match failure.transmission() {
+        match failure.transmission() {
             TransmissionFact::NotStarted
                 if matches!(
                     failure.phase(),
                     Phase::Resolution | Phase::Connect | Phase::Tls
                 ) =>
             {
-                Self::Unreachable
+                Some(Self::Unreachable)
             }
-            TransmissionFact::RequestIncomplete => Self::Incomplete,
-            _ => return None,
-        };
-        Some(if failure.cause() == Some("peer_rejected_record") {
-            Self::RecordRejected
-        } else {
-            rejection
-        })
+            TransmissionFact::RequestIncomplete => Some(Self::Incomplete),
+            _ => None,
+        }
     }
 }
 
@@ -78,9 +71,9 @@ impl RetryFailure {
     pub(super) const fn dispatch_retry(&self) -> plakous_model::ModelDispatchRetry {
         use plakous_model::ModelDispatchRetry;
         match self.point {
-            FailurePoint::Unreachable
-            | FailurePoint::RequestIncomplete
-            | FailurePoint::RecordRejectedInTransit => ModelDispatchRetry::ProvenUnsent,
+            FailurePoint::Unreachable | FailurePoint::RequestIncomplete => {
+                ModelDispatchRetry::ProvenUnsent
+            }
             FailurePoint::Refused => ModelDispatchRetry::Refused,
             FailurePoint::AfterSend | FailurePoint::MidStream => ModelDispatchRetry::PolicyReplay,
         }
@@ -96,10 +89,6 @@ impl RetryFailure {
             Some(TransportRejection::Incomplete) => {
                 (FailurePoint::RequestIncomplete, ModelRetryCause::Connect)
             }
-            Some(TransportRejection::RecordRejected) => (
-                FailurePoint::RecordRejectedInTransit,
-                ModelRetryCause::RecordRejectedInTransit,
-            ),
             None => (
                 FailurePoint::AfterSend,
                 ModelRetryCause::TransportAfterSend {
@@ -168,15 +157,6 @@ impl RetryFailure {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn record_rejection_fixture() -> Self {
-        Self::new(
-            FailurePoint::RecordRejectedInTransit,
-            ModelRetryCause::RecordRejectedInTransit,
-            String::new(),
-        )
-    }
-
     /// Retains the exact phase, including phases without neutral names.
     #[must_use]
     pub const fn with_phase(mut self, phase: Option<ModelRetryPhase>) -> Self {
@@ -196,12 +176,6 @@ impl RetryFailure {
     pub const fn with_decline(mut self, decline: ModelRetryDeclineReason) -> Self {
         self.loss.declined_reason = Some(decline);
         self
-    }
-
-    /// Whether the next generation must not reuse the rejected connection.
-    #[must_use]
-    pub fn needs_fresh_connection(&self) -> bool {
-        self.cause == ModelRetryCause::RecordRejectedInTransit
     }
 
     /// Attaches only the content-free request diagnostics used by retry notices.
@@ -256,11 +230,11 @@ impl RetryBudget {
 
     pub(super) fn evaluate(
         &mut self,
-        ledger: &PhysicalRequestLedger,
+        core: &FamilyAttemptCore,
         window: RetryWindow,
         failure: RetryFailure,
     ) -> ModelRetry {
-        let facts = TerminalFacts::from_snapshot(ledger.snapshot());
+        let facts = core.terminal_facts();
         let wait = self.unreachable.next_wait(
             facts,
             failure.point,
@@ -284,7 +258,7 @@ impl RetryBudget {
             },
             &mut self.long_stream_replays,
         );
-        ledger.record_failure(
+        core.record_failure(
             failure.point,
             failure.loss.transport_phase.map(ModelRetryPhase::as_str),
             failure
@@ -292,9 +266,7 @@ impl RetryBudget {
                 .or_else(|| retry_cause_refusal(failure.cause)),
             matches!(
                 failure.point,
-                FailurePoint::Unreachable
-                    | FailurePoint::RequestIncomplete
-                    | FailurePoint::RecordRejectedInTransit
+                FailurePoint::Unreachable | FailurePoint::RequestIncomplete
             ),
             reason.map(ModelRetryDeclineReason::as_str),
         );

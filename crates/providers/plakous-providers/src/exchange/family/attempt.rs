@@ -1,51 +1,15 @@
 //! Single-admission, single-terminal attempt host for protocol families.
-//! Family-agnostic attempt lifecycle, observation ledger, and await core.
-
-// Product names (OpenAI, OpenRouter, SuperGrok) appear in ownership docs.
-// Ledger/policy structs intentionally use small bool policy tables.
-#![allow(
-    clippy::doc_markdown,
-    clippy::struct_excessive_bools,
-    clippy::manual_let_else,
-    clippy::single_match_else,
-    clippy::type_complexity,
-    reason = "product names; ledger helpers; policy bool tables; trait await hooks; panic-containment match arms; boxed futures"
-)]
-
-mod admission_first;
-mod admitted_await;
 mod binding;
-mod call_operation;
 mod core;
-mod delivery;
-mod emit;
 mod facts;
-mod ledger;
-mod lifecycle;
 mod retry;
 mod summary;
 mod terminal;
 pub use summary::{AttemptPhase, AttemptRetryDecline, AttemptSummary};
 
-pub use admission_first::AdmissionFirstFuture;
-pub use admitted_await::{
-    AdmittedAwaitHooks, AdmittedAwaitPolicy, ServiceAdmissionSeal, await_admitted_operation,
-};
 pub use binding::{AttemptBinding, PhysicalRequestBinding};
-pub use call_operation::{AdmittedCallDriver, call_admitted_operation};
-pub use core::{FamilyAdmission, FamilyAttemptCore, FamilyCoreError};
-pub use delivery::{ContainedSinkDelivery, PanicAsError};
-pub use emit::{SinkDeliveryError, race_sink_delivery};
+pub use core::{FamilyAttemptCore, FamilyCoreError, ObservationSnapshot};
 pub use facts::{PhysicalRequestOutcome, ProviderAcceptance};
-pub use ledger::{
-    AttemptObservationError, AuthReservationError, AuthReservationMask, LedgerPolicy,
-    ObservationSnapshot, PhysicalRequestLedger,
-};
-pub use lifecycle::{
-    ADMITTED, AttemptLifecycleError, DECODE_FAILED, DECODED, DECODING, FAILED,
-    MAX_ADMITTED_CLEANUP_POLLS, PREPARED, TERMINAL, begin_decoding, claim_protocol_failure,
-    is_active, is_decoding, mark_decode_failed, mark_decoded, seal_service_attempt,
-};
 pub use retry::{
     FailurePoint, Jitter, LongStreamReplayBudget, ReplaySafety, RetryPolicy, RetryWait,
     UnreachableRideOut, body_reports_usage_limit, retry_after_seconds, terminal_usage_error,
@@ -53,16 +17,16 @@ pub use retry::{
 };
 #[cfg(any(feature = "chat-completions", feature = "messages"))]
 pub(crate) use retry::{value_reports_overload, value_reports_server_error};
-pub use terminal::{
-    Cancellation, ExchangeBreak, FailureRisk, LogicalOutcome, ProviderFailure, ProviderRefusal,
-    RetryClass, TerminalFacts,
-};
+pub use terminal::{ExchangeBreak, FailureRisk, ProviderRefusal, RetryClass, TerminalFacts};
 
 use std::fmt;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::num::NonZeroUsize;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 
 use futures_channel::mpsc;
 use futures_util::SinkExt;
@@ -501,24 +465,6 @@ impl<W: FamilyWire> fmt::Display for FamilyAttemptError<W> {
 
 impl<W: FamilyWire> std::error::Error for FamilyAttemptError<W> {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DeliveryFailure {
-    Closed,
-    Cancelled,
-    Panicked,
-}
-
-impl PanicAsError for DeliveryFailure {
-    fn panicked() -> Self {
-        Self::Panicked
-    }
-}
-impl SinkDeliveryError for DeliveryFailure {
-    fn cancelled() -> Self {
-        Self::Cancelled
-    }
-}
-
 /// Cloneable cancellation-aware bounded observation sink.
 #[derive(Clone)]
 pub struct FamilyAttemptEventSink<W: FamilyWire> {
@@ -551,7 +497,7 @@ impl<W: FamilyWire> FamilyAttemptEventSink<W> {
     }
 
     /// Emits a typed retry notice without observing it as provider output:
-    /// the attempt ledger is untouched.
+    /// the attempt facts are unchanged.
     pub async fn send_retry(
         &mut self,
         retry: plakous_model::ModelRetry,
@@ -590,25 +536,17 @@ impl<W: FamilyWire> FamilyAttemptEventSink<W> {
                 facts: self.core.terminal_facts(),
             });
         }
-        let cancellation = self.cancellation.clone();
-        let send = self.sender.send(item);
-        let result = race_sink_delivery(
-            Box::pin(async move { send.await.map_err(|_| DeliveryFailure::Closed) }),
-            Box::pin(cancellation.cancelled()),
-        )
-        .await;
+        let result = tokio::select! {
+            biased;
+            () = self.cancellation.cancelled() => Err(self.cancelled()),
+            sent = self.sender.send(item) => sent.map_err(|_| FamilyAttemptError::Delivery {
+                facts: self.core.terminal_facts(),
+            }),
+        };
         if terminal {
             self.sender.close_channel();
         }
-        match result {
-            Ok(()) => Ok(()),
-            Err(DeliveryFailure::Cancelled) => Err(self.cancelled()),
-            Err(DeliveryFailure::Closed | DeliveryFailure::Panicked) => {
-                Err(FamilyAttemptError::<W>::Delivery {
-                    facts: self.core.terminal_facts(),
-                })
-            }
-        }
+        result
     }
 
     fn contract(&self) -> FamilyAttemptError<W> {
@@ -620,7 +558,6 @@ impl<W: FamilyWire> FamilyAttemptEventSink<W> {
         FamilyAttemptError::<W>::Cancelled {
             facts: self
                 .core
-                .observations_ref()
                 .is_service_admitted()
                 .then(|| self.core.terminal_facts()),
         }
@@ -660,7 +597,7 @@ impl<W: FamilyWire> FamilyAttempt<W> {
         context: ModelCallContext,
         capacity: NonZeroUsize,
     ) -> (Self, FamilyAttemptEventReceiver<W>) {
-        let core = FamilyAttemptCore::new_with_policy(W::LEDGER_POLICY);
+        let core = FamilyAttemptCore::default();
         let (sender, receiver) = mpsc::channel(capacity.get());
         let events = FamilyAttemptEventSink {
             sender,
@@ -712,7 +649,7 @@ impl<W: FamilyWire> FamilyAttempt<W> {
             )
             .await
     }
-    /// Records transient retry diagnostics alongside the physical-request ledger.
+    /// Records transient retry diagnostics for the current request.
     pub(super) fn record_failure(
         &self,
         point: FailurePoint,
@@ -722,24 +659,10 @@ impl<W: FamilyWire> FamilyAttempt<W> {
         decline: Option<&'static str>,
     ) {
         self.core
-            .observations_ref()
             .record_failure(point, phase, refusal, proven_unsent, decline);
     }
-    pub(super) fn ledger(&self) -> &PhysicalRequestLedger {
-        self.core.observations_ref()
-    }
-    pub(super) fn authorize_generation(
-        &self,
-        physical: &FamilyPhysicalRequestBinding,
-    ) -> Result<bool, FamilyAttemptError<W>> {
-        if physical.attempt() != &self.binding {
-            return Err(FamilyAttemptError::<W>::Binding {
-                facts: self.terminal_facts(),
-            });
-        }
-        self.core
-            .authorize_generation(physical.generation(), AuthReservationMask::PRIMARY)
-            .map_err(|source| self.observation(source))
+    pub(super) fn core(&self) -> &FamilyAttemptCore {
+        &self.core
     }
     /// Returns current conservative facts.
     #[must_use]
@@ -748,9 +671,11 @@ impl<W: FamilyWire> FamilyAttempt<W> {
     }
     /// Verifies private service admission.
     pub fn ensure_service_admitted(&self) -> Result<(), FamilyAttemptError<W>> {
-        self.core
-            .ensure_service_admitted()
-            .map_err(|source| self.observation(source))
+        if self.core.is_service_admitted() {
+            Ok(())
+        } else {
+            Err(self.observation(FamilyCoreError::NotAdmitted))
+        }
     }
     /// Starts one physical generation.
     pub fn observe_physical_request_started(
@@ -759,7 +684,7 @@ impl<W: FamilyWire> FamilyAttempt<W> {
         self.core
             .physical_request_started()
             .map_err(|source| self.observation(source))?;
-        let generation = self.core.observation_snapshot().physical_attempts;
+        let generation = self.core.terminal_facts().physical_attempts();
         Ok(PhysicalRequestBinding::new(
             self.binding.clone(),
             generation,
@@ -777,7 +702,7 @@ impl<W: FamilyWire> FamilyAttempt<W> {
     /// Records exact provider acceptance from a dialect hook.
     pub fn observe_provider_accepted(&self) -> Result<(), FamilyAttemptError<W>> {
         self.core
-            .observe_provider_accepted()
+            .observe_received_event(false)
             .map_err(|source| self.observation(source))
     }
     fn observation(&self, source: FamilyCoreError) -> FamilyAttemptError<W> {
@@ -844,11 +769,11 @@ impl<W: FamilyWire> FamilyAttemptResponse<W> {
         }
         attempt
             .core
-            .observe_terminal_response(
-                !response.output().is_empty(),
-                response_has_hosted_effect(&response),
-            )
+            .observe_received_event(response_has_hosted_effect(&response))
             .map_err(|source| attempt.observation(source))?;
+        attempt
+            .core
+            .observe_after_emit(!response.output().is_empty());
         attempt
             .core
             .terminal_success()
@@ -889,121 +814,45 @@ impl<W: FamilyWire> FamilyAttemptResponse<W> {
     }
 }
 
-struct AwaitHooks<W: FamilyWire> {
+/// Close the attempt before dropping the service, even if the caller drops
+/// an unpolled future. A service destructor must not unwind through cleanup.
+pub(crate) struct Admitted<F> {
     core: FamilyAttemptCore,
-    cancellation: CancellationToken,
-    wire: PhantomData<W>,
+    future: Option<Pin<Box<F>>>,
 }
-impl<W: FamilyWire> AwaitHooks<W> {
-    fn contract(&self) -> FamilyAttemptError<W> {
-        FamilyAttemptError::<W>::ServiceContract {
-            facts: self.core.terminal_facts(),
+
+impl<F> Admitted<F> {
+    pub(crate) fn new(core: FamilyAttemptCore, future: F) -> Self {
+        Self {
+            core,
+            future: Some(Box::pin(future)),
         }
     }
-}
-impl<W: FamilyWire> AdmittedAwaitHooks for AwaitHooks<W> {
-    type Ok = FamilyAttemptResponse<W>;
-    type Err = FamilyAttemptError<W>;
-    fn on_cleanup_exhausted(&self) -> Self::Err {
-        FamilyAttemptError::<W>::Cancelled {
-            facts: Some(self.core.terminal_facts()),
-        }
-    }
-    fn on_poll_panic(&self) -> Self::Err {
-        self.contract()
-    }
-    fn on_drop_future_panic(&self) -> Self::Err {
-        self.contract()
-    }
-    fn finalize(
-        &self,
-        result: Result<Self::Ok, Self::Err>,
-        saw_cancel: bool,
-    ) -> Result<Self::Ok, Self::Err> {
-        if (saw_cancel || self.cancellation.is_cancelled())
-            && result
-                .as_ref()
-                .err()
-                .is_some_and(|error| error.facts().is_none())
-        {
-            Err(FamilyAttemptError::<W>::Cancelled {
-                facts: Some(self.core.terminal_facts()),
-            })
-        } else {
-            result
-        }
+
+    fn close(&mut self) -> bool {
+        self.core.close();
+        let future = self.future.take();
+        catch_unwind(AssertUnwindSafe(|| drop(future))).is_ok()
     }
 }
 
-struct CallContext {
-    binding: FamilyAttemptBinding,
-    core: FamilyAttemptCore,
-}
-struct CallDriver<W: FamilyWire>(PhantomData<W>);
-impl<W: FamilyWire> AdmittedCallDriver for CallDriver<W> {
-    type Request = FamilyAttempt<W>;
-    type Response = FamilyAttemptResponse<W>;
-    type Error = FamilyAttemptError<W>;
-    type Seal = FamilyAdmission;
-    type Binding = CallContext;
-    type Hooks = AwaitHooks<W>;
-    fn expected_context(request: &Self::Request) -> Self::Binding {
-        CallContext {
-            binding: request.binding.clone(),
-            core: request.core.clone(),
-        }
-    }
-    fn response_matches(response: &Self::Response, expected: &Self::Binding) -> bool {
-        response.binding == expected.binding
-            && response.facts == expected.core.terminal_facts()
-            && response.facts.provider_acceptance() == ProviderAcceptance::Accepted
-    }
-    fn is_cancelled(request: &Self::Request) -> bool {
-        request.context.cancellation().is_cancelled()
-    }
-    fn on_ready_panic(_request: &Self::Request) -> Self::Error {
-        FamilyAttemptError::<W>::Unavailable
-    }
-    fn on_cancel(request: &Self::Request) -> Self::Error {
-        FamilyAttemptError::<W>::Cancelled {
-            facts: request
-                .core
-                .observations_ref()
-                .is_service_admitted()
-                .then(|| request.terminal_facts()),
-        }
-    }
-    fn admit(request: &Self::Request) -> Result<(Self::Seal, Self::Hooks), Self::Error> {
-        let seal = request
-            .core
-            .admit(request.binding.operation().replay_safety())
-            .map_err(|source| request.observation(source))?;
-        let hooks = AwaitHooks {
-            core: request.core.clone(),
-            cancellation: request.context.cancellation().clone(),
-            wire: PhantomData,
+impl<F: Future> Future for Admitted<F> {
+    type Output = F::Output;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let Some(future) = &mut self.future else {
+            return Poll::Pending;
         };
-        Ok((seal, hooks))
-    }
-    fn on_call_panic(seal: &mut Self::Seal, hooks: &Self::Hooks) -> Self::Error {
-        ServiceAdmissionSeal::seal(seal);
-        hooks.contract()
-    }
-    fn on_binding_mismatch(response: &Self::Response, expected: &Self::Binding) -> Self::Error {
-        if response.binding == expected.binding {
-            FamilyAttemptError::<W>::ServiceContract {
-                facts: expected.core.terminal_facts(),
-            }
-        } else {
-            FamilyAttemptError::<W>::Binding {
-                facts: expected.core.terminal_facts(),
-            }
+        let result = future.as_mut().poll(cx);
+        if result.is_ready() {
+            self.core.close();
         }
+        result
     }
-    fn await_policy() -> AdmittedAwaitPolicy {
-        AdmittedAwaitPolicy {
-            max_cleanup_polls: MAX_ADMITTED_CLEANUP_POLLS.saturating_sub(1),
-        }
+}
+
+impl<F> Drop for Admitted<F> {
+    fn drop(&mut self) {
+        let _ = self.close();
     }
 }
 
@@ -1022,8 +871,76 @@ where
     S::Future:
         Future<Output = Result<FamilyAttemptResponse<W>, FamilyAttemptError<W>>> + Send + 'static,
 {
-    let cancelled = Box::pin(attempt.context.cancellation().clone().cancelled());
-    call_admitted_operation(service, attempt, cancelled, CallDriver::<W>(PhantomData)).await
+    let cancellation = attempt.context.cancellation().clone();
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return Err(FamilyAttemptError::Cancelled { facts: None }),
+        result = poll_fn(|cx| catch_unwind(AssertUnwindSafe(|| service.poll_ready(cx)))
+            .unwrap_or(Poll::Ready(Err(FamilyAttemptError::Unavailable)))) => result?,
+    }
+    if cancellation.is_cancelled() {
+        return Err(FamilyAttemptError::Cancelled { facts: None });
+    }
+    let binding = attempt.binding.clone();
+    let core = attempt.core.clone();
+    core.admit(binding.operation().replay_safety())
+        .map_err(|e| attempt.observation(e))?;
+    let contract = || FamilyAttemptError::ServiceContract {
+        facts: core.terminal_facts(),
+    };
+    let future = catch_unwind(AssertUnwindSafe(|| service.call(attempt))).map_err(|_| {
+        core.close();
+        contract()
+    })?;
+    let mut operation = Admitted::new(core.clone(), future);
+    let mut cancelled = Box::pin(cancellation.cancelled());
+    let mut remaining = 63;
+    #[cfg(target_arch = "wasm32")]
+    let mut timer = None;
+    let result = poll_fn(|cx| {
+        match catch_unwind(AssertUnwindSafe(|| Pin::new(&mut operation).poll(cx))) {
+            Ok(Poll::Ready(result)) => return Poll::Ready(result),
+            Err(_) => return Poll::Ready(Err(contract())),
+            Ok(Poll::Pending) => {}
+        }
+        if remaining == 63 && cancelled.as_mut().poll(cx).is_pending() {
+            return Poll::Pending;
+        }
+        // Give cancellation a bounded chance to return transmission evidence.
+        #[cfg(target_arch = "wasm32")]
+        if timer
+            .get_or_insert_with(|| {
+                Box::pin(crate::exchange::time::sleep(
+                    std::time::Duration::from_secs(3),
+                ))
+            })
+            .as_mut()
+            .poll(cx)
+            .is_ready()
+        {
+            remaining = 0;
+        }
+        if remaining == 0 {
+            return Poll::Ready(Err(FamilyAttemptError::Cancelled { facts: None }));
+        }
+        remaining -= 1;
+        #[cfg(not(target_arch = "wasm32"))]
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+    if !operation.close() {
+        return Err(contract());
+    }
+    let facts = core.terminal_facts();
+    match result {
+        Ok(response) if response.binding != binding => Err(FamilyAttemptError::Binding { facts }),
+        Ok(response) if response.facts != facts || !facts.provider_accepted() => Err(contract()),
+        Err(e) if cancellation.is_cancelled() && e.facts().is_none() => {
+            Err(FamilyAttemptError::Cancelled { facts: Some(facts) })
+        }
+        other => other,
+    }
 }
 
 fn event_has_visible_output(event: &ModelEvent) -> bool {

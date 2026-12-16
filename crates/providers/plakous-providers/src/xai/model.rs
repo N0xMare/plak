@@ -361,18 +361,17 @@ mod shared_host_model {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use crate::exchange::attempt::LedgerPolicy;
     use crate::exchange::time::Instant;
     use crate::families::responses::{
         CanonicalIdSources, ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamLimits,
     };
     use crate::families::responses::{
         PreparedResponsesModelExecution, ResponsesArtifactReplayBridge,
-        ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthSlots,
-        ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesHttpService,
-        ResponsesProviderErrorPolicy, ResponsesRequestAuthority, ResponsesStoragePolicy,
-        canonical_local_tools, is_unprojected_string_custom_tool_definition,
-        prepare_responses_attempt, start_prepared_responses_model_call,
+        ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
+        ResponsesCanonicalDialectData, ResponsesHttpService, ResponsesProviderErrorPolicy,
+        ResponsesRequestAuthority, ResponsesStoragePolicy, canonical_local_tools,
+        is_unprojected_string_custom_tool_definition, prepare_responses_attempt,
+        start_prepared_responses_model_call,
     };
     use futures_util::lock::Mutex as AsyncMutex;
     #[cfg(test)]
@@ -665,8 +664,6 @@ mod shared_host_model {
                 target,
                 &client,
                 &authorization,
-                LedgerPolicy::RESPONSES_FAMILY,
-                ResponsesAuthSlots::Primary,
                 SUPERGROK_RESPONSES_DIALECT.request_policy(),
                 SUPERGROK_RESPONSES_DIALECT.stream_data(descriptor.requested_model()),
                 config.responses_limits,
@@ -1312,9 +1309,6 @@ mod shared_host_model {
                 canonical,
                 CanonicalIdSources::with_clock(Arc::clone(&self.clock)),
                 CanonicalIdSources::with_clock(Arc::clone(&self.clock)),
-                replay_bridge
-                    .as_ref()
-                    .map_or_default(|bridge| bridge.hosted_programs().clone()),
                 plan,
                 artifact_binding,
                 Arc::clone(&self.clock),

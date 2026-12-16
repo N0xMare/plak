@@ -88,56 +88,52 @@ const POLICY: RetryPolicy = RetryPolicy::TURN;
 
 #[test]
 fn incomplete_writes_ride_out_minutes_without_spending_ordinary_retries() {
-    for point in [
-        FailurePoint::RequestIncomplete,
-        FailurePoint::RecordRejectedInTransit,
-    ] {
-        for jitter in [Jitter::SHORTEST, Jitter::LONGEST] {
-            let mut budget = UnreachableRideOut::default();
-            let mut waited = Duration::ZERO;
-            for physical in 1..=16 {
-                let delay = budget.next_delay(
-                    Facts::refused(physical).build(),
-                    point,
-                    None,
-                    waited,
-                    jitter,
-                );
-                if physical == 16 {
-                    assert_eq!(delay, None);
-                } else {
-                    let Some(delay) = delay else {
-                        panic!("incomplete-write allowance exhausted early");
-                    };
-                    waited += delay;
-                }
-            }
-            assert!((Duration::from_secs(360)..=Duration::from_secs(900)).contains(&waited));
-            assert_eq!(budget.physical(), 16);
-            for (physical, expected) in [(17, Some(1)), (18, Some(2)), (19, Some(4)), (20, None)] {
-                let delay = budget.next_delay(
-                    Facts::refused(physical).build(),
-                    FailurePoint::Refused,
-                    None,
-                    waited,
-                    Jitter::LONGEST,
-                );
-                assert_eq!(delay, expected.map(Duration::from_secs));
-                waited += delay.unwrap_or_default();
-            }
-            // A possible earlier hosted effect still forbids even a proven
-            // incomplete next request from buying another dispatch.
-            assert_eq!(
-                UnreachableRideOut::default().next_delay(
-                    Facts::accepted(1, ReplaySafety::ServerEffect).build(),
-                    point,
-                    None,
-                    Duration::ZERO,
-                    jitter
-                ),
-                None
+    let point = FailurePoint::RequestIncomplete;
+    for jitter in [Jitter::SHORTEST, Jitter::LONGEST] {
+        let mut budget = UnreachableRideOut::default();
+        let mut waited = Duration::ZERO;
+        for physical in 1..=16 {
+            let delay = budget.next_delay(
+                Facts::refused(physical).build(),
+                point,
+                None,
+                waited,
+                jitter,
             );
+            if physical == 16 {
+                assert_eq!(delay, None);
+            } else {
+                let Some(delay) = delay else {
+                    panic!("incomplete-write allowance exhausted early");
+                };
+                waited += delay;
+            }
         }
+        assert!((Duration::from_secs(360)..=Duration::from_secs(900)).contains(&waited));
+        assert_eq!(budget.physical(), 16);
+        for (physical, expected) in [(17, Some(1)), (18, Some(2)), (19, Some(4)), (20, None)] {
+            let delay = budget.next_delay(
+                Facts::refused(physical).build(),
+                FailurePoint::Refused,
+                None,
+                waited,
+                Jitter::LONGEST,
+            );
+            assert_eq!(delay, expected.map(Duration::from_secs));
+            waited += delay.unwrap_or_default();
+        }
+        // A possible earlier hosted effect still forbids even a proven
+        // incomplete next request from buying another dispatch.
+        assert_eq!(
+            UnreachableRideOut::default().next_delay(
+                Facts::accepted(1, ReplaySafety::ServerEffect).build(),
+                point,
+                None,
+                Duration::ZERO,
+                jitter
+            ),
+            None
+        );
     }
 }
 
@@ -220,72 +216,6 @@ const MID: FailurePoint = FailurePoint::MidStream;
 
 fn delay(facts: Facts, point: FailurePoint) -> Option<Duration> {
     POLICY.next_delay(facts.build(), point, None, Duration::ZERO, Jitter::LONGEST)
-}
-
-#[test]
-fn record_rejected_first_resend_is_immediate_then_uses_normal_jitter() {
-    let point = FailurePoint::RecordRejectedInTransit;
-    for jitter in [Jitter::SHORTEST, Jitter::LONGEST] {
-        assert_eq!(
-            POLICY.next_delay(
-                Facts::refused(1).build(),
-                point,
-                None,
-                Duration::ZERO,
-                jitter
-            ),
-            Some(Duration::ZERO)
-        );
-    }
-    assert_eq!(
-        POLICY.next_delay(
-            Facts::refused(2).build(),
-            point,
-            None,
-            Duration::ZERO,
-            Jitter::SHORTEST
-        ),
-        Some(Duration::from_secs(1))
-    );
-    assert_eq!(
-        delay(Facts::refused(2), point),
-        Some(Duration::from_secs(2))
-    );
-    assert_eq!(
-        delay(Facts::refused(3), point),
-        Some(Duration::from_secs(4))
-    );
-    assert_eq!(delay(Facts::refused(4), point), None);
-    assert_eq!(
-        POLICY.next_delay(
-            Facts::refused(2).build(),
-            point,
-            None,
-            Duration::from_secs(119),
-            Jitter::LONGEST
-        ),
-        None
-    );
-    assert_eq!(
-        POLICY.next_delay(
-            Facts::refused(1).build(),
-            point,
-            None,
-            Duration::from_secs(121),
-            Jitter::LONGEST
-        ),
-        None
-    );
-    let mut server = Facts::refused(1);
-    server.safety = ReplaySafety::ServerEffect;
-    assert_eq!(delay(server, point), Some(Duration::ZERO));
-    let mut hosted = Facts::refused(1);
-    hosted.hosted_observed = true;
-    assert_eq!(delay(hosted, point), None);
-    assert_eq!(
-        delay(Facts::refused(1), FailurePoint::Refused),
-        Some(Duration::from_secs(1))
-    );
 }
 
 #[test]

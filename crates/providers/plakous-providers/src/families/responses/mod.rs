@@ -85,16 +85,15 @@ use crate::auth::api_key::CredentialGenerationFingerprint;
 #[cfg(test)]
 use crate::auth::api_key::CredentialProviderTag;
 pub use attempt::{
-    PreparedResponsesAttempt, ResponsesAccountSlot, ResponsesAttempt, ResponsesAttemptBinding,
+    PreparedResponsesAttempt, ResponsesAttempt, ResponsesAttemptBinding,
     ResponsesAttemptBuildError, ResponsesAttemptDialectData, ResponsesAttemptError,
     ResponsesAttemptFuture, ResponsesAttemptResponse, ResponsesAttemptTarget,
-    ResponsesAttemptTerminal, ResponsesAuthSlot, ResponsesAuthSlots, ResponsesAuthorizationAdapter,
-    ResponsesCredentialAuthority, ResponsesDispatchRejection, ResponsesHeaderBinding,
-    ResponsesHttpService, ResponsesHttpStatusClass, ResponsesObservation,
-    ResponsesOperationBinding, ResponsesPhysicalDispatchBinding, ResponsesPhysicalRequestBinding,
-    ResponsesPreflightFn, ResponsesPreflightFuture, ResponsesPreflightRequest,
-    ResponsesPreparedPhysicalRequest, ResponsesRevalidateFn, ResponsesRevalidationRequest,
-    prepare_responses_attempt,
+    ResponsesAttemptTerminal, ResponsesAuthorizationAdapter, ResponsesCredentialAuthority,
+    ResponsesDispatchRejection, ResponsesHeaderBinding, ResponsesHttpService,
+    ResponsesHttpStatusClass, ResponsesObservation, ResponsesOperationBinding,
+    ResponsesPhysicalDispatchBinding, ResponsesPhysicalRequestBinding, ResponsesPreflightFn,
+    ResponsesPreflightFuture, ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest,
+    ResponsesRevalidateFn, ResponsesRevalidationRequest, prepare_responses_attempt,
 };
 pub use images::{
     RESPONSES_IMAGE_EXCHANGE_TIMEOUT, ResponsesImageAuthorization, ResponsesImageEndpoint,
@@ -105,11 +104,11 @@ pub use model_host::{
     PreparedResponsesModelExecution, ResponsesModelBuildError, ResponsesModelErrorHook, api_key,
     start_prepared_responses_model_call,
 };
-use project::canonical::project_canonical_terminal_with_hosted_programs;
+use project::canonical::project_canonical_terminal;
 pub use project::canonical::{
     ResponsesCanonicalDialectData, ResponsesCanonicalObservationProjector,
     ResponsesCanonicalPolicy, ResponsesCanonicalProjectError, ResponsesCanonicalTool,
-    ResponsesCanonicalToolKind, ResponsesCanonicalToolOwner, ResponsesHostedProgramContext,
+    ResponsesCanonicalToolKind, ResponsesCanonicalToolOwner,
 };
 use project::replay::seal_responses_family_artifact;
 pub use project::replay::{

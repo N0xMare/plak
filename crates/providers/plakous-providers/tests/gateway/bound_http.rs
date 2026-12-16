@@ -773,16 +773,14 @@ fn assert_dispatch_replacement(dispatches: &Dispatches, proof: plakous_model::Mo
 #[cfg(feature = "exchange")]
 #[tokio::test(start_paused = true)]
 async fn a_429_retry_and_401_refresh_each_admit_a_fresh_v3_transmission() -> TestResult {
-    use plakous_providers::exchange::attempt::{
-        LedgerPolicy, PhysicalRequestLedger, PhysicalRequestOutcome,
-    };
+    use plakous_providers::exchange::attempt::{FamilyAttemptCore, PhysicalRequestOutcome};
     use plakous_providers::exchange::family::{
         FamilyExchange, FamilyExchangeHooks, Generation, GenerationEnd, Reauthorization,
         RetryDelivery, RetryFailure,
     };
 
     struct ScriptedExchange {
-        ledger: PhysicalRequestLedger,
+        core: FamilyAttemptCore,
         client: Client,
         fence: plakous_model::ModelDispatchFence,
         reauthorized: Vec<bool>,
@@ -792,15 +790,15 @@ async fn a_429_retry_and_401_refresh_each_admit_a_fresh_v3_transmission() -> Tes
         type Result = u16;
         type Terminal = u16;
 
-        fn ledger(&self) -> &PhysicalRequestLedger {
-            &self.ledger
+        fn core(&self) -> &FamilyAttemptCore {
+            &self.core
         }
         fn dispatch_fence(&self) -> Option<&plakous_model::ModelDispatchFence> {
             Some(&self.fence)
         }
 
         async fn exchange(&mut self, _: Generation) -> GenerationEnd<u16> {
-            self.ledger.physical_request_started().unwrap();
+            self.core.physical_request_started().unwrap();
             let response = self
                 .client
                 .execute(
@@ -816,7 +814,7 @@ async fn a_429_retry_and_401_refresh_each_admit_a_fresh_v3_transmission() -> Tes
             while let Some(frame) = body.next_chunk().await {
                 frame.unwrap();
             }
-            self.ledger
+            self.core
                 .physical_request_finished(PhysicalRequestOutcome::DefiniteRejection)
                 .unwrap();
             match status {
@@ -876,10 +874,10 @@ async fn a_429_retry_and_401_refresh_each_admit_a_fresh_v3_transmission() -> Tes
         output.extend(Frame::End(RelayEnd::Complete {}).encode()?);
         port.push(Ok(frame_reply(vec![output])));
         let (fence, dispatches) = dispatch_fence();
-        let ledger = PhysicalRequestLedger::new(LedgerPolicy::RESPONSES_FAMILY);
-        ledger.admit_service()?;
+        let core = FamilyAttemptCore::default();
+        core.admit(plakous_providers::exchange::attempt::ReplaySafety::CostOnly)?;
         let mut exchange = ScriptedExchange {
-            ledger,
+            core,
             client: port.caller(Limits::default())?,
             fence,
             reauthorized: Vec::new(),

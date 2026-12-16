@@ -3,7 +3,6 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use attempt::LedgerPolicy;
 use plakous_model::{Clock, IdGenerator, ModelEvent, ModelProviderRequestId, ModelResponse};
 
 pub mod attempt;
@@ -74,8 +73,6 @@ pub trait FamilyWire<F: WireFormat = ModelResponse>:
 {
     /// Human protocol-family label used in existing safe diagnostics.
     const NAME: &'static str;
-    /// The ledger's real family semantics.
-    const LEDGER_POLICY: LedgerPolicy;
     /// Whether the family admits provider-hosted effects.
     const HOSTED_EFFECTS: bool;
     /// Whether the grammar emits a terminal observation before EOF sealing.

@@ -161,9 +161,6 @@ pub enum ResponsesReplayError {
     /// Replay revision zero is reserved.
     #[error("replay kind version must be nonzero")]
     InvalidVersion,
-    /// Prefix bindings were duplicated or unordered.
-    #[error("replay prefix bindings must be strictly ordered")]
-    PrefixBindingsNotStrictlyOrdered,
     /// Exact admitted operation facts were absent or did not name this request.
     #[error("replay authority is incomplete for the current operation")]
     IncompleteAuthority,
@@ -205,9 +202,6 @@ pub enum ResponsesReplayError {
     /// A replay payload referenced an unbound canonical prefix.
     #[error("replay payload references an unbound canonical prefix")]
     MissingPrefixBinding,
-    /// More than one exact output replay appeared in one canonical item.
-    #[error("canonical item contains multiple exact output replays")]
-    MultipleOutputReplay,
     /// Raw provider output and canonical effect semantics disagreed.
     #[error("raw output replay disagrees with canonical effect semantics")]
     SemanticPairMismatch,
@@ -226,12 +220,6 @@ pub enum ResponsesReplayError {
     /// Output item coordinates were invalid.
     #[error("replayed output item coordinates are invalid")]
     InvalidOutputCoordinates,
-    /// Output items from one response were not contiguous and complete.
-    #[error("replayed response output group is non-contiguous or incomplete")]
-    IncompleteOutputGroup,
-    /// A completed response group reappeared later in history.
-    #[error("replayed response output group was repeated")]
-    RepeatedOutputGroup,
 }
 
 /// Request lowering failure before any physical attempt.
@@ -255,29 +243,8 @@ pub enum ResponsesRequestError {
 }
 
 impl ResponsesRequestError {
-    /// Reports whether this error only means the active artifact does not
-    /// belong to *this* request, so the request should be prepared fresh.
-    ///
-    /// An active artifact is the continuation of one exact canonical prefix. A
-    /// request that covers a different prefix — a compaction fold over a sealed
-    /// cut, a qualification probe, a turn whose oldest results were replaced — is
-    /// simply not that continuation, and there is nothing wrong with it. Before
-    /// this distinction existed the route refused the whole preparation, so on
-    /// the Responses wire every compaction attempted while an artifact was
-    /// active failed with "canonical coverage differs from the current
-    /// request" or "reuse binding differs from the current request", and the
-    /// next model round (and the fold rung) died for the life of the session.
-    ///
-    /// A different stable prefix is the same kind of miss: the operation-budget
-    /// wrap-up round withdraws tool selection, so it and the round after it
-    /// legitimately differ from the artifact's producer in `tool_choice`.
-    /// Before this was included, the wrap-up round of every long Responses
-    /// turn failed the whole turn instead of preparing fresh.
-    ///
-    /// `ArtifactTargetMismatch` is **not** included: that says the artifact
-    /// belongs to another account, route, model, adapter, revision, tool plan
-    /// or storage disposition, which is an authority problem and still fails
-    /// closed.
+    /// Expired artifacts and changed prefixes allow fresh preparation. A
+    /// different target, invalid artifact or malformed replay fails closed.
     #[must_use]
     pub const fn artifact_is_not_for_this_request(&self) -> bool {
         matches!(

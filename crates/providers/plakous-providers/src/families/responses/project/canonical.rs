@@ -29,11 +29,8 @@ use crate::families::responses::{
 
 mod observations;
 mod terminal;
-pub(in crate::families::responses) use terminal::project_canonical_terminal_with_hosted_programs;
-use terminal::{
-    local_or_advertised_tool, message_phase, output_identity, require_lite_advertised_tool,
-    tool_caller_lineage, validate_opaque_kind,
-};
+pub(in crate::families::responses) use terminal::project_canonical_terminal;
+use terminal::{message_phase, validate_opaque_kind};
 
 const SYNTHETIC_BLOCK_BASE: u32 = u32::MAX;
 
@@ -160,7 +157,6 @@ impl ResponsesCanonicalPolicy {
     const CUSTOM_TOOLS: u8 = 1;
     const CITATIONS: u8 = 1 << 1;
     const RETAIN_UNKNOWN: u8 = 1 << 2;
-    const PROGRAMMATIC_CALLERS: u8 = 1 << 3;
     const NATIVE_COMPACTION: u8 = 1 << 4;
     const CODEX_LITE_NAMESPACE: u8 = 1 << 5;
     const GROK_LENGTH_TEXT: u8 = 1 << 6;
@@ -197,15 +193,10 @@ impl ResponsesCanonicalPolicy {
         }
     }
 
-    /// OpenAI Platform Responses semantics, including hosted program callers.
+    /// OpenAI Platform supports the same optional surfaces as standard Codex.
     #[must_use]
     pub const fn openai_platform() -> Self {
-        Self {
-            enabled: Self::CUSTOM_TOOLS
-                | Self::CITATIONS
-                | Self::RETAIN_UNKNOWN
-                | Self::PROGRAMMATIC_CALLERS,
-        }
+        Self::codex()
     }
 
     /// OpenRouter Responses semantics: JSON functions and bounded unknowns.
@@ -418,7 +409,7 @@ impl ResponsesCanonicalDialectData {
         Ok(data)
     }
 
-    /// OpenAI Platform projection facts with hosted programmatic caller support.
+    /// OpenAI Platform projection with exact model binding.
     ///
     /// # Errors
     ///
@@ -536,154 +527,8 @@ enum ObservationItemKind {
     Opaque,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    feature = "gateway-client",
-    derive(serde::Deserialize, serde::Serialize)
-)]
-struct HostedProgramFact {
-    item_id: String,
-    fingerprint: String,
-}
-
-/// Exact live OpenAI hosted-program state inherited from validated replay.
-///
-/// A program remains live until its one terminal `program_output`.  The native
-/// item ID and fingerprint are retained even though later caller/output items
-/// name only the program call ID; this prevents a loose caller string from
-/// becoming continuation authority.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[cfg_attr(
-    feature = "gateway-client",
-    derive(serde::Deserialize, serde::Serialize)
-)]
-pub struct ResponsesHostedProgramContext {
-    live: BTreeMap<String, HostedProgramFact>,
-    seen: BTreeSet<String>,
-}
-
-impl ResponsesHostedProgramContext {
-    #[cfg(test)]
-    pub(in crate::families::responses) fn test_openai_platform_live_program(
-        item_id: &str,
-        call_id: &str,
-        fingerprint: &str,
-    ) -> Result<Self, ResponsesCanonicalProjectError> {
-        let mut context = Self::default();
-        context.admit_program(&serde_json::json!({
-            "type": "program",
-            "id": item_id,
-            "call_id": call_id,
-            "code": "test",
-            "fingerprint": fingerprint,
-        }))?;
-        Ok(context)
-    }
-
-    /// Returns the exact native item ID and fingerprint for one live call ID.
-    #[must_use]
-    pub fn live_program(&self, call_id: &str) -> Option<(&str, &str)> {
-        self.live
-            .get(call_id)
-            .map(|fact| (fact.item_id.as_str(), fact.fingerprint.as_str()))
-    }
-
-    /// Returns the number of exact programs still awaiting terminal output.
-    #[must_use]
-    pub fn live_program_count(&self) -> usize {
-        self.live.len()
-    }
-
-    fn admit_program(&mut self, native: &Value) -> Result<(), ResponsesCanonicalProjectError> {
-        let item_id = required_hosted_string(native, "program id")?;
-        let call_id = required_hosted_string(native, "program call_id")?;
-        let fingerprint = required_hosted_string(native, "program fingerprint")?;
-        if !self.seen.insert(call_id.to_owned())
-            || self
-                .live
-                .insert(
-                    call_id.to_owned(),
-                    HostedProgramFact {
-                        item_id: item_id.to_owned(),
-                        fingerprint: fingerprint.to_owned(),
-                    },
-                )
-                .is_some()
-        {
-            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "program call_id was admitted more than once",
-            ));
-        }
-        Ok(())
-    }
-
-    fn require_caller(&self, caller_id: &str) -> Result<(), ResponsesCanonicalProjectError> {
-        if !self.live.contains_key(caller_id) {
-            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "program caller does not name a prior live program",
-            ));
-        }
-        Ok(())
-    }
-
-    fn complete_program(&mut self, native: &Value) -> Result<(), ResponsesCanonicalProjectError> {
-        let call_id = required_hosted_string(native, "program_output call_id")?;
-        if self.live.remove(call_id).is_none() {
-            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "program_output does not name a prior live program",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(in crate::families::responses) fn admit_replayed_output(
-        &mut self,
-        item: &ResponsesOutputItem,
-        policy: ResponsesCanonicalPolicy,
-    ) -> Result<(), ResponsesCanonicalProjectError> {
-        self.apply_output(item, policy)
-    }
-
-    fn apply_output(
-        &mut self,
-        item: &ResponsesOutputItem,
-        policy: ResponsesCanonicalPolicy,
-    ) -> Result<(), ResponsesCanonicalProjectError> {
-        match item {
-            ResponsesOutputItem::FunctionCall { native, .. }
-            | ResponsesOutputItem::CustomToolCall { native, .. } => {
-                let lineage = tool_caller_lineage(native, policy)?;
-                if let Some(caller_id) = lineage.provider_programmatic_execution_id() {
-                    self.require_caller(caller_id)?;
-                }
-            }
-            ResponsesOutputItem::Opaque { kind, native } if kind == "program" => {
-                self.admit_program(native)?;
-            }
-            ResponsesOutputItem::Opaque { kind, native } if kind == "program_output" => {
-                self.complete_program(native)?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
-fn required_hosted_string<'a>(
-    native: &'a Value,
-    field: &'static str,
-) -> Result<&'a str, ResponsesCanonicalProjectError> {
-    let wire_name = field.rsplit_once(' ').map_or(field, |(_, name)| name);
-    native
-        .get(wire_name)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or(ResponsesCanonicalProjectError::InvalidTerminal(field))
-}
-
 /// Best-effort incremental Responses observation projector.
 ///
-/// This value is deliberately not accepted by [`project_canonical_terminal_with_hosted_programs`].
 /// Any missing prerequisite enters a sticky gap; later observations are
 /// ignored and terminal authority remains unaffected.
 pub struct ResponsesCanonicalObservationProjector {
@@ -698,8 +543,6 @@ pub struct ResponsesCanonicalObservationProjector {
     provider_ids: BTreeSet<String>,
     call_ids: BTreeSet<String>,
     items: BTreeMap<u32, ObservedItem>,
-    hosted_programs: ResponsesHostedProgramContext,
-    tool_callers: BTreeMap<u32, plakous_model::ToolCallerLineage>,
     synthetic_blocks: u32,
     response_model: Option<ModelId>,
     gapped: bool,
@@ -714,24 +557,6 @@ impl ResponsesCanonicalObservationProjector {
         provider_request_id: Option<ModelProviderRequestId>,
         ids: CanonicalIdSources,
     ) -> Self {
-        Self::new_with_hosted_programs(
-            data,
-            plan_digest,
-            provider_request_id,
-            ids,
-            ResponsesHostedProgramContext::default(),
-        )
-    }
-
-    /// Creates an observation projector with exact validated prior program state.
-    #[must_use]
-    pub fn new_with_hosted_programs(
-        data: ResponsesCanonicalDialectData,
-        plan_digest: Digest,
-        provider_request_id: Option<ModelProviderRequestId>,
-        ids: CanonicalIdSources,
-        hosted_programs: ResponsesHostedProgramContext,
-    ) -> Self {
         Self {
             data,
             plan_digest,
@@ -744,8 +569,6 @@ impl ResponsesCanonicalObservationProjector {
             provider_ids: BTreeSet::new(),
             call_ids: BTreeSet::new(),
             items: BTreeMap::new(),
-            hosted_programs,
-            tool_callers: BTreeMap::new(),
             synthetic_blocks: 0,
             response_model: None,
             gapped: false,
@@ -1050,16 +873,15 @@ impl ResponsesCanonicalObservationProjector {
                 self.require_policy(ResponsesCanonicalPolicy::CUSTOM_TOOLS, "custom tools")?;
                 ObservationItemKind::Custom
             }
-            ResponsesOutputItem::Opaque { kind, native } => {
-                validate_opaque_kind(kind, self.data.policy)?;
+            ResponsesOutputItem::Opaque { kind, .. } => {
+                validate_opaque_kind(kind)?;
                 self.require_policy(ResponsesCanonicalPolicy::RETAIN_UNKNOWN, "unknown output")?;
-                self.admit_hosted_item(kind, native)?;
                 ObservationItemKind::Opaque
             }
             ResponsesOutputItem::Compaction { .. } => ObservationItemKind::Opaque,
         };
         self.reserve_bytes(item.native().to_string().len())?;
-        let (provider_id, remote_call_id) = output_identity(item);
+        let (provider_id, remote_call_id) = item.identity();
         if provider_id.is_some_and(|id| !self.provider_ids.insert(id.to_owned()))
             || remote_call_id.is_some_and(|id| !self.call_ids.insert(id.to_owned()))
         {
@@ -1122,21 +944,13 @@ impl ResponsesCanonicalObservationProjector {
         native: &Value,
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ResponsesCanonicalProjectError> {
-        let caller_lineage = self.validated_tool_caller(native)?;
-        if self
-            .tool_callers
-            .insert(output_index, caller_lineage.clone())
-            .is_some()
-        {
-            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "tool caller was admitted more than once",
-            ));
-        }
         let name = ToolName::new(name.to_owned())?;
-        let (owner, _) = local_or_advertised_tool(&self.data.tools, &name, expected_kind)?;
-        require_lite_advertised_tool(native, self.data.policy, &self.data.tools, &name)?;
-        let correlation =
-            ToolCorrelation::new(Some(remote_call_id.to_owned()), None, caller_lineage)?;
+        let owner = self.data.tool_owner(native, &name, expected_kind)?;
+        let correlation = ToolCorrelation::new(
+            Some(remote_call_id.to_owned()),
+            None,
+            plakous_model::ToolCallerLineage::Direct,
+        )?;
         self.start_block(
             output_index,
             BlockKey::Part(0),
@@ -1150,43 +964,6 @@ impl ResponsesCanonicalObservationProjector {
             expected_kind == ResponsesCanonicalToolKind::Function,
             output,
         )
-    }
-
-    fn validated_tool_caller(
-        &self,
-        native: &Value,
-    ) -> Result<plakous_model::ToolCallerLineage, ResponsesCanonicalProjectError> {
-        let caller_lineage = tool_caller_lineage(native, self.data.policy)?;
-        if let Some(caller_id) = caller_lineage.provider_programmatic_execution_id() {
-            self.hosted_programs.require_caller(caller_id)?;
-        }
-        Ok(caller_lineage)
-    }
-
-    fn validate_completed_tool_caller(
-        &self,
-        output_index: u32,
-        native: &Value,
-    ) -> Result<(), ResponsesCanonicalProjectError> {
-        let caller_lineage = self.validated_tool_caller(native)?;
-        if self.tool_callers.get(&output_index) != Some(&caller_lineage) {
-            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "tool caller changed before completion",
-            ));
-        }
-        Ok(())
-    }
-
-    fn admit_hosted_item(
-        &mut self,
-        kind: &str,
-        native: &Value,
-    ) -> Result<(), ResponsesCanonicalProjectError> {
-        match kind {
-            "program" => self.hosted_programs.admit_program(native),
-            "program_output" => self.hosted_programs.complete_program(native),
-            _ => Ok(()),
-        }
     }
 
     fn add_content(
@@ -1234,7 +1011,7 @@ impl ResponsesCanonicalObservationProjector {
                 "output item completed before it was observed",
             ),
         )?;
-        if output_identity(item)
+        if item.identity()
             != (
                 observed.provider_id.as_deref(),
                 observed.remote_call_id.as_deref(),
@@ -1252,17 +1029,33 @@ impl ResponsesCanonicalObservationProjector {
             (
                 ObservationItemKind::Function,
                 ResponsesOutputItem::FunctionCall {
-                    arguments, native, ..
+                    arguments,
+                    native,
+                    name,
+                    ..
                 },
             ) => {
-                self.validate_completed_tool_caller(output_index, native)?;
+                self.data.tool_owner(
+                    native,
+                    &ToolName::new(name)?,
+                    ResponsesCanonicalToolKind::Function,
+                )?;
                 self.finish_arguments(output_index, arguments, true, output)?;
             }
             (
                 ObservationItemKind::Custom,
-                ResponsesOutputItem::CustomToolCall { input, native, .. },
+                ResponsesOutputItem::CustomToolCall {
+                    input,
+                    native,
+                    name,
+                    ..
+                },
             ) => {
-                self.validate_completed_tool_caller(output_index, native)?;
+                self.data.tool_owner(
+                    native,
+                    &ToolName::new(name)?,
+                    ResponsesCanonicalToolKind::Custom,
+                )?;
                 self.finish_arguments(output_index, input, false, output)?;
                 self.finish_custom(output_index, output)?;
             }

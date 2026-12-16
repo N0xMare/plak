@@ -67,8 +67,7 @@ use uuid::Uuid;
 
 use crate::families::responses::{
     CredentialProviderTag, PreparedResponsesModelExecution, ResponsesCanonicalDialectData,
-    ResponsesCanonicalTool, ResponsesHostedProgramContext, ResponsesModelErrorHook,
-    start_prepared_responses_model_call,
+    ResponsesCanonicalTool, ResponsesModelErrorHook, start_prepared_responses_model_call,
 };
 
 fn openai_generation_fingerprint(binding: &[u8]) -> CredentialGenerationFingerprint {
@@ -100,14 +99,6 @@ fn attempt_binding(
     attempt: u128,
     generation: u32,
 ) -> Result<ResponsesPhysicalRequestBinding, TestError> {
-    attempt_binding_for_slots(attempt, generation, ResponsesAuthSlots::Secondary)
-}
-
-fn attempt_binding_for_slots(
-    attempt: u128,
-    generation: u32,
-    auth_slots: ResponsesAuthSlots,
-) -> Result<ResponsesPhysicalRequestBinding, TestError> {
     let authority = model_binding(b"authority")?;
     let execution = model_binding(b"execution")?;
     let request_body = Digest::sha256(
@@ -119,8 +110,6 @@ fn attempt_binding_for_slots(
         request_authority: authority,
         execution,
         request_body,
-        ledger_policy: LedgerPolicy::OPENAI_STRICT,
-        auth_slots,
         replay_safety: ReplaySafety::CostOnly,
     };
     let attempt_id = AttemptId::try_from(Uuid::from_u128(attempt))?;
@@ -162,45 +151,10 @@ fn request_at(
     )?)
 }
 
-fn dual_request(
-    primary_credential: &'static str,
-    secondary_credential: &'static str,
-    primary_account: &'static str,
-    secondary_account: &'static str,
-    reverse: bool,
-) -> Result<Request, TestError> {
-    let values = [
-        ("x-primary-authorization", primary_credential),
-        ("authorization", secondary_credential),
-        ("x-primary-account", primary_account),
-        ("x-secondary-account", secondary_account),
-        ("content-type", "application/json"),
-    ];
-    let mut headers = HeaderMap::new();
-    if reverse {
-        for (name, value) in values.into_iter().rev() {
-            headers.insert(name, HeaderValue::from_static(value));
-        }
-    } else {
-        for (name, value) in values {
-            headers.insert(name, HeaderValue::from_static(value));
-        }
-    }
-    Ok(Request::new(
-        Origin::parse("https://example.test")?,
-        Method::POST,
-        "/responses",
-        headers,
-        Bytes::from_static(b"{}"),
-        &Limits::default(),
-    )?)
-}
-
 fn header_bindings_for(content_type: &'static [u8]) -> Vec<ResponsesHeaderBinding> {
     vec![
         ResponsesHeaderBinding::CredentialSecret {
             name: HeaderName::from_static("authorization"),
-            slot: ResponsesAuthSlot::Secondary,
         },
         ResponsesHeaderBinding::PublicExact {
             name: HeaderName::from_static("content-type"),
@@ -278,7 +232,7 @@ fn lifecycle_preflight<'a>(
         Ok(ResponsesPreparedPhysicalRequest::new(
             request.physical().clone(),
             wire,
-            ResponsesCredentialAuthority::secondary(dialect.generation),
+            ResponsesCredentialAuthority::new(dialect.generation),
             header_bindings(),
             LifecycleGuard {
                 generation: dialect.generation,
@@ -292,12 +246,8 @@ fn lifecycle_revalidate(
     mut request: ResponsesRevalidationRequest<'_, LifecycleGuard>,
 ) -> Result<(), ResponsesDispatchRejection> {
     dialect.final_authorizations.fetch_add(1, Ordering::SeqCst);
-    if request
-        .binding()
-        .credential_authority()
-        .generation(ResponsesAuthSlot::Secondary)
-        != Some(request.response_head_guard_mut().generation)
-    {
+    let generation = request.binding().credential_authority().generation;
+    if generation != request.response_head_guard_mut().generation {
         return Err(ResponsesDispatchRejection::Binding);
     }
     if dialect.cancel_after_authorization {
@@ -452,7 +402,7 @@ fn wire_preflight<'a>(
         Ok(ResponsesPreparedPhysicalRequest::new(
             request.physical().clone(),
             wire,
-            ResponsesCredentialAuthority::secondary(dialect.generation),
+            ResponsesCredentialAuthority::new(dialect.generation),
             header_bindings(),
             WireGuard {
                 generation: dialect.generation,
@@ -579,11 +529,8 @@ fn wire_revalidate(
     mut request: ResponsesRevalidationRequest<'_, WireGuard>,
 ) -> Result<(), ResponsesDispatchRejection> {
     dialect.final_authorizations.fetch_add(1, Ordering::SeqCst);
-    let bound = request
-        .binding()
-        .credential_authority()
-        .generation(ResponsesAuthSlot::Secondary);
-    if bound != Some(dialect.current_generation)
+    let bound = request.binding().credential_authority().generation;
+    if bound != dialect.current_generation
         || request.response_head_guard_mut().generation != dialect.current_generation
     {
         return Err(ResponsesDispatchRejection::Binding);
@@ -719,8 +666,6 @@ fn attempt_data_with_stream<D, G>(
         target,
         client,
         authorization,
-        LedgerPolicy::OPENAI_STRICT,
-        ResponsesAuthSlots::Secondary,
         ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
         stream,
         ResponsesStreamLimits::default(),
@@ -851,7 +796,6 @@ fn prepared_model_host(
     observation_capacity: usize,
     include_tools: bool,
     error_hook: Option<ResponsesModelErrorHook>,
-    hosted_programs: ResponsesHostedProgramContext,
     openai_platform: bool,
 ) -> Result<PreparedModelHostFixture, TestError> {
     prepared_model_host_with_grok(
@@ -860,7 +804,6 @@ fn prepared_model_host(
         observation_capacity,
         include_tools,
         error_hook,
-        hosted_programs,
         openai_platform,
         false,
         true,
@@ -872,17 +815,7 @@ fn prepared_unretried_model_host(
     client: Client,
     dialect: Arc<WireDialect>,
 ) -> Result<PreparedModelHostFixture, TestError> {
-    prepared_model_host_with_grok(
-        client,
-        dialect,
-        4,
-        false,
-        None,
-        ResponsesHostedProgramContext::default(),
-        false,
-        false,
-        false,
-    )
+    prepared_model_host_with_grok(client, dialect, 4, false, None, false, false, false)
 }
 
 #[allow(
@@ -895,7 +828,6 @@ fn prepared_model_host_with_grok(
     observation_capacity: usize,
     include_tools: bool,
     error_hook: Option<ResponsesModelErrorHook>,
-    hosted_programs: ResponsesHostedProgramContext,
     openai_platform: bool,
     grok: bool,
     retry_permitted: bool,
@@ -939,7 +871,6 @@ fn prepared_model_host_with_grok(
         canonical,
         CanonicalIdSources::with_clock(Arc::clone(&clock)),
         CanonicalIdSources::with_clock(Arc::clone(&clock)),
-        hosted_programs,
         plan,
         artifact_binding,
         clock,
@@ -1004,70 +935,6 @@ fn attempt_with_safety(
         cancellation,
         Instant::now() + Duration::from_secs(5),
     ))
-}
-
-#[derive(Debug, Default)]
-struct CountingPoisonLoweringFixture {
-    lowerings: AtomicUsize,
-    serializations: AtomicUsize,
-}
-
-impl CountingPoisonLoweringFixture {
-    fn lower(
-        &self,
-        request: &ModelRequest,
-        config: ResponsesRequestConfig<'_>,
-    ) -> Result<LoweredResponsesRequest, ResponsesRequestError> {
-        assert_eq!(
-            self.lowerings.fetch_add(1, Ordering::SeqCst),
-            0,
-            "a second lowering is poisoned"
-        );
-        lower_responses_request(request, config)
-    }
-
-    fn serialize(
-        &self,
-        lowered: &LoweredResponsesRequest,
-    ) -> Result<Vec<u8>, ResponsesRequestError> {
-        assert_eq!(
-            self.serializations.fetch_add(1, Ordering::SeqCst),
-            0,
-            "a second serialization is poisoned"
-        );
-        lowered.body_bytes()
-    }
-}
-
-#[test]
-fn preparation_lowers_and_serializes_exactly_once() -> Result<(), TestError> {
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, test_preflight, test_revalidate)?;
-    let client = Client::new(Limits::default())?;
-    let data = attempt_data(&client, &authorization)?;
-    let (request, authority) = exact_request_authority()?;
-    let fixture = CountingPoisonLoweringFixture::default();
-
-    let prepared = prepare_responses_attempt_with(
-        authority,
-        &request,
-        None,
-        &data,
-        |request, config| fixture.lower(request, config),
-        |lowered| fixture.serialize(lowered),
-    )?;
-    assert_eq!(fixture.lowerings.load(Ordering::SeqCst), 1);
-    assert_eq!(fixture.serializations.load(Ordering::SeqCst), 1);
-
-    let attempt = ResponsesAttempt::from_prepared(
-        prepared,
-        typed_id::<AttemptId>(14)?,
-        CancellationToken::new(),
-        Instant::now() + Duration::from_secs(1),
-    );
-    assert!(!attempt.body.is_empty());
-    assert_eq!(fixture.lowerings.load(Ordering::SeqCst), 1);
-    assert_eq!(fixture.serializations.load(Ordering::SeqCst), 1);
-    Ok(())
 }
 
 #[test]
@@ -1340,12 +1207,7 @@ async fn cancellation_after_final_authorization_starts_transport_and_stays_ambig
     let Some(physical) = error.physical() else {
         panic!("physical authority must survive");
     };
-    assert_eq!(
-        physical
-            .credential_authority()
-            .generation(ResponsesAuthSlot::Secondary),
-        Some(generation)
-    );
+    assert_eq!(physical.credential_authority().generation, generation);
     Ok(())
 }
 
@@ -1430,11 +1292,8 @@ async fn physical_success_is_one_exact_write_and_terminal_ignores_full_observati
     assert_eq!(dialect.preflights.load(Ordering::SeqCst), 1);
     assert_eq!(dialect.final_authorizations.load(Ordering::SeqCst), 1);
     assert_eq!(
-        response
-            .physical()
-            .credential_authority()
-            .generation(ResponsesAuthSlot::Secondary),
-        Some(generation)
+        response.physical().credential_authority().generation,
+        generation
     );
     let (captured, accepts) = peer.await??;
     let body_start = captured
@@ -1690,11 +1549,10 @@ async fn a_401_triggers_one_refresh_and_retry() -> Result<(), TestError> {
     let authorization = wire_authorization()?.with_credential_rejected(wire_credential_rejected);
     let data = attempt_data(&client, &authorization)?;
     let attempt = executable_attempt(&data, CancellationToken::new())?;
-    let ledger = attempt.core.observations();
+    let core = attempt.core.clone();
     let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = service.execute(attempt).await?;
-    assert!(!ledger.is_service_admitted());
-    assert!(ledger.is_logically_terminal());
+    assert!(!core.is_service_admitted());
     assert!(response.facts().provider_accepted());
     assert_eq!(dialect.credential_rejections.load(Ordering::SeqCst), 1);
     assert_eq!(dialect.preflights.load(Ordering::SeqCst), 2);
@@ -1723,13 +1581,12 @@ async fn a_401_triggers_one_refresh_and_retry() -> Result<(), TestError> {
     let authorization = wire_authorization()?.with_credential_rejected(wire_credential_rejected);
     let data = attempt_data(&client, &authorization)?;
     let attempt = executable_attempt(&data, CancellationToken::new())?;
-    let ledger = attempt.core.observations();
+    let core = attempt.core.clone();
     let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let Err(error) = service.execute(attempt).await else {
         panic!("a repeated 401 must remain a terminal status error");
     };
-    assert!(!ledger.is_service_admitted());
-    assert!(ledger.is_logically_terminal());
+    assert!(!core.is_service_admitted());
     assert!(matches!(
         error,
         ResponsesAttemptError::HttpStatus {
@@ -1849,7 +1706,7 @@ async fn exhausted_wrapped_overloads_end_unavailable_without_a_refresh() -> Resu
     let authorization = wire_authorization()?.with_credential_rejected(wire_credential_rejected);
     let data = attempt_data(&client, &authorization)?.with_wrapped_overload();
     let attempt = executable_attempt(&data, CancellationToken::new())?;
-    let ledger = attempt.core.observations();
+    let core = attempt.core.clone();
     let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let Err(error) = service.execute(attempt).await else {
         panic!("four wrapped overloads must end the attempt");
@@ -1864,7 +1721,7 @@ async fn exhausted_wrapped_overloads_end_unavailable_without_a_refresh() -> Resu
     ));
     assert_eq!(error.facts().physical_attempts(), 4);
     assert_eq!(dialect.credential_rejections.load(Ordering::SeqCst), 0);
-    let summary = ledger.attempt_summary().to_string();
+    let summary = core.terminal_facts().summary().to_string();
     assert!(summary.contains("last: unavailable"), "{summary}");
     let mapped = error
         .contextual_http_error(&test_descriptor()?)
@@ -2080,7 +1937,7 @@ async fn required_capture_terminal_failure_prevents_typed_terminal_success_witho
                 })));
         let dialect = wire_dialect(origin, openai_generation_fingerprint(b"capture-terminal"));
         let (service, attempt) = default_wire_attempt(client, Arc::clone(&dialect))?;
-        let ledger = attempt.core.observations();
+        let core = attempt.core.clone();
         // A liveness bound only: generous, so load never trips it.
         let result = timeout(Duration::from_secs(30), service.execute(attempt)).await?;
         if required {
@@ -2096,7 +1953,7 @@ async fn required_capture_terminal_failure_prevents_typed_terminal_success_witho
         } else {
             assert!(result?.terminal().is_completed());
         }
-        assert!(ledger.is_logically_terminal());
+        assert!(!core.is_service_admitted());
         assert_eq!(dialect.preflights.load(Ordering::SeqCst), 1);
         assert_eq!(terminals.load(Ordering::SeqCst), 1);
         timeout(Duration::from_secs(30), peer).await???;
@@ -2130,7 +1987,7 @@ async fn required_capture_terminal_failure_on_refusal_never_retries() -> TestRes
             let (sender, mut observations) = mpsc::channel(4);
             let attempt =
                 executable_attempt(&data, CancellationToken::new())?.with_observations(sender);
-            let ledger = attempt.core.observations();
+            let core = attempt.core.clone();
             let service =
                 ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
             let Err(error) = service.execute(attempt).await else {
@@ -2151,7 +2008,7 @@ async fn required_capture_terminal_failure_on_refusal_never_retries() -> TestRes
                     Ok(ResponsesObservation::Retry(_))
                 ));
             }
-            assert!(ledger.is_logically_terminal());
+            assert!(!core.is_service_admitted());
             assert_eq!(error.facts().physical_attempts() as usize, sends);
             assert_eq!(dialect.preflights.load(Ordering::SeqCst), sends);
             assert_eq!(terminals.load(Ordering::SeqCst), sends);
@@ -2251,7 +2108,7 @@ async fn the_retry_budget_ends_on_the_last_failure_and_server_effects_are_not_re
         let authorization = wire_authorization()?;
         let data = attempt_data(&client, &authorization)?;
         let attempt = attempt_with_safety(&data, CancellationToken::new(), safety)?;
-        let ledger = attempt.core.observations();
+        let core = attempt.core.clone();
         let service =
             ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
         let Err(error) = service.execute(attempt).await else {
@@ -2263,14 +2120,14 @@ async fn the_retry_budget_ends_on_the_last_failure_and_server_effects_are_not_re
         assert_eq!(error.facts().physical_attempts(), sends, "HTTP {status}");
         // The summary names the class the terminal is typed as, and a status
         // that names no refusal keeps its point.
-        let summary = ledger.attempt_summary().to_string();
+        let summary = core.terminal_facts().summary().to_string();
         let last = match status {
             StatusCode::TOO_MANY_REQUESTS => "last: rate limited",
             StatusCode::BAD_GATEWAY => "last: unavailable",
             _ => "last: after send",
         };
         assert!(summary.contains(last), "HTTP {status}: {summary}");
-        assert!(ledger.is_logically_terminal());
+        assert!(!core.is_service_admitted());
         assert_eq!(peer.await??.len(), sends as usize, "HTTP {status}");
     }
     Ok(())
@@ -2411,7 +2268,7 @@ async fn pending_401_refresh_obeys_cancellation_deadline_and_drop() -> Result<()
         let cancellation = CancellationToken::new();
         let mut attempt = executable_attempt(&data, cancellation.clone())?;
         attempt.deadline = Instant::now() + Duration::from_millis(500);
-        let ledger = attempt.core.observations();
+        let core = attempt.core.clone();
         let service =
             ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
         let task = tokio::spawn(service.execute(attempt));
@@ -2422,9 +2279,8 @@ async fn pending_401_refresh_obeys_cancellation_deadline_and_drop() -> Result<()
             }
         })
         .await?;
-        assert!(ledger.is_service_admitted());
-        assert!(!ledger.has_active_physical_request());
-        assert_eq!(ledger.snapshot().physical_attempts, 1);
+        assert!(core.is_service_admitted());
+        assert_eq!(core.terminal_facts().physical_attempts(), 1);
         match stop {
             0 => {
                 cancellation.cancel();
@@ -2446,9 +2302,8 @@ async fn pending_401_refresh_obeys_cancellation_deadline_and_drop() -> Result<()
                 let _ = task.await;
             }
         }
-        assert!(!ledger.is_service_admitted());
-        assert!(ledger.is_logically_terminal());
-        assert_eq!(ledger.snapshot().physical_attempts, 1);
+        assert!(!core.is_service_admitted());
+        assert_eq!(core.terminal_facts().physical_attempts(), 1);
         assert_eq!(peer.await??.len(), 1);
         assert_eq!(dialect.preflights.load(Ordering::SeqCst), 1);
     }
@@ -2667,7 +2522,8 @@ async fn observation_delivery_outcome_cannot_change_post_delta_terminal_facts() 
 }
 
 #[tokio::test]
-async fn closed_observations_and_stale_slots_cannot_change_authority() -> Result<(), TestError> {
+async fn closed_observations_and_stale_credentials_cannot_change_authority() -> Result<(), TestError>
+{
     let generation = openai_generation_fingerprint(b"observation-generation");
     let (client, origin, peer) =
         responding_wire_peer(stream_response(&complete_sse_body())).await?;
@@ -3010,8 +2866,7 @@ fn physical_binding_variant(
     } else {
         b"credential generation one"
     };
-    let authority =
-        ResponsesCredentialAuthority::secondary(openai_generation_fingerprint(generation));
+    let authority = ResponsesCredentialAuthority::new(openai_generation_fingerprint(generation));
     let mut origin = "https://example.test";
     let mut method = Method::POST;
     let mut path = "/responses";
@@ -3066,295 +2921,6 @@ fn physical_binding_covers_attempt_generation_headers_path_and_body() -> Result<
     Ok(())
 }
 
-fn dual_slot_headers(
-    primary_account: Digest,
-    secondary_account: Digest,
-) -> Vec<ResponsesHeaderBinding> {
-    vec![
-        ResponsesHeaderBinding::CredentialSecret {
-            name: HeaderName::from_static("x-primary-authorization"),
-            slot: ResponsesAuthSlot::Primary,
-        },
-        ResponsesHeaderBinding::CredentialSecret {
-            name: HeaderName::from_static("authorization"),
-            slot: ResponsesAuthSlot::Secondary,
-        },
-        ResponsesHeaderBinding::AccountSecret {
-            name: HeaderName::from_static("x-primary-account"),
-            slot: ResponsesAccountSlot::Primary,
-            authority: primary_account,
-        },
-        ResponsesHeaderBinding::AccountSecret {
-            name: HeaderName::from_static("x-secondary-account"),
-            slot: ResponsesAccountSlot::Secondary,
-            authority: secondary_account,
-        },
-        ResponsesHeaderBinding::PublicExact {
-            name: HeaderName::from_static("content-type"),
-            value: b"application/json".to_vec(),
-        },
-    ]
-}
-
-#[test]
-fn dual_slot_binding_is_order_independent_and_rotates_independently() -> Result<(), TestError> {
-    let physical = attempt_binding_for_slots(7, 1, ResponsesAuthSlots::PrimaryAndSecondary)?;
-    let primary = openai_generation_fingerprint(b"primary-1");
-    let primary_rotated = openai_generation_fingerprint(b"primary-2");
-    let secondary = openai_generation_fingerprint(b"secondary-1");
-    let secondary_rotated = openai_generation_fingerprint(b"secondary-2");
-    let primary_account = model_binding(b"primary account")?;
-    let secondary_account = model_binding(b"secondary account")?;
-    let authority = ResponsesCredentialAuthority::primary_and_secondary(primary, secondary)
-        .with_account(ResponsesAccountSlot::Primary, primary_account)?
-        .with_account(ResponsesAccountSlot::Secondary, secondary_account)?;
-    let rotated_authority =
-        ResponsesCredentialAuthority::primary_and_secondary(primary_rotated, secondary)
-            .with_account(ResponsesAccountSlot::Primary, primary_account)?
-            .with_account(ResponsesAccountSlot::Secondary, secondary_account)?;
-    let secondary_rotated_authority =
-        ResponsesCredentialAuthority::primary_and_secondary(primary, secondary_rotated)
-            .with_account(ResponsesAccountSlot::Primary, primary_account)?
-            .with_account(ResponsesAccountSlot::Secondary, secondary_account)?;
-    let mut bindings = dual_slot_headers(primary_account, secondary_account);
-    let base = physical_request_digest(
-        &physical,
-        &authority,
-        &dual_request(
-            "Bearer primary-a",
-            "Bearer secondary-a",
-            "account-a",
-            "account-b",
-            false,
-        )?,
-        &bindings,
-    )?;
-    bindings.reverse();
-    for (label, candidate, wire, equal) in [
-        (
-            "secret bytes and header order",
-            &authority,
-            dual_request(
-                "Bearer primary-b",
-                "Bearer secondary-b",
-                "account-c",
-                "account-d",
-                true,
-            )?,
-            true,
-        ),
-        (
-            "primary generation",
-            &rotated_authority,
-            dual_request(
-                "Bearer primary-a",
-                "Bearer secondary-a",
-                "account-a",
-                "account-b",
-                false,
-            )?,
-            false,
-        ),
-        (
-            "secondary generation",
-            &secondary_rotated_authority,
-            dual_request(
-                "Bearer primary-a",
-                "Bearer secondary-a",
-                "account-a",
-                "account-b",
-                false,
-            )?,
-            false,
-        ),
-    ] {
-        let actual = physical_request_digest(&physical, candidate, &wire, &bindings)?;
-        assert_eq!(base == actual, equal, "{label}");
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum HeaderFixtureSlot {
-    Primary,
-    Secondary,
-    PrimaryAccount,
-    SecondaryAccount,
-    Content,
-    DuplicateSecondaryAccount,
-    WrongSecondaryAccount,
-}
-
-struct HeaderAuthorityFixture {
-    bindings: [ResponsesHeaderBinding; 7],
-    single: ResponsesCredentialAuthority,
-    dual: ResponsesCredentialAuthority,
-}
-
-fn header_authority_fixture() -> Result<HeaderAuthorityFixture, TestError> {
-    let primary_generation = openai_generation_fingerprint(b"primary generation");
-    let secondary_generation = openai_generation_fingerprint(b"secondary generation");
-    let primary_account = model_binding(b"primary account")?;
-    let secondary_account = model_binding(b"secondary account")?;
-    let content = ResponsesHeaderBinding::PublicExact {
-        name: HeaderName::from_static("content-type"),
-        value: b"application/json".to_vec(),
-    };
-    let single = ResponsesCredentialAuthority::secondary(secondary_generation);
-    let secondary = ResponsesHeaderBinding::CredentialSecret {
-        name: HeaderName::from_static("authorization"),
-        slot: ResponsesAuthSlot::Secondary,
-    };
-    let primary = ResponsesHeaderBinding::CredentialSecret {
-        name: HeaderName::from_static("x-primary-authorization"),
-        slot: ResponsesAuthSlot::Primary,
-    };
-    let dual = ResponsesCredentialAuthority::primary_and_secondary(
-        primary_generation,
-        secondary_generation,
-    )
-    .with_account(ResponsesAccountSlot::Primary, primary_account)?
-    .with_account(ResponsesAccountSlot::Secondary, secondary_account)?;
-    let primary_binding = ResponsesHeaderBinding::AccountSecret {
-        name: HeaderName::from_static("x-primary-account"),
-        slot: ResponsesAccountSlot::Primary,
-        authority: primary_account,
-    };
-    let secondary_binding = ResponsesHeaderBinding::AccountSecret {
-        name: HeaderName::from_static("x-secondary-account"),
-        slot: ResponsesAccountSlot::Secondary,
-        authority: secondary_account,
-    };
-    let duplicate_binding = ResponsesHeaderBinding::AccountSecret {
-        name: HeaderName::from_static("x-secondary-account-copy"),
-        slot: ResponsesAccountSlot::Secondary,
-        authority: secondary_account,
-    };
-    let wrong_binding = ResponsesHeaderBinding::AccountSecret {
-        name: HeaderName::from_static("x-secondary-account"),
-        slot: ResponsesAccountSlot::Secondary,
-        authority: model_binding(b"wrong secondary account")?,
-    };
-    Ok(HeaderAuthorityFixture {
-        bindings: [
-            primary,
-            secondary,
-            primary_binding,
-            secondary_binding,
-            content,
-            duplicate_binding,
-            wrong_binding,
-        ],
-        single,
-        dual,
-    })
-}
-
-type HeaderAuthorityRow = (
-    &'static str,
-    &'static [HeaderFixtureSlot],
-    bool,
-    Option<&'static str>,
-);
-
-#[test]
-fn credential_and_account_slots_are_complete_exact_and_nonduplicated() -> Result<(), TestError> {
-    use HeaderFixtureSlot::{
-        Content, DuplicateSecondaryAccount, Primary, PrimaryAccount, Secondary, SecondaryAccount,
-        WrongSecondaryAccount,
-    };
-    let fixture = header_authority_fixture()?;
-    let rows: &[HeaderAuthorityRow] = &[
-        ("missing secondary", &[Content], false, Some("slots")),
-        (
-            "duplicate secondary",
-            &[Secondary, Secondary, Content],
-            false,
-            Some("slots"),
-        ),
-        (
-            "missing secondary and accounts",
-            &[Primary, Content],
-            true,
-            Some("slots"),
-        ),
-        (
-            "exact",
-            &[
-                SecondaryAccount,
-                Primary,
-                Content,
-                Secondary,
-                PrimaryAccount,
-            ],
-            true,
-            None,
-        ),
-        (
-            "reversed",
-            &[
-                PrimaryAccount,
-                Secondary,
-                Content,
-                Primary,
-                SecondaryAccount,
-            ],
-            true,
-            None,
-        ),
-        (
-            "missing secondary account",
-            &[Primary, Secondary, PrimaryAccount, Content],
-            true,
-            Some("slots"),
-        ),
-        (
-            "duplicate secondary account",
-            &[
-                Primary,
-                Secondary,
-                PrimaryAccount,
-                SecondaryAccount,
-                DuplicateSecondaryAccount,
-                Content,
-            ],
-            true,
-            Some("slots"),
-        ),
-        (
-            "wrong secondary account",
-            &[
-                Primary,
-                Secondary,
-                PrimaryAccount,
-                WrongSecondaryAccount,
-                Content,
-            ],
-            true,
-            Some("binding"),
-        ),
-    ];
-    for (label, slots, dual, expected) in rows {
-        let bindings = slots
-            .iter()
-            .map(|slot| fixture.bindings[*slot as usize].clone())
-            .collect::<Vec<_>>();
-        let authority = if *dual {
-            &fixture.dual
-        } else {
-            &fixture.single
-        };
-        let actual = match validate_header_authority(&bindings, authority) {
-            Ok(()) => None,
-            Err(ResponsesAttemptBuildError::AuthSlots) => Some("slots"),
-            Err(ResponsesAttemptBuildError::Binding) => Some("binding"),
-            Err(error) => panic!("{label}: unexpected error {error:?}"),
-        };
-        assert_eq!(&actual, expected, "{label}");
-    }
-    Ok(())
-}
-
 #[test]
 fn response_head_guard_retains_opaque_lease_until_explicit_release() -> Result<(), TestError> {
     #[derive(Debug)]
@@ -3370,7 +2936,7 @@ fn response_head_guard_retains_opaque_lease_until_explicit_release() -> Result<(
     let prepared = ResponsesPreparedPhysicalRequest::new(
         attempt_binding(1, 1)?,
         request(b"{}", "Bearer secret")?,
-        ResponsesCredentialAuthority::secondary(openai_generation_fingerprint(b"generation")),
+        ResponsesCredentialAuthority::new(openai_generation_fingerprint(b"generation")),
         header_bindings(),
         DropProbe(Arc::clone(&dropped)),
     );
@@ -3492,27 +3058,6 @@ const CREATED: &str = concat!(
 );
 
 #[test]
-fn secondary_slots_fail_before_attempt_execution_when_ledger_is_single_slot() {
-    assert!(matches!(
-        validate_auth_slots(
-            LedgerPolicy::RESPONSES_FAMILY,
-            ResponsesAuthSlots::Secondary
-        ),
-        Err(ResponsesAttemptBuildError::AuthSlots)
-    ));
-    assert!(matches!(
-        validate_auth_slots(
-            LedgerPolicy::RESPONSES_FAMILY,
-            ResponsesAuthSlots::PrimaryAndSecondary
-        ),
-        Err(ResponsesAttemptBuildError::AuthSlots)
-    ));
-    assert!(
-        validate_auth_slots(LedgerPolicy::OPENAI_STRICT, ResponsesAuthSlots::Secondary).is_ok()
-    );
-}
-
-#[test]
 fn delayed_body_delivers_available_observation_and_saturation_preserves_terminal() -> TestResult {
     let (observations, mut receiver) = mpsc::channel(1);
     let mut collector = codex_projector(ResponsesStreamLimits::default())?;
@@ -3571,35 +3116,6 @@ fn closed_observation_channel_records_gap_without_affecting_decoder() -> TestRes
     delivery.deliver(decoded);
     assert_eq!(delivery.observations_delivered, 0);
     assert_eq!(delivery.observations_dropped, 1);
-    Ok(())
-}
-
-#[test]
-fn strict_secondary_and_dual_slots_are_reserved_and_revalidated() -> Result<(), TestError> {
-    for slots in [
-        ResponsesAuthSlots::Secondary,
-        ResponsesAuthSlots::PrimaryAndSecondary,
-    ] {
-        let core = FamilyAttemptCore::new_with_policy(LedgerPolicy::OPENAI_STRICT);
-        core.mark_admitted()?;
-        core.mark_service_admitted()?;
-        core.physical_request_started()?;
-        let generation = core.observations_ref().reserve_auth(slots.mask())?;
-        assert_eq!(generation, 1);
-        core.observations_ref()
-            .validate_auth(generation, slots.mask())?;
-    }
-
-    let family = FamilyAttemptCore::new_with_policy(LedgerPolicy::RESPONSES_FAMILY);
-    family.mark_admitted()?;
-    family.mark_service_admitted()?;
-    family.physical_request_started()?;
-    assert!(
-        family
-            .observations_ref()
-            .reserve_auth(ResponsesAuthSlots::Secondary.mask())
-            .is_err()
-    );
     Ok(())
 }
 
@@ -3834,7 +3350,6 @@ async fn shared_grok_length_text_crosses_joined_model_boundary_once() -> TestRes
         64,
         false,
         None,
-        ResponsesHostedProgramContext::default(),
         false,
         true,
         true,
@@ -3920,7 +3435,6 @@ async fn a_call_cut_off_by_the_output_bound_fails_as_output_limit() -> TestResul
         64,
         false,
         None,
-        ResponsesHostedProgramContext::default(),
         false,
         true,
         true,
@@ -3992,15 +3506,8 @@ async fn shared_model_host_incomplete_arguments_deadline_is_diagnostic_and_joine
             origin,
             openai_generation_fingerprint(b"unfinished-arguments"),
         );
-        let (execution, service, context, _, _) = prepared_model_host(
-            client,
-            Arc::clone(&dialect),
-            capacity,
-            true,
-            None,
-            ResponsesHostedProgramContext::default(),
-            false,
-        )?;
+        let (execution, service, context, _, _) =
+            prepared_model_host(client, Arc::clone(&dialect), capacity, true, None, false)?;
         let stream = start_prepared_responses_model_call(
             execution,
             service,
@@ -4122,15 +3629,8 @@ async fn shared_model_host_completed_sse_projects_assistant_continuation() -> Te
         origin,
         openai_generation_fingerprint(b"explicit-end-turn-continuation"),
     );
-    let (execution, service, context, _, _) = prepared_model_host(
-        client,
-        dialect,
-        64,
-        true,
-        None,
-        ResponsesHostedProgramContext::default(),
-        false,
-    )?;
+    let (execution, service, context, _, _) =
+        prepared_model_host(client, dialect, 64, true, None, false)?;
     let stream = start_prepared_responses_model_call(
         execution,
         service,
@@ -4162,15 +3662,8 @@ async fn shared_model_host_first_poll_admits_and_projects_all_semantic_delta_kin
     let (client, origin, peer) = responding_wire_peer(response).await?;
     let generation = openai_generation_fingerprint(b"shared-model-host-delta-generation");
     let dialect = wire_dialect(origin, generation);
-    let (execution, service, context, _, artifact_binding) = prepared_model_host(
-        client,
-        Arc::clone(&dialect),
-        64,
-        true,
-        None,
-        ResponsesHostedProgramContext::default(),
-        false,
-    )?;
+    let (execution, service, context, _, artifact_binding) =
+        prepared_model_host(client, Arc::clone(&dialect), 64, true, None, false)?;
 
     let start = start_prepared_responses_model_call(
         execution,
@@ -4228,73 +3721,14 @@ async fn shared_model_host_first_poll_admits_and_projects_all_semantic_delta_kin
 }
 
 #[tokio::test]
-async fn shared_model_host_terminal_uses_exact_prior_hosted_program_state() -> TestResult {
-    let body = concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_ptc_later\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"gpt-test\"}}\n\n",
-        "event: response.completed\n",
-        "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_ptc_later\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-test\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_later\",\"call_id\":\"call_later\",\"name\":\"lookup\",\"arguments\":\"{}\",\"caller\":{\"type\":\"program\",\"caller_id\":\"pc_prior\"}}]}}\n\n"
-    );
-    let response = stream_response(body.as_bytes());
-    let (client, origin, peer) = responding_wire_peer(response).await?;
-    let generation = openai_generation_fingerprint(b"shared-model-host-prior-program");
-    let dialect = wire_dialect(origin, generation);
-    let hosted_programs = ResponsesHostedProgramContext::test_openai_platform_live_program(
-        "program_prior",
-        "pc_prior",
-        "fp-prior",
-    )?;
-    let (execution, service, context, _, _) =
-        prepared_model_host(client, dialect, 8, true, None, hosted_programs, true)?;
-    let stream = start_prepared_responses_model_call(
-        execution,
-        service,
-        context,
-        Instant::now() + Duration::from_secs(5),
-    )
-    .await?;
-    let events = collect_model_events(stream)
-        .await
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
-    let terminal = events
-        .iter()
-        .find_map(|event| match event {
-            ModelEvent::ResponseCompleted(response) => Some(response),
-            _ => None,
-        })
-        .ok_or_else(|| io::Error::other("prior-program execution omitted terminal"))?;
-    assert!(terminal.output().iter().any(|item| {
-        item.blocks().iter().any(|block| {
-            matches!(
-                block,
-                ContentBlock::ToolCall(call)
-                    if call.correlation().caller_lineage()
-                        .provider_programmatic_execution_id() == Some("pc_prior")
-            )
-        })
-    }));
-    let (_, accepts) = peer.await??;
-    assert_eq!(accepts, 1);
-    Ok(())
-}
-
-#[tokio::test]
 async fn shared_model_host_loss_is_observational_terminal_is_self_validating_and_drop_cancels_join()
 -> TestResult {
     let response = stream_response(&mixed_model_sse());
     let (client, origin, peer) = responding_wire_peer(response).await?;
     let generation = openai_generation_fingerprint(b"shared-model-host-gap-generation");
     let dialect = wire_dialect(origin, generation);
-    let (execution, service, context, cancellation, _) = prepared_model_host(
-        client,
-        dialect,
-        1,
-        true,
-        None,
-        ResponsesHostedProgramContext::default(),
-        false,
-    )?;
+    let (execution, service, context, cancellation, _) =
+        prepared_model_host(client, dialect, 1, true, None, false)?;
     let stream = start_prepared_responses_model_call(
         execution,
         service,
@@ -4330,15 +3764,8 @@ async fn shared_model_host_loss_is_observational_terminal_is_self_validating_and
         endpoint.tls_identity,
     )?;
     let dialect = wire_dialect(endpoint.origin, generation);
-    let (execution, service, context, cancellation, _) = prepared_model_host(
-        client,
-        dialect,
-        1,
-        false,
-        None,
-        ResponsesHostedProgramContext::default(),
-        false,
-    )?;
+    let (execution, service, context, cancellation, _) =
+        prepared_model_host(client, dialect, 1, false, None, false)?;
     let stream = start_prepared_responses_model_call(
         execution,
         service,
@@ -4402,15 +3829,8 @@ async fn shared_model_host_maps_missing_and_duplicate_terminals() -> TestResult 
 
     let (client, origin, peer) = responding_wire_peer(stream_response(&duplicate)).await?;
     let dialect = wire_dialect(origin, generation);
-    let (execution, service, context, _, _) = prepared_model_host(
-        client,
-        dialect,
-        4,
-        false,
-        None,
-        ResponsesHostedProgramContext::default(),
-        false,
-    )?;
+    let (execution, service, context, _, _) =
+        prepared_model_host(client, dialect, 4, false, None, false)?;
     let stream = start_prepared_responses_model_call(
         execution,
         service,
@@ -4449,7 +3869,6 @@ async fn shared_model_host_maps_rate_limit_through_provider_hook() -> TestResult
         4,
         false,
         Some(rate_limit_error_hook),
-        ResponsesHostedProgramContext::default(),
         false,
     )?;
     let stream = start_prepared_responses_model_call(
@@ -4477,15 +3896,8 @@ async fn shared_model_host_maps_cancellation_without_dispatch() -> TestResult {
     let generation = openai_generation_fingerprint(b"shared-model-host-error-generation");
     let client = Client::new(Limits::default())?;
     let dialect = wire_dialect(Origin::parse("https://example.test")?, generation);
-    let (execution, service, context, cancellation, _) = prepared_model_host(
-        client,
-        dialect,
-        4,
-        false,
-        None,
-        ResponsesHostedProgramContext::default(),
-        false,
-    )?;
+    let (execution, service, context, cancellation, _) =
+        prepared_model_host(client, dialect, 4, false, None, false)?;
     cancellation.cancel();
     let stream = start_prepared_responses_model_call(
         execution,
@@ -4831,7 +4243,7 @@ async fn an_in_band_rate_limit_or_overload_is_replayed_only_for_a_cost_only_turn
             let (sender, mut observations) = mpsc::channel(64);
             let attempt = attempt_with_safety(&data, CancellationToken::new(), safety)?
                 .with_observations(sender);
-            let ledger = attempt.core.observations();
+            let core = attempt.core.clone();
             let service =
                 ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
             let response = service.execute(attempt).await?;
@@ -4860,7 +4272,7 @@ async fn an_in_band_rate_limit_or_overload_is_replayed_only_for_a_cost_only_turn
                 assert!(!response.terminal().is_completed(), "{fault:?}");
                 assert_eq!(response.facts().physical_attempts(), 1, "{fault:?}");
                 assert!(retries.is_empty(), "{fault:?}");
-                assert!(ledger.is_logically_terminal(), "{fault:?}");
+                assert!(!core.is_service_admitted(), "{fault:?}");
             }
             assert_eq!(peer.await??.len(), if replays { 2 } else { 1 });
         }
@@ -4870,7 +4282,7 @@ async fn an_in_band_rate_limit_or_overload_is_replayed_only_for_a_cost_only_turn
 
 /// Runs one cost-only attempt against a peer that answers its requests with
 /// `bodies` in order; returns the response, the observations, whether the
-/// ledger is logically terminal, and how many requests the peer saw.
+/// core is logically terminal, and how many requests the peer saw.
 async fn serve_in_band_refusals(
     bodies: Vec<Vec<u8>>,
     fingerprint_seed: &[u8],
@@ -4896,12 +4308,12 @@ async fn serve_in_band_refusals(
         Instant::now() + Duration::from_secs(30),
     )
     .with_observations(sender);
-    let ledger = attempt.core.observations();
+    let core = attempt.core.clone();
     let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = service.execute(attempt).await?;
     let seen = drain_observations(&mut observations);
     let sends = peer.await??.len();
-    Ok((response, seen, ledger.is_logically_terminal(), sends))
+    Ok((response, seen, !core.is_service_admitted(), sends))
 }
 
 fn rate_limited_failure(sequence: u64) -> serde_json::Value {
@@ -5212,12 +4624,12 @@ async fn a_stream_cut_after_a_local_tool_call_began_is_replayed() -> TestResult 
     let data = attempt_data(&client, &authorization)?;
     let (sender, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?.with_observations(sender);
-    let ledger = attempt.core.observations();
+    let core = attempt.core.clone();
     let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = service.execute(attempt).await?;
     assert!(response.terminal().is_completed());
     assert_eq!(response.facts().physical_attempts(), 2);
-    assert!(ledger.is_logically_terminal());
+    assert!(!core.is_service_admitted());
     assert!(
         drain_observations(&mut observations)
             .iter()
@@ -5268,14 +4680,14 @@ async fn replay_wait_is_not_bounded_by_first_generation_head_deadline() -> TestR
         executable_attempt(&data, CancellationToken::new())?.with_observations(sender);
     attempt.dispatch_timeout = HEAD_BUDGET;
     attempt.deadline = Instant::now() + attempt.dispatch_timeout;
-    let ledger = attempt.core.observations();
+    let core = attempt.core.clone();
     let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = timeout(Duration::from_secs(30), service.execute(attempt))
         .await
         .map_err(|_| "replay did not finish")??;
     assert!(response.terminal().is_completed());
     assert_eq!(response.facts().physical_attempts(), 2);
-    assert!(ledger.is_logically_terminal());
+    assert!(!core.is_service_admitted());
     assert!(
         drain_observations(&mut observations)
             .iter()
@@ -5309,15 +4721,8 @@ async fn shared_model_host_replays_a_cut_stream_as_a_fresh_response() -> TestRes
     ])
     .await?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"model-host-cut"));
-    let (execution, service, context, _, _) = prepared_model_host(
-        client,
-        dialect,
-        64,
-        false,
-        None,
-        ResponsesHostedProgramContext::default(),
-        false,
-    )?;
+    let (execution, service, context, _, _) =
+        prepared_model_host(client, dialect, 64, false, None, false)?;
     let stream = start_prepared_responses_model_call(
         execution,
         service,
@@ -5362,12 +4767,12 @@ async fn in_band_content_policy_refusal_never_replays() -> TestResult {
         let (sender, mut observations) = mpsc::channel(64);
         let attempt = attempt_with_safety(&data, CancellationToken::new(), ReplaySafety::CostOnly)?
             .with_observations(sender);
-        let ledger = attempt.core.observations();
+        let core = attempt.core.clone();
         let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
         let response = service.execute(attempt).await?;
         assert!(!response.terminal().is_completed());
         assert_eq!(response.facts().physical_attempts(), 1);
-        assert!(ledger.is_logically_terminal());
+        assert!(!core.is_service_admitted());
         assert!(
             !drain_observations(&mut observations)
                 .iter()
@@ -5470,27 +4875,17 @@ async fn unreplayed_in_band_refusals_finalize_workflows_and_retry_disabled_turns
                 Instant::now() + Duration::from_secs(5),
             )
             .with_observations(sender);
-            let lifecycle = attempt.core.lifecycle();
-            let ledger = attempt.core.observations();
+            let core = attempt.core.clone();
             let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
             let response = service.execute(attempt).await?;
             assert!(!response.terminal().is_completed());
-            assert_eq!(
-                lifecycle.load(Ordering::Acquire),
-                crate::exchange::attempt::FAILED
-            );
-            assert!(ledger.is_logically_terminal());
-            assert_eq!(
-                response.facts(),
-                TerminalFacts::from_snapshot(ledger.snapshot())
-                    .with_summary(ledger.attempt_summary())
-            );
+            assert!(!core.is_service_admitted());
+            assert_eq!(response.facts(), core.terminal_facts());
             assert_eq!(response.facts().physical_attempts(), 1);
             assert_eq!(
                 response.facts().provider_acceptance(),
                 ProviderAcceptance::Accepted
             );
-            assert!(!ledger.snapshot().logical_success);
             assert!(
                 drain_observations(&mut observations)
                     .iter()

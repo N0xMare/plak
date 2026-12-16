@@ -3,10 +3,10 @@ use std::future::ready;
 
 use futures_channel::mpsc;
 use futures_util::SinkExt as _;
-use plakous_model::{ModelRetryCause, ModelRetryLoss, ModelTransportFault};
+use plakous_model::{ModelRetryLoss, ModelTransportFault};
 
 use super::*;
-use crate::exchange::attempt::{LedgerPolicy, PhysicalRequestOutcome};
+use crate::exchange::attempt::PhysicalRequestOutcome;
 
 type Terminal = &'static str;
 type Step = (PhysicalRequestOutcome, GenerationEnd<Terminal>);
@@ -19,7 +19,7 @@ enum Outcome {
 }
 
 struct Script {
-    ledger: PhysicalRequestLedger,
+    core: FamilyAttemptCore,
     steps: VecDeque<Step>,
     generations: Vec<Generation>,
     reauthorizations: Vec<bool>,
@@ -30,10 +30,13 @@ struct Script {
 
 impl Script {
     fn new<const N: usize>(steps: [Step; N]) -> Self {
-        let ledger = PhysicalRequestLedger::new(LedgerPolicy::RESPONSES_FAMILY);
-        assert!(ledger.admit_service().is_ok());
+        let core = FamilyAttemptCore::default();
+        assert!(
+            core.admit(crate::exchange::attempt::ReplaySafety::CostOnly)
+                .is_ok()
+        );
         Self {
-            ledger,
+            core,
             steps: steps.into(),
             generations: Vec::new(),
             reauthorizations: Vec::new(),
@@ -48,8 +51,8 @@ impl FamilyExchangeHooks for Script {
     type Result = Outcome;
     type Terminal = Terminal;
 
-    fn ledger(&self) -> &PhysicalRequestLedger {
-        &self.ledger
+    fn core(&self) -> &FamilyAttemptCore {
+        &self.core
     }
 
     fn exchange(
@@ -60,8 +63,8 @@ impl FamilyExchangeHooks for Script {
             panic!("unexpected extra dispatch")
         };
         self.generations.push(generation);
-        assert!(self.ledger.physical_request_started().is_ok());
-        assert!(self.ledger.physical_request_finished(outcome).is_ok());
+        assert!(self.core.physical_request_started().is_ok());
+        assert!(self.core.physical_request_finished(outcome).is_ok());
         ready(end)
     }
 
@@ -234,33 +237,4 @@ async fn the_hard_deadline_can_expire_while_a_retry_notice_waits_for_capacity() 
     assert_eq!(script.notices.len(), 1);
     assert_eq!(script.notices[0].delay(), retry_delay);
     assert_eq!(script.reauthorizations, [false; 0]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn record_rejection_forces_a_fresh_connection_for_only_the_next_generation() {
-    let rejected_record = (
-        PhysicalRequestOutcome::DefiniteRejection,
-        GenerationEnd::Retry {
-            terminal: "record rejected",
-            failure: RetryFailure::record_rejection_fixture(),
-        },
-    );
-    let mut script = Script::new([rejected_record, busy(Duration::ZERO), finished()]);
-    let outcome = host(RetryDelivery::BeforeDelay)
-        .run(&mut script, &CancellationToken::new())
-        .await;
-
-    assert_eq!(outcome, Outcome::Finished("terminal", false));
-    assert_eq!(
-        script.notices[0].cause(),
-        ModelRetryCause::RecordRejectedInTransit
-    );
-    assert_eq!(
-        script
-            .generations
-            .iter()
-            .map(|generation| generation.fresh_connection)
-            .collect::<Vec<_>>(),
-        [false, true, false]
-    );
 }

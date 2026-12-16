@@ -49,10 +49,9 @@ use crate::families::responses::{
     PreparedResponsesAttempt, ResponsesAttempt, ResponsesAttemptError, ResponsesAttemptFuture,
     ResponsesAttemptResponse, ResponsesAttemptTerminal, ResponsesCanonicalDialectData,
     ResponsesCanonicalObservationProjector, ResponsesContentPart, ResponsesFamilyStreamError,
-    ResponsesFamilyStreamEvent, ResponsesHostedProgramContext, ResponsesHttpService,
-    ResponsesHttpStatusClass, ResponsesObservation, ResponsesOutputItem,
-    ResponsesTerminalProjection, project_canonical_terminal_with_hosted_programs,
-    seal_responses_family_artifact,
+    ResponsesFamilyStreamEvent, ResponsesHttpService, ResponsesHttpStatusClass,
+    ResponsesObservation, ResponsesOutputItem, ResponsesTerminalProjection,
+    project_canonical_terminal, seal_responses_family_artifact,
 };
 
 /// Optional dialect hook for error facts not normalized by the family host.
@@ -137,7 +136,7 @@ pub(super) fn http_status_error(
         ResponsesHttpStatusClass::Unknown => ModelErrorKind::Protocol,
     };
     // A definite client-side refusal is permanent for this request even
-    // when the acceptance ledger classified it as pre-acceptance.
+    // when the provider rejected it before acceptance.
     let retryability = if matches!(
         kind,
         ModelErrorKind::Authentication
@@ -177,7 +176,6 @@ pub struct PreparedResponsesModelExecution {
     canonical: ResponsesCanonicalDialectData,
     terminal_ids: CanonicalIdSources,
     observation_ids: CanonicalIdSources,
-    hosted_programs: ResponsesHostedProgramContext,
     plan: ValidatedRequestPlan,
     artifact_binding: ResponsesArtifactBinding,
     clock: Arc<dyn Clock>,
@@ -200,7 +198,6 @@ impl PreparedResponsesModelExecution {
         canonical: ResponsesCanonicalDialectData,
         terminal_ids: CanonicalIdSources,
         observation_ids: CanonicalIdSources,
-        hosted_programs: ResponsesHostedProgramContext,
         plan: ValidatedRequestPlan,
         artifact_binding: ResponsesArtifactBinding,
         clock: Arc<dyn Clock>,
@@ -240,7 +237,6 @@ impl PreparedResponsesModelExecution {
             canonical,
             terminal_ids,
             observation_ids,
-            hosted_programs,
             plan,
             artifact_binding,
             clock,
@@ -300,7 +296,6 @@ where
             canonical,
             terminal_ids,
             observation_ids,
-            hosted_programs,
             plan,
             artifact_binding,
             clock,
@@ -350,7 +345,7 @@ where
                 attempt.journal_decoder = Some(Arc::new(journal::Decoder {
                     descriptor,
                     canonical: canonical.clone(),
-                    hosted_programs: hosted_programs.clone(),
+                    reserved: journal::EmptyContinuation::default(),
                     content_filter_retry,
                     hosted_effects_possible: attempt.binding().operation().replay_safety()
                         == crate::exchange::attempt::ReplaySafety::ServerEffect,
@@ -375,15 +370,13 @@ where
             receiver,
             observation_state: ObservationState::Open,
             queued: std::vec::IntoIter::default(),
-            observation: ResponsesCanonicalObservationProjector::new_with_hosted_programs(
+            observation: ResponsesCanonicalObservationProjector::new(
                 canonical.clone(),
                 plan.digest(),
                 None,
                 observation_ids.clone(),
-                hosted_programs.clone(),
             ),
             observation_ids,
-            hosted_programs,
             canonical,
             terminal_ids,
             plan,
@@ -410,7 +403,6 @@ struct ResponsesJoinedModelStream {
     queued: std::vec::IntoIter<plakous_model::ModelEvent>,
     observation: ResponsesCanonicalObservationProjector,
     observation_ids: CanonicalIdSources,
-    hosted_programs: ResponsesHostedProgramContext,
     canonical: ResponsesCanonicalDialectData,
     terminal_ids: CanonicalIdSources,
     plan: ValidatedRequestPlan,
@@ -597,13 +589,12 @@ impl ResponsesJoinedModelStream {
                 ));
             }
         };
-        let canonical = project_canonical_terminal_with_hosted_programs(
+        let canonical = project_canonical_terminal(
             &projection,
             &self.canonical,
             self.plan.digest(),
             Some(self.plan.request()),
             &self.terminal_ids,
-            self.hosted_programs.clone(),
         )
         .map_err(|error| {
             let diagnostic = match error {
@@ -706,12 +697,11 @@ impl ResponsesJoinedModelStream {
     /// Announces a replay. When the failed request's output is discarded the
     /// replay projects from a fresh projector, as a new response.
     fn restart_observation(&mut self) {
-        self.observation = ResponsesCanonicalObservationProjector::new_with_hosted_programs(
+        self.observation = ResponsesCanonicalObservationProjector::new(
             self.canonical.clone(),
             self.plan.digest(),
             None,
             self.observation_ids.clone(),
-            self.hosted_programs.clone(),
         );
         self.observation_state = ObservationState::Open;
     }

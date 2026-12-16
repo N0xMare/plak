@@ -5,7 +5,7 @@
 //! indexes; it never clones or retains the request, stable prefix, or complete
 //! segmented history.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::families::responses::{
@@ -13,14 +13,14 @@ use crate::families::responses::{
     ResponsesArtifactBinding, ResponsesArtifactCodec, ResponsesReplayPurpose,
     ResponsesSemanticRevisions, ResponsesStorageMode,
 };
-use input::{ToolResultMatches, derive_tool_calls, lower_item};
 #[cfg(test)]
-use input::{lower_program_caller, lower_tool_result};
+use input::lower_tool_result;
+use input::{ToolResultMatches, derive_tool_calls, lower_item};
 use plakous_model::{
     ActiveFamilyArtifact, Actor, CachePolicy, CallId, CompactionBlock,
     CompiledProviderConfiguration, CompiledToolProjectionV2, ConfiguredTool, ContentBlock,
     ConversationItem, Digest, DigestDomain, EffectiveProviderConfiguration, FamilyPolicyEnvelope,
-    HostedTool, ImageDetailHint, MediaSource, ModelFamilyId, ModelId, ModelImplementationIdentity,
+    ImageDetailHint, MediaSource, ModelFamilyId, ModelId, ModelImplementationIdentity,
     ModelRequest, OpaqueFallback, OutputBoundDisposition, OutputFormat, ParallelToolDisposition,
     ProcessingTierDisposition, ProjectedToolDefinitionV2, ProtocolId, Provenance,
     ProviderConfigurationError, ProviderStorageDisposition, ReasoningEffort,
@@ -39,26 +39,24 @@ pub use policy::{
     compile_provider_configuration_with_implementation_and_router_policy,
 };
 pub(in crate::families::responses) use replay::validate_authority_for_config;
-use replay::{
-    ReplayAuthority, exact_output_replay, omit_output_only_input_fields, replay_authority,
-    replay_output_for_policy, replay_output_item, select_replay, validate_output_replay_sequence,
-    validate_replay_context,
-};
 pub use replay::{
     ResponsesArtifactReplayBridge, ResponsesOutputReplayCoordinate, ResponsesPrefixBinding,
     ResponsesReplayContext, ResponsesReplayKind, ResponsesRequestAuthority,
 };
+use replay::{
+    exact_output_replay, omit_output_only_input_fields, replay_output_for_policy, select_replay,
+};
 #[cfg(test)]
 use replay::{operation_authority_digest, prefix_binding_digest};
 use serde::Serialize;
-use serde_json::{Map, Value, json, value::RawValue};
 #[cfg(test)]
-use tools::lower_allowed_callers;
+use serde_json::value::RawValue;
+use serde_json::{Map, Value, json};
 pub use tools::{
     canonical_local_tools, is_string_custom_tool_definition,
     is_unprojected_string_custom_tool_definition,
 };
-use tools::{lower_hosted_tool, lower_projected_tool_choice, lower_tool_definitions};
+use tools::{lower_projected_tool_choice, lower_tool_definitions};
 
 use crate::families::responses::ResponsesCanonicalTool;
 use crate::families::responses::project::replay::validate_output_semantic_pair;
@@ -499,6 +497,14 @@ impl ResponsesRequestPolicy {
         let mut policy = Self::openai_codex(true, false, encrypted_reasoning_include);
         policy.instruction_placement = InstructionPlacementPolicy::CodexResponsesLite;
         policy
+    }
+
+    pub(super) const fn uses_codex_instructions(self) -> bool {
+        matches!(
+            self.instruction_placement,
+            InstructionPlacementPolicy::CodexDeveloperInstructions
+                | InstructionPlacementPolicy::CodexResponsesLite
+        )
     }
 
     /// Whether this request uses the authenticated Codex Responses Lite wire.
@@ -1044,7 +1050,15 @@ pub fn lower_responses_request(
             return Err(ResponsesRequestOptionError::ProcessProjectionUnavailable.into());
         }
     }
-    validate_replay_context(request, config)?;
+    let replay_mode = select_replay(request, config)?;
+    if !request.hosted_tools().is_empty()
+        || request.tools().iter().any(|tool| {
+            tool.execution() != ToolExecutionDisposition::Local
+                || tool.caller() != ToolCallerDisposition::DirectOnly
+        })
+    {
+        return Err(ResponsesRequestOptionError::NativeOptions.into());
+    }
     let native_compact = is_native_compaction_request(request);
     if !native_compact && !request.native().entries().is_empty() {
         return Err(ResponsesRequestOptionError::NativeOptions.into());
@@ -1062,12 +1076,10 @@ pub fn lower_responses_request(
         return Err(ResponsesRequestOptionError::StopSequences.into());
     }
 
-    let replay_mode = select_replay(request, config)?;
     let prefix = match &replay_mode {
         ResponsesReplayMode::Full => 0,
         ResponsesReplayMode::PreviousResponse { prefix_items, .. } => *prefix_items,
     };
-    validate_output_replay_sequence(request, config, prefix)?;
     let input_items = request.input().items();
 
     let mut custom_tools = request
@@ -1093,7 +1105,7 @@ pub fn lower_responses_request(
     if !custom_tools.is_empty() && config.policy.custom_tools == CustomToolPolicy::Reject {
         return Err(ResponsesRequestOptionError::CustomTools.into());
     }
-    let tool_calls = derive_tool_calls(request, config, &custom_tools, prefix)?;
+    let tool_calls = derive_tool_calls(request, config, &custom_tools)?;
     let mut tool_results = ToolResultMatches::new(&tool_calls);
     tool_results.match_prefix(input_items.iter().take(prefix), config)?;
 
@@ -1130,15 +1142,7 @@ pub fn lower_responses_request(
         input.insert(0, message_item("system", vec![input_text_part(text)]));
     }
 
-    let mut tools = lower_tool_definitions(
-        request.tools(),
-        request.tool_projection(),
-        config,
-        &custom_tools,
-    )?;
-    for hosted in request.hosted_tools() {
-        tools.push(lower_hosted_tool(*hosted));
-    }
+    let tools = lower_tool_definitions(request.tools(), request.tool_projection(), config)?;
     let mut body = Map::new();
     body.insert("model".to_owned(), json!(config.model.as_str()));
     body.insert("input".to_owned(), Value::Array(input));
@@ -1175,11 +1179,7 @@ pub fn lower_responses_request(
             Value::String(instructions.clone()),
         );
     }
-    let codex_instructions = matches!(
-        config.policy.instruction_placement,
-        InstructionPlacementPolicy::CodexDeveloperInstructions
-            | InstructionPlacementPolicy::CodexResponsesLite
-    );
+    let codex_instructions = config.policy.uses_codex_instructions();
     // Codex derives prefix item ids from the thread's cache affinity, so
     // retries and reopened sessions keep their identity.
     let affinity_bytes = || {
@@ -1192,9 +1192,6 @@ pub fn lower_responses_request(
     if config.policy.is_codex_responses_lite() {
         if matches!(request.reasoning(), ReasoningPolicy::Disabled) {
             return Err(ResponsesRequestOptionError::UnknownReasoningPolicy.into());
-        }
-        if !request.hosted_tools().is_empty() {
-            return Err(ResponsesRequestOptionError::NativeOptions.into());
         }
         affinity_bytes()?;
         if !tools.is_empty() {
@@ -1241,10 +1238,7 @@ pub fn lower_responses_request(
             body.insert("parallel_tool_calls".to_owned(), Value::Bool(parallel));
         }
     }
-    if config.policy.tool_choice == ToolChoiceFieldPolicy::Always
-        || !request.tools().is_empty()
-        || !request.hosted_tools().is_empty()
-    {
+    if config.policy.tool_choice == ToolChoiceFieldPolicy::Always || !request.tools().is_empty() {
         body.insert(
             "tool_choice".to_owned(),
             lower_projected_tool_choice(request, &custom_tools)?,

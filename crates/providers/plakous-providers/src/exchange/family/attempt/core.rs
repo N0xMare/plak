@@ -1,316 +1,193 @@
-//! Admission and physical observations for all wire families.
+//! One retry history shared by the request driver and its event sink.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::facts::PhysicalRequestOutcome;
-use super::ledger::{
-    AttemptObservationError, AuthReservationError, AuthReservationMask, LedgerPolicy,
-    ObservationSnapshot, PhysicalRequestLedger,
+use super::{
+    AttemptPhase, AttemptRetryDecline, AttemptSummary, FailurePoint, PhysicalRequestOutcome,
+    ProviderAcceptance, ProviderRefusal, ReplaySafety, TerminalFacts,
 };
-use super::lifecycle::{
-    ADMITTED, AttemptLifecycleError, DECODED, FAILED, PREPARED, TERMINAL, begin_decoding,
-    claim_protocol_failure, is_active, mark_decoded, resume_after_interrupted_stream,
-};
-use super::terminal::TerminalFacts;
-use super::{ReplaySafety, ServiceAdmissionSeal};
 
-/// Failure of a pure family-attempt core transition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[non_exhaustive]
 pub enum FamilyCoreError {
-    /// Codec/service admission is invalid for the current lifecycle phase.
-    #[error("attempt cannot enter admission from its current state")]
+    #[error("invalid request admission")]
     InvalidAdmission,
-    /// The attempt has not crossed the required admission boundary.
-    #[error("terminal work requires an admitted attempt")]
+    #[error("no active physical request")]
     NotAdmitted,
-    /// Lifecycle phase transition was invalid.
-    #[error("attempt cannot commit a terminal response from its current state")]
+    #[error("response contradicts provider acceptance")]
     InvalidTerminalState,
-    /// Physical-request observation failed.
-    #[error(transparent)]
-    Observation(#[from] AttemptObservationError),
-    /// Auth-slot reservation or validation failed.
-    #[error(transparent)]
-    AuthReservation(#[from] AuthReservationError),
-    /// Pure lifecycle transition failed.
-    #[error(transparent)]
-    Lifecycle(#[from] AttemptLifecycleError),
 }
 
-/// Shared lifecycle atom + physical-request ledger for one logical attempt.
-#[derive(Clone)]
-pub struct FamilyAttemptCore {
-    lifecycle: Arc<AtomicU8>,
-    observations: Arc<PhysicalRequestLedger>,
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Phase {
+    #[default]
+    Prepared,
+    Ready,
+    Sending,
+    Accepted,
+    Closed,
 }
 
-/// Revokes observation authority before an admitted service future is dropped.
-pub struct FamilyAdmission(Option<FamilyAttemptCore>);
+#[derive(Default)]
+struct State {
+    phase: Phase,
+    summary: AttemptSummary,
+    acceptance: ProviderAcceptance,
+    safety: ReplaySafety,
+    visible: bool,
+    success: bool,
+}
 
-impl ServiceAdmissionSeal for FamilyAdmission {
-    fn seal(&mut self) {
-        if let Some(core) = self.0.take() {
-            core.observations.close_service();
-            super::seal_service_attempt(&core.lifecycle);
+impl State {
+    fn acceptance(&self) -> ProviderAcceptance {
+        // Until a refusal proves otherwise, dropping an in-flight request
+        // cannot prove the provider did not accept it.
+        if self.phase == Phase::Sending {
+            self.acceptance.join(ProviderAcceptance::PossiblyAccepted)
+        } else {
+            self.acceptance
         }
     }
 }
 
-impl Drop for FamilyAdmission {
-    fn drop(&mut self) {
-        self.seal();
-    }
-}
+#[derive(Clone, Default)]
+pub struct FamilyAttemptCore(Arc<Mutex<State>>);
 
 impl FamilyAttemptCore {
-    pub(crate) fn admit(&self, safety: ReplaySafety) -> Result<FamilyAdmission, FamilyCoreError> {
-        self.mark_admitted()?;
-        self.mark_service_admitted()?;
-        let admission = FamilyAdmission(Some(self.clone()));
-        if safety == ReplaySafety::ServerEffect {
-            self.declare_server_effect()?;
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn admit(&self, safety: ReplaySafety) -> Result<(), FamilyCoreError> {
+        let mut state = self.state();
+        if state.phase != Phase::Prepared {
+            return Err(FamilyCoreError::InvalidAdmission);
         }
-        Ok(admission)
+        state.safety = safety;
+        state.phase = Phase::Ready;
+        Ok(())
     }
 
-    /// Creates a prepared core with Responses-family ledger policy.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::new_with_policy(LedgerPolicy::RESPONSES_FAMILY)
-    }
-
-    /// Creates a prepared core with an explicit ledger policy.
-    ///
-    /// OpenAI/Codex must use [`LedgerPolicy::OPENAI_STRICT`] (dual-auth slots,
-    /// require-active-request, no clear-service-on-success). Default family
-    /// policy softens those fences — never construct OpenAI attempts via
-    /// [`Self::new`] alone.
-    #[must_use]
-    pub fn new_with_policy(policy: LedgerPolicy) -> Self {
-        Self {
-            lifecycle: Arc::new(AtomicU8::new(PREPARED)),
-            observations: Arc::new(PhysicalRequestLedger::new(policy)),
-        }
-    }
-
-    #[must_use]
-    pub fn lifecycle(&self) -> Arc<AtomicU8> {
-        Arc::clone(&self.lifecycle)
-    }
-
-    #[must_use]
-    pub fn observations(&self) -> Arc<PhysicalRequestLedger> {
-        Arc::clone(&self.observations)
-    }
-
-    #[must_use]
-    pub fn observations_ref(&self) -> &PhysicalRequestLedger {
-        &self.observations
-    }
-
-    /// Marks codec-level admission (`PREPARED → ADMITTED`, idempotent).
-    pub fn mark_admitted(&self) -> Result<(), FamilyCoreError> {
-        match self.lifecycle.compare_exchange(
-            PREPARED,
-            ADMITTED,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => {
-                self.observations.mark_admitted();
-                Ok(())
-            }
-            Err(ADMITTED) => Ok(()),
-            Err(_) => Err(FamilyCoreError::InvalidAdmission),
-        }
-    }
-
-    pub fn ensure_service_admitted(&self) -> Result<(), FamilyCoreError> {
-        if self.observations.is_service_admitted() {
-            Ok(())
-        } else {
-            Err(FamilyCoreError::NotAdmitted)
-        }
-    }
-
-    pub fn mark_service_admitted(&self) -> Result<(), FamilyCoreError> {
-        Ok(self.observations.admit_service()?)
-    }
-
-    /// Reserves and validates the wire family's exact slot set. A different
-    /// generation returns false without granting dispatch authority.
-    ///
-    /// # Errors
-    ///
-    /// Returns a ledger refusal if the slots cannot be reserved or validated.
-    pub fn authorize_generation(
-        &self,
-        generation: u32,
-        slots: AuthReservationMask,
-    ) -> Result<bool, FamilyCoreError> {
-        if self.observations.reserve_auth(slots)? != generation {
-            return Ok(false);
-        }
-        self.observations.validate_auth(generation, slots)?;
-        Ok(true)
-    }
-
-    pub fn declare_server_effect(&self) -> Result<(), FamilyCoreError> {
-        Ok(self.observations.declare_server_effect()?)
+    pub(crate) fn is_service_admitted(&self) -> bool {
+        !matches!(self.state().phase, Phase::Prepared | Phase::Closed)
     }
 
     pub fn physical_request_started(&self) -> Result<(), FamilyCoreError> {
-        Ok(self.observations.physical_request_started()?)
+        let mut state = self.state();
+        if state.phase != Phase::Ready {
+            return Err(FamilyCoreError::InvalidAdmission);
+        }
+        state.summary = AttemptSummary {
+            physical: state
+                .summary
+                .physical
+                .checked_add(1)
+                .ok_or(FamilyCoreError::InvalidAdmission)?,
+            ride_out_physical: state.summary.ride_out_physical,
+            ..AttemptSummary::default()
+        };
+        state.phase = Phase::Sending;
+        Ok(())
     }
 
     pub fn physical_request_finished(
         &self,
         outcome: PhysicalRequestOutcome,
     ) -> Result<(), FamilyCoreError> {
-        Ok(self.observations.physical_request_finished(outcome)?)
+        let mut state = self.state();
+        state.acceptance = match (state.phase, outcome) {
+            (Phase::Sending, PhysicalRequestOutcome::DefiniteRejection) => state.acceptance,
+            (Phase::Sending, PhysicalRequestOutcome::AmbiguousPostSend) => state.acceptance(),
+            (Phase::Sending | Phase::Accepted, PhysicalRequestOutcome::AcceptedDisconnect) => {
+                ProviderAcceptance::Accepted
+            }
+            (Phase::Accepted, _) => return Err(FamilyCoreError::InvalidTerminalState),
+            _ => return Err(FamilyCoreError::NotAdmitted),
+        };
+        state.phase = Phase::Ready;
+        Ok(())
     }
 
-    pub fn observe_provider_accepted(&self) -> Result<(), FamilyCoreError> {
-        Ok(self.observations.provider_accepted()?)
+    pub(crate) fn observe_received_event(&self, hosted: bool) -> Result<(), FamilyCoreError> {
+        let mut state = self.state();
+        if !matches!(state.phase, Phase::Sending | Phase::Accepted) {
+            return Err(FamilyCoreError::NotAdmitted);
+        }
+        state.phase = Phase::Accepted;
+        state.acceptance = ProviderAcceptance::Accepted;
+        if hosted {
+            state.safety = ReplaySafety::ServerEffect;
+        }
+        Ok(())
     }
 
-    pub fn ensure_active(&self) -> Result<(), FamilyCoreError> {
-        if is_active(&self.lifecycle) {
-            Ok(())
-        } else {
-            Err(FamilyCoreError::NotAdmitted)
+    pub(crate) fn observe_after_emit(&self, visible: bool) {
+        if visible {
+            self.state().visible = true;
         }
     }
 
-    pub fn begin_decoding(&self) -> Result<(), FamilyCoreError> {
-        Ok(begin_decoding(&self.lifecycle)?)
-    }
-
-    /// Closes an accepted generation whose stream broke and returns the
-    /// logical attempt to admitted, so a retry may start the next one.
-    pub fn interrupt_stream(&self) -> Result<(), FamilyCoreError> {
-        self.observations
-            .physical_request_finished(PhysicalRequestOutcome::AcceptedDisconnect)?;
-        Ok(resume_after_interrupted_stream(&self.lifecycle)?)
-    }
-
-    pub fn mark_decoded(&self) -> Result<(), FamilyCoreError> {
-        Ok(mark_decoded(&self.lifecycle)?)
-    }
-
-    pub fn mark_terminal(&self) -> Result<(), FamilyCoreError> {
-        self.lifecycle
-            .compare_exchange(DECODED, TERMINAL, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ())
-            .map_err(|_| FamilyCoreError::InvalidTerminalState)
-    }
-
-    pub fn mark_failed(&self) {
-        self.lifecycle.store(FAILED, Ordering::Release);
-        self.observations.close_service();
-    }
-
-    #[must_use]
-    pub fn claim_and_close_protocol_failure(&self) -> bool {
-        if !claim_protocol_failure(&self.lifecycle) {
-            return false;
+    pub(crate) fn terminal_success(&self) -> Result<(), FamilyCoreError> {
+        let mut state = self.state();
+        if state.phase != Phase::Accepted {
+            return Err(FamilyCoreError::InvalidTerminalState);
         }
-        self.observations.close_service();
-        true
+        state.phase = Phase::Closed;
+        state.success = true;
+        Ok(())
     }
 
-    pub fn abandon_active_request(&self) {
-        self.observations.abandon_active_request();
+    pub(crate) fn close(&self) {
+        let mut state = self.state();
+        state.acceptance = state.acceptance();
+        state.phase = Phase::Closed;
+    }
+
+    pub(crate) fn record_failure(
+        &self,
+        point: FailurePoint,
+        phase: Option<&'static str>,
+        refusal: Option<ProviderRefusal>,
+        proven_unsent: bool,
+        decline: Option<&'static str>,
+    ) {
+        let summary = &mut self.state().summary;
+        if matches!(
+            point,
+            FailurePoint::Unreachable | FailurePoint::RequestIncomplete
+        ) {
+            summary.ride_out_physical = summary.ride_out_physical.saturating_add(1);
+        }
+        summary.last_point = Some(point);
+        summary.last_phase = phase.and_then(AttemptPhase::from_label);
+        summary.last_refusal = refusal;
+        summary.proven_unsent = proven_unsent;
+        summary.decline = decline.and_then(AttemptRetryDecline::from_label);
     }
 
     #[must_use]
     pub fn terminal_facts(&self) -> TerminalFacts {
-        TerminalFacts::from_snapshot(self.observations.snapshot())
-            .with_summary(self.observations.attempt_summary())
-    }
-
-    #[must_use]
-    pub fn observation_snapshot(&self) -> ObservationSnapshot {
-        self.observations.snapshot()
-    }
-
-    pub fn observe_received_event(&self, has_hosted_effect: bool) -> Result<(), FamilyCoreError> {
-        self.observations.mark_active_accepted()?;
-        if has_hosted_effect {
-            self.observations.observe_hosted_effect()?;
-        }
-        Ok(())
-    }
-
-    pub fn observe_terminal_response(
-        &self,
-        has_visible_output: bool,
-        has_hosted_effect: bool,
-    ) -> Result<(), FamilyCoreError> {
-        self.observations.mark_active_accepted()?;
-        self.observations.mark_admitted();
-        if has_visible_output {
-            self.observations.mark_visible_output();
-        }
-        if has_hosted_effect {
-            self.observations.observe_hosted_effect()?;
-        }
-        Ok(())
-    }
-
-    pub fn observe_after_emit(&self, visible: bool) {
-        self.observations.observe_after_emit(visible);
-    }
-
-    pub fn terminal_success(&self) -> Result<(), FamilyCoreError> {
-        Ok(self.observations.terminal_success()?)
+        let state = self.state();
+        TerminalFacts::from_snapshot(ObservationSnapshot {
+            physical_attempts: state.summary.physical,
+            provider_acceptance: state.acceptance(),
+            visible_output: state.visible,
+            replay_safety: state.safety,
+            hosted_effects_possible: state.safety == ReplaySafety::ServerEffect
+                && state.acceptance() != ProviderAcceptance::NotAccepted,
+            logical_success: state.success,
+        })
+        .with_summary(state.summary)
     }
 }
 
-impl Default for FamilyAttemptCore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "unit tests may assert with expect/unwrap"
-)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_defaults_to_responses_family_policy() {
-        let core = FamilyAttemptCore::new();
-        // Family policy: service-gated dispatch, single auth.
-        assert!(core.observations_ref().admit_service().is_ok());
-    }
-
-    #[test]
-    fn new_with_policy_openai_strict_allows_dual_auth_slots() {
-        let core = FamilyAttemptCore::new_with_policy(LedgerPolicy::OPENAI_STRICT);
-        // OPENAI_STRICT: dual auth slots after service admit + active request.
-        // (Dispatch does not require service admit; auth reservation still does.)
-        core.observations_ref()
-            .admit_service()
-            .expect("service admit");
-        core.observations_ref()
-            .physical_request_started()
-            .expect("physical start");
-        let generation = core
-            .observations_ref()
-            .reserve_auth(AuthReservationMask::PRIMARY)
-            .expect("primary auth");
-        assert_eq!(
-            core.observations_ref()
-                .reserve_auth(AuthReservationMask::SECONDARY)
-                .expect("secondary auth independent under OPENAI_STRICT"),
-            generation
-        );
-    }
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ObservationSnapshot {
+    pub physical_attempts: u32,
+    pub provider_acceptance: ProviderAcceptance,
+    pub visible_output: bool,
+    pub replay_safety: ReplaySafety,
+    pub hosted_effects_possible: bool,
+    pub logical_success: bool,
 }

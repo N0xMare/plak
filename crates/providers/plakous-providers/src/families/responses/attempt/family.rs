@@ -2,7 +2,7 @@
 
 use std::future::{Future, ready};
 
-use crate::exchange::attempt::PhysicalRequestLedger;
+use crate::exchange::attempt::FamilyAttemptCore;
 use crate::exchange::family::{
     FamilyExchangeHooks, Generation, GenerationEnd, PreflightFailure, Reauthorization,
     RetryFailure, TransportRejection, preflight, transport_fault,
@@ -24,8 +24,8 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks
     type Result = AttemptResult;
     type Terminal = AttemptResult;
 
-    fn ledger(&self) -> &PhysicalRequestLedger {
-        self.attempt.core.observations_ref()
+    fn core(&self) -> &FamilyAttemptCore {
+        &self.attempt.core
     }
 
     fn dispatch_fence(&self) -> Option<&plakous_model::ModelDispatchFence> {
@@ -130,7 +130,7 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks
     }
 
     fn cancelled(&mut self) -> Self::Result {
-        self.attempt.core.mark_failed();
+        self.attempt.core.close();
         Err(self.attempt.cancelled_error())
     }
 
@@ -138,7 +138,7 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks
         ready(if terminal.is_ok() {
             finish_attempt(&self.attempt, terminal, true)
         } else {
-            self.attempt.core.mark_failed();
+            self.attempt.core.close();
             Err(self.attempt.deadline_error())
         })
     }
@@ -155,15 +155,15 @@ fn finish_attempt(
 ) -> AttemptResult {
     match terminal {
         Ok(response) if deferred => {
-            attempt.core.mark_failed();
+            attempt.core.close();
             Ok(ResponsesAttemptResponse {
                 facts: attempt.facts(),
                 ..response
             })
         }
         Err(error) => {
-            attempt.core.mark_failed();
-            Err(error.with_summary(attempt.core.observations_ref().attempt_summary()))
+            attempt.core.close();
+            Err(error.with_summary(attempt.facts().summary()))
         }
         response => response,
     }

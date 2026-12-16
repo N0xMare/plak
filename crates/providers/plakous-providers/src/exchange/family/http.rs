@@ -402,8 +402,8 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> FamilyExchangeHooks for CanonicalGene
     type Result = HttpResult<W>;
     type Terminal = HttpTerminal<W>;
 
-    fn ledger(&self) -> &crate::exchange::attempt::PhysicalRequestLedger {
-        self.attempt.ledger()
+    fn core(&self) -> &crate::exchange::attempt::FamilyAttemptCore {
+        self.attempt.core()
     }
 
     fn dispatch_fence(&self) -> Option<&plakous_model::ModelDispatchFence> {
@@ -494,18 +494,7 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> CanonicalGeneration<W, H> {
                 facts: Some(attempt.terminal_facts()),
             });
         }
-        let physical = attempt.observe_physical_request_started()?;
-        if !attempt.authorize_generation(&physical)? {
-            return finish_error(
-                attempt,
-                PhysicalRequestOutcome::DefiniteRejection,
-                FamilyAttemptProtocolError::<W>::new(format!(
-                    "{} authorization generation mismatch",
-                    W::NAME
-                )),
-            )
-            .await;
-        }
+        attempt.observe_physical_request_started()?;
         let request = match hooks.build_request(client, dial_origin.clone(), attempt, operation) {
             Ok(request) => request,
             Err(error) => {

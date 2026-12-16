@@ -3,7 +3,7 @@
 use crate::auth::custody::CredentialField;
 use std::sync::Arc;
 
-use crate::exchange::{attempt::LedgerPolicy, family::Client};
+use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
     Preparation, Wire, artifact_cache, configuration_matches, dispatch_available,
     fingerprint_matches, prepare, request_authority, request_matches_configuration, seal,
@@ -14,12 +14,12 @@ use crate::families::responses::{
     ResponsesStorageMode,
 };
 use crate::families::responses::{
-    ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthSlots,
-    ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesDispatchRejection,
-    ResponsesHttpService, ResponsesPreflightFuture, ResponsesPreflightRequest,
-    ResponsesProviderErrorPolicy, ResponsesReplayKind, ResponsesReplayProjection,
-    ResponsesResponseLimits, ResponsesRevalidationRequest, ResponsesStreamCapabilities,
-    ResponsesStreamDialectData, ResponsesUsagePolicy, canonical_local_tools,
+    ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
+    ResponsesCanonicalDialectData, ResponsesDispatchRejection, ResponsesHttpService,
+    ResponsesPreflightFuture, ResponsesPreflightRequest, ResponsesProviderErrorPolicy,
+    ResponsesReplayKind, ResponsesReplayProjection, ResponsesResponseLimits,
+    ResponsesRevalidationRequest, ResponsesStreamCapabilities, ResponsesStreamDialectData,
+    ResponsesUsagePolicy, canonical_local_tools,
 };
 use crate::transport::{HeaderMap, HeaderValue, Method, Request, SensitiveBytes};
 use crate::transport::{HeaderName, Origin, sensitive_header_value};
@@ -334,8 +334,6 @@ impl OpenAiPlatformModel {
             target,
             &client,
             &authorization,
-            LedgerPolicy::OPENAI_STRICT,
-            ResponsesAuthSlots::Primary,
             openai_platform_request_policy(&authority)
                 .map_err(|_| OpenAiPlatformBuildError::SharedBinding)?,
             stream,

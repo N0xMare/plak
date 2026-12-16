@@ -17,12 +17,11 @@ use serde_json::{Map, Value};
 mod parse;
 
 pub use parse::parse_provider_error_with_policy;
-use parse::validate_output_identity_roles;
-use parse::{encoded_len, parse_incomplete_details};
 pub(in crate::families::responses) use parse::{
-    output_item_status, parse_annotation, parse_output_item,
+    direct_call, output_item_status, parse_annotation, parse_output_item,
     parse_provider_error_with_canonical_type, provider_error_object, validate_bounded_unknown_item,
 };
+use parse::{encoded_len, parse_incomplete_details, parse_output};
 
 /// Maximum UTF-8 bytes retained for a URL-citation title.
 pub const MAX_URL_CITATION_TITLE_BYTES: usize = 4 * 1024;
@@ -239,10 +238,6 @@ impl ResponsesHostDecodeError {
 
     fn invalid_field(field: &'static str) -> Self {
         Self::InvalidField(field)
-    }
-
-    fn missing_field(field: &'static str) -> Self {
-        Self::MissingField(field)
     }
 }
 
@@ -814,6 +809,18 @@ pub enum ResponsesOutputItem {
 }
 
 impl ResponsesOutputItem {
+    pub(in crate::families::responses) fn identity(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            Self::Message { id, .. } | Self::Reasoning { id, .. } | Self::Compaction { id, .. } => {
+                (id.as_deref(), None)
+            }
+            Self::FunctionCall { id, call_id, .. } | Self::CustomToolCall { id, call_id, .. } => {
+                (id.as_deref(), Some(call_id))
+            }
+            Self::Opaque { native, .. } => (native.get("id").and_then(Value::as_str), None),
+        }
+    }
+
     /// Returns the complete provider-native item.
     #[must_use]
     pub const fn native(&self) -> &Value {
@@ -926,18 +933,7 @@ impl ResponsesResponse {
         output_values: &[Value],
         limits: ResponsesResponseLimits,
     ) -> Result<Self, ResponsesHostDecodeError> {
-        if output_values.len() > limits.max_output_items() {
-            return Err(ResponsesHostDecodeError::ResourceLimit("output items"));
-        }
-        let output = output_values
-            .iter()
-            .map(parse_output_item)
-            .collect::<Result<Vec<_>, _>>()?;
-        validate_output_identity_roles(&output)?;
-        for item in &output {
-            validate_bounded_unknown_item(item, limits)?;
-        }
-        self.output = output;
+        self.output = parse_output(output_values, limits)?;
         Ok(self)
     }
 
@@ -1001,17 +997,7 @@ impl ResponsesResponse {
             None if matches!(status, ResponsesResponseStatus::Failed) => &[],
             None => return Err(ResponsesHostDecodeError::MissingField("output")),
         };
-        if output_values.len() > limits.max_output_items() {
-            return Err(ResponsesHostDecodeError::ResourceLimit("output items"));
-        }
-        let output = output_values
-            .iter()
-            .map(parse_output_item)
-            .collect::<Result<Vec<_>, _>>()?;
-        validate_output_identity_roles(&output)?;
-        for item in &output {
-            validate_bounded_unknown_item(item, limits)?;
-        }
+        let output = parse_output(output_values, limits)?;
         let usage = object
             .get("usage")
             .filter(|value| !value.is_null())

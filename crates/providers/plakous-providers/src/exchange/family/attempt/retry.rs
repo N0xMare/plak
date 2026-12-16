@@ -1,6 +1,6 @@
 //! Bounded automatic retry of turn inference requests.
 //!
-//! The policy is pure: it reads the attempt ledger's terminal facts, where the
+//! The policy is pure: it reads the attempt's terminal facts, where the
 //! physical request failed, the provider's advice and a jitter sample, and
 //! returns a delay. Each protocol kernel owns the loop, the sleep,
 //! cancellation and its deadline; none may add a second loop.
@@ -35,9 +35,6 @@ pub enum FailurePoint {
     Refused,
     /// The transport proves the peer never received the complete request.
     RequestIncomplete,
-    /// The peer rejected a TLS record of the incomplete request and killed
-    /// the connection. Its first resend needs no congestion backoff.
-    RecordRejectedInTransit,
     /// The request may have reached the provider, but no response stream
     /// started: a transport failure before any response byte, or an ambiguous
     /// server status.
@@ -76,7 +73,7 @@ impl UnreachableRideOut {
             FailurePoint::Unreachable => 12_u32
                 .saturating_add(self.incomplete_physical)
                 .saturating_add(self.ordinary_physical(facts)),
-            FailurePoint::RequestIncomplete | FailurePoint::RecordRejectedInTransit => 16_u32
+            FailurePoint::RequestIncomplete => 16_u32
                 .saturating_add(self.physical)
                 .saturating_add(self.ordinary_physical(facts)),
             _ => RetryPolicy::TURN
@@ -109,11 +106,8 @@ impl UnreachableRideOut {
         waited: Duration,
         jitter: Jitter,
     ) -> RetryWait {
-        if matches!(
-            point,
-            FailurePoint::RequestIncomplete | FailurePoint::RecordRejectedInTransit
-        ) {
-            return self.incomplete_wait(facts, point, jitter);
+        if point == FailurePoint::RequestIncomplete {
+            return self.incomplete_wait(facts, jitter);
         }
         if point != FailurePoint::Unreachable {
             return RetryPolicy::TURN.next_wait_for_physical(
@@ -139,25 +133,13 @@ impl UnreachableRideOut {
         RetryWait::After(delay)
     }
 
-    fn incomplete_wait(
-        &mut self,
-        facts: TerminalFacts,
-        point: FailurePoint,
-        jitter: Jitter,
-    ) -> RetryWait {
+    fn incomplete_wait(&mut self, facts: TerminalFacts, jitter: Jitter) -> RetryWait {
         self.incomplete_physical = self.incomplete_physical.saturating_add(1);
         if self.incomplete_physical >= 16 || facts.hosted_effects_possible() {
             return RetryWait::Exhausted;
         }
-        // One immediate fresh-connection resend preserves the isolated TLS
-        // rejection fast path; persistent failures must ride out an outage.
-        let delay =
-            if point == FailurePoint::RecordRejectedInTransit && facts.physical_attempts() == 1 {
-                Duration::ZERO
-            } else {
-                let exponent = self.incomplete_physical.saturating_sub(1).min(3);
-                jitter.spread(Duration::from_secs((10_u64 << exponent).min(60)))
-            };
+        let exponent = self.incomplete_physical.saturating_sub(1).min(3);
+        let delay = jitter.spread(Duration::from_secs((10_u64 << exponent).min(60)));
         let total = self.incomplete_waited.saturating_add(delay);
         if total > Duration::from_secs(900) {
             return RetryWait::Exhausted;
@@ -349,17 +331,15 @@ impl RetryPolicy {
         }
         let cost_only = facts.replay_safety() == ReplaySafety::CostOnly;
         let replayable = match point {
-            FailurePoint::Unreachable
-            | FailurePoint::Refused
-            | FailurePoint::RequestIncomplete
-            | FailurePoint::RecordRejectedInTransit => true,
+            FailurePoint::Unreachable | FailurePoint::Refused | FailurePoint::RequestIncomplete => {
+                true
+            }
             FailurePoint::AfterSend | FailurePoint::MidStream => cost_only,
         };
         if !replayable {
             return RetryWait::Exhausted;
         }
         let delay = match retry_after {
-            _ if point == FailurePoint::RecordRejectedInTransit && physical == 1 => Duration::ZERO,
             Some(advice) if advice > self.max_total_delay.saturating_sub(waited) => {
                 return RetryWait::AdviceBeyondBudget;
             }

@@ -131,9 +131,9 @@ use crate::auth::{
 use crate::exchange::family::Client;
 use crate::exchange::network_failure;
 use crate::families::responses::{
-    ResponsesAuthSlot, ResponsesCredentialAuthority, ResponsesDispatchRejection,
-    ResponsesHeaderBinding, ResponsesPreflightFuture, ResponsesPreflightRequest,
-    ResponsesPreparedPhysicalRequest, ResponsesRevalidationRequest,
+    ResponsesCredentialAuthority, ResponsesDispatchRejection, ResponsesHeaderBinding,
+    ResponsesPreflightFuture, ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest,
+    ResponsesRevalidationRequest,
 };
 use crate::transport::{
     Bytes, ExchangeControl, Failure, HeaderMap, HeaderName, HeaderValue, Headers, Method, Origin,

@@ -5,19 +5,17 @@ use std::{future::Future, time::Duration};
 use crate::exchange::time::FamilyInstant as Instant;
 use plakous_model::{CancellationToken, ModelRetry};
 
-use crate::exchange::attempt::{PhysicalRequestLedger, TerminalFacts};
+use crate::exchange::attempt::FamilyAttemptCore;
 
 use super::retry::{RetryBudget, RetryFailure, RetryWindow};
 
-/// The fresh bounds and connection selection for a physical generation.
+/// The time bounds for a physical generation.
 #[derive(Clone, Copy)]
 pub struct Generation {
     /// Start of its dispatch budget, including any credential renewal.
     pub started: Instant,
     /// Dispatch deadline through the response head.
     pub deadline: Instant,
-    /// Whether it must not reuse an earlier connection.
-    pub fresh_connection: bool,
 }
 
 /// A physical generation has ended; only the host can start another.
@@ -50,15 +48,15 @@ pub enum RetryDelivery {
 }
 
 /// Hooks for the work specific to a wire family. A generation closes its
-/// physical ledger entry before returning a retry or renewal candidate.
+/// physical core entry before returning a retry or renewal candidate.
 pub trait FamilyExchangeHooks: Send {
     /// The result of the logical attempt, including its typed error.
     type Result: Send;
     /// A terminal candidate held during the wait or credential renewal.
     type Terminal: Send;
 
-    /// The admitted attempt's exact shared ledger.
-    fn ledger(&self) -> &PhysicalRequestLedger;
+    /// The admitted attempt's exact shared core.
+    fn core(&self) -> &FamilyAttemptCore;
 
     /// Optional durable fence shared by successive physical generations.
     fn dispatch_fence(&self) -> Option<&plakous_model::ModelDispatchFence> {
@@ -79,7 +77,7 @@ pub trait FamilyExchangeHooks: Send {
     fn reauthorize(&mut self, renew: bool) -> impl Future<Output = Reauthorization> + Send;
 
     /// Finish without another dispatch. A deferred terminal may need sealing
-    /// or publication using the final ledger facts.
+    /// or publication using the final core facts.
     fn finish(
         &mut self,
         terminal: Self::Terminal,
@@ -133,7 +131,6 @@ impl FamilyExchange {
         let mut budget = RetryBudget::default();
         let mut renewed = false;
         let mut next_started = None;
-        let mut fresh_connection = false;
         loop {
             let started = next_started.take().unwrap_or_else(Instant::now);
             let deadline = started.checked_add(self.timeout).unwrap_or(started);
@@ -142,12 +139,11 @@ impl FamilyExchange {
                 deadline: self
                     .hard_deadline
                     .map_or(deadline, |hard| hard.min(deadline)),
-                fresh_connection: std::mem::take(&mut fresh_connection),
             };
             let (terminal, renew, evidence) = match hooks.exchange(generation).await {
                 GenerationEnd::Finished(terminal) => return hooks.finish(terminal, false).await,
                 GenerationEnd::Renew(terminal) => {
-                    let facts = TerminalFacts::from_snapshot(hooks.ledger().snapshot());
+                    let facts = hooks.core().terminal_facts();
                     if renewed || !budget.permits_renewal(facts) {
                         return hooks.finish(terminal, true).await;
                     }
@@ -155,10 +151,9 @@ impl FamilyExchange {
                     (terminal, true, plakous_model::ModelDispatchRetry::Refused)
                 }
                 GenerationEnd::Retry { terminal, failure } => {
-                    fresh_connection = failure.needs_fresh_connection();
                     let evidence = failure.dispatch_retry();
                     let retry = budget.evaluate(
-                        hooks.ledger(),
+                        hooks.core(),
                         RetryWindow {
                             remaining: self
                                 .hard_deadline

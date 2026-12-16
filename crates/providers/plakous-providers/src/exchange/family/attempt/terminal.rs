@@ -1,7 +1,7 @@
 //! Shared terminal facts, retry class, and provider failure for Responses attempts.
 
+use super::core::ObservationSnapshot;
 use super::facts::ProviderAcceptance;
-use super::ledger::ObservationSnapshot;
 use super::retry::ReplaySafety;
 
 /// Conservative retry classification for one logical Responses-family operation.
@@ -102,25 +102,11 @@ pub enum FailureRisk {
     HostedEffect,
 }
 
-/// Whether the logical operation completed successfully.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LogicalOutcome {
-    /// The logical operation did not complete successfully.
-    NotSuccessful,
-    /// Terminal success was sealed for this logical operation.
-    Success,
-}
-
 /// Retry- and effect-relevant terminal facts for one Responses-family operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TerminalFacts {
     summary: super::summary::AttemptSummary,
-    physical_attempts: u32,
-    provider_acceptance: ProviderAcceptance,
-    visible_output: bool,
-    replay_safety: ReplaySafety,
-    hosted_effects_possible: bool,
-    logical_outcome: LogicalOutcome,
+    observation: ObservationSnapshot,
 }
 
 impl TerminalFacts {
@@ -137,96 +123,72 @@ impl TerminalFacts {
         self.summary
     }
 
-    /// Builds facts from a ledger observation snapshot.
+    /// Builds facts from a request observation snapshot.
     #[must_use]
-    pub const fn from_snapshot(snapshot: ObservationSnapshot) -> Self {
+    pub fn from_snapshot(snapshot: ObservationSnapshot) -> Self {
         Self {
             summary: super::summary::AttemptSummary {
                 physical: snapshot.physical_attempts,
-                ride_out_physical: 0,
-                last_point: None,
-                last_phase: None,
-                proven_unsent: false,
-                decline: None,
-                last_refusal: None,
+                ..Default::default()
             },
-            physical_attempts: snapshot.physical_attempts,
-            provider_acceptance: snapshot.provider_acceptance,
-            visible_output: snapshot.visible_output,
-            replay_safety: snapshot.replay_safety,
-            hosted_effects_possible: snapshot.hosted_effects_possible,
-            logical_outcome: if snapshot.logical_success {
-                LogicalOutcome::Success
-            } else {
-                LogicalOutcome::NotSuccessful
-            },
+            observation: snapshot,
         }
     }
 
     /// Zeroed pre-acceptance facts for deterministic tests.
     #[must_use]
-    pub const fn preacceptance_test() -> Self {
-        Self {
-            summary: super::summary::AttemptSummary {
-                physical: 0,
-                ride_out_physical: 0,
-                last_point: None,
-                last_phase: None,
-                proven_unsent: false,
-                decline: None,
-                last_refusal: None,
-            },
-            physical_attempts: 0,
-            provider_acceptance: ProviderAcceptance::NotAccepted,
-            visible_output: false,
-            replay_safety: ReplaySafety::CostOnly,
-            hosted_effects_possible: false,
-            logical_outcome: LogicalOutcome::NotSuccessful,
-        }
+    pub fn preacceptance_test() -> Self {
+        Self::from_snapshot(ObservationSnapshot::default())
     }
 
     /// Returns the number of physical requests owned by this logical call.
     #[must_use]
     pub const fn physical_attempts(self) -> u32 {
-        self.physical_attempts
+        self.observation.physical_attempts
     }
 
     /// Returns the conservative provider-acceptance state.
     #[must_use]
     pub const fn provider_acceptance(self) -> ProviderAcceptance {
-        self.provider_acceptance
+        self.observation.provider_acceptance
     }
 
     /// Reports whether any physical request was accepted by the provider.
     #[must_use]
     pub const fn provider_accepted(self) -> bool {
-        matches!(self.provider_acceptance, ProviderAcceptance::Accepted)
+        matches!(
+            self.observation.provider_acceptance,
+            ProviderAcceptance::Accepted
+        )
     }
 
     /// Reports whether provider output became visible to the caller.
     #[must_use]
     pub const fn visible_output(self) -> bool {
-        self.visible_output
+        self.observation.visible_output
     }
 
     /// Returns what replaying the immutable request can cost.
     #[must_use]
     pub const fn replay_safety(self) -> ReplaySafety {
-        self.replay_safety
+        self.observation.replay_safety
     }
 
     /// Reports whether an opaque provider-hosted effect may have started.
     #[must_use]
     pub const fn hosted_effects_possible(self) -> bool {
-        self.hosted_effects_possible
+        self.observation.hosted_effects_possible
     }
 
     /// Returns the risk a failure with these facts leaves behind.
     #[must_use]
     pub const fn failure_risk(self) -> FailureRisk {
-        if self.hosted_effects_possible {
+        if self.observation.hosted_effects_possible {
             FailureRisk::HostedEffect
-        } else if matches!(self.provider_acceptance, ProviderAcceptance::NotAccepted) {
+        } else if matches!(
+            self.observation.provider_acceptance,
+            ProviderAcceptance::NotAccepted
+        ) {
             FailureRisk::None
         } else {
             FailureRisk::DuplicateInferenceOrBilling
@@ -236,15 +198,15 @@ impl TerminalFacts {
     /// Returns the safest retry classification supported by these facts.
     #[must_use]
     pub const fn retry_class(self) -> RetryClass {
-        if matches!(self.logical_outcome, LogicalOutcome::Success) {
+        if self.observation.logical_success {
             return RetryClass::Never;
         }
-        match self.provider_acceptance {
+        match self.observation.provider_acceptance {
             ProviderAcceptance::NotAccepted => RetryClass::BeforeAcceptance,
             ProviderAcceptance::PossiblyAccepted | ProviderAcceptance::Accepted
-                if self.visible_output
-                    || matches!(self.replay_safety, ReplaySafety::ServerEffect)
-                    || self.hosted_effects_possible =>
+                if self.observation.visible_output
+                    || matches!(self.observation.replay_safety, ReplaySafety::ServerEffect)
+                    || self.observation.hosted_effects_possible =>
             {
                 RetryClass::Never
             }
@@ -253,48 +215,4 @@ impl TerminalFacts {
             }
         }
     }
-}
-
-/// Acknowledged cooperative cancellation with admission-sensitive facts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Cancellation {
-    facts: Option<TerminalFacts>,
-}
-
-impl Cancellation {
-    /// Builds a cancellation outcome with optional post-admission facts.
-    #[must_use]
-    pub const fn new(facts: Option<TerminalFacts>) -> Self {
-        Self { facts }
-    }
-
-    /// Returns terminal facts when cancellation followed service admission.
-    #[must_use]
-    pub const fn facts(self) -> Option<TerminalFacts> {
-        self.facts
-    }
-
-    /// Cancellation is never independently retryable.
-    #[must_use]
-    pub const fn retry_class(self) -> RetryClass {
-        RetryClass::Never
-    }
-}
-
-/// A safe classification for a terminal provider outcome.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum ProviderFailure {
-    /// Provider authentication failed.
-    Authentication,
-    /// Provider quota was exhausted.
-    Quota,
-    /// Provider rate limiting was reported.
-    RateLimited,
-    /// Provider service failure was reported.
-    Server,
-    /// The response ended explicitly incomplete.
-    Incomplete,
-    /// An unclassified terminal provider failure occurred.
-    Unknown,
 }

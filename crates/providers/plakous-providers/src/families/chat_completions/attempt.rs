@@ -28,18 +28,8 @@ pub type ChatAttemptEventReceiver = crate::exchange::family::FamilyAttemptEventR
 /// ChatAttemptResponse over the shared family host.
 pub type ChatAttemptResponse = crate::exchange::family::FamilyAttemptResponse<ChatWire>;
 
-/// Chat forbids hosted effects and requires a complete sealed aggregate.
-pub const CHAT_FAMILY_LEDGER_POLICY: crate::exchange::attempt::LedgerPolicy =
-    crate::exchange::attempt::LedgerPolicy {
-        require_service_admitted_for_dispatch: true,
-        require_active_request_always: false,
-        dual_auth_slots: false,
-        clear_service_on_terminal_success: true,
-    };
-
 impl FamilyWire for ChatWire {
     const NAME: &'static str = "Chat";
-    const LEDGER_POLICY: crate::exchange::attempt::LedgerPolicy = CHAT_FAMILY_LEDGER_POLICY;
     const HOSTED_EFFECTS: bool = false;
     const PROJECTOR_TERMINAL: bool = false;
     const PROVIDER_DEADLINE_REPLAY_ONCE: bool = true;

@@ -403,9 +403,6 @@ impl LanguageModel for OpenAiLanguageModel {
             canonical,
             crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(&clock)),
             crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(&clock)),
-            replay_bridge
-                .as_ref()
-                .map_or_default(|bridge| bridge.hosted_programs().clone()),
             plan,
             artifact_binding,
             Arc::clone(&clock),

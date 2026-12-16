@@ -22,11 +22,11 @@ use plakous_model::{
 
 use crate::families::responses::{
     CanonicalIdSources, PreparedResponsesAttempt, ResponsesArtifactReplayBridge,
-    ResponsesAttemptDialectData, ResponsesAuthSlot, ResponsesCredentialAuthority,
-    ResponsesDispatchRejection, ResponsesHeaderBinding, ResponsesHttpService,
-    ResponsesPhysicalRequestBinding, ResponsesPreparedPhysicalRequest, ResponsesReplayError,
-    ResponsesReplayKind, ResponsesRequestAuthority, ResponsesSemanticRevisions,
-    ResponsesStoragePolicy, prepare_responses_attempt, start_prepared_responses_model_call,
+    ResponsesAttemptDialectData, ResponsesCredentialAuthority, ResponsesDispatchRejection,
+    ResponsesHeaderBinding, ResponsesHttpService, ResponsesPhysicalRequestBinding,
+    ResponsesPreparedPhysicalRequest, ResponsesReplayError, ResponsesReplayKind,
+    ResponsesRequestAuthority, ResponsesSemanticRevisions, ResponsesStoragePolicy,
+    prepare_responses_attempt, start_prepared_responses_model_call,
 };
 
 const RESPONSES_FAMILY: &str = "responses-family";
@@ -164,9 +164,6 @@ where
         canonical,
         CanonicalIdSources::with_clock(Arc::clone(&clock)),
         CanonicalIdSources::with_clock(Arc::clone(&clock)),
-        replay
-            .as_ref()
-            .map_or_default(|bridge| bridge.hosted_programs().clone()),
         plan,
         artifact_binding,
         Arc::clone(&clock),
@@ -217,7 +214,6 @@ pub fn seal<G>(
     headers.insert(HEADER_AUTHORIZATION, wire.authorization);
     bindings.push(ResponsesHeaderBinding::CredentialSecret {
         name: HEADER_AUTHORIZATION,
-        slot: ResponsesAuthSlot::Primary,
     });
     for (name, value) in wire.extra_headers {
         insert_public(&mut headers, &mut bindings, name, &value)?;
@@ -234,7 +230,7 @@ pub fn seal<G>(
     Ok(ResponsesPreparedPhysicalRequest::new(
         wire.physical,
         request,
-        ResponsesCredentialAuthority::primary(wire.fingerprint),
+        ResponsesCredentialAuthority::new(wire.fingerprint),
         bindings,
         wire.guard,
     ))
@@ -291,7 +287,7 @@ pub fn fingerprint_matches(
     authority: &ResponsesCredentialAuthority,
     fingerprint: CredentialGenerationFingerprint,
 ) -> Result<(), ResponsesDispatchRejection> {
-    if authority.generation(ResponsesAuthSlot::Primary) == Some(fingerprint) {
+    if authority.generation == fingerprint {
         Ok(())
     } else {
         Err(ResponsesDispatchRejection::Binding)

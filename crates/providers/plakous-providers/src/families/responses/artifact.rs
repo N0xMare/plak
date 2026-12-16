@@ -425,21 +425,26 @@ impl ResponsesArtifactBinding {
             || native_compaction::source_prefix(request) == Some(self.stable_prefix)
     }
 
-    fn same_reuse_target(&self, current: &Self, request: &ModelRequest) -> bool {
-        self.dialect == current.dialect
-            && self.route == current.route
-            && self.account == current.account
-            && self.model == current.model
-            && self.model_family == current.model_family
-            && self.adapter == current.adapter
-            && self.semantic_model == current.semantic_model
-            && self.revisions == current.revisions
-            && self.cache_affinity == current.cache_affinity
-            && self.matches_replay_prefix(request)
-            && self.tool_plan == current.tool_plan
+    pub(super) fn target_mismatch(&self, current: &Self) -> Option<&'static str> {
+        [
+            (self.dialect != current.dialect, "dialect"),
+            (self.route != current.route, "route"),
+            (self.account != current.account, "account"),
+            (self.model != current.model, "model"),
+            (self.model_family != current.model_family, "model-family"),
+            (self.adapter != current.adapter, "adapter"),
+            (
+                self.semantic_model != current.semantic_model,
+                "semantic-model",
+            ),
+            (self.revisions != current.revisions, "revisions"),
+            (self.tool_plan != current.tool_plan, "tool-plan"),
+        ]
+        .into_iter()
+        .find_map(|(mismatch, axis)| mismatch.then_some(axis))
     }
 
-    fn names_request(&self, request: &ModelRequest) -> bool {
+    pub(super) fn names_request(&self, request: &ModelRequest) -> bool {
         let metadata = request.metadata();
         self.request == request.identity()
             && self.model_input == request.model_input_identity()
@@ -1027,7 +1032,11 @@ impl ResponsesArtifact {
         now: Timestamp,
     ) -> Result<ResponsesArtifactReuse<'a>, ResponsesArtifactError> {
         self.validate_active(now)?;
-        if !current.names_request(request) || !self.binding.same_reuse_target(current, request) {
+        if !current.names_request(request)
+            || self.binding.target_mismatch(current).is_some()
+            || self.binding.cache_affinity != current.cache_affinity
+            || !self.binding.matches_replay_prefix(request)
+        {
             return Err(ResponsesArtifactError::BindingMismatch);
         }
         let replay = self.validate_canonical_coverage(request)?;
@@ -1184,12 +1193,10 @@ impl ResponsesArtifact {
         let mut next_output = 0_u32;
         let mut aggregate_payload = 0_usize;
         for (index, item) in replay.iter().enumerate() {
-            let expected = self
-                .replay_contract
+            self.replay_contract
                 .for_purpose(item.purpose)
                 .filter(|kind| kind.matches(&item.envelope))
                 .ok_or(ResponsesArtifactError::ReplayPurposeKindMismatch { index })?;
-            let _ = expected;
             if !item.envelope.is_compatible(
                 &self.binding.dialect,
                 self.binding.model_family.as_ref(),
@@ -1351,12 +1358,10 @@ impl ResponsesArtifact {
                 if position >= covered {
                     return Err(ResponsesArtifactError::UnauthorizedReplayTail { position });
                 }
-                let expected = self
-                    .replay_contract
+                self.replay_contract
                     .for_purpose(purpose)
                     .filter(|kind| kind.matches(envelope))
                     .ok_or(ResponsesArtifactError::CanonicalCoordinateMismatch)?;
-                let _ = expected;
                 if !compatible
                     || envelope.classification() == DataClassification::Secret
                     || (purpose == ResponsesReplayPurpose::EncryptedReasoning
@@ -1382,7 +1387,7 @@ impl ResponsesArtifact {
     }
 }
 
-fn canonical_replay(block: &ContentBlock) -> Option<&ReplayEnvelope> {
+pub(super) fn canonical_replay(block: &ContentBlock) -> Option<&ReplayEnvelope> {
     match block {
         ContentBlock::Opaque(opaque) => Some(opaque.replay()),
         ContentBlock::Reasoning(reasoning) => reasoning.replay(),

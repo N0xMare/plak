@@ -90,89 +90,33 @@ fn opaque_output_items_may_omit_status() {
 }
 
 #[test]
-fn program_items_and_callers_validate_exact_order_and_shape() {
-    let response = serde_json::json!({
-        "id":"resp_ptc","object":"response","status":"completed","model":"gpt-5.6-sol",
-        "output":[
-            {"type":"program","id":"prog_1","call_id":"pcall_1","code":"await lookup({q:'x'})","fingerprint":"opaque-fp"},
-            {"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{\"q\":\"x\"}","caller":{"type":"program","caller_id":"pcall_1"}},
-            {"type":"program_output","id":"po_1","call_id":"pcall_1","result":"done","status":"completed"}
-        ]
-    });
-    let Ok(parsed) = ResponsesResponse::parse(
-        &response,
-        ResponsesUsagePolicy::DeriveTotalWhenOmitted,
-        ResponsesResponseLimits::default(),
-    ) else {
-        panic!("exact program sequence must decode");
-    };
-    assert_eq!(parsed.output()[0].native()["fingerprint"], "opaque-fp");
-    assert_eq!(
-        parsed.output()[1].native()["caller"]["caller_id"],
-        "pcall_1"
-    );
+fn only_direct_tool_calls_decode() {
+    use serde_json::json;
 
-    for malformed in [
-        serde_json::json!({"type":"program","id":"p","call_id":"c","code":"x"}),
-        serde_json::json!({"type":"program","id":"p","call_id":"c","fingerprint":"fp"}),
-        serde_json::json!({"type":"program","id":"p","code":"x","fingerprint":"fp"}),
-        serde_json::json!({"type":"program","call_id":"c","code":"x","fingerprint":"fp"}),
-        serde_json::json!({"type":"program_output","id":"o","call_id":"c","status":"completed"}),
-        serde_json::json!({"type":"program_output","id":"o","result":"x","status":"completed"}),
-        serde_json::json!({"type":"program_output","call_id":"c","result":"x","status":"completed"}),
-        serde_json::json!({"type":"function_call","id":"f","call_id":"c","name":"lookup","arguments":"{}","caller":{"type":"program"}}),
-        serde_json::json!({"type":"function_call","id":"f","call_id":"c","name":"lookup","arguments":"{}","caller":{"type":"program","caller_id":"c","extra":true}}),
-        serde_json::json!({"type":"program_output","id":"o","call_id":"c","result":"x","status":"future"}),
+    for item in [
+        json!({"type":"program","id":"p","call_id":"c","code":"x","fingerprint":"fp"}),
+        json!({"type":"program_output","id":"o","call_id":"c","result":"ok","status":"completed"}),
     ] {
-        let candidate = serde_json::json!({
-            "id":"bad","object":"response","status":"completed","model":"gpt-5.6-sol",
-            "output":[malformed]
-        });
-        assert!(
-            ResponsesResponse::parse(
-                &candidate,
-                ResponsesUsagePolicy::DeriveTotalWhenOmitted,
-                ResponsesResponseLimits::default(),
-            )
-            .is_err()
-        );
+        assert!(parse_output_item(&item).is_err());
     }
-
-    for later in [
-        serde_json::json!({"type":"function_call","id":"f","call_id":"c","name":"lookup","arguments":"{}","caller":{"type":"program","caller_id":"prior"}}),
-        serde_json::json!({"type":"program_output","id":"o","call_id":"prior","result":"x","status":"completed"}),
+    for mut item in [
+        json!({"type":"function_call","call_id":"f","name":"lookup","arguments":"{}"}),
+        json!({"type":"custom_tool_call","call_id":"c","name":"exec","input":""}),
     ] {
-        let candidate = serde_json::json!({
-            "id":"later","object":"response","status":"completed","model":"gpt-5.6-sol",
-            "output":[later]
-        });
-        assert!(
-            ResponsesResponse::parse(
-                &candidate,
-                ResponsesUsagePolicy::DeriveTotalWhenOmitted,
-                ResponsesResponseLimits::default(),
-            )
-            .is_ok(),
-            "aggregate decoding must defer prior-artifact lineage to the projector"
-        );
+        assert!(parse_output_item(&item).is_ok());
+        for caller in [Value::Null, json!({"type":"direct"})] {
+            item["caller"] = caller;
+            assert!(parse_output_item(&item).is_ok());
+        }
+        for caller in [
+            json!({"type":"program","caller_id":"c"}),
+            json!({"type":"direct","extra":true}),
+            json!("direct"),
+        ] {
+            item["caller"] = caller;
+            assert!(parse_output_item(&item).is_err());
+        }
     }
-
-    let incomplete = serde_json::json!({
-        "id":"resp_ptc_incomplete","object":"response","status":"incomplete","model":"gpt-5.6-sol",
-        "incomplete_details":{"reason":"max_output_tokens"},
-        "output":[
-            {"type":"program","id":"p","call_id":"c","code":"x","fingerprint":"fp"},
-            {"type":"program_output","id":"o","call_id":"c","result":"partial","status":"incomplete"}
-        ]
-    });
-    assert!(
-        ResponsesResponse::parse(
-            &incomplete,
-            ResponsesUsagePolicy::DeriveTotalWhenOmitted,
-            ResponsesResponseLimits::default(),
-        )
-        .is_ok()
-    );
 }
 
 #[test]

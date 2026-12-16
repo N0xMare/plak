@@ -3,7 +3,7 @@
 use super::{
     BTreeMap, BlockStart, BlockStarted, ContentBlock, ModelEvent, ObservationItemKind,
     ReasoningBlock, ReasoningVisibility, ResponsesCanonicalObservationProjector,
-    ResponsesCanonicalProjectError, ToolCallBlock, ToolCallState, ToolExecutionOwner, Value,
+    ResponsesCanonicalProjectError, ToolCallBlock, ToolCallState, Value,
 };
 use ResponsesCanonicalProjectError::{InvalidTerminal, ResourceLimit};
 use plakous_model::{
@@ -301,16 +301,11 @@ impl ResponsesCanonicalObservationProjector {
         else {
             return Err(InvalidTerminal("missing tool identity"));
         };
-        let state = if matches!(owner, ToolExecutionOwner::ProviderHosted { .. }) {
-            ToolCallState::Pending
-        } else {
-            ToolCallState::Requested
-        };
         let call = ToolCallBlock::new(
             *call_id,
             tool.clone(),
             owner.clone(),
-            state,
+            ToolCallState::Requested,
             correlation.clone(),
             block.text.clone(),
         )?;

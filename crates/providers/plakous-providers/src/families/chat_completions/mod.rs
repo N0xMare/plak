@@ -17,8 +17,8 @@ mod retrieval;
 mod stream;
 
 pub use attempt::{
-    CHAT_FAMILY_LEDGER_POLICY, ChatAttempt, ChatAttemptBinding, ChatAttemptError,
-    ChatAttemptEventReceiver, ChatAttemptProtocolError, ChatAttemptResponse, ChatOperationBinding,
+    ChatAttempt, ChatAttemptBinding, ChatAttemptError, ChatAttemptEventReceiver,
+    ChatAttemptProtocolError, ChatAttemptResponse, ChatOperationBinding,
     ChatPhysicalRequestBinding, ChatWire, call_chat_operation,
 };
 pub use http::{

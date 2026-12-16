@@ -1,6 +1,5 @@
 //! API-key Platform executor through the shared Responses attempt service.
 
-use crate::exchange::attempt::LedgerPolicy;
 use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
     Preparation, Wire, artifact_cache, configuration_matches, dispatch_available,
@@ -12,13 +11,13 @@ use crate::families::responses::{
     ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamLimits,
 };
 use crate::families::responses::{
-    ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthSlots,
-    ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesCanonicalPolicy,
-    ResponsesDispatchRejection, ResponsesHttpService, ResponsesPreflightFuture,
-    ResponsesPreflightRequest, ResponsesProviderErrorPolicy, ResponsesReplayKind,
-    ResponsesReplayProjection, ResponsesRequestPolicy, ResponsesResponseLimits,
-    ResponsesRevalidationRequest, ResponsesStreamCapabilities, ResponsesStreamDialectData,
-    ResponsesUsagePolicy, canonical_local_tools, compile_provider_configuration,
+    ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
+    ResponsesCanonicalDialectData, ResponsesCanonicalPolicy, ResponsesDispatchRejection,
+    ResponsesHttpService, ResponsesPreflightFuture, ResponsesPreflightRequest,
+    ResponsesProviderErrorPolicy, ResponsesReplayKind, ResponsesReplayProjection,
+    ResponsesRequestPolicy, ResponsesResponseLimits, ResponsesRevalidationRequest,
+    ResponsesStreamCapabilities, ResponsesStreamDialectData, ResponsesUsagePolicy,
+    canonical_local_tools, compile_provider_configuration,
 };
 use crate::transport::HeaderName;
 use crate::transport::Origin;
@@ -319,8 +318,6 @@ impl XaiPlatformModel {
             target,
             &client,
             &authorization,
-            LedgerPolicy::RESPONSES_FAMILY,
-            ResponsesAuthSlots::Primary,
             request_policy(),
             stream,
             ResponsesStreamLimits::default(),

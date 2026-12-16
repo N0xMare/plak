@@ -5,12 +5,6 @@ pub(super) struct TestWire;
 
 impl FamilyWire for TestWire {
     const NAME: &'static str = "Test";
-    const LEDGER_POLICY: LedgerPolicy = LedgerPolicy {
-        require_service_admitted_for_dispatch: true,
-        require_active_request_always: false,
-        dual_auth_slots: false,
-        clear_service_on_terminal_success: true,
-    };
     const HOSTED_EFFECTS: bool = false;
     const PROJECTOR_TERMINAL: bool = false;
     const PROVIDER_DEADLINE_REPLAY_ONCE: bool = true;

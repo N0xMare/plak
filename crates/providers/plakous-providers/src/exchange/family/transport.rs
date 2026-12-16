@@ -35,8 +35,7 @@ impl GenerationTransport {
         Self {
             deadline: generation.deadline,
             control: ExchangeControl::streaming(head_deadline, cancellation.clone())
-                .with_body_deadline(body_deadline)
-                .with_fresh_connection(generation.fresh_connection),
+                .with_body_deadline(body_deadline),
             cancellation,
             parking: None,
         }

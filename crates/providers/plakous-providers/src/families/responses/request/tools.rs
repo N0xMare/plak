@@ -2,10 +2,9 @@
 
 use super::{
     BTreeSet, CompiledToolProjectionV2, ConfiguredTool, CustomToolPolicy, FunctionStrictPolicy,
-    FunctionToolChoiceWire, FunctionToolWire, HostedTool, ModelRequest, ProjectedToolDefinitionV2,
-    ResponsesCanonicalTool, ResponsesRequestConfig, ResponsesRequestError,
-    ResponsesRequestOptionError, ResponsesRequestPolicy, ToolCallerDisposition, ToolChoice,
-    ToolDefinition, ToolInputContract, ToolName, Value, json,
+    FunctionToolChoiceWire, ModelRequest, ProjectedToolDefinitionV2, ResponsesCanonicalTool,
+    ResponsesRequestConfig, ResponsesRequestError, ResponsesRequestOptionError,
+    ResponsesRequestPolicy, ToolChoice, ToolDefinition, ToolInputContract, ToolName, Value, json,
 };
 use crate::families::responses::{ResponsesCanonicalToolKind, ResponsesCanonicalToolOwner};
 
@@ -86,106 +85,39 @@ pub fn canonical_local_tools(request: &ModelRequest) -> Vec<ResponsesCanonicalTo
         .collect()
 }
 
-pub(super) fn lower_hosted_tool(hosted: HostedTool) -> Value {
-    match hosted {
-        HostedTool::ProgrammaticComposition => json!({"type":"programmatic_tool_calling"}),
-        HostedTool::CodeInterpreter => json!({"type":"code_interpreter"}),
+fn function_definition(
+    name: &ToolName,
+    description: &str,
+    parameters: Value,
+    strict: FunctionStrictPolicy,
+) -> Value {
+    let mut wire = json!({
+        "type": "function",
+        "name": name.as_str(),
+        "description": description,
+    });
+    wire["parameters"] = parameters;
+    match strict {
+        FunctionStrictPolicy::IncludeTrue => wire["strict"] = Value::Bool(true),
+        FunctionStrictPolicy::IncludeFalse => wire["strict"] = Value::Bool(false),
+        FunctionStrictPolicy::IncludeNull => wire["strict"] = Value::Null,
+        FunctionStrictPolicy::Omit => {}
     }
+    wire
 }
 
-pub(super) fn lower_tool_definition(
-    configured: &ConfiguredTool,
-    policy: ResponsesRequestPolicy,
-    custom_tools: &BTreeSet<ToolName>,
-) -> Result<Value, ResponsesRequestError> {
-    let tool = configured.definition();
-    if custom_tools.contains(tool.name()) {
-        if policy.custom_tools == CustomToolPolicy::Reject {
-            return Err(ResponsesRequestOptionError::CustomTools.into());
-        }
-        let mut wire = json!({
-            "type": "custom",
-            "name": tool.name().as_str(),
-            "description": tool.description(),
-        });
-        lower_allowed_callers(&mut wire, configured.caller())?;
-        return Ok(wire);
-    }
-    let mut wire = match policy.function_strict {
-        FunctionStrictPolicy::IncludeTrue => FunctionToolWire::openai_strict(
-            tool.name().as_str(),
-            tool.description(),
-            match tool.input() {
-                ToolInputContract::Structured(schema) => schema.wire_document(),
-                ToolInputContract::Utf8(_) => {
-                    return Err(ResponsesRequestOptionError::CustomTools.into());
-                }
-                _ => return Err(ResponsesRequestOptionError::CustomTools.into()),
-            },
-        ),
-        FunctionStrictPolicy::IncludeFalse
-        | FunctionStrictPolicy::IncludeNull
-        | FunctionStrictPolicy::Omit => FunctionToolWire::function(
-            tool.name().as_str(),
-            tool.description(),
-            match tool.input() {
-                ToolInputContract::Structured(schema) => schema.wire_document(),
-                ToolInputContract::Utf8(_) => {
-                    return Err(ResponsesRequestOptionError::CustomTools.into());
-                }
-                _ => return Err(ResponsesRequestOptionError::CustomTools.into()),
-            },
-        ),
-    }
-    .to_value();
-    if matches!(policy.function_strict, FunctionStrictPolicy::IncludeNull) {
-        wire.as_object_mut()
-            .ok_or(ResponsesRequestError::Serialization)?
-            .insert("strict".to_owned(), Value::Null);
-    }
-    if matches!(policy.function_strict, FunctionStrictPolicy::IncludeFalse) {
-        wire["strict"] = Value::Bool(false);
-    }
-    lower_allowed_callers(&mut wire, configured.caller())?;
-    Ok(wire)
-}
-
-pub(super) fn lower_allowed_callers(
-    wire: &mut Value,
-    caller: ToolCallerDisposition,
-) -> Result<(), ResponsesRequestError> {
-    let callers = match caller {
-        ToolCallerDisposition::DirectOnly => return Ok(()),
-        ToolCallerDisposition::ProviderProgrammaticOnly => json!(["programmatic"]),
-        ToolCallerDisposition::DirectAndProviderProgrammatic => {
-            json!(["direct", "programmatic"])
-        }
-    };
-    wire.as_object_mut()
-        .ok_or(ResponsesRequestError::Serialization)?
-        .insert("allowed_callers".to_owned(), callers);
-    Ok(())
-}
-
-pub(super) fn lower_projected_tool_definition(
+fn lower_projected_tool_definition(
     tool: &ProjectedToolDefinitionV2,
     policy: ResponsesRequestPolicy,
 ) -> Result<Value, ResponsesRequestError> {
     match tool.presentation() {
         plakous_model::ProjectedToolPresentationV2::StructuredFunction { input_schema } => {
-            let mut wire = json!({
-                "type": "function",
-                "name": tool.exposed_name().as_str(),
-                "description": tool.description(),
-                "parameters": input_schema.wire_document()
-            });
-            match policy.function_strict {
-                FunctionStrictPolicy::IncludeTrue => wire["strict"] = Value::Bool(true),
-                FunctionStrictPolicy::IncludeFalse => wire["strict"] = Value::Bool(false),
-                FunctionStrictPolicy::IncludeNull => wire["strict"] = Value::Null,
-                FunctionStrictPolicy::Omit => {}
-            }
-            Ok(wire)
+            Ok(function_definition(
+                tool.exposed_name(),
+                tool.description(),
+                input_schema.wire_document(),
+                policy.function_strict,
+            ))
         }
         plakous_model::ProjectedToolPresentationV2::CustomUtf8 { format, .. } => {
             if policy.custom_tools == CustomToolPolicy::Reject {
@@ -211,42 +143,46 @@ pub(super) fn lower_tool_definitions(
     tools: &[ConfiguredTool],
     projection: Option<&CompiledToolProjectionV2>,
     config: ResponsesRequestConfig<'_>,
-    custom_tools: &BTreeSet<ToolName>,
 ) -> Result<Vec<Value>, ResponsesRequestError> {
     if let Some(projection) = projection {
         return projection
             .definitions()
             .iter()
             .map(|entry| {
-                let callers = projected_caller_disposition(entry, tools)?;
-                let mut wire = lower_projected_tool_definition(entry, config.policy)?;
-                lower_allowed_callers(&mut wire, callers)?;
-                Ok(wire)
+                if !tools
+                    .iter()
+                    .any(|tool| entry.covers_canonical_name(tool.definition().name()))
+                {
+                    return Err(ResponsesRequestOptionError::ProcessProjectionUnavailable.into());
+                }
+                lower_projected_tool_definition(entry, config.policy)
             })
-            .collect::<Result<Vec<_>, _>>();
+            .collect();
     }
-    let mut lowered = Vec::new();
-    for tool in tools {
-        lowered.push(lower_tool_definition(tool, config.policy, custom_tools)?);
-    }
-    Ok(lowered)
-}
-
-pub(super) fn projected_caller_disposition(
-    projected: &ProjectedToolDefinitionV2,
-    tools: &[ConfiguredTool],
-) -> Result<ToolCallerDisposition, ResponsesRequestError> {
-    let mut dispositions = tools
+    tools
         .iter()
-        .filter(|tool| projected.covers_canonical_name(tool.definition().name()))
-        .map(ConfiguredTool::caller);
-    let first = dispositions
-        .next()
-        .ok_or(ResponsesRequestOptionError::ProcessProjectionUnavailable)?;
-    if dispositions.any(|caller| caller != first) {
-        return Err(ResponsesRequestOptionError::ProcessProjectionUnavailable.into());
-    }
-    Ok(first)
+        .map(|configured| {
+            let tool = configured.definition();
+            match tool.input() {
+                ToolInputContract::Structured(schema) => Ok(function_definition(
+                    tool.name(),
+                    tool.description(),
+                    schema.wire_document(),
+                    config.policy.function_strict,
+                )),
+                ToolInputContract::Utf8(_)
+                    if config.policy.custom_tools != CustomToolPolicy::Reject =>
+                {
+                    Ok(json!({
+                        "type": "custom",
+                        "name": tool.name().as_str(),
+                        "description": tool.description(),
+                    }))
+                }
+                _ => Err(ResponsesRequestOptionError::CustomTools.into()),
+            }
+        })
+        .collect()
 }
 
 pub(super) fn lower_tool_choice(

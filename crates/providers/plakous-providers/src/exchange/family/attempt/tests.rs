@@ -4,9 +4,7 @@ use uuid::Uuid;
 use super::super::test_wire::TestWire;
 use super::*;
 type ChatAttempt = FamilyAttempt<TestWire>;
-type ChatAttemptError = FamilyAttemptError<TestWire>;
 type ChatOperationBinding = FamilyOperationBinding;
-type ChatPhysicalRequestBinding = FamilyPhysicalRequestBinding;
 
 fn attempt(label: &[u8]) -> Result<ChatAttempt, Box<dyn std::error::Error>> {
     let operation = ChatOperationBinding::new(
@@ -30,7 +28,7 @@ fn a_cost_only_operation_never_reports_a_hosted_effect() -> Result<(), Box<dyn s
         attempt.binding().operation().replay_safety(),
         ReplaySafety::CostOnly
     );
-    attempt.core.mark_service_admitted()?;
+    attempt.core.admit(ReplaySafety::CostOnly)?;
     attempt.observe_physical_request_started()?;
     attempt.observe_provider_accepted()?;
     let facts = attempt.terminal_facts();
@@ -43,8 +41,7 @@ fn a_cost_only_operation_never_reports_a_hosted_effect() -> Result<(), Box<dyn s
 fn an_in_band_deadline_after_a_hosted_effect_never_replays()
 -> Result<(), Box<dyn std::error::Error>> {
     let attempt = attempt(b"hosted-before-deadline")?;
-    attempt.core.mark_service_admitted()?;
-    attempt.core.declare_server_effect()?;
+    attempt.core.admit(ReplaySafety::ServerEffect)?;
     attempt.observe_physical_request_started()?;
     attempt.core.observe_received_event(true)?;
     attempt.observe_physical_request_finished(PhysicalRequestOutcome::AcceptedDisconnect)?;
@@ -92,7 +89,7 @@ fn an_in_band_deadline_after_a_hosted_effect_never_replays()
 fn a_refused_generation_is_followed_by_a_fresh_one_never_an_overlapping_one()
 -> Result<(), Box<dyn std::error::Error>> {
     let attempt = attempt(b"generations")?;
-    attempt.core.mark_service_admitted()?;
+    attempt.core.admit(ReplaySafety::CostOnly)?;
     let first = attempt.observe_physical_request_started()?;
     assert!(attempt.observe_physical_request_started().is_err());
     attempt.observe_physical_request_finished(PhysicalRequestOutcome::DefiniteRejection)?;
@@ -102,28 +99,7 @@ fn a_refused_generation_is_followed_by_a_fresh_one_never_an_overlapping_one()
     );
     let second = attempt.observe_physical_request_started()?;
     assert_eq!((first.generation(), second.generation()), (1, 2));
-    assert!(attempt.authorize_generation(&second)?);
     assert_eq!(attempt.terminal_facts().physical_attempts(), 2);
-    Ok(())
-}
-
-#[test]
-fn authorization_rejects_foreign_attempt_and_generation_bindings()
--> Result<(), Box<dyn std::error::Error>> {
-    let owner = attempt(b"binding-owner")?;
-    owner.core.mark_service_admitted()?;
-    let physical = owner.observe_physical_request_started()?;
-    let foreign = attempt(b"binding-foreign")?;
-    let foreign_binding =
-        ChatPhysicalRequestBinding::new(foreign.binding().clone(), physical.generation());
-    assert!(matches!(
-        owner.authorize_generation(&foreign_binding),
-        Err(ChatAttemptError::Binding { .. })
-    ));
-    assert!(owner.authorize_generation(&physical)?);
-    owner.observe_physical_request_finished(PhysicalRequestOutcome::DefiniteRejection)?;
-    owner.observe_physical_request_started()?;
-    assert!(!owner.authorize_generation(&physical)?);
     Ok(())
 }
 
@@ -144,7 +120,7 @@ fn admitted_exact_acceptance_is_preserved_in_terminal_facts()
         ),
         NonZeroUsize::new(1).ok_or("nonzero")?,
     );
-    attempt.core.mark_service_admitted()?;
+    attempt.core.admit(ReplaySafety::CostOnly)?;
     attempt.observe_physical_request_started()?;
     attempt.observe_provider_accepted()?;
     let facts = attempt.terminal_facts();

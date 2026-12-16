@@ -462,7 +462,6 @@ fn capability_feature(capability: Capability) -> Result<ResponsesFeature, Config
         Capability::Caching => Ok(ResponsesFeature::PromptCaching),
         Capability::NativeOptions => Ok(ResponsesFeature::NativeOptions),
         Capability::ImageInput => Ok(ResponsesFeature::ImageInput),
-        Capability::HostedProgrammaticToolCalling => Ok(ResponsesFeature::ProgrammaticCallers),
         _ => Err(ConfigError::UnknownConformanceClaim),
     }
 }

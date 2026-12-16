@@ -36,9 +36,7 @@ pub type MessagesAttemptResponse = crate::exchange::family::FamilyAttemptRespons
 pub use crate::exchange::attempt::ProviderRefusal as MessagesProviderRefusal;
 impl FamilyWire for MessagesWire {
     const NAME: &'static str = "Messages";
-    const LEDGER_POLICY: crate::exchange::attempt::LedgerPolicy =
-        crate::exchange::attempt::LedgerPolicy::MESSAGES_FAMILY;
-    const HOSTED_EFFECTS: bool = true;
+    const HOSTED_EFFECTS: bool = false;
     const PROJECTOR_TERMINAL: bool = true;
     const PROVIDER_DEADLINE_REPLAY_ONCE: bool = false;
     const BUILD_REVALIDATES_RETRY: bool = false;

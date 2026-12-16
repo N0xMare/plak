@@ -125,9 +125,7 @@ pub enum ResponsesFeature {
     CustomToolCalls,
     /// Multiple independently indexed client function calls.
     ParallelFunctionCalls,
-    /// Provider-hosted programmatic callers or containers.
-    ProgrammaticCallers,
-    /// Provider-hosted tools other than function-caller lineage.
+    /// Provider-hosted tools.
     HostedTools,
     /// Provider approval request and response items.
     Approvals,
@@ -237,7 +235,6 @@ impl OpenAiRouteConformance {
             | ResponsesFeature::ClientFunctionCalls
             | ResponsesFeature::CustomToolCalls
             | ResponsesFeature::ParallelFunctionCalls
-            | ResponsesFeature::ProgrammaticCallers
             | ResponsesFeature::Citations
             | ResponsesFeature::StructuredOutput
             | ResponsesFeature::FullOutputReplay

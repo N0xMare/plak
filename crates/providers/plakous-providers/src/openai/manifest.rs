@@ -6,7 +6,7 @@ use plakous_model::{
     Capability, CapabilityConstraints, CapabilitySet, FactProvenance, FactSource, FeatureSupport,
     ModelAdapterProfileId, ModelFamilyId, ModelId, ResolvedModelDescriptor, Support, Timestamp,
 };
-use plakous_model::{HostedTool, ModelRequest, ReasoningEffort, ReasoningPolicy, ToolChoice};
+use plakous_model::{ModelRequest, ReasoningEffort, ReasoningPolicy, ToolChoice};
 
 use crate::openai::{ConfigError, OpenAiRoute, ResponsesFeature, StorageMode};
 
@@ -215,10 +215,7 @@ pub(in crate::openai) fn validate_reviewed_platform_request(
     {
         return Err(ConfigError::MaximumOutputTokensExceeded);
     }
-    if !request.hosted_tools().is_empty()
-        && (row.requested_model != "gpt-5.6-sol"
-            || request.hosted_tools() != [HostedTool::ProgrammaticComposition])
-    {
+    if !request.hosted_tools().is_empty() {
         return Err(ConfigError::UnsupportedToolForm);
     }
     if row.family == GPT_62_FAMILY_ID
@@ -386,21 +383,6 @@ fn descriptor_for_row(
                         "official Platform /v1/responses route with store=true; exact response-ID prefix reuse"
                             .to_owned(),
                     ),
-                ),
-                FactProvenance::new(FactSource::RouteEvidence, observed_at, None),
-            ),
-        );
-    }
-    if row.requested_model == "gpt-5.6-sol"
-        && route.access_mode() == crate::openai::AccessMode::LocalFixture
-    {
-        features.insert(
-            Capability::HostedProgrammaticToolCalling,
-            FeatureSupport::new(
-                Support::Native,
-                CapabilityConstraints::new(
-                    None,
-                    Some("OpenAI Platform programmatic tool calling; exact gpt-5.6-sol offline profile".to_owned()),
                 ),
                 FactProvenance::new(FactSource::RouteEvidence, observed_at, None),
             ),
