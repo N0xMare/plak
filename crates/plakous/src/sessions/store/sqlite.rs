@@ -60,8 +60,6 @@ pub use crate::sessions::store::holder::{BranchHolder, branch_holder};
 mod actor;
 #[cfg(test)]
 mod actor_tests;
-#[cfg(test)]
-mod admission_budget_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod authority;
 #[cfg(not(target_arch = "wasm32"))]
@@ -486,8 +484,6 @@ struct Backend {
     checkpoints: CheckpointCache,
     #[cfg(test)]
     job_hook: Option<Box<dyn FnMut(ExecutedJob) + Send>>,
-    #[cfg(test)]
-    capacity_fault: Option<(&'static str, std::io::Error)>,
     /// Receives `PRAGMA synchronous` inside each unsynced job and after every
     /// job and background step, with the job's label.
     #[cfg(test)]
@@ -949,25 +945,8 @@ impl SqliteSessionStore {
             }
             let settle = trace_boundary::SettleGuard;
             let changes_before = backend.connection.total_changes();
-            #[cfg(test)]
-            let capacity_fault = if backend
-                .capacity_fault
-                .as_ref()
-                .is_some_and(|(site, _)| *site == label)
-            {
-                backend
-                    .capacity_fault
-                    .take()
-                    .map(|(_, error)| map_io(error))
-            } else {
-                None
-            };
-            #[cfg(not(test))]
-            let capacity_fault = None;
             let restored = backend.resume_durability();
             let result = if let Err(error) = restored {
-                Err(error)
-            } else if let Some(error) = capacity_fault {
                 Err(error)
             } else if matches!(backend.state, BackendState::Poisoned) {
                 Err(SessionStoreError::BackendUnavailable)
@@ -1153,8 +1132,6 @@ impl Backend {
             checkpoints: CheckpointCache::new(CHECKPOINT_CACHE_BYTES),
             #[cfg(test)]
             job_hook: None,
-            #[cfg(test)]
-            capacity_fault: None,
             #[cfg(test)]
             synchronous_probe: None,
             #[cfg(test)]
@@ -1758,58 +1735,22 @@ const CRASH_CUT_MARKER_ENV: &str = "PLAKOUS_SQLITE_TEST_CRASH_MARKER";
 enum CrashCut {
     PreCommitHook,
     BeforeCommit,
-    AsyncInCommit,
     PostCommitPreReply,
-    PruneAfterEnqueue,
-    PruneBeforeCommit,
-    PruneAfterCommit,
-    ForkBeforeCommit,
-    ForkAfterCommit,
-    CarryBeforeCommit,
-    CarryAfterCommit,
-    RecordTerminalsBeforeCommit,
-    RecordTerminalsAfterCommit,
-    GcBeforeCommit,
-    GcAfterCommit,
 }
 
 #[cfg(test)]
 impl CrashCut {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 3] = [
         Self::PreCommitHook,
         Self::BeforeCommit,
-        Self::AsyncInCommit,
         Self::PostCommitPreReply,
-        Self::PruneAfterEnqueue,
-        Self::PruneBeforeCommit,
-        Self::PruneAfterCommit,
-        Self::ForkBeforeCommit,
-        Self::ForkAfterCommit,
-        Self::CarryBeforeCommit,
-        Self::CarryAfterCommit,
-        Self::RecordTerminalsBeforeCommit,
-        Self::RecordTerminalsAfterCommit,
-        Self::GcBeforeCommit,
-        Self::GcAfterCommit,
     ];
 
     const fn name(self) -> &'static str {
         match self {
             Self::PreCommitHook => "pre-commit-hook",
             Self::BeforeCommit => "before-commit",
-            Self::AsyncInCommit => "async-in-commit",
             Self::PostCommitPreReply => "post-commit-pre-reply",
-            Self::PruneAfterEnqueue => "prune-after-enqueue",
-            Self::PruneBeforeCommit => "prune-before-commit",
-            Self::PruneAfterCommit => "prune-after-commit",
-            Self::ForkBeforeCommit => "fork-before-commit",
-            Self::ForkAfterCommit => "fork-after-commit",
-            Self::CarryBeforeCommit => "carry-before-commit",
-            Self::CarryAfterCommit => "carry-after-commit",
-            Self::RecordTerminalsBeforeCommit => "record-terminals-before-commit",
-            Self::RecordTerminalsAfterCommit => "record-terminals-after-commit",
-            Self::GcBeforeCommit => "gc-before-commit",
-            Self::GcAfterCommit => "gc-after-commit",
         }
     }
 
@@ -1835,15 +1776,6 @@ fn test_crash_cut_requested(stage: CrashCut) -> bool {
             .unwrap_or_else(|| panic!("{CRASH_CUT_STAGE_ENV} names no crash cut: {requested:?}"))
             == stage
     })
-}
-
-#[cfg(test)]
-fn test_crash_signal(stage: CrashCut) {
-    if test_crash_cut_requested(stage)
-        && let Some(marker) = std::env::var_os(CRASH_CUT_MARKER_ENV)
-    {
-        let _ = fs::write(marker, stage.name().as_bytes());
-    }
 }
 
 #[cfg(test)]

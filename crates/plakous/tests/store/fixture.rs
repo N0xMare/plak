@@ -10,7 +10,8 @@ use plakous_agent::internal::{
     HarnessProfileSpecBuilder, ModelRouteBinding, ProducerProvenance, ReconstructiveComponent,
     RevalidationFact, RuntimeCanonicalState, RuntimeCheckpoint, RuntimeCheckpointCodec,
     RuntimeComponentKind, RuntimeContextState, RuntimeDurability, RuntimeLifecycle,
-    RuntimeManifest, RuntimeOperationLedger, RuntimeTopology, ToolRuntimeManifest,
+    RuntimeManifest, RuntimeOperationLedger, RuntimeTopology, SessionWorkflowId,
+    ToolRuntimeManifest,
 };
 use plakous_model::{
     Actor, BranchId, CachePolicy, CanonicalHistory, CapabilitySet, CheckpointId,
@@ -47,11 +48,22 @@ where
     Ok(text.parse()?)
 }
 
-fn digest(domain: DigestDomain, bytes: &[u8]) -> TestResult<Digest> {
+pub(crate) fn workflow(value: u8) -> TestResult<SessionWorkflowId> {
+    Ok(SessionWorkflowId::new([value; 32])?)
+}
+
+pub(crate) fn digest(domain: DigestDomain, bytes: &[u8]) -> TestResult<Digest> {
     Ok(Digest::sha256(domain, 1, &[bytes])?)
 }
 
-fn component(kind: RuntimeComponentKind, bytes: &[u8]) -> TestResult<ReconstructiveComponent> {
+pub(crate) fn semantic_request(bytes: &[u8]) -> TestResult<Digest> {
+    digest(DigestDomain::RequestPlan, bytes)
+}
+
+pub(crate) fn component(
+    kind: RuntimeComponentKind,
+    bytes: &[u8],
+) -> TestResult<ReconstructiveComponent> {
     let revision = match kind {
         // The V2 tool descriptor codec revision.
         RuntimeComponentKind::ToolRegistry | RuntimeComponentKind::ToolExposure => 3,
@@ -65,6 +77,7 @@ fn component(kind: RuntimeComponentKind, bytes: &[u8]) -> TestResult<Reconstruct
 }
 
 fn provider_configuration(
+    rebound: bool,
     durability: RuntimeDurability,
 ) -> TestResult<CompiledProviderConfiguration> {
     let descriptor = ResolvedModelDescriptor::new(
@@ -118,9 +131,14 @@ fn provider_configuration(
         ),
         behavior.clone(),
     )?;
+    let account = if rebound {
+        b"store-account-rebound".as_slice()
+    } else {
+        b"store-account".as_slice()
+    };
     let authority = RuntimeModelAuthority::new(
         &descriptor,
-        digest(DigestDomain::ModelBinding, b"store-account")?,
+        digest(DigestDomain::ModelBinding, account)?,
         digest(DigestDomain::ModelBinding, b"store-credential-authority")?,
         1,
         Timestamp::new(10, 0)?,
@@ -210,7 +228,7 @@ pub(crate) fn checkpoint(
 ) -> TestResult<RuntimeCheckpoint> {
     let context =
         RuntimeContextState::genesis(topology.session_id, topology.branch_id, [0x51; 32])?;
-    checkpoint_with_context(topology, history_len, durability, context)
+    checkpoint_with_context(topology, history_len, durability, context, false)
 }
 
 pub(crate) fn checkpoint_with_context(
@@ -218,18 +236,22 @@ pub(crate) fn checkpoint_with_context(
     history_len: u32,
     durability: RuntimeDurability,
     context: RuntimeContextState,
+    rebound: bool,
 ) -> TestResult<RuntimeCheckpoint> {
-    checkpoint_with_payload(topology, history_len, durability, context, "")
+    checkpoint_with_payload(topology, history_len, durability, context, rebound, "")
 }
 
+/// A checkpoint whose every history item carries `payload`, so checkpoints
+/// with distinct payloads share no history objects.
 pub(crate) fn checkpoint_with_payload(
     topology: RuntimeTopology,
     history_len: u32,
     durability: RuntimeDurability,
     context: RuntimeContextState,
+    rebound: bool,
     payload: &str,
 ) -> TestResult<RuntimeCheckpoint> {
-    let provider_configuration = provider_configuration(durability)?;
+    let provider_configuration = provider_configuration(rebound, durability)?;
     let (harness_plan, plan_identity) = plan_component(&provider_configuration)?;
     let prefix = StableRequestPrefix::new(
         provider_configuration.selected_identity(),
@@ -272,7 +294,12 @@ pub(crate) fn checkpoint_with_payload(
         WorkingProjection::default(),
         context,
     )?;
-    let account = BindingReference::new("account-authority", "account-ref", 1)?;
+    let account_reference = if rebound {
+        "account-ref-rebound"
+    } else {
+        "account-ref"
+    };
+    let account = BindingReference::new("account-authority", account_reference, 1)?;
     let profile = BindingReference::new("profile-authority", "profile-ref", 1)?;
     let admission = RevalidationFact::new(
         account.clone(),
@@ -357,25 +384,4 @@ pub(crate) fn bundle(
     prior: Option<&CheckpointObjectBundle>,
 ) -> TestResult<CheckpointObjectBundle> {
     Ok(RuntimeCheckpointCodec::bundle(checkpoint, prior)?)
-}
-
-// Missing-root/base guards live after the sealed bundle's port validation.
-// Both backends use this same valid pair before damaging a private candidate.
-pub(crate) fn integrity_publication_pair()
--> TestResult<(CheckpointObjectBundle, CheckpointObjectBundle)> {
-    let session = id(1)?;
-    let branch = id(2)?;
-    let base_id = id(3)?;
-    let base = checkpoint(
-        topology(session, branch, base_id, None, 0, None, 1)?,
-        1,
-        RuntimeDurability::Required,
-    )?;
-    let base = bundle(&base, None)?;
-    let next = checkpoint(
-        topology(session, branch, id(4)?, Some(base_id), 1, None, 1)?,
-        2,
-        RuntimeDurability::Required,
-    )?;
-    Ok((base.clone(), bundle(&next, Some(&base))?))
 }

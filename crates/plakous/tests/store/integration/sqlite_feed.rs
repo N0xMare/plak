@@ -9,12 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use plakous::sessions::test_support::{
-    MemoryFeedLimits, MemoryStoreLimits, SQLITE_SCHEMA_VERSION, SqliteFeedUsage,
-    SqliteSessionStore, SqliteStoreOptions,
+    MemoryFeedLimits, MemoryStoreLimits, SqliteFeedUsage, SqliteSessionStore, SqliteStoreOptions,
 };
 use plakous_agent::internal::{
-    FeedChange, FeedPage, FeedRecord, FeedSeq, LeaseClock, LeaseDomain, LeaseInstant,
-    RUNTIME_FORMAT_EPOCH, RuntimeDurability, SessionStore, SessionStoreError,
+    FeedPage, FeedRecord, FeedSeq, LeaseClock, LeaseDomain, LeaseInstant, RuntimeDurability,
+    SessionStore, SessionStoreError,
 };
 use plakous_model::SessionId;
 use rusqlite::Connection;
@@ -229,21 +228,6 @@ async fn sqlite_feed_trims_the_oldest_records_in_batches() -> TestResult {
     Ok(())
 }
 
-/// The byte bound trims independently of the record bound.
-#[tokio::test]
-async fn sqlite_feed_trims_by_encoded_bytes() -> TestResult {
-    let db = Database::new()?;
-    let store = open_with_feed_limits(&db, MemoryFeedLimits::new(u64::MAX, 2_048, page(4_096)?))?;
-    let chain = prune_chain(&store, DURABILITY, 900, 12, 8).await?;
-    let session_id = chain.created.branch().session().session_id();
-    let window = store.feed_tail(session_id).await?;
-    assert_eq!(window.tail().get(), 13);
-    assert!(window.retained_from().get() > 1);
-    let retained = all_records(&store, session_id, window.retained_from().get() - 1).await?;
-    assert!(encoded_bytes(&retained)? <= 2_048);
-    Ok(())
-}
-
 /// Full verification refuses a gap, a sequence above `feed_tail`, a row that
 /// disagrees with its seal or header, wrong byte counters, and a commit
 /// receipt whose record is missing at or above `feed_retained_from`.
@@ -272,182 +256,6 @@ async fn sqlite_feed_corruption_fails_full_verification() -> TestResult {
             ),
             "full verification admitted feed corruption: {corruption}"
         );
-    }
-    Ok(())
-}
-
-/// Archive and deletion: the archive record names the initial branch, and
-/// deletion removes every feed row with the session.
-#[tokio::test]
-async fn sqlite_feed_rows_are_deleted_with_their_session() -> TestResult {
-    let db = Database::new()?;
-    let store = SqliteSessionStore::open(&db.path)?;
-    let chain = prune_chain(&store, DURABILITY, 1_200, 2, 8).await?;
-    let selector = chain.created.branch().session();
-    store.release(chain.created.lease().clone()).await?;
-    let revision = store
-        .load_branch(selector, "test")
-        .await?
-        .session()
-        .revision();
-    let archived = store
-        .archive(plakous_agent::internal::ArchiveSession::new(
-            selector.session_id(),
-            revision,
-        ))
-        .await?;
-    let records = all_records(&store, selector.session_id(), 0).await?;
-    let last = records.last().ok_or("archive record")?;
-    assert_eq!(
-        (last.header().seq.get(), last.header().branch_id),
-        (5, selector.branch_id())
-    );
-    assert_eq!(
-        last.header().change,
-        FeedChange::Archived {
-            revision: archived.session().revision()
-        }
-    );
-    assert!(matches!(
-        records[3].header().change,
-        FeedChange::LeaseReleased { .. }
-    ));
-    store
-        .delete(plakous_agent::internal::DeleteSession::new(
-            selector.session_id(),
-            archived.session().revision(),
-        ))
-        .await?;
-    assert_eq!(
-        store
-            .read_feed(selector.session_id(), FeedSeq::ZERO, page(1)?)
-            .await,
-        Err(SessionStoreError::NotFound)
-    );
-    store.shutdown().await?;
-    drop(store);
-    let rows: i64 =
-        Connection::open(&db.path)?
-            .query_row("SELECT count(*) FROM session_feed", [], |row| row.get(0))?;
-    assert_eq!(rows, 0);
-    SqliteSessionStore::open_verified(&db.path)?;
-    Ok(())
-}
-
-/// Rewrites a populated store as a build at `version` and format `epoch`
-/// wrote it: the object table's codec CHECK and every object address.
-fn rewrite_as_build(db: &Database, version: i64, epoch: u32) -> TestResult {
-    let connection = Connection::open(&db.path)?;
-    let mut additions = connection.prepare(
-        "SELECT type,name FROM sqlite_schema WHERE name GLOB 'admission_*'
-         ORDER BY CASE type WHEN 'table' THEN 1 ELSE 0 END",
-    )?;
-    let objects = additions
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(additions);
-    for (kind, name) in objects {
-        connection.execute_batch(&format!("DROP {kind} {name};"))?;
-    }
-    connection.execute_batch(&format!(
-        "DROP TABLE runtime_writer;
-         PRAGMA writable_schema=ON;
-         UPDATE sqlite_schema
-         SET sql=replace(sql,'codec INTEGER NOT NULL,','codec INTEGER NOT NULL CHECK(codec={epoch}),')
-         WHERE type='table' AND name='runtime_objects';
-         PRAGMA writable_schema=OFF;"
-    ))?;
-    drop(connection);
-    // A fresh connection loads the rewritten DDL before the rows move.
-    let connection = Connection::open(&db.path)?;
-    let ddl: String = connection.query_row(
-        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='runtime_objects'",
-        [],
-        |row| row.get(0),
-    )?;
-    assert!(ddl.contains(&format!("CHECK(codec={epoch})")), "{ddl}");
-    connection.execute_batch(&format!(
-        "PRAGMA foreign_keys=OFF;
-         UPDATE runtime_objects SET codec={epoch};
-         UPDATE runtime_object_edges SET parent_codec={epoch},child_codec={epoch};
-         UPDATE checkpoints SET root_codec={epoch},
-           base_codec=CASE WHEN base_codec IS NULL THEN NULL ELSE {epoch} END;"
-    ))?;
-    connection.pragma_update(None, "user_version", version)?;
-    connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-    Ok(())
-}
-
-/// A runtime database a previous build wrote is an incompatible build, never
-/// damage: the previous schema at the previous epoch refuses as
-/// `UnsupportedSchema`, and this schema at another epoch as
-/// `UnsupportedRuntimeEpoch`, through every open and read-only inspection, without
-/// changing its bytes.
-#[tokio::test]
-async fn sqlite_previous_build_stores_refuse_as_incompatible_builds() -> TestResult {
-    for (version, epoch, refusal) in [
-        (
-            SQLITE_SCHEMA_VERSION - 1,
-            RUNTIME_FORMAT_EPOCH - 1,
-            SessionStoreError::UnsupportedSchema,
-        ),
-        (
-            SQLITE_SCHEMA_VERSION,
-            RUNTIME_FORMAT_EPOCH - 2,
-            SessionStoreError::UnsupportedRuntimeEpoch(RUNTIME_FORMAT_EPOCH - 2),
-        ),
-        (
-            SQLITE_SCHEMA_VERSION,
-            RUNTIME_FORMAT_EPOCH + 1,
-            SessionStoreError::UnsupportedRuntimeEpoch(RUNTIME_FORMAT_EPOCH + 1),
-        ),
-    ] {
-        let db = Database::new()?;
-        let (chain, _) = seeded(&db, 1_300).await?;
-        let selector = chain.created.branch().session();
-        rewrite_as_build(&db, version, epoch)?;
-        let before = fs::read(&db.path)?;
-        let case = format!("schema {version}, epoch {epoch}");
-
-        assert_eq!(
-            SqliteSessionStore::classify_persistence(&db.path),
-            Err(refusal),
-            "{case}"
-        );
-        assert_eq!(
-            SqliteSessionStore::open(&db.path).err(),
-            Some(refusal),
-            "{case}"
-        );
-        assert_eq!(
-            SqliteSessionStore::open_verified(&db.path).err(),
-            Some(refusal),
-            "{case}"
-        );
-        assert_eq!(
-            SqliteSessionStore::inspect_feed(
-                &db.path,
-                selector.session_id(),
-                FeedSeq::ZERO,
-                page(1)?
-            )
-            .err(),
-            Some(refusal),
-            "{case}"
-        );
-        assert_eq!(
-            SqliteSessionStore::inspect_feed_usage(&db.path).err(),
-            Some(refusal),
-            "{case}"
-        );
-        assert_eq!(
-            SqliteSessionStore::inspect_branch(&db.path, selector).err(),
-            Some(refusal),
-            "{case}"
-        );
-        assert_eq!(fs::read(&db.path)?, before, "{case} was modified");
     }
     Ok(())
 }

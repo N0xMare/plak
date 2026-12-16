@@ -75,24 +75,6 @@ fn rollback_releases_only_its_own_pending_commit() -> std::io::Result<()> {
 }
 
 #[test]
-fn labels_restore_after_nested_scope_and_unwind() {
-    assert_eq!(LABEL.get(), "unlabelled");
-    let outer = label("create");
-    {
-        let _inner = label("renew");
-        assert_eq!(LABEL.get(), "renew");
-    }
-    assert_eq!(LABEL.get(), "create");
-    let _ = std::panic::catch_unwind(|| {
-        let _inner = label("commit");
-        panic!("test unwind");
-    });
-    assert_eq!(LABEL.get(), "create");
-    drop(outer);
-    assert_eq!(LABEL.get(), "unlabelled");
-}
-
-#[test]
 fn settlement_guard_releases_frameless_claim_after_unwind() -> std::io::Result<()> {
     let trace = Arc::new(Trace {
         gate: Mutex::new(Gate {

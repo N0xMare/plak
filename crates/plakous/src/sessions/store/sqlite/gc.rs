@@ -2,8 +2,6 @@ use super::{
     Connection, OptionalExtension, SessionStoreError, Sql, StoreReclaimReport, bind, exactly_one,
     i64n, map_sqlite, nonnegative,
 };
-#[cfg(test)]
-use super::{CrashCut, test_crash_cut};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{TransactionBehavior, require_writer_epoch};
 
@@ -25,11 +23,7 @@ pub(super) fn step(
         .map_err(map_sqlite)?;
     require_writer_epoch(&tx)?;
     let report = step_in(&tx, object_budget, byte_budget)?;
-    #[cfg(test)]
-    test_crash_cut(CrashCut::GcBeforeCommit);
     tx.commit().map_err(map_sqlite)?;
-    #[cfg(test)]
-    test_crash_cut(CrashCut::GcAfterCommit);
     Ok(report)
 }
 

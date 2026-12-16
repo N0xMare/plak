@@ -34,5 +34,9 @@ pub use sqlite::{
 };
 
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "the store integration target uses the rest of the shared fixture"
+)]
 #[path = "../../../tests/store/fixture.rs"]
 mod integrity_fixture;

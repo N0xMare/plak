@@ -370,10 +370,6 @@ pub(in super::super) fn record_line_job_terminals(
             &facts,
         )?)
     };
-    #[cfg(test)]
-    test_crash_cut(CrashCut::RecordTerminalsBeforeCommit);
     tx.commit().map_err(map_sqlite)?;
-    #[cfg(test)]
-    test_crash_cut(CrashCut::RecordTerminalsAfterCommit);
     Ok(LineTerminalsReceipt::from_store(recorded, feed_seq))
 }

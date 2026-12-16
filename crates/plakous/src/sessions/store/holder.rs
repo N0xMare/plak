@@ -589,8 +589,6 @@ impl ProcessLock {
             if !file.metadata().ok()?.is_file() {
                 return None;
             }
-            #[cfg(test)]
-            tests::before_lock(&path);
             if !lock_exclusive_nonblocking(&file) {
                 continue;
             }

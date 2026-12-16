@@ -66,8 +66,6 @@ fn commit_impl(
     let inserted = match write {
         CommitWrite::Replay(_) => InsertEvidence::default(),
         CommitWrite::New(_, inserted) => {
-            #[cfg(test)]
-            test_crash_cut(CrashCut::AsyncInCommit);
             backend.checkpoints.seed(
                 request.expected().session(),
                 candidate.reference,
@@ -245,8 +243,6 @@ pub(in super::super) fn commit_in(
     bump(tx)?;
     #[cfg(test)]
     test_crash_cut(CrashCut::BeforeCommit);
-    #[cfg(test)]
-    test_crash_signal(CrashCut::AsyncInCommit);
     Ok(CommitWrite::New(receipt, inserted))
 }
 

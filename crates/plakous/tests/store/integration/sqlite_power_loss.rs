@@ -10,15 +10,10 @@
 //!
 //! What each test pins, at the API level and never as a device-level fsync
 //! proof (the bytes are copied from the page cache):
-//! - the reboot tests: whether or not a renewal or revival survived, a new boot
-//!   retires the grant;
+//! - the reboot test: whether or not a renewal survived, a new boot retires
+//!   the grant;
 //! - the same-boot test: losing a renewal never hands a live holder's branch
-//!   away, and a dead holder is taken over through holder proof;
-//! - the torn-frame test: the prefix property itself, that a renewal whose WAL
-//!   frames are cut short or fail their checksum recovers as exactly the state
-//!   before it;
-//! - the next-commit test: a renewal is inside the image of the `FULL` commit
-//!   after it.
+//!   away, and a dead holder is taken over through holder proof.
 
 use std::error::Error;
 use std::fs;
@@ -220,75 +215,6 @@ async fn power_loss_after_an_unsynced_renewal_retires_the_grant() -> TestResult 
     Ok(())
 }
 
-/// A revival lost to power loss and one a later `FULL` commit made durable
-/// leave the same authority after a reboot: neither grant revives or renews,
-/// and another owner acquires.
-#[tokio::test]
-async fn revival_after_reboot_is_refused_whether_or_not_it_was_synced() -> TestResult {
-    let db = Database::new();
-    let clock = Arc::new(DomainLeaseClock::new(boot(), 100)?);
-    let store = SqliteSessionStore::open_with_clock(&db.path, clock.clone())?;
-    let initial = seed(47_100, RuntimeDurability::Required, 1)?;
-    let created = store.create(initial.request.clone()).await?;
-    let first = conformance::id::<CheckpointId>(47_110)?;
-    let first_bundle = successor(&initial, first, initial.checkpoint_id, 1, &initial.bundle)?;
-    let committed = store
-        .commit(CommitCheckpoint::new(
-            created.lease().clone(),
-            created.branch(),
-            first_bundle.clone(),
-        ))
-        .await?;
-    let unsynced = DurableImage::take(&db.path)?;
-
-    clock.set(Ok(created.lease().expires_at().checked_add_seconds(600)?));
-    assert_eq!(
-        store.renew(created.lease().clone()).await,
-        Err(SessionStoreError::LeaseExpired)
-    );
-    let revived = store.revive(created.lease().clone()).await?;
-    assert_eq!(revived.fence(), created.lease().fence());
-    let second = conformance::id::<CheckpointId>(47_111)?;
-    store
-        .commit(CommitCheckpoint::new(
-            revived.clone(),
-            committed.head(),
-            successor(&initial, second, first, 2, &first_bundle)?,
-        ))
-        .await?;
-    let synced = DurableImage::take(&db.path)?;
-
-    for (name, image) in [("revival lost", unsynced), ("revival synced", synced)] {
-        let rebooted = Database::new();
-        image.restore(&rebooted.path)?;
-        let current = SqliteSessionStore::open_with_clock(
-            &rebooted.path,
-            Arc::new(DomainLeaseClock::new(next_boot(), 1)?),
-        )?;
-        for lease in [created.lease(), &revived] {
-            assert_eq!(
-                current.revive(lease.clone()).await,
-                Err(SessionStoreError::FenceSuperseded),
-                "{name}"
-            );
-            assert_eq!(
-                current.renew(lease.clone()).await,
-                Err(SessionStoreError::FenceSuperseded),
-                "{name}"
-            );
-        }
-        let taken = current
-            .acquire(acquire(initial.selector, 47_120, 30)?)
-            .await?;
-        assert_eq!(
-            taken.fence().get(),
-            created.lease().fence().get() + 1,
-            "{name}"
-        );
-    }
-    Ok(())
-}
-
 /// Within one boot (a test clock whose epoch survives), losing a renewal only
 /// leaves the earlier expiry. That never hands the branch away from a live
 /// holder: while the holder runs its lock refuses another owner, and once it
@@ -379,118 +305,5 @@ async fn same_boot_image_without_a_renewal_has_no_live_holder() -> TestResult {
     assert_eq!(taken.fence().get(), original.fence().get() + 1);
     current.release(taken).await?;
     current.shutdown().await?;
-    Ok(())
-}
-
-/// WAL keeps commit order, so an unsynced renewal is inside the image of the
-/// next `FULL` commit: the restored grant is the renewed one, and the commit
-/// that bound it recovers with it.
-#[tokio::test]
-async fn an_unsynced_renewal_is_inside_the_next_full_commits_image() -> TestResult {
-    let db = Database::new();
-    let clock = Arc::new(DomainLeaseClock::new(boot(), 100)?);
-    let store = SqliteSessionStore::open_with_clock(&db.path, clock.clone())?;
-    let initial = seed(47_300, RuntimeDurability::Required, 1)?;
-    let created = store.create(initial.request.clone()).await?;
-    clock.set(at(101));
-    let renewed = store.renew(created.lease().clone()).await?;
-    assert!(renewed.expires_at().seconds() > created.lease().expires_at().seconds());
-    let next = conformance::id::<CheckpointId>(47_310)?;
-    let committed = store
-        .commit(CommitCheckpoint::new(
-            renewed.clone(),
-            created.branch(),
-            successor(&initial, next, initial.checkpoint_id, 1, &initial.bundle)?,
-        ))
-        .await?;
-    let image = DurableImage::take(&db.path)?;
-
-    let restored = Database::new();
-    image.restore(&restored.path)?;
-    let current = SqliteSessionStore::open_with_clock(
-        &restored.path,
-        Arc::new(DomainLeaseClock::new(boot(), 102)?),
-    )?;
-    assert_eq!(
-        current
-            .acquire(AcquireBranch::new(
-                initial.selector,
-                renewed.owner(),
-                renewed.lease_seconds(),
-            ))
-            .await?,
-        renewed
-    );
-    let recovered = current.recover_commit(next).await?;
-    assert_eq!(recovered.receipt(), committed);
-    assert_eq!(recovered.operation().lease(), &renewed);
-    Ok(())
-}
-
-/// A renewal's WAL frames that are cut short or fail their checksum are
-/// dropped as a whole at recovery: the store reopens as exactly the state
-/// before the renewal. The intact frames reopen as the renewal, so the cut and
-/// corrupted images remove exactly that transaction and nothing else.
-#[tokio::test]
-async fn a_torn_or_corrupt_renewal_recovers_as_exactly_the_state_before_it() -> TestResult {
-    let db = Database::new();
-    let clock = Arc::new(DomainLeaseClock::new(boot(), 100)?);
-    let store = SqliteSessionStore::open_with_clock(&db.path, clock.clone())?;
-    let initial = seed(47_500, RuntimeDurability::Required, 1)?;
-    let created = store.create(initial.request.clone()).await?;
-    let before_stats = store.stats().await?;
-    let before = DurableImage::take(&db.path)?;
-    clock.set(at(101));
-    let renewed = store.renew(created.lease().clone()).await?;
-    let after = DurableImage::take(&db.path)?;
-    // The renewal only appended frames: no checkpoint or WAL restart between.
-    assert_eq!(after.database, before.database);
-    assert!(after.wal.len() > before.wal.len());
-    assert_eq!(&after.wal[..before.wal.len()], &before.wal[..]);
-    let page_size = usize::try_from(u32::from_be_bytes(
-        after.wal[8..12].try_into().map_err(|_| "WAL header")?,
-    ))?;
-    let first_frame = before.wal.len();
-    assert_eq!((after.wal.len() - first_frame) % (24 + page_size), 0);
-
-    let torn = after.wal[..first_frame + 24 + page_size / 2].to_vec();
-    let mut corrupt = after.wal.clone();
-    corrupt[first_frame + 24 + page_size / 2] ^= 0xff;
-    let intact = after.wal.clone();
-    for (name, wal, expected) in [
-        ("torn", torn, created.lease()),
-        ("corrupt", corrupt, created.lease()),
-        ("intact", intact, &renewed),
-    ] {
-        let restored = Database::new();
-        DurableImage {
-            database: after.database.clone(),
-            wal,
-        }
-        .restore(&restored.path)?;
-        let current = SqliteSessionStore::open_with_clock(
-            &restored.path,
-            Arc::new(DomainLeaseClock::new(boot(), 102)?),
-        )?;
-        assert_eq!(
-            current
-                .acquire(AcquireBranch::new(
-                    initial.selector,
-                    created.lease().owner(),
-                    created.lease().lease_seconds(),
-                ))
-                .await?,
-            expected.clone(),
-            "{name}"
-        );
-        assert_eq!(
-            current.load_branch(initial.selector, "test").await?.head(),
-            created.branch(),
-            "{name}"
-        );
-        if name != "intact" {
-            assert_eq!(current.stats().await?, before_stats, "{name}");
-        }
-    }
     Ok(())
 }

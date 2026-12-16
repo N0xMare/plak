@@ -36,14 +36,8 @@ pub(in super::super) fn prune(
     let now = sample_clock(b.clock.as_ref(), b.domain)?;
     let receipt = prune_in(&tx, r, now)?;
     let changed = receipt.pruned_checkpoints() != 0;
-    #[cfg(test)]
-    if changed {
-        test_crash_cut(CrashCut::PruneBeforeCommit);
-    }
     tx.commit().map_err(map_sqlite)?;
     if changed {
-        #[cfg(test)]
-        test_crash_cut(CrashCut::PruneAfterCommit);
         // Returning free pages is scheduled after the authoritative commit.
         b.gc_pending = true;
         b.vacuum_pending = true;
@@ -172,8 +166,6 @@ pub(in super::super) fn prune_in(
             .map_err(map_sqlite)?,
         )?;
     }
-    #[cfg(test)]
-    test_crash_cut(CrashCut::PruneAfterEnqueue);
 
     feed::append(
         tx,

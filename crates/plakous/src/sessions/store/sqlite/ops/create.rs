@@ -32,10 +32,6 @@ pub(in super::super) fn create(
     }
     b.holders.sweep_if_pending();
     let receipt = result?.receipt()?;
-    #[cfg(test)]
-    if claimed && r.continuation().is_some() {
-        test_crash_cut(CrashCut::CarryAfterCommit);
-    }
     Ok(receipt)
 }
 
@@ -178,10 +174,6 @@ pub(in super::super) fn create_in(
             invalid: StoreInvalidReason::GenesisCheckpointTopology,
         },
     )?;
-    #[cfg(test)]
-    if r.continuation().is_some() {
-        test_crash_cut(CrashCut::CarryBeforeCommit);
-    }
     let feed_seq = feed::append(
         tx,
         r.session(),

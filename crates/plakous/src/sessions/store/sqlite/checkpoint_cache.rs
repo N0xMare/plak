@@ -24,11 +24,6 @@ pub(super) struct CheckpointCache {
     pending: BTreeMap<SessionRef, CheckpointId>,
     #[cfg(test)]
     pub(super) normalizations: usize,
-    /// Cold loads: full decodes and verification of a checkpoint's graph.
-    #[cfg(test)]
-    pub(super) decodes: usize,
-    #[cfg(test)]
-    pub(super) seed_enabled: bool,
     #[cfg(test)]
     pub(super) fail_normalization: bool,
     bytes: usize,
@@ -44,10 +39,6 @@ impl CheckpointCache {
             pending: BTreeMap::new(),
             #[cfg(test)]
             normalizations: 0,
-            #[cfg(test)]
-            decodes: 0,
-            #[cfg(test)]
-            seed_enabled: true,
             #[cfg(test)]
             fail_normalization: false,
             bytes: 0,
@@ -84,10 +75,6 @@ impl CheckpointCache {
                 return Err(SessionStoreError::corrupt());
             }
             return Ok(checkpoint);
-        }
-        #[cfg(test)]
-        {
-            self.decodes += 1;
         }
         let checkpoint = load_checkpoint_contents(c, id, row)?;
         self.insert(checkpoint.clone());
@@ -134,10 +121,6 @@ impl CheckpointCache {
         bundle: &CheckpointObjectBundle,
         superseded: Option<CheckpointId>,
     ) {
-        #[cfg(test)]
-        if !self.seed_enabled {
-            return;
-        }
         if let Some(id) = self.pending.get(&branch).copied() {
             self.remove(id);
         }
@@ -202,10 +185,6 @@ impl CheckpointCache {
         bundle: &CheckpointObjectBundle,
         source: CheckpointId,
     ) {
-        #[cfg(test)]
-        if !self.seed_enabled {
-            return;
-        }
         if pending_charge(bundle) <= self.limit {
             self.seed(branch, reference, bundle, None);
             if !self.pending.contains_key(&branch) {

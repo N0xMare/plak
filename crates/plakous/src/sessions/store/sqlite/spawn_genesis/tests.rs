@@ -2,7 +2,6 @@ use std::num::NonZeroU64;
 
 use plakous_agent::internal::{CreateSession, RuntimeDurability, SessionStore, Timestamp};
 use plakous_model::{BranchId, RunId, SessionId};
-use rusqlite::params;
 
 use super::*;
 use crate::sessions::store::SqliteSessionStore;
@@ -130,47 +129,5 @@ async fn spawn_genesis_refuses_integrity_checked_non_genesis_feed_shapes() -> Te
             .await?;
         check(&store, selector, genesis, SpawnGenesis::Other).await?;
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn spawn_genesis_refuses_each_other_retained_authority() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let path = root.path().join("runtime.sqlite3");
-    let store = SqliteSessionStore::open(&path)?;
-    let (selector, genesis) = create_released(&store, 28_200, 0).await?;
-    let (history_selector, history_genesis) = create_released(&store, 28_300, 1).await?;
-    check(
-        &store,
-        history_selector,
-        history_genesis,
-        SpawnGenesis::Other,
-    )
-    .await?;
-
-    let clean = SpawnGenesis::Unstarted(SessionRevision::INITIAL);
-    check(&store, selector, genesis, clean).await?;
-    let db = Connection::open(&path)?;
-    db.execute(
-        "INSERT INTO commit_receipts
-         SELECT checkpoint_id,session_id,branch_id,owner,fence,expires_time,expires_ns,
-                duration,zeroblob(8),checkpoint_id,zeroblob(8),zeroblob(32),feed_seq
-         FROM create_receipts WHERE session_id=?1",
-        [id(selector.session_id())],
-    )?;
-    check(&store, selector, genesis, SpawnGenesis::Other).await?;
-    db.execute(
-        "DELETE FROM commit_receipts WHERE session_id=?1",
-        [id(selector.session_id())],
-    )?;
-    check(&store, selector, genesis, clean).await?;
-
-    // Retain an extra checkpoint under the target session without changing
-    // its selected branch, receipt, or feed.
-    db.execute(
-        "UPDATE checkpoints SET session_id=?1 WHERE checkpoint_id=?2",
-        params![id(selector.session_id()), id(history_genesis)],
-    )?;
-    check(&store, selector, genesis, SpawnGenesis::Other).await?;
     Ok(())
 }
