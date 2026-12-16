@@ -152,7 +152,7 @@ class MandatoryArtifactLinkage(unittest.TestCase):
                 ("", 2, False),
             ):
                 nm.write_text(
-                    f'#!/bin/sh\ncase "$1" in\n */plak-gateway|*/plak-runner) echo "{listing}"; exit {status} ;;\nesac\n'
+                    f'#!/bin/sh\ncase "$1" in\n */plak|*/plak-gateway|*/plak-runner) echo "{listing}"; exit {status} ;;\nesac\n'
                 )
                 nm.chmod(0o700)
                 result = subprocess.run(
@@ -170,10 +170,11 @@ class MandatoryArtifactLinkage(unittest.TestCase):
                 if success:
                     self.assertIn("plak-gateway sha256", result.stdout)
                     self.assertIn("plak-runner sha256", result.stdout)
+                    self.assertIn("plak sha256", result.stdout)
 
     def test_missing_artifacts_fail_closed(self):
         errors, _ = workspace_policy.verify_artifact_linkage({})
-        self.assertEqual(errors, ["missing product artifacts: plak-gateway, plak-runner"])
+        self.assertEqual(errors, ["missing product artifacts: plak, plak-gateway, plak-runner"])
 
     def test_missing_symbol_tool_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:

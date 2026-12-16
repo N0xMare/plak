@@ -2,8 +2,8 @@
 """Pack built release executables into `plak-<version>-<triple>.tar.gz`.
 
 The tarball holds one top-level directory `plak-<version>-<triple>/` with the
-`plak-gateway` and `plak-runner` executables, the shipping manifest, the
-repository `LICENSE`, `THIRD-PARTY` (third-party material either executable
+`plak`, `plak-gateway` and `plak-runner` executables, the shipping manifest, the
+repository `LICENSE`, `THIRD-PARTY` (third-party material any executable
 reaches through normal dependency edges for the target), and
 `licenses/<name>-<version>/` with the license and NOTICE files those packages
 ship, vendored code included. The closure is the release builds', not the
@@ -12,7 +12,7 @@ workspace-unified resolve: the same Cargo resolutions as
 features), from `cargo tree -e normal`, with each package's license and
 repository taken from `cargo metadata`. One workspace `cargo metadata` unifies
 member features and dev-dependencies into those edges, which pulls in crates
-neither executable links. The archive is
+no executable links. The archive is
 deterministic: sorted entries, fixed owner and modes, and one modification
 time (the release commit's).
 `SHA256SUMS` in the output directory is rewritten over every release tarball and wire schema
@@ -38,7 +38,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-EXECUTABLES = ("plak-gateway", "plak-runner")
+EXECUTABLES = ("plak", "plak-gateway", "plak-runner")
 ROOT_PACKAGES = EXECUTABLES
 # One resolution per executable, matching `shipping-artifacts.sh`; never the whole workspace.
 RELEASE_RESOLUTIONS = tuple((name,) for name in EXECUTABLES)
@@ -207,7 +207,7 @@ def license_files(package: dict) -> list[Path]:
 
 def third_party_text(triple: str, packages: list[dict]) -> str:
     lines = [
-        f"Packages carrying third-party material linked into plak-gateway or plak-runner for {triple}.",
+        f"Packages carrying third-party material linked into plak, plak-gateway or plak-runner for {triple}.",
         "License and NOTICE files each package ships are under licenses/<name>-<version>/.",
         "",
     ]

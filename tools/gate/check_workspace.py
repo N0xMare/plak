@@ -311,7 +311,7 @@ INCLUDED_FILE = re.compile(
     r'include_(?:str|bytes)!\s*\(\s*(?:concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*)?"([^"]+)"'
 )
 
-PRODUCT_EXECUTABLES = ("plak-gateway", "plak-runner")
+PRODUCT_EXECUTABLES = ("plak", "plak-gateway", "plak-runner")
 # Each standalone deployment binary and the crates its normal closure, under
 # its own feature resolution, must never reach: the runner machine holds no
 # provider, credential store, Code Mode engine, session store or agent tree;

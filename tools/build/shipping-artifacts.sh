@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the shipping executables, plak-gateway and plak-runner, for this
+# Build the shipping executables, plak, plak-gateway and plak-runner, for this
 # host's release target: x86_64-unknown-linux-musl on Linux (the native musl
 # toolchain of tools/musl/musl-toolchain.sh), the native target on Apple
 # Silicon. Prints the directory of verified, stripped executables and their
@@ -13,7 +13,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$repo_root"
-executables=(plak-gateway plak-runner)
+executables=(plak plak-gateway plak-runner)
 offline=()
 case "${1:-}" in
   "") ;;

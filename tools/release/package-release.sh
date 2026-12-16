@@ -2,7 +2,7 @@
 # Build and pack the release tarball for this host's supported target:
 # x86_64-unknown-linux-musl on Linux x86_64 (the native musl toolchain of
 # tools/musl/musl-toolchain.sh, static PIE), aarch64-apple-darwin on Apple Silicon.
-# Writes plak-<version>-<triple>.tar.gz (plak-gateway and plak-runner), its
+# Writes plak-<version>-<triple>.tar.gz (plak, plak-gateway and plak-runner), its
 # manifest, the protocol wire schema and SHA256SUMS into the output directory
 # (default: <target dir>/release-dist).
 #

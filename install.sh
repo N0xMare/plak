@@ -1,19 +1,19 @@
 #!/bin/sh
 # Install a Plak release from GitHub Releases into ~/.local without sudo: the
-# standalone plak-gateway and plak-runner executables. Use the script from the
-# release tag, not from main, for released versions. PLAK_VERSION selects a
-# release (default: latest). Each release unpacks into
-# ~/.local/lib/plak/release/<version>-<triple>, with plak-gateway and
-# plak-runner links in ~/.local/bin. PLAK_RELEASE_BASE replaces
-# https://github.com/<repo> (mirrors, tests). When `gh` is installed and signed
-# in, the tarball's GitHub build attestation is verified too;
+# plak command line and the standalone plak-gateway and plak-runner
+# executables. Use the script from the release tag, not from main, for
+# released versions. PLAK_VERSION selects a release (default: latest). Each
+# release unpacks into ~/.local/lib/plak/release/<version>-<triple>, with
+# plak, plak-gateway and plak-runner links in ~/.local/bin. PLAK_RELEASE_BASE
+# replaces https://github.com/<repo> (mirrors, tests). When `gh` is installed
+# and signed in, the tarball's GitHub build attestation is verified too;
 # PLAK_SKIP_ATTESTATION=1 skips that check.
 set -eu
 umask 022
 repo=N0xMare/plak
 base="${PLAK_RELEASE_BASE:-https://github.com/$repo}"
 source_doc="https://github.com/$repo/blob/main/docs/user-guide/getting-started.md"
-executables="plak-gateway plak-runner"
+executables="plak plak-gateway plak-runner"
 
 die() { echo "plak install: $*" >&2; exit 1; }
 say() { echo "plak install: $*" >&2; }

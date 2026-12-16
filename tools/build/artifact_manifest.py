@@ -1,4 +1,4 @@
-"""Emit a closed manifest for the shipping executables, plak-gateway and plak-runner."""
+"""Emit a closed manifest for the shipping executables, plak, plak-gateway and plak-runner."""
 
 import argparse
 import hashlib
@@ -11,7 +11,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-NAMES = ("plak-gateway", "plak-runner")
+NAMES = ("plak", "plak-gateway", "plak-runner")
 HEX = r"[0-9a-f]"
 REVISION = rf"(?:{HEX}{{40}}|{HEX}{{64}})"
 SHA256 = rf"{HEX}{{64}}"

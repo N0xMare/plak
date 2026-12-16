@@ -26,7 +26,7 @@ class ShippingArtifacts(unittest.TestCase):
         reordered = dict(reversed(list(self.data.items())))
         self.assertEqual(manifests.canonical(reordered), self.manifest.read_bytes())
         self.assertEqual(manifests.read_canonical(self.manifest.read_bytes()), self.data)
-        self.assertEqual(sorted(self.data["files"]), ["plak-gateway", "plak-runner"])
+        self.assertEqual(sorted(self.data["files"]), ["plak", "plak-gateway", "plak-runner"])
         for mutation in (
             {"unknown": "anything"},
             {"build_info": {}},
@@ -71,7 +71,7 @@ class ShippingArtifacts(unittest.TestCase):
 
     def test_each_executable_must_report_the_workspace_version(self):
         manifests.check_versions(self.artifacts, "0.0.2")
-        with self.assertRaisesRegex(ValueError, "plak-gateway reports 'plak-gateway 0.0.2'"):
+        with self.assertRaisesRegex(ValueError, "plak reports 'plak 0.0.2'"):
             manifests.check_versions(self.artifacts, "0.0.3")
         (self.artifacts / "plak-runner").write_text(executable("plak-gateway"))
         with self.assertRaisesRegex(ValueError, "plak-runner reports 'plak-gateway 0.0.2'"):

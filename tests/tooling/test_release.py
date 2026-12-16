@@ -37,7 +37,7 @@ import release_tarball  # noqa: E402
 VERSION = "0.0.2"
 LINUX = "x86_64-unknown-linux-musl"
 DARWIN = "aarch64-apple-darwin"
-EXECUTABLES = ("plak-gateway", "plak-runner")
+EXECUTABLES = ("plak", "plak-gateway", "plak-runner")
 
 
 def sha(data: bytes) -> str:
@@ -58,7 +58,7 @@ def write_executables(directory: pathlib.Path, tag: str = "one") -> None:
 
 def fake_metadata(base: pathlib.Path) -> dict:
     """plak-gateway -> (plakous, vendored protocol); plak-runner -> registry
-    `left`; `left` -> `deep`.
+    `left`; `left` -> `deep`; plak -> `left`.
 
     `testonly` is a dev edge and `buildonly` is a build edge; neither is linked.
     """
@@ -86,6 +86,7 @@ def fake_metadata(base: pathlib.Path) -> dict:
     packages = [
         package("plak-gateway", base / "ws/bin/plak-gateway", None, "MIT", {"LICENSE": "ours"}),
         package("plak-runner", base / "ws/bin/plak-runner", None, "MIT", {"LICENSE": "ours"}),
+        package("plak", base / "ws/bin/plak", None, "MIT", {"LICENSE": "ours"}),
         package(
             "plakous",
             base / "ws/crates/plakous",
@@ -129,6 +130,7 @@ def fake_metadata(base: pathlib.Path) -> dict:
             ("buildonly-id", [{"kind": "build", "target": None}]),
         ),
         node("plak-runner-id", ("left-id", normal)),
+        node("plak-id", ("left-id", normal)),
         node("plakous-id"),
         node("vendored-protocol-id"),
         node("left-id", ("deep-id", normal)),
@@ -139,6 +141,7 @@ def fake_metadata(base: pathlib.Path) -> dict:
     members = [
         "plak-gateway-id",
         "plak-runner-id",
+        "plak-id",
         "plakous-id",
         "vendored-protocol-id",
     ]
@@ -215,6 +218,7 @@ class ReleaseTarballTests(unittest.TestCase):
                         stem,
                         f"{stem}/LICENSE",
                         f"{stem}/THIRD-PARTY",
+                        f"{stem}/plak",
                         f"{stem}/plak-gateway",
                         f"{stem}/plak-runner",
                         f"{stem}/manifest.json",
@@ -353,6 +357,7 @@ class ReleaseTarballTests(unittest.TestCase):
         linked = {
             ("plak-gateway", "1.0.0"),
             ("plak-runner", "1.0.0"),
+            ("plak", "1.0.0"),
             ("plakous", "1.0.0"),
             ("vendored-protocol", "1.0.0"),
             ("left", "1.0.0"),
@@ -393,7 +398,7 @@ class ReleaseTarballTests(unittest.TestCase):
                     "-p",
                     name,
                 ]
-                for name in ("plak-gateway", "plak-runner")
+                for name in ("plak", "plak-gateway", "plak-runner")
             ],
         )
         for command in commands:
@@ -687,6 +692,7 @@ case "$1" in
   tree)
     case "$*" in
       *"-p plak-gateway"*) printf '%s\\n' 'plak-gateway v1.0.0' 'plakous v1.0.0' 'vendored-protocol v1.0.0' ;;
+      *"-p plak") printf '%s\\n' 'plak v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
       *) printf '%s\\n' 'plak-runner v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
     esac ;;
   run) echo '{{"wire_version":14,"binary_id":null}}' ;;
@@ -769,7 +775,7 @@ esac""",
                 self.assertNotIn("jj-lib", third_party)
                 calls = self.log.read_text().splitlines()
                 builds = [line for line in calls if line.startswith("cargo build")]
-                self.assertEqual(len(builds), 2)
+                self.assertEqual(len(builds), len(EXECUTABLES))
                 for name, line in zip(EXECUTABLES, builds):
                     self.assertIn(f"cargo build --locked -p {name} --profile release ", line)
                 # The schema emitter runs for the host, without the shipping target or flags.
