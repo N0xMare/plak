@@ -199,26 +199,34 @@ pub(super) fn list_agents(
         .map_or(0, |offset| offset as usize)
         .min(total);
     let limit = request.page_limit();
-    let inbox: Vec<Value> = tree
+    let max_inbox_bytes = 8 * 1024;
+    let mut inbox = Vec::new();
+    let mut inbox_bytes = 2_usize; // "[]"
+    for mail in tree
         .hosted_mail_ids(caller)
         .iter()
         .filter_map(|id| tree.mail(id))
         .take(MAX_INBOX_PREVIEWS)
-        .map(|mail| {
-            json!({
-                "message_id": mail.message_id,
-                "from": mail.from,
-                "purpose": mail.purpose,
-                "preview": crate::orchestration::tree::bounded_text(&mail.body, MAX_INBOX_PREVIEW_BYTES),
-            })
-        })
-        .collect();
-    let mut used = LIST_ENVELOPE_BYTES + json!(inbox).to_string().len();
+    {
+        let entry = json!({
+            "message_id": mail.message_id,
+            "from": mail.from,
+            "purpose": mail.purpose,
+            "preview": crate::orchestration::tree::bounded_text(&mail.body, MAX_INBOX_PREVIEW_BYTES),
+        });
+        let entry_bytes = entry.to_string().len() + 1;
+        if inbox_bytes + entry_bytes > max_inbox_bytes {
+            break;
+        }
+        inbox_bytes += entry_bytes;
+        inbox.push(entry);
+    }
+    let mut used = LIST_ENVELOPE_BYTES + inbox_bytes;
     let mut agents = Vec::new();
     for id in ordered.iter().skip(offset).take(limit) {
         let row = list_row(tree, id, session_runner);
         let bytes = row.to_string().len() + 1;
-        if used + bytes > MAX_LIST_AGENTS_BYTES {
+        if !agents.is_empty() && used + bytes > MAX_LIST_AGENTS_BYTES {
             break;
         }
         used += bytes;

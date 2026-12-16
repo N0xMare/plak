@@ -429,10 +429,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             TopologyTool::SpawnAgent(request) => {
                 if let Some(machine) = request.named_machine()
                     && Some(machine) != session_runner.as_deref()
-                    && self
+                    && !self
                         .machines
                         .get()
-                        .is_some_and(|paired| !paired.contains(machine))
+                        .is_some_and(|paired| paired.contains(machine))
                 {
                     return Ok(Err(TopologyError::new(
                         TopologyErrorCode::RunnerNotConfigured,
@@ -505,8 +505,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     expected_attempt_id: None,
                 };
                 let discard = close && request.discard_workspace == Some(true);
-                if discard && let Err(error) = tree.hosted_control_scope(caller, &scope, true) {
-                    return Ok(Err(error));
+                if discard {
+                    if let Err(error) = tree.hosted_control_scope(caller, &scope, true) {
+                        return Ok(Err(error));
+                    }
+                    if tree.own_copy(&request.agent_id).is_none() {
+                        return Ok(Err(TopologyError::new(
+                            TopologyErrorCode::WorkspaceNotOwned,
+                            "agent does not own a forked workspace to discard",
+                        )));
+                    }
                 }
                 match self.control_nodes(
                     tx,
@@ -517,21 +525,39 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     close,
                     now,
                 )? {
-                    Ok(_) if discard => {
-                        // The child is closed; its copy goes with it, and
-                        // the call answers with the discard's receipt, as a
-                        // parked discard does once it settles.
-                        self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
-                            let (output, intent) =
-                                tree.hosted_begin_discard(caller, &request.agent_id, runner)?;
-                            let reply = serde_json::to_value(output).map_err(|_| {
-                                TopologyError::new(
-                                    TopologyErrorCode::OperationRecoveryRequired,
-                                    "discard receipt is not encodable",
-                                )
-                            })?;
-                            Ok((reply, intent))
-                        })?
+                    Ok(ids) if discard => {
+                        // The child is closed; discard its copy if it has no
+                        // remaining live work, else report that the stop was
+                        // issued and discard should follow once it settles.
+                        match self.park_effect(
+                            tx,
+                            tree,
+                            line,
+                            call,
+                            record,
+                            now,
+                            |tree, runner| {
+                                let (output, intent) =
+                                    tree.hosted_begin_discard(caller, &request.agent_id, runner)?;
+                                let reply = serde_json::to_value(output).map_err(|_| {
+                                    TopologyError::new(
+                                        TopologyErrorCode::OperationRecoveryRequired,
+                                        "discard receipt is not encodable",
+                                    )
+                                })?;
+                                Ok((reply, intent))
+                            },
+                        )? {
+                            Err(error) if error.code == TopologyErrorCode::LiveWork => {
+                                Ok(Some(json!({
+                                    "agent_ids": ids,
+                                    "mode": "close",
+                                    "discard": "pending_stop",
+                                    "note": "child stop was issued; call apply_agent_changes with action=discard once stopped",
+                                })))
+                            }
+                            other => other,
+                        }
                     }
                     Ok(ids) => Ok(Some(
                         json!({"agent_ids": ids, "mode": if close { "close" } else { "interrupt" }}),

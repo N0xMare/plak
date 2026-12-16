@@ -1110,10 +1110,12 @@ impl ProductAgentTree {
                 && completed
                 && row.status == NodeStatus::Running
                 && attempt.status == AttemptStatus::Running
+                && let Some(trimmed) = final_text.map(str::trim).filter(|text| !text.is_empty())
             {
-                // A freeform child's final assistant text is its result.
-                let text =
-                    super::bounded_text(final_text.unwrap_or_default(), MAX_OUTPUT_TEXT_BYTES);
+                // A freeform child's non-empty final assistant text is its
+                // result; an empty or whitespace-only turn falls through to
+                // `CompletedWithoutSubmission` instead of succeeding empty.
+                let text = super::bounded_text(trimmed, MAX_OUTPUT_TEXT_BYTES);
                 let output = serde_json::Value::String(text).to_string();
                 attempt.output_json = Some(output.clone());
                 settled_text = Some((attempt.attempt_id.clone(), output));

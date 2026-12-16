@@ -50,6 +50,7 @@ impl LineHost for FakeHost {
         &'a self,
         _: &'a LineBinding,
         _: RunnerTools,
+        _: bool,
         _: &'a SetupTimes,
     ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>> {
         self.configures.set(self.configures.get() + 1);

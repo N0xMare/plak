@@ -239,7 +239,7 @@ impl Host {
     }
 }
 
-/// The Codex and SuperGrok catalogs Home shares among its lines (spec 02
+/// The Codex and `SuperGrok` catalogs Home shares among its lines (spec 02
 /// §4.7). A failed read or offer only means a live catalog read.
 struct HomeCatalogShare<'a>(&'a LinePlatform);
 
@@ -348,6 +348,7 @@ impl LineHost for Host {
         &'a self,
         binding: &'a LineBinding,
         runner: RunnerTools,
+        existing_line: bool,
         setup: &'a SetupTimes,
     ) -> LocalFuture<'a, Result<AgentBuilder, ConfigureFailure>> {
         Box::pin(async move {
@@ -371,6 +372,7 @@ impl LineHost for Host {
                 &self.sql,
                 &self.database,
                 &HomeCatalogShare(&self.platform),
+                existing_line,
                 setup,
             )
             .await
@@ -677,6 +679,7 @@ async fn configure(
     sql: &Function,
     database: &DoDatabase,
     catalog_share: &HomeCatalogShare<'_>,
+    existing_line: bool,
     setup: &SetupTimes,
 ) -> Result<AgentBuilder, ConfigureFailure> {
     #[expect(
@@ -791,13 +794,14 @@ async fn configure(
         None => Followed::Row(api_row_mode(account.vertical(), &binding.model)),
     };
     let line = construct::resolve(settings, binding, account.clone(), followed).map_err(refused)?;
-    if let Followed::Row(_) = followed {
-        composition::pin(database, line.composition).map_err(transient)?;
-    }
-    // A line first configured now finds its optional tools through the
-    // deferred catalog; an older line keeps presenting them up front.
-    let deferring = composition::pin_discovery(database, matches!(followed, Followed::Row(_)))
-        .map_err(transient)?;
+    // Pin composition and discovery in one transaction so a new line defers
+    // its optional tools for life while an older line keeps presenting them.
+    let (_, deferring) = composition::pin_with_discovery(
+        database,
+        line.composition,
+        matches!(followed, Followed::Row(_)),
+    )
+    .map_err(transient)?;
     if let Some(efforts) = efforts
         && !line.effort.is_some_and(|effort| efforts.contains(&effort))
     {
@@ -913,19 +917,34 @@ async fn configure(
         JsValue::clone(catalog_share.0),
     )));
     let refresh_runtime = runtime.clone();
-    let mcp = line_tools
-        .mcp_tools(template, &gateway, &listings, &move |work| {
-            wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
-                refresh_runtime.clone(),
-                Arc::new(UtcClock),
-                work,
-            ));
-        })
+    let pinned_mcp = if existing_line {
+        composition::pinned_mcp(database).map_err(transient)?
+    } else {
+        None
+    };
+    let (mcp, bound_mcp) = line_tools
+        .mcp_tools(
+            template,
+            existing_line,
+            pinned_mcp.as_ref(),
+            &gateway,
+            &listings,
+            &move |work| {
+                wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+                    refresh_runtime.clone(),
+                    Arc::new(UtcClock),
+                    work,
+                ));
+            },
+        )
         .await
         .map_err(|error| match error.downcast_ref::<McpError>() {
             Some(mcp) if mcp.kind() == McpErrorKind::Definition => refused(&error),
             _ => transient(&error),
         })?;
+    if !existing_line {
+        composition::set_mcp(database, &bound_mcp).map_err(transient)?;
+    }
     if !mcp.is_empty() {
         setup.add("mcp", since, now());
     }
@@ -1406,7 +1425,7 @@ struct Route<'a> {
     subscription_gate: Arc<TurnScopedSubscriptionRequestGate>,
     /// A Codex account's catalog, where configure already read it.
     codex_catalog: Option<GatewayCodexCatalog>,
-    /// Where a Codex or SuperGrok catalog read adopts and offers Home's
+    /// Where a Codex or `SuperGrok` catalog read adopts and offers Home's
     /// shared catalog.
     catalog_share: &'a HomeCatalogShare<'a>,
     lineage: SessionLineage,

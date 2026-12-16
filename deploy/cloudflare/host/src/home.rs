@@ -535,10 +535,6 @@ impl HomeActivation {
 
     /// The session export document of `session` from its root's fork
     /// source (JSON) and its root line's export reply (JSON).
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm_bindgen passes exported arguments by value"
-    )]
     pub fn export_document(
         &self,
         session: &str,

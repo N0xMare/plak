@@ -3965,3 +3965,64 @@ fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
         "code-mode-js"
     );
 }
+
+/// Stopping an `inherit` child with `discard_workspace = true` refuses
+/// `workspace_not_owned` without closing the child first.
+#[test]
+fn stop_agent_discard_workspace_refuses_inherit_child_without_closing() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let spawned = tool(
+        &tree,
+        1,
+        "spawn",
+        TopologyTool::SpawnAgent(SpawnAgentRequest::test_named(
+            "review",
+            Tier::ReadOnly,
+            "look",
+            "read",
+        )),
+    );
+    assert_eq!(refusal(&spawned), "", "{spawned:?}");
+    let stopped = tool(
+        &tree,
+        2,
+        "stop",
+        TopologyTool::StopAgent(StopAgentRequest {
+            agent_id: "c1".to_owned(),
+            mode: StopMode::Close,
+            discard_workspace: Some(true),
+        }),
+    );
+    assert_eq!(refusal(&stopped), "workspace_not_owned", "{stopped:?}");
+    assert_ne!(status(&tree, "c1"), NodeStatus::Closed);
+}
+
+/// A freeform child whose turn ends with empty or whitespace-only assistant
+/// text fails with `completed_without_submission` instead of succeeding empty.
+#[test]
+fn a_freeform_child_with_empty_final_text_fails() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let freeform =
+        SpawnAgentRequest::test_named("review", Tier::ReadOnly, "read", "read it").freeform();
+    let (child, start) = running(&tree, dir, 110, TopologyTool::SpawnAgent(freeform));
+    send(
+        &tree,
+        &child,
+        2,
+        says_and_ends("c1", 2, &start.command.command_id, turn(1), "   \n  "),
+        121,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
+}

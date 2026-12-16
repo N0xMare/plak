@@ -48,8 +48,8 @@ destination. An expired session cannot authorize replay.
 
 Freeze listings and closed lowered schemas at bind; later listing changes
 do not grant tools, and mismatched live definitions or invalid arguments
-refuse unsent. An MCP tool is mutating unless it is annotated
-`readOnlyHint: true` without `destructiveHint: true`, and dispatch is
+refuse unsent. Every MCP tool is mutating regardless of server-supplied
+annotations, and dispatch is
 exclusive per server regardless of annotations. Write ahead; possibly acted calls are unknown and not
 replayed. Results carry the untrusted-data label and no stderr. Resources
 require the opt-in tool and their URIs are passed to the server, never

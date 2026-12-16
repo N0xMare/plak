@@ -319,7 +319,10 @@ impl DeferredCatalog {
             .tools
             .iter()
             .filter(|tool| {
-                tool.registration.name().as_str() == query
+                tool.registration
+                    .name()
+                    .as_str()
+                    .eq_ignore_ascii_case(&query)
                     || tool.namespace().eq_ignore_ascii_case(&query)
             })
             .collect::<Vec<_>>();

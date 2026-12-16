@@ -31,7 +31,8 @@ pub use lifecycle::{
     StagedImageInput, StoredImage, UsageEvent, UsageRollups, valid_image_bytes,
 };
 pub use mcp::{
-    MAX_MCP_LISTING_BYTES, MAX_MCP_LISTINGS, MCP_LISTING_TTL_MS, McpListingEntry, McpListingReport,
+    MAX_MCP_LISTING_BYTES, MAX_MCP_LISTINGS, MCP_FAILURE_TTL_MS, MCP_LISTING_TTL_MS,
+    McpListingEntry, McpListingReport,
 };
 pub use sessions::{
     CloseNode, ForkSession, NewSession, SessionCreation, SessionStop, StopSession, SubmitMode,

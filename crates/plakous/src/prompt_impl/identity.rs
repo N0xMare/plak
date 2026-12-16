@@ -239,6 +239,19 @@ impl ProductAgreementPack {
         ));
         self
     }
+
+    /// Adds [`UNTRUSTED_TOOL_DATA_AGREEMENTS`] unconditionally, for a node
+    /// whose third-party tools are callable through the deferred catalog
+    /// rather than presented directly in the top-level registry.
+    #[must_use]
+    pub fn with_untrusted_tool_data_always(mut self) -> Self {
+        self.contributions.push(PromptContribution::new(
+            UNTRUSTED_TOOL_DATA_CONTRIBUTION_ID,
+            Earned::Always,
+            UNTRUSTED_TOOL_DATA_AGREEMENTS,
+        ));
+        self
+    }
 }
 
 /// The spawner paragraphs: the topology paragraph and the completion

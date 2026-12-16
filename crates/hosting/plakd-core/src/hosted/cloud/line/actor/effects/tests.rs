@@ -357,6 +357,7 @@ impl LineHost for Host {
         &'a self,
         _: &'a LineBinding,
         tools: RunnerTools,
+        _: bool,
         _: &'a SetupTimes,
     ) -> LocalFuture<'a, Result<AgentBuilder, ConfigureFailure>> {
         let built = match &self.build {

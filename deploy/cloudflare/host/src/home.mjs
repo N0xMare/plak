@@ -815,7 +815,11 @@ export class Home extends DurableObject {
     async mcpListing(key) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted" || typeof key !== "string") return null;
-        return this.#activation.mcp_listing(key, now());
+        try {
+            return this.#activation.mcp_listing(key, now());
+        } catch {
+            return null;
+        }
     }
 
     /** Internal Line RPC: records one line's listing of an MCP server, or why it could not list it. */

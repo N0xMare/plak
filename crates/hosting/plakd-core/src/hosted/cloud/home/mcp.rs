@@ -25,6 +25,8 @@ pub(super) const V5_SCHEMA: &[(&str, &str)] = &[(
 
 /// How long a listing is fresh.
 pub const MCP_LISTING_TTL_MS: i64 = 60 * 60 * 1000;
+/// How long a failed probe stays fresh as a negative cache on new lines.
+pub const MCP_FAILURE_TTL_MS: i64 = 60 * 1000;
 /// Largest listing Home keeps; a larger one is listed live each time.
 pub const MAX_MCP_LISTING_BYTES: usize = 1024 * 1024;
 /// Listings kept; the least recently recorded are pruned first.
@@ -61,6 +63,9 @@ pub struct McpListingEntry {
     pub failure: Option<String>,
     /// When that failure was recorded.
     pub failed_at: Option<i64>,
+    /// Whether that failure is younger than [`MCP_FAILURE_TTL_MS`].
+    #[serde(default)]
+    pub failure_fresh: bool,
 }
 
 impl<S: Sql> HomeTransaction<'_, S> {
@@ -105,6 +110,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 fresh: fetched_at.is_some_and(|at| now.saturating_sub(at) < MCP_LISTING_TTL_MS),
                 fetched_at,
                 failure,
+                failure_fresh: failed_at
+                    .is_some_and(|at| now.saturating_sub(at) < MCP_FAILURE_TTL_MS),
                 failed_at,
             })
         })

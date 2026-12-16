@@ -223,11 +223,10 @@ fn registry(tools: &[&str], mcp: bool) -> Result<FrozenToolRegistry, Box<dyn std
     Ok(builder.freeze())
 }
 
-/// The inventory of an empty deferred catalog, which adds nothing.
-fn no_inventory() -> Arc<dyn ToolPack> {
+/// An empty deferred catalog, which adds nothing.
+fn empty_deferred() -> plakous::tools::DeferredCatalog {
     plakous::tools::DeferredCatalog::new(Vec::new(), Arc::new(plakous::tools::AlwaysAllowPolicy))
         .expect("an empty catalog")
-        .prompt_pack(false)
 }
 
 /// The first-turn instructions of a hosted Codex line on `account` over
@@ -247,7 +246,14 @@ fn instructions_on(
         false,
         DIRECT_ROW,
     )?;
-    let surface = prompt_surface(registry, target()?, host_wakes, None, no_inventory())?;
+    let surface = prompt_surface(
+        registry,
+        target()?,
+        host_wakes,
+        None,
+        &empty_deferred(),
+        false,
+    )?;
     let profile = line.prompt_profile(
         true,
         &surface,
@@ -353,7 +359,8 @@ fn a_read_only_line_compiles_no_file_mutation() -> TestResult {
                 sources: &[],
                 job_config: JobConfig::default(),
             }),
-            no_inventory(),
+            &empty_deferred(),
+            false,
         )?;
         Ok(surface
             .exposed_names()
@@ -478,7 +485,7 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
 #[test]
 fn a_line_prompt_follows_its_composition() -> TestResult {
     let registry = registry(&["list_agents"], true)?;
-    let surface = prompt_surface(&registry, target()?, true, None, no_inventory())?;
+    let surface = prompt_surface(&registry, target()?, true, None, &empty_deferred(), false)?;
     for (account, model) in [
         ("codex", "gpt-6.3-astra"),
         ("codex", "gpt-6-luna"),
@@ -545,7 +552,7 @@ fn a_lines_deferred_catalog_earns_its_inventory_line() -> TestResult {
             "type": "object", "properties": {}, "required": [], "additionalProperties": false
         }),
     };
-    let deferred = topology_registrations(&[docs], &port)?
+    let deferred = topology_registrations(std::slice::from_ref(&docs), &port)?
         .into_iter()
         .map(|registration| plakous::tools::DeferredTool::new("mcp:docs", registration))
         .collect();
@@ -571,8 +578,10 @@ fn a_lines_deferred_catalog_earns_its_inventory_line() -> TestResult {
         false,
         DIRECT_ROW,
     )?;
-    let instructions = |inventory| -> Result<(String, Vec<String>), Box<dyn std::error::Error>> {
-        let surface = prompt_surface(&registry, target()?, false, None, inventory)?;
+    let instructions = |deferred: &plakous::tools::DeferredCatalog,
+                        code_mode: bool|
+     -> Result<(String, Vec<String>), Box<dyn std::error::Error>> {
+        let surface = prompt_surface(&registry, target()?, false, None, deferred, code_mode)?;
         let profile = line.prompt_profile(
             true,
             &surface,
@@ -586,14 +595,34 @@ fn a_lines_deferred_catalog_earns_its_inventory_line() -> TestResult {
         Ok((profile.base_instructions().to_owned(), names))
     };
     let line_text = "Deferred capabilities (inspect before calling): mcp:docs (1).";
-    let (direct, names) = instructions(catalog.prompt_pack(false))?;
+    let (direct, names) = instructions(&catalog, false)?;
     assert_eq!(direct.matches(line_text).count(), 1, "{direct}");
     assert!(direct.contains("tool_search returns matching tools"));
     assert!(names.contains(&"tool_search".to_owned()) && names.contains(&"tool_call".to_owned()));
     assert!(!names.contains(&"docs_search".to_owned()));
-    let (cells, _) = instructions(catalog.prompt_pack(true))?;
+    let (cells, _) = instructions(&catalog, true)?;
     assert!(cells.contains(line_text) && cells.contains("`tools.search(query)`"));
-    let (none, _) = instructions(no_inventory())?;
+    let empty = empty_deferred();
+    let (none, _) = instructions(&empty, false)?;
     assert!(!none.contains("Deferred capabilities"));
+    // A deferred MCP tool still earns the untrusted-data warning paragraph.
+    let mcp_deferred = topology_registrations(&[docs], &port)?
+        .into_iter()
+        .map(|registration| {
+            Ok::<_, Box<dyn std::error::Error>>(plakous::tools::DeferredTool::new(
+                "mcp:docs",
+                registration.with_owner(ToolOwnerClass::Mcp(McpServerName::new("docs")?)),
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mcp_catalog = plakous::tools::DeferredCatalog::new(
+        mcp_deferred,
+        Arc::new(plakous::tools::AlwaysAllowPolicy),
+    )?;
+    let (with_mcp, _) = instructions(&mcp_catalog, false)?;
+    assert!(
+        with_mcp.contains(UNTRUSTED_TOOL_DATA_AGREEMENTS),
+        "deferred MCP must earn untrusted-tool-data warning: {with_mcp}"
+    );
     Ok(())
 }

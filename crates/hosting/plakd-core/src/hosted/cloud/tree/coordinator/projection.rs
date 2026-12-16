@@ -325,8 +325,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 }
 
-/// The last assistant text a turn published: the latest `Assistant` row
-/// after the record that accepted its command, through its terminal record.
+/// The last assistant text a turn published: inspect only the terminal
+/// `Assistant` row at the end of the turn so an empty final message cannot
+/// silently fall back to earlier mid-turn prose.
 fn final_assistant_text(
     rows: &std::collections::BTreeMap<
         plakd_wire_types::views::transcript::RowKey,
@@ -340,13 +341,13 @@ fn final_assistant_text(
         .rev()
         .filter(|(key, _)| key.anchor >= started && key.anchor <= terminal)
         .find_map(|(_, row)| match row {
-            crate::hosted::sessions::TranscriptRow::Assistant { text }
-                if !text.trim().is_empty() =>
-            {
-                Some(text.as_str())
+            crate::hosted::sessions::TranscriptRow::Assistant { text } => {
+                let trimmed = text.trim();
+                Some((!trimmed.is_empty()).then_some(text.as_str()))
             }
             _ => None,
         })
+        .flatten()
 }
 
 /// The writes of rows the line's cells changed outside any record.

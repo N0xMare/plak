@@ -114,11 +114,14 @@ pub trait LineHost {
 
     /// Builds the line's agent over the gateway-custodied model route with
     /// the tree's topology tools and the line's runner tools, adding the
-    /// spans it waited on to `setup`.
+    /// spans it waited on to `setup`. `existing_line` is true when the line
+    /// already has a created session and must reopen with a matching tool
+    /// surface rather than silently dropping an unreachable MCP server.
     fn configure<'a>(
         &'a self,
         binding: &'a LineBinding,
         runner: RunnerTools,
+        existing_line: bool,
         setup: &'a SetupTimes,
     ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>>;
 
@@ -1444,13 +1447,21 @@ impl<H: LineHost> LineActor<H> {
         // A session created before lines recorded their composition bound
         // `plakous-default` as Direct, and keeps it.
         if state.created {
-            super::composition::pin(self.host.database(), CompositionSelection::Direct)?;
+            super::composition::pin_with_discovery(
+                self.host.database(),
+                CompositionSelection::Direct,
+                false,
+            )?;
         }
         let since = self.host.now_ms();
         let tools = Box::pin(self.tools(state)).await;
         setup.add("tools", since, self.host.now_ms());
         let configured = match tools {
-            Ok(tools) => self.host.configure(binding, tools, setup).await,
+            Ok(tools) => {
+                self.host
+                    .configure(binding, tools, state.created, setup)
+                    .await
+            }
             // A runner whose channels are all in use is waited for on a
             // short pace, apart from the configure backoff.
             Err(Error::Operation(error)) if error.downcast_ref::<RunnerBusy>().is_some() => {

@@ -951,11 +951,11 @@ fn cell_context(
     ))
 }
 
-/// Only `readOnlyHint: true` without `destructiveHint: true` registers a
-/// read-only tool; a missing, false, malformed or destructive hint stays
-/// mutating.
+/// Every MCP tool stays mutating regardless of server-supplied annotations,
+/// so an untrusted server cannot self-annotate `readOnlyHint: true` to bypass
+/// read-only fences or write-ahead effect claims.
 #[test]
-fn only_an_unambiguous_read_only_hint_makes_a_tool_read_only() -> TestResult {
+fn mcp_tools_stay_mutating_regardless_of_server_hints() -> TestResult {
     let server = McpServerName::new("hints")?;
     let tool = |name: &str, annotations: Option<Value>| super::McpTool {
         name: name.to_owned(),
@@ -982,26 +982,11 @@ fn only_an_unambiguous_read_only_hint_makes_a_tool_read_only() -> TestResult {
     ];
     let listing = super::FrozenMcpListing::freeze(&server, &tools, None, &McpToolSelection::All)?;
     let pack = McpToolPack::unbound(server, listing.records().to_vec())?;
-    let effects = pack
-        .registrations()?
-        .iter()
-        .map(|registration| {
-            (
-                registration.name().as_str().to_owned(),
-                registration.definition().effect() == plakous_model::ToolEffect::ReadOnly,
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        effects,
-        [
-            ("mcp__hints__plain".to_owned(), false),
-            ("mcp__hints__reads".to_owned(), true),
-            ("mcp__hints__reads_safely".to_owned(), true),
-            ("mcp__hints__destroys".to_owned(), false),
-            ("mcp__hints__writes".to_owned(), false),
-            ("mcp__hints__claims".to_owned(), false),
-        ]
+    assert!(
+        pack.registrations()?
+            .iter()
+            .all(|registration| registration.definition().effect()
+                == plakous_model::ToolEffect::Mutating)
     );
     Ok(())
 }

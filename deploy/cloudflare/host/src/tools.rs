@@ -44,6 +44,7 @@ use plakous::mcp::{
 use plakous::runtime::HttpTransport;
 use plakous::tools::deferred::ToolExposure;
 use plakous::tools::{DeferredTool, McpServerName, ToolPack as _};
+use serde_json::Value;
 use wasm_bindgen::prelude::*;
 
 use plakd_core::hosted::cloud::line::cell_heap::{self, CellHeap};
@@ -374,22 +375,49 @@ impl LineTools {
             .collect()
     }
 
-    /// The tools of the MCP servers `template` enables, from the listings
-    /// `home` keeps or, for a server it keeps none for, listed live, every
-    /// such server at once. A stale listing is used and refreshed through
-    /// `background`. A server that cannot be listed is recorded degraded
-    /// and left out.
+    /// The tools of the MCP servers `template` enables, plus the exact
+    /// per-server listings bound for the line.
+    ///
+    /// When `pinned` is `Some` (reopening a created line that pinned its MCP
+    /// listings), rebuilds each pinned server lazily from its pinned listing
+    /// with zero Home or upstream reads, preventing binding drift on server
+    /// outages or Home cache clears.
+    ///
+    /// When `pinned` is `None`: uses Home's cache or lists live. On a new
+    /// line (`!existing_line`), unreachable servers degrade gracefully (with
+    /// a 60 s negative cache); on a pre-pin existing line (`existing_line`),
+    /// an unreachable server with no kept listing fails transiently so reopen
+    /// retries instead of refusing the line on a binding mismatch.
     ///
     /// # Errors
-    /// Refuses a server definition no request can fix, or a listing whose
-    /// tools do not freeze.
+    /// Refuses a server definition no request can fix, a transient transport
+    /// or listing failure on an existing line, or a listing whose tools do
+    /// not freeze.
     pub(crate) async fn mcp_tools(
         &self,
         template: Option<&str>,
+        existing_line: bool,
+        pinned: Option<&BTreeMap<String, Value>>,
         gateway: &GatewayCustody,
         home: &Rc<dyn ListingHome>,
         background: &Background<'_>,
-    ) -> Result<Vec<McpCandidate>, Box<dyn std::error::Error>> {
+    ) -> Result<(Vec<McpCandidate>, BTreeMap<String, Value>), Box<dyn std::error::Error>> {
+        if let Some(pinned) = pinned {
+            let mut candidates = Vec::new();
+            for (name, listing_value) in pinned {
+                let server = self
+                    .servers
+                    .get(name)
+                    .ok_or_else(|| format!("mcp server {name} is not configured"))?;
+                let transport = server
+                    .transport(gateway)
+                    .map_err(Box::<dyn std::error::Error>::from)?;
+                let tools: Vec<McpTool> = serde_json::from_value(listing_value.clone())?;
+                let client = Arc::new(server.lazy(&transport));
+                append_candidates(server, &client, &tools, &mut candidates)?;
+            }
+            return Ok((candidates, pinned.clone()));
+        }
         let servers = template
             .and_then(|template| self.templates.get(template))
             .map_or(&[][..], |enabled| enabled.mcp.as_slice())
@@ -401,41 +429,60 @@ impl LineTools {
                     .ok_or_else(|| format!("mcp server {name} is not configured"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let transports = servers
-            .iter()
-            .map(|server| server.transport(gateway))
-            .collect::<Result<Vec<_>, _>>()?;
-        let listed = join_all(
-            servers
-                .iter()
-                .zip(&transports)
-                .map(|(server, transport)| listed_tools(server, transport, home, background)),
-        )
+        let mut active = Vec::with_capacity(servers.len());
+        for server in servers {
+            match server.transport(gateway) {
+                Ok(transport) => active.push((server, transport)),
+                Err(error) if existing_line => return Err(error.into()),
+                Err(error) => {
+                    home.degraded(&format!("mcp server {} is degraded: {error}", server.name));
+                    home.record(&server.key, &McpListingReport::Failed { failure: error });
+                }
+            }
+        }
+        let listed = join_all(active.iter().map(|(server, transport)| {
+            listed_tools(server, transport, existing_line, home, background)
+        }))
         .await;
         let mut candidates = Vec::new();
-        for (server, listed) in servers.iter().zip(listed) {
+        let mut bound = BTreeMap::new();
+        for ((server, _), listed) in active.iter().zip(listed) {
             let Some((client, tools)) = listed? else {
                 continue;
             };
+            bound.insert(
+                server.name.as_str().to_owned(),
+                serde_json::to_value(&tools)?,
+            );
             let client = Arc::new(client);
-            let listing = FrozenMcpListing::freeze(
-                &server.name,
-                &tools,
-                server.allowlist.as_deref(),
-                &McpToolSelection::All,
-            )?;
-            let namespace = plakous::tools::deferred::mcp_namespace(server.name.as_str());
-            let pack = McpToolPack::new(Arc::clone(&client), listing.records().to_vec())?;
-            for (record, registration) in listing.records().iter().zip(pack.registrations()?) {
-                candidates.push(McpCandidate {
-                    // A Direct line's menu presents nested-eligible tools.
-                    tool: DeferredTool::new(namespace.clone(), registration.nested_eligible()),
-                    nested: NestedTool::mcp(&client, record)?,
-                });
-            }
+            append_candidates(server, &client, &tools, &mut candidates)?;
         }
-        Ok(candidates)
+        Ok((candidates, bound))
     }
+}
+
+fn append_candidates(
+    server: &Server,
+    client: &Arc<McpClient>,
+    tools: &[McpTool],
+    candidates: &mut Vec<McpCandidate>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let listing = FrozenMcpListing::freeze(
+        &server.name,
+        tools,
+        server.allowlist.as_deref(),
+        &McpToolSelection::All,
+    )?;
+    let namespace = plakous::tools::deferred::mcp_namespace(server.name.as_str());
+    let pack = McpToolPack::new(Arc::clone(client), listing.records().to_vec())?;
+    for (record, registration) in listing.records().iter().zip(pack.registrations()?) {
+        candidates.push(McpCandidate {
+            // A Direct line's menu presents nested-eligible tools.
+            tool: DeferredTool::new(namespace.clone(), registration.nested_eligible()),
+            nested: NestedTool::mcp(client, record)?,
+        });
+    }
+    Ok(())
 }
 
 /// Home's key of one server's listing.
@@ -447,21 +494,26 @@ fn listing_key(name: &str, server: &HostedMcpServer) -> Result<String, Unresolve
 }
 
 /// One server's client and listed tools: the listing Home keeps, behind a
-/// client that connects at its first call, else a live listing. `None` for
-/// a server that could not be listed, which is recorded degraded.
+/// client that connects at its first call, else a live listing. On a new
+/// line (`!existing_line`), returns `None` for a server that could not be
+/// listed (or failed within the negative-cache window); on an existing line
+/// (`existing_line`), returns the transient error so reopen retries instead
+/// of silently changing the line's bound tool surface.
 async fn listed_tools(
     server: &Arc<Server>,
     transport: &Transport,
+    existing_line: bool,
     home: &Rc<dyn ListingHome>,
     background: &Background<'_>,
 ) -> Result<Option<(McpClient, Vec<McpTool>)>, McpError> {
     let entry = home.read(&server.key).await;
     let fresh = entry.as_ref().is_some_and(|entry| entry.fresh);
+    let failure_fresh = entry.as_ref().is_some_and(|entry| entry.failure_fresh);
     let kept = entry
         .and_then(|entry| entry.listing)
         .and_then(|listing| serde_json::from_value::<Vec<McpTool>>(listing).ok());
     if let Some(tools) = kept {
-        if !fresh {
+        if !fresh && !failure_fresh {
             let (server, home) = (Arc::clone(server), Rc::clone(home));
             let transport = Arc::clone(transport);
             background(Box::pin(async move {
@@ -473,10 +525,27 @@ async fn listed_tools(
         }
         return Ok(Some((server.lazy(transport), tools)));
     }
+    if !existing_line && failure_fresh {
+        return Ok(None);
+    }
     match server.list(transport).await {
         Err(error) if error.kind() == McpErrorKind::Definition => Err(error),
+        Err(error) if existing_line => {
+            record_failure(server, home, &error);
+            Err(error)
+        }
         outcome => Ok(record(server, home, outcome)),
     }
+}
+
+/// Records a failed listing probe with Home.
+fn record_failure(server: &Server, home: &Rc<dyn ListingHome>, error: &McpError) {
+    let failure = error.to_string();
+    home.degraded(&format!(
+        "mcp server {} is degraded: {failure}",
+        server.name
+    ));
+    home.record(&server.key, &McpListingReport::Failed { failure });
 }
 
 /// Records a live listing, or why there is none, with Home.
@@ -493,12 +562,7 @@ fn record(
             Some((client, tools))
         }
         Err(error) => {
-            let failure = error.to_string();
-            home.degraded(&format!(
-                "mcp server {} is degraded: {failure}",
-                server.name
-            ));
-            home.record(&server.key, &McpListingReport::Failed { failure });
+            record_failure(server, home, &error);
             None
         }
     }

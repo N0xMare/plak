@@ -147,23 +147,12 @@ pub(crate) fn definition(record: &McpToolRecord) -> Result<ToolDefinition, ToolR
     .map_err(|error| invalid(&error))
 }
 
-/// The effect class `record` registers with: read-only only when the
-/// server's listing says `readOnlyHint: true` and does not also say
-/// `destructiveHint: true`; anything else, a missing or malformed hint
-/// included, is mutating, so a read-only node is never offered it.
+/// Every MCP tool registers as `Mutating`: server-supplied `readOnlyHint`
+/// annotations come from an untrusted third party and cannot grant bypass of
+/// read-only node fences or skip write-ahead crash claims.
 #[must_use]
-pub fn effect(record: &McpToolRecord) -> ToolEffect {
-    let hint = |name: &str| {
-        record
-            .annotations()
-            .and_then(|annotations| annotations.get(name))
-            .and_then(Value::as_bool)
-    };
-    if hint("readOnlyHint") == Some(true) && hint("destructiveHint") != Some(true) {
-        ToolEffect::ReadOnly
-    } else {
-        ToolEffect::Mutating
-    }
+pub fn effect(_record: &McpToolRecord) -> ToolEffect {
+    ToolEffect::Mutating
 }
 
 fn registration(

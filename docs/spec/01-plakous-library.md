@@ -5158,12 +5158,12 @@ limit violations refuse lowering. The exact rewrites and inventories live in
 `crates/plakous/src/mcp/lowering.rs`, `crates/plakous/src/mcp/naming.rs`,
 `crates/plakous/src/mcp/listing.rs` and `crates/plakous/src/mcp/record.rs`.
 
-`McpToolPack` freezes each record as a `Serial`, direct-only tool owned by
-`Mcp(server)`, presented under its exposed name after the core menu; it owns
-no pinned text. A record is `ReadOnly` only when its listing annotates
-`readOnlyHint: true` and not `destructiveHint: true`; every other record,
-unannotated or malformed included, is `Mutating`, so a read-only node is never
-offered it. Live dispatch is exclusive per server, not across distinct
+`McpToolPack` freezes each record as a `Mutating`, `Serial`, direct-only tool
+owned by `Mcp(server)`, presented under its exposed name after the core menu;
+it owns no pinned text. Every record is `Mutating` regardless of
+server-supplied annotations, so an untrusted server cannot self-annotate
+`readOnlyHint: true` to bypass read-only node fences or write-ahead claims.
+Live dispatch is exclusive per server, not across distinct
 servers, and ignores server concurrency hints. A call
 checks the record's digest against the connection's latest listing (a changed
 or vanished tool fails without dispatch: "start a new session to pick up the

@@ -59,8 +59,7 @@ impl TreeBinding {
     /// against them. Malformed configuration pairs none.
     pub fn pair_machines(&self, runners: &str) {
         let names = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(runners)
-            .map(|runners| runners.into_iter().map(|(name, _)| name).collect())
-            .unwrap_or_default();
+            .map_or_default(|runners| runners.into_iter().map(|(name, _)| name).collect());
         if let Some(coordinator) = &self.coordinator {
             coordinator.pair_machines(names);
         }

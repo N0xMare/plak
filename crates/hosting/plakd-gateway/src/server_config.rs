@@ -261,7 +261,10 @@ fn render(config: &ServerConfig) -> String {
         body.push_str(&format!("\n[openai_compat]\nbase_url = \"{base}\"\n"));
     }
     for (account, url) in &config.mcp {
-        let id = account.trim_start_matches("mcp-").replace('-', "_");
+        let id = account
+            .strip_prefix("mcp-")
+            .unwrap_or(account)
+            .replace('-', "_");
         body.push_str(&format!("\n[mcp.{id}]\nurl = \"{url}\"\n"));
     }
     body

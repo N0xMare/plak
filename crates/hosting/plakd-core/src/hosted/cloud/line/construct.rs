@@ -323,7 +323,8 @@ pub fn harness_plan(
         target.clone(),
         host_wakes,
         coding,
-        deferred.prompt_pack(cells.is_some()),
+        deferred,
+        cells.is_some(),
     )?;
     let presented = cells
         .map(|cells| {
@@ -432,7 +433,8 @@ fn prompt_surface(
     target: ProviderModelProjectionIdentityV2,
     host_wakes: bool,
     coding: Option<Coding<'_>>,
-    inventory: std::sync::Arc<dyn ToolPack>,
+    deferred: &plakous::tools::DeferredCatalog,
+    code_mode: bool,
 ) -> Result<CompiledSurface, ConstructError> {
     let owned = match coding {
         Some(_) => coding_names()?,
@@ -448,8 +450,10 @@ fn prompt_surface(
         None => Vec::new(),
     };
     packs.push(std::sync::Arc::new(PassthroughPack::new(names)));
-    packs.push(std::sync::Arc::new(agreements(registry, host_wakes)));
-    packs.push(inventory);
+    packs.push(std::sync::Arc::new(agreements(
+        registry, deferred, host_wakes,
+    )));
+    packs.push(deferred.prompt_pack(code_mode));
     Ok(plakous::tools::compile_over(
         &packs,
         registry.clone(),
@@ -496,20 +500,30 @@ fn enroll_sources(
 
 /// The working-agreement paragraphs the line's tools earn: topology, wait
 /// and assignment for the granted tree tools, and the untrusted-data
-/// paragraph when an MCP server executes one of its tools. The tree host
+/// paragraph when an MCP server executes one of its tools (whether presented
+/// directly or deferred behind `tool_call` / `tools.call`). The tree host
 /// wakes an idle root on a child's result or question, so a root gets the
 /// wording for a host that wakes it; a child gets the wording for one that
 /// does not.
-fn agreements(registry: &FrozenToolRegistry, host_wakes: bool) -> ProductAgreementPack {
+fn agreements(
+    registry: &FrozenToolRegistry,
+    deferred: &plakous::tools::DeferredCatalog,
+    host_wakes: bool,
+) -> ProductAgreementPack {
     let mcp = registry.definitions().iter().find_map(|definition| {
         registry
             .identity(definition.name())
             .filter(|identity| matches!(identity.owner(), ToolOwnerClass::Mcp(_)))
             .map(|_| definition.name().clone())
     });
+    let deferred_mcp = deferred
+        .tools()
+        .iter()
+        .any(|tool| matches!(tool.registration().owner(), ToolOwnerClass::Mcp(_)));
     let pack = ProductAgreementPack::with_host_wake(host_wakes);
     match mcp {
         Some(name) => pack.with_untrusted_tool_data(name),
+        None if deferred_mcp => pack.with_untrusted_tool_data_always(),
         None => pack,
     }
 }

@@ -2021,6 +2021,7 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
                 fresh: true,
                 failure: None,
                 failed_at: None,
+                failure_fresh: false,
             })
         );
         let stale = tx
@@ -2049,7 +2050,14 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
             2_000,
         )?;
         let down = tx.mcp_listing("down:def", 2_000)?.unwrap();
-        assert_eq!((down.listing, down.fresh), (None, false));
+        assert_eq!(
+            (down.listing, down.fresh, down.failure_fresh),
+            (None, false, true)
+        );
+        let expired_down = tx
+            .mcp_listing("down:def", 2_000 + MCP_FAILURE_TTL_MS)?
+            .unwrap();
+        assert!(!expired_down.failure_fresh);
         // A later listing clears the failure.
         tx.record_mcp_listing(
             "lebop:abc",
