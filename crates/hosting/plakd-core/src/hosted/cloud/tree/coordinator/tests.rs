@@ -40,8 +40,12 @@ fn sql(path: &Path) -> NativeDatabase {
     NativeDatabase::hosted(connection)
 }
 
+/// The coordinator over `dir`'s store, with Home's pairing of the session's
+/// runner read, as the host reads it before it delivers.
 fn reopen(dir: &Path, now: i64) -> TreeCoordinator<NativeDatabase> {
-    TreeCoordinator::open(ID.to_owned(), sql(&dir.join("tree.sqlite")), now).unwrap()
+    let tree = TreeCoordinator::open(ID.to_owned(), sql(&dir.join("tree.sqlite")), now).unwrap();
+    tree.pair_machines(Some(paired(&[("fixture", "fixture-runner")])));
+    tree
 }
 
 fn head(key: &str) -> SessionLocator {
@@ -1268,6 +1272,44 @@ fn a_child_shares_or_forks_on_the_callers_runner_or_works_in_a_directory_on_a_pa
 /// records that runner's stable id: a machine named like the session's
 /// runner id still runs on its own runner, under its own name.
 #[test]
+fn a_session_runner_name_repaired_to_another_machine_places_nothing_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let request = || {
+        TopologyTool::SpawnAgent(SpawnAgentRequest::test_named(
+            "implement",
+            Tier::Mutate,
+            "fix",
+            "fix it",
+        ))
+    };
+    // The owner re-pairs the session's runner name with another machine: no
+    // child is placed on the root's machine under that name.
+    tree.pair_machines(Some(paired(&[("fixture", "other-runner")])));
+    let repaired = tool(&tree, 1, "repaired", request());
+    assert_eq!(refusal(&repaired), "runner_not_configured", "{repaired:?}");
+    let view = tree.topology_view().unwrap().unwrap();
+    let root = &view
+        .nodes
+        .iter()
+        .find(|node| node.agent_id == ID)
+        .unwrap()
+        .runner;
+    assert_eq!(
+        (root.name.as_str(), root.runner_id.as_str()),
+        ("fixture-runner", "fixture-runner")
+    );
+    // Paired with the root's machine again, the child's line is created there.
+    tree.pair_machines(Some(paired(&[("fixture", "fixture-runner")])));
+    let restored = tool(&tree, 2, "restored", request());
+    assert_eq!(refusal(&restored), "", "{restored:?}");
+    assert_eq!(created_on(&tree, 100, "c1").as_deref(), Some("fixture"));
+}
+
+#[test]
 fn a_named_machine_is_placed_by_the_runner_id_its_pairing_proves() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -1280,7 +1322,7 @@ fn a_named_machine_is_placed_by_the_runner_id_its_pairing_proves() {
         request.workspace_path = Some("/srv/app".to_owned());
         TopologyTool::SpawnAgent(request)
     };
-    // Until the host has read Home's pairings, no other machine is paired.
+    // Until Home pairs another machine, none but the session's is paired.
     let unread = tool(&tree, 1, "unread", request("mac"));
     assert_eq!(refusal(&unread), "runner_not_configured", "{unread:?}");
     // A runner Home holds no pin for is not paired either.

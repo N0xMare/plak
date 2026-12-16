@@ -53,6 +53,14 @@ pub(crate) struct HostedRunners<'a> {
 }
 
 impl<'a> HostedRunners<'a> {
+    /// The session's runner name, while Home's pairing still maps it to the
+    /// session's stable runner id `own`: a name re-paired to another
+    /// machine names none.
+    fn session_on(self, own: Option<&str>) -> Option<&'a str> {
+        let session = self.session?;
+        (self.paired?.get(session).map(String::as_str) == Some(own?)).then_some(session)
+    }
+
     /// The paired runner name of stable runner id `runner_id`.
     fn name_of(self, runner_id: &str) -> Option<&'a str> {
         self.paired?
@@ -164,12 +172,17 @@ impl ProductAgentTree {
             .nodes
             .get(id)
             .and_then(|node| node.placement.runner_id.as_deref());
-        if own == self.hosted_session_runner_id() {
-            return Ok(runners.session);
-        }
         let Some(own) = own else {
             return Ok(None);
         };
+        if Some(own) == self.hosted_session_runner_id() {
+            return runners.session_on(Some(own)).map(Some).ok_or_else(|| {
+                TopologyError::new(
+                    Code::RunnerNotConfigured,
+                    format!("the session's runner is no longer paired with machine {own}"),
+                )
+            });
+        }
         runners.name_of(own).map(Some).ok_or_else(|| {
             TopologyError::new(
                 Code::RunnerNotConfigured,
@@ -179,17 +192,20 @@ impl ProductAgentTree {
     }
 
     /// The paired runner name `id` runs on. Every placement records a
-    /// stable runner id: the session's runner's is named `runners.session`,
-    /// another runner's by its pairing, or by the id itself once it is no
-    /// longer paired.
+    /// stable runner id: the session's runner's is named `runners.session`
+    /// while Home still pairs that name with it, another runner's by its
+    /// pairing, or by the id itself once it is no longer paired.
     pub(crate) fn hosted_machine<'a>(
         &'a self,
         id: &str,
         runners: HostedRunners<'a>,
     ) -> Option<&'a str> {
         let own = self.nodes.get(id)?.placement.runner_id.as_deref();
-        if own == self.hosted_session_runner_id() {
-            return runners.session;
+        if own.is_some()
+            && own == self.hosted_session_runner_id()
+            && let Some(session) = runners.session_on(own)
+        {
+            return Some(session);
         }
         own.map(|own| runners.name_of(own).unwrap_or(own))
     }

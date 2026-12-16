@@ -9,10 +9,12 @@ use plakous::model::Digest;
 use plakous::runner::protocol::{LineOwner, Operation, Request, RunnerFrame};
 use serde_json::Value;
 
+use super::super::runner::RunnerRoute;
 use super::super::sql::{
     Bind::{Blob, I64, Null, Text},
     Sql, sql_i64,
 };
+use super::super::tree::LineControl;
 use super::super::{Error, LocalTimerKind, ObjectTransaction, Result};
 use crate::orchestration::tree::NodeRecord;
 
@@ -47,12 +49,28 @@ pub struct Placement {
     pub root: String,
     /// The working directory on the runner, inside `root`.
     pub cwd: String,
+    /// The stable runner id the node was placed on, from the line's stored
+    /// create; `None` only for a line with no stored create.
+    pub machine: Option<String>,
 }
 
-/// Records the line's runner placement at create: the session's paired
-/// runner the tree resolved from the settings template, or else the node's
-/// own placement, at the node's workspace. A line without a runner has no
-/// runner tools.
+impl Placement {
+    /// Whether `route` still reaches the machine the node was placed on: a
+    /// runner name re-paired to another machine is refused.
+    #[must_use]
+    pub fn admits(&self, route: &RunnerRoute) -> bool {
+        self.machine.as_deref().is_none_or(|machine| {
+            route
+                .pin
+                .as_ref()
+                .is_some_and(|pin| pin.machine_id == machine)
+        })
+    }
+}
+
+/// Records the line's runner placement at create: the paired runner name
+/// the tree resolved for the node, at the node's workspace. A node with no
+/// resolved runner or no recorded runner id has no runner tools.
 ///
 /// # Errors
 /// Returns an error if SQL fails.
@@ -61,12 +79,12 @@ pub fn record_placement<S: Sql>(
     runner: Option<&str>,
     node: &NodeRecord,
 ) -> Result<()> {
-    let Some(runner) = runner
-        .filter(|runner| !runner.is_empty())
-        .or(node.placement.runner_id.as_deref())
-    else {
+    let Some(runner) = runner.filter(|runner| !runner.is_empty()) else {
         return Ok(());
     };
+    if node.placement.runner_id.is_none() {
+        return Ok(());
+    }
     let (root, cwd) = match &node.placement.workspace {
         Some(workspace) => (workspace.root.clone(), workspace.cwd.clone()),
         None => (node.path.clone(), node.path.clone()),
@@ -86,17 +104,34 @@ pub fn record_placement<S: Sql>(
 /// # Errors
 /// Returns an error if SQL fails.
 pub fn placement<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<Placement>> {
-    Ok(protocol.sql().optional(
-        "SELECT runner,root,cwd FROM line_runner WHERE singleton=1",
+    let Some((mut placement, create)) = protocol.sql().optional(
+        "SELECT r.runner,r.root,r.cwd,s.request FROM line_runner r
+         LEFT JOIN line_state s ON s.singleton=1 WHERE r.singleton=1",
         &[],
         |row| {
-            Ok(Placement {
-                runner: row.text(0)?.to_owned(),
-                root: row.text(1)?.to_owned(),
-                cwd: row.text(2)?.to_owned(),
-            })
+            Ok((
+                Placement {
+                    runner: row.text(0)?.to_owned(),
+                    root: row.text(1)?.to_owned(),
+                    cwd: row.text(2)?.to_owned(),
+                    machine: None,
+                },
+                optional(row, 3)?,
+            ))
         },
-    )?)
+    )?
+    else {
+        return Ok(None);
+    };
+    if let Some(create) = create {
+        let Ok(LineControl::Create { node, .. }) = serde_json::from_str(&create) else {
+            return Err(Error::Protocol("stored line create is unreadable"));
+        };
+        // A stored create without a runner id names no machine a route can
+        // match.
+        placement.machine = Some(node.placement.runner_id.unwrap_or_default());
+    }
+    Ok(Some(placement))
 }
 
 /// One journaled call's key: the tool call and its attempt, or `control`

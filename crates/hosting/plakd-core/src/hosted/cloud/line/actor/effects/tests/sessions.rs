@@ -1216,3 +1216,38 @@ fn a_steer_as_a_new_line_leaves_its_channel_wait_reaches_the_runtime() {
         pool.shutdown_background();
     });
 }
+
+/// A line binds only to the machine its node was placed on: once the
+/// deployment pairs the line's runner name with another machine, the line
+/// refuses the route rather than run its tools there.
+#[test]
+fn a_runner_name_repaired_to_another_machine_is_refused_its_line() {
+    use crate::hosted::cloud::tree::LineControl;
+
+    local(async {
+        for (placed_on, admitted) in [(MACHINE, true), ("another-machine", false)] {
+            let line = SessionLine::new(json!([]));
+            let actor = line.activate(line.current());
+            let mut control = create(OPERATION);
+            let LineControl::Create { node, runner, .. } = &mut control else {
+                unreachable!()
+            };
+            node.placement.runner_id = Some(placed_on.to_owned());
+            *runner = Some("fake".to_owned());
+            let body = serde_json::to_value(control).unwrap();
+            line.send(&actor, "create", Expectations::default(), body);
+            let placement = actor
+                .transaction(|protocol| journal::placement(protocol))
+                .unwrap()
+                .unwrap();
+            assert_eq!(placement.machine.as_deref(), Some(placed_on));
+            let connected = actor.runner_link().await;
+            assert_eq!(
+                connected.is_ok(),
+                admitted,
+                "{placed_on}: {:?}",
+                connected.err()
+            );
+        }
+    });
+}

@@ -121,7 +121,11 @@ fn node() -> NodeRecord {
         active_turn: false,
         line_id: Some(line_id()),
         epoch_no: 0,
-        placement: NodePlacement::default(),
+        // The effects tests' runner reports this machine.
+        placement: NodePlacement {
+            runner_id: Some("fixture-machine".into()),
+            workspace: None,
+        },
         parent_composition: None,
     }
 }
@@ -1106,7 +1110,7 @@ fn runner_calls_are_claimed_answered_and_renewed_per_generation() {
 
     let mut line = Line::new();
     line.create();
-    // The default node is unplaced; a runner placement is recorded at create.
+    // The default create names no runner, so no placement is recorded.
     assert_eq!(line.tx(|p| runner::placement(p)), None);
     line.tx(|p| {
         p.sql().run(

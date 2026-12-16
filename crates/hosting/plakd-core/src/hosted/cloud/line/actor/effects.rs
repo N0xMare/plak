@@ -42,7 +42,7 @@ use super::super::runner::{self as journal, CONTROL, CallRecord, Key};
 use super::super::{LineState, shell, sources};
 use super::{Error, LineActor, LineCut, LineHost, Result, failure};
 use crate::hosted::cloud::runner::{
-    CONTROL_WINDOW_MS, EFFECT_WINDOW_MS, Link, LinkError, RunnerHost, digest, hex,
+    CONTROL_WINDOW_MS, EFFECT_WINDOW_MS, Link, LinkError, RunnerHost, RunnerRoute, digest, hex,
 };
 
 /// Send attempts of one claimed call: one replay on a fresh channel after
@@ -186,7 +186,7 @@ impl<H: LineHost> LineActor<H> {
     pub(super) async fn tools(&self, state: &LineState) -> Result<RunnerTools> {
         let placement = self
             .transaction(|protocol| journal::placement(protocol))?
-            .filter(|placement| self.host.runner(&placement.runner).is_some());
+            .filter(|placement| self.placed_route(placement).is_some());
         let Some(placement) = placement else {
             return Ok(RunnerTools::default());
         };
@@ -330,6 +330,14 @@ impl<H: LineHost> LineActor<H> {
         Ok((self.runner_host().is_some(), self.runner_link().await?))
     }
 
+    /// The route to the line's runner while the deployment still pairs its
+    /// name with the machine the node was placed on.
+    fn placed_route(&self, placement: &journal::Placement) -> Option<RunnerRoute> {
+        self.host
+            .runner(&placement.runner)
+            .filter(|route| placement.admits(route))
+    }
+
     /// The live link, or a freshly bound one. A new link holds no owner.
     /// Callers hold `link_gate`, so one caller at a time connects.
     pub(in crate::hosted::cloud::line) async fn runner_link(
@@ -345,12 +353,9 @@ impl<H: LineHost> LineActor<H> {
             .transaction(|protocol| journal::placement(protocol))
             .map_err(|error| LinkError::Unavailable(error.to_string()))?
             .ok_or(LinkError::Refused("this line has no runner placement"))?;
-        let route = self
-            .host
-            .runner(&placement.runner)
-            .ok_or(LinkError::Refused(
-                "the line's runner is not paired with this home",
-            ))?;
+        let route = self.placed_route(&placement).ok_or(LinkError::Refused(
+            "the line's runner is not paired with this home on the machine it was placed on",
+        ))?;
         let instance = super::super::host_instance(&self.object);
         let link = Link::connect(route.host.as_ref(), route.expected(instance)).await?;
         // A link another caller bound meanwhile is closed, with its owner.
@@ -552,7 +557,7 @@ impl<H: LineHost> LineActor<H> {
                 .transaction(|protocol| journal::placement(protocol))
                 .ok()
                 .flatten()
-                .and_then(|placement| self.host.runner(&placement.runner))
+                .and_then(|placement| self.placed_route(&placement))
             else {
                 return;
             };
