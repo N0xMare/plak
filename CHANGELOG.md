@@ -8,6 +8,58 @@ cross-build session carrier (a build imports its own and the previous version).
 The separate runner job-retention endpoint and credential gateway protocol
 also keep compatibility with their immediately preceding version.
 
+## 0.0.7
+
+### Host, CLI, runner and gateway
+
+- Breaking: `0.0.7` is a session-reopen and storage cut from `0.0.6`. The
+  `Home` SQLite store advances in one phase from schema revision 4 to 5 (no
+  in-place downgrade back to `0.0.6`), and persisted `0.0.6` Direct and
+  retired Code Mode lines cannot rehydrate after the unified coding tool
+  projection and Orchestration v2 tool contract changes; carry history across
+  builds via session export/import.
+- Ship the `plak` command-line client (including `plak mcp`) inside the
+  Linux musl and Apple Silicon macOS release tarballs and `install.sh`, and
+  admit `ACCESS_BROWSER_SERVICE_CLIENT_ID` on production Cloudflare hosts so
+  the `plak` CLI authenticates without a preview flag.
+- Enforce stable runner machine identity (`runner_id`) across both `Tree`
+  placement and `Line` execution: `spawn_agent` supports Tier A cross-runner
+  placement onto any paired runner, `Tree` checks pairing on topology calls,
+  and `Line` refuses execution if a runner name is re-paired to a different
+  machine.
+- Add `Home` schema revision 5 `home_mcp_listing` caching (keyed without
+  exposure, with bounded 1 MiB allowlist-filtered pins and degrade-on-error
+  fallback on new lines) and `[mcp.<id>]` bearer custody in `plak-gateway`,
+  including `DELETE` relay support to close custodied MCP sessions.
+- Tighten Cloudflare host ingress CSP with `form-action 'none'` and
+  `trusted-types svelte-trusted-html plak-service-worker` to match the web
+  client build.
+
+### Plakous
+
+- Unify the Direct coding tool surface to six core tools (`read`, `edit`,
+  `write`, `bash`, `process_wait`, `process_stop`) with single-RPC binary
+  image `read` sniffing, pre-allocation `edit` `replace_all` byte-bound
+  guards, and integer process notices, removing per-provider coding harness
+  duplication and net ~25k lines of code.
+- Consolidate Code Mode to two runtimes (`code-mode-js` on `djs` and
+  `code-mode-py` on `micro-monty`), sharing one `exec`/`wait` contract,
+  consistent 40 KiB default output budgets, deferred-catalog binding digests,
+  and nested `tools.search`/`tools.call`.
+- Make optional packs (`sessions_*`, web search/fetch, `image_gen`, external
+  agents) and MCP servers deferred by default behind bounded `tool_search`
+  and `tool_call` (with per-namespace eager overrides), serializing nested
+  MCP calls per server and framing `sessions_read(call_id)`, MCP headers and
+  errors (by `exposed_name()`), and external-agent answers as untrusted data.
+- Simplify orchestration to six core tools plus `submit_result`
+  (`spawn_agent`, `wait_agents`, `message_agent`, `list_agents`,
+  `apply_agent_changes`, `stop_agent`), fixing deferred-mail handling in
+  `wait_agents` and freeform result bounds.
+- Add batched zero-cost Stage-1 observation masking before paid compaction
+  and `sessions_read(call_id)` recovery scanning newest records first.
+- Enable stable-prefix prompt caching on Anthropic API lines and opaque
+  per-branch `prompt_cache_key` caching on OpenAI Platform and Codex routes.
+
 ## 0.0.6
 
 ### Host, CLI, runner and gateway

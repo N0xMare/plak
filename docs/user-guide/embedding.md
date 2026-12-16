@@ -58,7 +58,7 @@ edition = "2024"
 rust-version = "1.100.0"
 
 [dependencies]
-plakous = { version = "0.0.6", features = ["sessions-sqlite"] }
+plakous = { version = "0.0.7", features = ["sessions-sqlite"] }
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde_json = "1.0"
 uuid = { version = "1.18", features = ["v4"] }
@@ -66,7 +66,7 @@ futures-util = "0.3"
 tempfile = "3.23"
 ```
 
-To build from a matching source checkout, replace `version = "0.0.6"` with
+To build from a matching source checkout, replace `version = "0.0.7"` with
 `path = "../plak/crates/plakous"` and keep the same features.
 
 Select `openrouter` as well for `provider_direct`. These utility dependencies
