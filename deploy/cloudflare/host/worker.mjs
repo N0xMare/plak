@@ -169,6 +169,7 @@ export class Tree extends DurableObject {
     async topology() {
         const { tree, admission } = await this.#ready;
         if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        await this.#pairMachines(tree);
         return JSON.parse(tree.topology());
     }
 
@@ -232,7 +233,6 @@ export class Tree extends DurableObject {
     async alarm() {
         const { tree, admission } = await this.#ready;
         if (admission.kind !== "admitted") return;
-        await this.#pairMachines(tree);
         await this.#armFallback();
         let published;
         try {
@@ -255,6 +255,7 @@ export class Tree extends DurableObject {
         if (await this.ctx.storage.get(FORGET) && await this.#erase(tree)) return;
         await published;
         await this.#publishLater(tree);
+        this.ctx.waitUntil(this.#pairMachines(tree));
     }
 
     /**

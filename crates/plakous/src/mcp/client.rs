@@ -54,6 +54,8 @@ pub struct McpClient {
     session: OnceLock<(String, McpServerInfo)>,
     /// Serializes a lazy client's first `initialize`.
     opening: futures_util::lock::Mutex<()>,
+    /// Serializes nested (`call_frozen`) tool invocations to one server.
+    call_gate: futures_util::lock::Mutex<()>,
     /// Digests of the last listing, by tool name.
     listed: Mutex<Option<BTreeMap<String, Digest>>>,
 }
@@ -147,8 +149,13 @@ impl McpClient {
             startup,
             session: OnceLock::new(),
             opening: futures_util::lock::Mutex::new(()),
+            call_gate: futures_util::lock::Mutex::new(()),
             listed: Mutex::new(None),
         }
+    }
+
+    pub(super) async fn lock_call(&self) -> futures_util::lock::MutexGuard<'_, ()> {
+        self.call_gate.lock().await
     }
 
     /// Completes `initialize` once; a failed attempt leaves the next

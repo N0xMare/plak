@@ -275,13 +275,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let session_runner = Self::runner_name(tx, tree)?;
         let paired = self.paired();
         let runner = tree
-            .hosted_machine(
+            .hosted_resolved_machine(
                 id,
                 HostedRunners {
                     session: session_runner.as_deref(),
                     paired: paired.as_ref(),
                 },
             )
+            .map_err(topology_error)?
             .map(str::to_owned);
         let tools = tree.line_tool_contracts(id).map_err(topology_error)?;
         let line = node

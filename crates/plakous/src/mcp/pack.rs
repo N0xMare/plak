@@ -290,6 +290,13 @@ impl McpClient {
         arguments: Map<String, Value>,
         cancellation: &CancellationToken,
     ) -> Result<Result<McpCallResult, ToolOutcome>, ToolRuntimeError> {
+        if cancellation.is_cancelled() {
+            return Err(ToolRuntimeError::new(
+                ToolRuntimeErrorKind::Cancelled,
+                "mcp call cancelled before dispatch",
+            ));
+        }
+        let _call_guard = self.lock_call().await;
         let result = match checked_call(self, record, arguments, cancellation).await? {
             Ok(result) => result,
             Err(outcome) => return Ok(Err(outcome)),

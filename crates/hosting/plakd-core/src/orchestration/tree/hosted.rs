@@ -153,6 +153,31 @@ impl ProductAgentTree {
             .as_deref()
     }
 
+    /// Resolves `id`'s runner name for `LineControl::Create`, failing closed
+    /// when a remote node's stable runner id is no longer paired with Home.
+    pub(crate) fn hosted_resolved_machine<'a>(
+        &'a self,
+        id: &str,
+        runners: HostedRunners<'a>,
+    ) -> Result<Option<&'a str>> {
+        let own = self
+            .nodes
+            .get(id)
+            .and_then(|node| node.placement.runner_id.as_deref());
+        if own == self.hosted_session_runner_id() {
+            return Ok(runners.session);
+        }
+        let Some(own) = own else {
+            return Ok(None);
+        };
+        runners.name_of(own).map(Some).ok_or_else(|| {
+            TopologyError::new(
+                Code::RunnerNotConfigured,
+                format!("runner {own} is not paired with this home"),
+            )
+        })
+    }
+
     /// The paired runner name `id` runs on. Every placement records a
     /// stable runner id: the session's runner's is named `runners.session`,
     /// another runner's by its pairing, or by the id itself once it is no
@@ -430,6 +455,19 @@ impl ProductAgentTree {
             ));
         }
         let Some(machine) = machine else {
+            if off_session
+                && parent
+                    .placement
+                    .runner_id
+                    .as_deref()
+                    .and_then(|id| runners.name_of(id))
+                    .is_none()
+            {
+                return Err(TopologyError::new(
+                    Code::RunnerNotConfigured,
+                    "the parent's runner is not paired with this home",
+                ));
+            }
             let mut placement = parent.placement.clone();
             if let Some(path) = path {
                 placement.workspace = Some(NodeWorkspace {

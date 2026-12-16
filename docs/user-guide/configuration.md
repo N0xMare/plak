@@ -244,7 +244,7 @@ secrets in it.
 | `max_inflight_per_account` | `16` | Model requests one account may have in flight, 1 to 64, across every session and agent using it. Further requests wait their turn inside the gateway and do not fail. |
 | `max_request_body_bytes` | the server default | The largest request body accepted. |
 | `allow_non_tailnet` | `false` | Admits a TCP address outside loopback and the tailnet. A wildcard address is never admitted. |
-| `[mcp.<server>]` `url` | none | One MCP server whose bearer the gateway holds as account `mcp-<server>` and relays only to this exact URL by POST. A `line_tools` server with `"gateway": true` uses it. |
+| `[mcp.<server>]` `url` | none | One MCP server whose bearer the gateway holds as account `mcp-<server>` and relays only to this exact URL by POST or the closing DELETE. A `line_tools` server with `"gateway": true` uses it. |
 | `[openai_compat]` `base_url` | none | The OpenAI-compatible server the gateway relays the `openai-compat` account to, under the same rules as the settings document's [`openai_compat`](#openai_compat) `base_url`. Unset, the gateway has no such account. |
 
 API keys stay in `$PLAK_HOME/secrets/`, not in this file.
