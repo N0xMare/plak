@@ -41,16 +41,16 @@ pub const PLAK_PRODUCT_VCS_POLICY: &str = "Commit or push only when the user ask
 
 /// Spawner-only paragraph, appended when `spawn_agent` is compiled for the
 /// node (leaves get no topology paragraph at all).
-pub const PLAK_PRODUCT_TOPOLOGY_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. See wait_agent for outcomes.";
+pub const PLAK_PRODUCT_TOPOLOGY_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. See wait_agents for outcomes.";
 
 /// Completion channel earned by a root whose host wakes it.
-pub const PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS: &str = "You may end your turn while children run: this attached root host wakes you when results or questions arrive while host continuation is enabled. Results and questions from children arrive as <child_message> blocks with your next turn's message. Use wait_agent when you need a result before you can continue in this turn.";
+pub const PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS: &str = "You may end your turn while children run: this attached root host wakes you when results or questions arrive while host continuation is enabled. Results and questions from children arrive as <child_message> blocks with your next turn's message. Use wait_agents when you need a result before you can continue in this turn.";
 
 /// Completion channel earned by a hub child; the tree host wakes every child.
-pub const PLAK_PRODUCT_HUB_WAKE_AGREEMENTS: &str = "You may end your turn while children run: their results, questions and mail start a new turn as <child_message> blocks. Use wait_agent only when you need a result to continue this turn. Do not submit_result until every child you started has reported.";
+pub const PLAK_PRODUCT_HUB_WAKE_AGREEMENTS: &str = "You may end your turn while children run: their results, questions and mail start a new turn as <child_message> blocks. Use wait_agents only when you need a result to continue this turn. Do not submit_result until every child you started has reported.";
 
 /// Completion channel for a spawner whose host does not wake it.
-pub const PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS: &str = "Call wait_agent to learn of child results. Call wait_agent until every child you started has reported before you submit_result or end your turn.";
+pub const PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS: &str = "Call wait_agents to learn of child results. Call wait_agents until every child you started has reported before you submit_result or end your turn.";
 
 /// Contribution id of [`UNTRUSTED_TOOL_DATA_AGREEMENTS`].
 pub const UNTRUSTED_TOOL_DATA_CONTRIBUTION_ID: &str = "plak.agreements.untrusted-tool-data";
@@ -151,9 +151,9 @@ pub const TOPOLOGY_CONTRIBUTION_ID: &str = "plak.agreements.topology";
 /// Stable id of the assignee sentence.
 pub const ASSIGNMENT_CONTRIBUTION_ID: &str = "plak.agreements.assignment";
 
-/// Earned where `required` and `wait_agent` are presented and none of
+/// Earned where `required` and `wait_agents` are presented and none of
 /// `excluded` is.
-fn earned_with_wait_agent(required: &[&str], excluded: &[&str]) -> Earned {
+fn earned_with_wait_agents(required: &[&str], excluded: &[&str]) -> Earned {
     let names = |names: &[&str]| {
         names
             .iter()
@@ -161,7 +161,7 @@ fn earned_with_wait_agent(required: &[&str], excluded: &[&str]) -> Earned {
             .collect::<Vec<_>>()
     };
     let mut required = names(required);
-    required.extend(names(&["wait_agent"]));
+    required.extend(names(&["wait_agents"]));
     let excluded = names(excluded);
     if excluded.is_empty() {
         Earned::AllPresented(required)
@@ -242,28 +242,28 @@ impl ProductAgreementPack {
 }
 
 /// The spawner paragraphs: the topology paragraph and the completion
-/// channel, earned on the presented `wait_agent`.
+/// channel, earned on the presented `wait_agents`.
 fn spawner_agreements(host_wakes: bool) -> Vec<PromptContribution> {
     let mut contributions = vec![PromptContribution::new(
         TOPOLOGY_CONTRIBUTION_ID,
-        earned_with_wait_agent(&["spawn_agent"], &[]),
+        earned_with_wait_agents(&["spawn_agent"], &[]),
         PLAK_PRODUCT_TOPOLOGY_AGREEMENTS,
     )];
     if host_wakes {
         contributions.push(PromptContribution::new(
             "plak.agreements.child-wake",
-            earned_with_wait_agent(&["spawn_agent"], &["submit_result"]),
+            earned_with_wait_agents(&["spawn_agent"], &["submit_result"]),
             PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS,
         ));
         contributions.push(PromptContribution::new(
             "plak.agreements.hub-wake",
-            earned_with_wait_agent(&["spawn_agent", "submit_result"], &[]),
+            earned_with_wait_agents(&["spawn_agent", "submit_result"], &[]),
             PLAK_PRODUCT_HUB_WAKE_AGREEMENTS,
         ));
     } else {
         contributions.push(PromptContribution::new(
             "plak.agreements.child-wait",
-            earned_with_wait_agent(&["spawn_agent"], &[]),
+            earned_with_wait_agents(&["spawn_agent"], &[]),
             PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS,
         ));
     }

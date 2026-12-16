@@ -264,7 +264,7 @@ fn instructions(registry: &FrozenToolRegistry) -> Result<String, Box<dyn std::er
 /// A named account runs its kind's prompt byte for byte.
 #[test]
 fn a_named_account_renders_its_kinds_prompt() -> TestResult {
-    let registry = registry(&["spawn_agent", "wait_agent"], false)?;
+    let registry = registry(&["spawn_agent", "wait_agents"], false)?;
     assert_eq!(
         instructions_on("codex", &registry, true)?,
         instructions_on("codex/work", &registry, true)?
@@ -275,7 +275,7 @@ fn a_named_account_renders_its_kinds_prompt() -> TestResult {
 #[test]
 fn the_line_prompt_carries_the_agreements_its_tools_earn() -> TestResult {
     let hub = instructions(&registry(
-        &["spawn_agent", "wait_agent", "submit_result", "list_agents"],
+        &["spawn_agent", "wait_agents", "submit_result", "list_agents"],
         true,
     )?)?;
     for paragraph in [
@@ -307,7 +307,7 @@ fn the_line_prompt_carries_the_agreements_its_tools_earn() -> TestResult {
 /// questions, so a root that spawns is told it may end its turn.
 #[test]
 fn only_a_root_line_is_told_the_host_wakes_it() -> TestResult {
-    let registry = registry(&["spawn_agent", "wait_agent", "list_agents"], false)?;
+    let registry = registry(&["spawn_agent", "wait_agents", "list_agents"], false)?;
     let root = instructions_on("codex/work", &registry, true)?;
     assert_eq!(root.matches(PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS).count(), 1);
     let child = instructions_on("codex/work", &registry, false)?;
