@@ -20,10 +20,7 @@ fn open_retention_store(path: &Path) -> TestResult<(SqliteSessionStore, AgentSes
         Arc::new(FixedLeaseClock::new(timestamp()?)),
         SqliteStoreOptions::default(),
     )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     Ok((store, sessions))
 }
 
@@ -35,14 +32,8 @@ async fn automatic_retention_keeps_hundreds_of_rounds_bounded_with_flat_growth()
     const CHECKPOINT_BOUND: u64 = 128;
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("retention:memory")?,

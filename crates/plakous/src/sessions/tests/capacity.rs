@@ -32,10 +32,7 @@ fn open_store(path: &Path, checkpoints: usize) -> TestResult<(SqliteSessionStore
         Arc::new(FixedLeaseClock::new(timestamp()?)),
         checkpoint_options(checkpoints)?,
     )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     Ok((store, sessions))
 }
 
@@ -762,14 +759,7 @@ fn counting_compaction_binding(
     starts: &Arc<AtomicUsize>,
 ) -> TestResult<SessionRuntimeBinding> {
     let descriptor = descriptor()?;
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
+    let authority = scripted_authority(&descriptor, account)?;
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())

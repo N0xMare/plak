@@ -5,14 +5,8 @@ use plakous_model::ModelOperationRoot;
 async fn facade_open_closes_finalization_debt_after_root_already_finalized() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:finalized-debt")?,

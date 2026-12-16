@@ -134,16 +134,7 @@ fn binding(
         OutputBoundDisposition::Enforced(NonZeroU32::new(128).ok_or("output")?),
     )?;
     Ok(SessionRuntimeBinding::new(
-        AgentBuilder::new(configured, registry, workspace)
-            .request_policy(AgentRequestPolicy::new(
-                GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-                ReasoningPolicy::default(),
-            ))
-            .identity_sources(
-                Arc::new(FixedClock::new(timestamp()?)),
-                Arc::new(SystemIdGenerator),
-            )
-            .with_scheduled_compaction_enabled(false),
+        session_builder(configured, registry, workspace)?.with_scheduled_compaction_enabled(false),
     ))
 }
 

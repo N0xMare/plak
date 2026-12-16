@@ -10,14 +10,8 @@ use super::*;
 async fn a_carry_waits_for_the_attached_source_and_deletion_ends_the_line() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let binding =
         || completing_runtime_binding_for(Arc::clone(&workspace), descriptor()?, b"account-alpha");
     let CreateSessionOutcome::Created {

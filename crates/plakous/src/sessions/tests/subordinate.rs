@@ -121,10 +121,7 @@ async fn subordinate_writes_stop_at_the_mark_after_one_reclaim_and_replays_still
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(Metered {
-        inner: SqliteSessionStore::in_memory_with_clock(
-            MemoryStoreLimits::default(),
-            Arc::new(FixedLeaseClock::new(timestamp()?)),
-        )?,
+        inner: memory_store()?,
         used: AtomicU64::new(0),
         reclaims: AtomicUsize::new(0),
         reclaim_frees: AtomicBool::new(false),

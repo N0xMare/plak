@@ -376,14 +376,8 @@ async fn fork_outcome_names_its_branched_record() -> TestResult {
 async fn recompiling_fork_publication_is_read_from_the_feed_without_a_runtime() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let instructed = |instructions: &str| {
         instructed_runtime_binding_for(
             Arc::clone(&workspace),
@@ -1175,10 +1169,7 @@ async fn abandonment_terminal_report_survives_parent_pruning_and_sqlite_inspecti
         &database,
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("inspect:working:create")?,
@@ -1190,127 +1181,7 @@ async fn abandonment_terminal_report_survives_parent_pruning_and_sqlite_inspecti
         ))
         .await?;
     let source = session.release().await?;
-    let genesis_loaded = store.load_branch(source.session_ref(), "test").await?;
-    let genesis = Arc::clone(genesis_loaded.checkpoint().checkpoint());
-    let source_topology = genesis.manifest().topology();
-    let lease = store
-        .acquire(AcquireBranch::new(
-            source.session_ref(),
-            RunId::try_from(Uuid::from_u128(0x5111))?,
-            NonZeroU64::new(30).ok_or("lease duration must be nonzero")?,
-        ))
-        .await?;
-    let turn_id = TurnId::try_from(Uuid::from_u128(0x5112))?;
-    let checkpoint_id = CheckpointId::try_from(Uuid::from_u128(0x5113))?;
-    let root = RuntimeWorkingRoot::Turn {
-        turn_id,
-        next_round: 1,
-    };
-    let canonical_input = b"diagnostic-working-root";
-    let command_bytes = serde_json::to_vec(&serde_json::json!({
-        "version": 1,
-        "canonical_input": canonical_input,
-        "effect": "Root",
-        "rejection": null,
-    }))?;
-    let command = DurableCommandRecord::new(
-        "diagnostic-working-root",
-        1,
-        Some(turn_id),
-        Digest::sha256(DigestDomain::Blob, 1, &[canonical_input])?,
-        ReconstructiveComponent::new(RuntimeComponentKind::Command, 1, command_bytes.as_slice())?,
-        DurableCommandDisposition::Accepted,
-        None,
-    )?;
-    let command_operation = DurableOperationRecord::new(
-        1,
-        DurableOperationKind::Command {
-            turn_id: Some(turn_id),
-        },
-        ReconstructiveComponent::new(RuntimeComponentKind::Operation, 1, command_bytes.as_slice())?,
-        vec![
-            DurableOperationTransition::new(
-                source.checkpoint_id(),
-                DurableOperationState::Prepared,
-            ),
-            DurableOperationTransition::new(checkpoint_id, DurableOperationState::Dispatched),
-        ],
-    )?;
-    let provider_operation = DurableOperationRecord::new(
-        2,
-        DurableOperationKind::Provider {
-            root: root.operation_root(),
-            attempt_id: AttemptId::try_from(Uuid::from_u128(0x5114))?,
-        },
-        ReconstructiveComponent::new(RuntimeComponentKind::Operation, 1, [1_u8].as_slice())?,
-        vec![DurableOperationTransition::new(
-            checkpoint_id,
-            DurableOperationState::Prepared,
-        )],
-    )?;
-    let ledger =
-        RuntimeOperationLedger::new(vec![command], vec![command_operation, provider_operation])?;
-    let command_signature = RecoveryHandlerSignature::new(
-        RecoveryObligationKind::Command,
-        RecoveryAction::FinalizationRequired,
-    );
-    let provider_signature = RecoveryHandlerSignature::new(
-        RecoveryObligationKind::ProviderAttempt,
-        RecoveryAction::ProviderEvidenceRequired,
-    );
-    let manifest = genesis.manifest();
-    let working = Arc::new(RuntimeCheckpoint::new(RuntimeManifest::new(
-        manifest.provenance().clone(),
-        RuntimeTopology {
-            session_id: source_topology.session_id,
-            branch_id: source_topology.branch_id,
-            checkpoint_id,
-            parent_checkpoint_id: Some(source_topology.checkpoint_id),
-            branch_revision: 1,
-            fork: None,
-            line: source_topology.line,
-            line_generation: source_topology.line_generation,
-            lease_fence: lease.fence().get(),
-            commit_identity: Digest::sha256(
-                DigestDomain::ProviderOperation,
-                1,
-                &[b"working-inspection"],
-            )?,
-        },
-        RuntimeLifecycle::Working {
-            root,
-            recovery_phase: WorkingRecoveryPhase::DispatchEvidence,
-            obligations: vec![
-                RecoveryObligation::new(1, command_signature),
-                RecoveryObligation::new(2, provider_signature),
-            ],
-        },
-        manifest.harness_plan_component().clone(),
-        manifest.provider_configuration().clone(),
-        manifest.canonical().clone(),
-        manifest.binding().clone(),
-        manifest.tools().clone(),
-        ledger,
-        manifest.family_artifact().cloned(),
-        manifest.interpreter_observation().cloned(),
-        plakous_agent::internal::JobLedger::default(),
-        manifest.named_state().clone(),
-        manifest.durability(),
-    )?)?);
-    let bundle = RuntimeCheckpointCodec::advance(&working, genesis_loaded.checkpoint().bundle())?;
-    let committed = store
-        .commit(CommitCheckpoint::new(
-            lease.clone(),
-            genesis_loaded.head(),
-            bundle,
-        ))
-        .await?;
-    store.release(lease).await?;
-    let head = SessionLocator::new(
-        committed.head().session().session_id(),
-        committed.head().session().branch_id(),
-        committed.head().checkpoint().checkpoint_id(),
-    );
+    let (head, turn_id) = commit_working_head(&store, source).await?;
     assert_eq!(sessions.head_running_turn(head).await?, Some(turn_id));
     let status = sessions
         .context_status(ContextStatusRequest::new(
@@ -1397,14 +1268,7 @@ fn blocked_runtime_binding(
     account: &[u8],
     local_durability: LocalDurabilityDisposition,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
+    let authority = scripted_authority(&descriptor, account)?;
     let scenario = plakous_test_support::ModelScenario::new(
         plakous_test_support::ExpectedRequest::Any,
         plakous_test_support::ScenarioStart::AwaitCancellation,
@@ -1426,15 +1290,7 @@ fn blocked_runtime_binding(
             NonZeroU32::new(128).ok_or("nonzero session output bound")?,
         ),
     )?;
-    Ok(SessionRuntimeBinding::new(
-        AgentBuilder::new(configured, registry, workspace)
-            .request_policy(AgentRequestPolicy::new(
-                GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-                ReasoningPolicy::default(),
-            ))
-            .identity_sources(
-                Arc::new(FixedClock::new(timestamp()?)),
-                Arc::new(SystemIdGenerator),
-            ),
-    ))
+    Ok(SessionRuntimeBinding::new(session_builder(
+        configured, registry, workspace,
+    )?))
 }

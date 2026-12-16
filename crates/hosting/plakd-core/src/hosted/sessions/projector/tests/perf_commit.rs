@@ -8,12 +8,11 @@ use std::time::Instant;
 #[ignore = "informational release-profile benchmark; no inference"]
 #[allow(clippy::print_stderr, reason = "opt-in benchmark output")]
 fn projection_800_rows_per_commit() {
-    let cloned = std::env::var("PLAK_PROJECT_BENCH").is_ok_and(|mode| mode == "cloned");
     let iterations: u64 = std::env::var("PLAK_PROJECT_COMMITS")
         .ok()
         .map_or(10_000, |value| value.parse().unwrap());
     let mut feed = Feed::new();
-    let mut views = super::super::project(
+    let mut views = project(
         SessionViews::empty(),
         &feed.intents,
         &feed.records,
@@ -60,21 +59,8 @@ fn projection_800_rows_per_commit() {
             },
         );
         let started = Instant::now();
-        let projection = if cloned {
-            // The former live cache, pure projector, blocking commit and store copies.
-            let cached = views.clone();
-            let projection =
-                project::project_cloned(&cached, &feed.intents, &feed.records, &feed.reads)
-                    .unwrap();
-            let committed = projection.views.clone();
-            black_box(committed.clone());
-            projection
-        } else {
-            let projection =
-                super::super::project(views, &feed.intents, &feed.records, &feed.reads).unwrap();
-            black_box(projection.views.state.clone());
-            projection
-        };
+        let projection = project(views, &feed.intents, &feed.records, &feed.reads).unwrap();
+        black_box(projection.views.state.clone());
         if index > 0 {
             elapsed += started.elapsed();
         }
@@ -83,8 +69,7 @@ fn projection_800_rows_per_commit() {
         assert_eq!(views.rows.len(), 800);
     }
     eprintln!(
-        "projection_commit mode={} rows=800 commits={iterations} ns_per_commit={} rss={}",
-        if cloned { "cloned" } else { "owned" },
+        "projection_commit rows=800 commits={iterations} ns_per_commit={} rss={}",
         elapsed.as_nanos() / u128::from(iterations),
         std::fs::read_to_string("/proc/self/status")
             .unwrap_or_default()

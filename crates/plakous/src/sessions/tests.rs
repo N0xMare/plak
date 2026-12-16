@@ -281,14 +281,7 @@ fn compaction_runtime_binding_for(
     account: &[u8],
     local_durability: LocalDurabilityDisposition,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
+    let authority = scripted_authority(&descriptor, account)?;
     let model: Arc<dyn LanguageModel> = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
@@ -302,7 +295,66 @@ fn compaction_runtime_binding_for(
         authority,
         local_durability,
     )?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
+    let builder = session_builder(configured, registry, workspace)?;
+    Ok(SessionRuntimeBinding::new(builder))
+}
+
+/// An in-memory store on the fixed test lease clock.
+fn memory_store() -> TestResult<SqliteSessionStore> {
+    Ok(SqliteSessionStore::in_memory_with_clock(
+        MemoryStoreLimits::default(),
+        Arc::new(FixedLeaseClock::new(timestamp()?)),
+    )?)
+}
+
+/// The session facade over a clone of `store`.
+fn sessions_over<S: SessionStore + Clone + 'static>(
+    store: &S,
+    durability: RuntimeDurability,
+) -> TestResult<AgentSessions> {
+    Ok(AgentSessions::new(SessionBackend::from_store(
+        Arc::new(store.clone()),
+        durability,
+    ))?)
+}
+
+/// Asserts `store` still holds `before` at the head of `locator`'s branch.
+async fn assert_branch_unchanged(
+    store: &SqliteSessionStore,
+    locator: SessionLocator,
+    before: &LoadedBranch,
+) -> TestResult {
+    let after = store.load_branch(locator.session_ref(), "test").await?;
+    assert_eq!(after.head(), before.head());
+    assert_eq!(
+        after.checkpoint().reference(),
+        before.checkpoint().reference()
+    );
+    Ok(())
+}
+
+/// The model authority a scripted test model holds for `account`.
+fn scripted_authority(
+    descriptor: &ResolvedModelDescriptor,
+    account: &[u8],
+) -> TestResult<RuntimeModelAuthority> {
+    Ok(RuntimeModelAuthority::new(
+        descriptor,
+        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
+        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
+        1,
+        timestamp()?,
+        None,
+    )?)
+}
+
+/// An agent builder with the session tests' request policy and fixed clock.
+fn session_builder(
+    configured: plakous_model::ConfiguredLanguageModel,
+    registry: FrozenToolRegistry,
+    workspace: Arc<WorkspacePolicy>,
+) -> TestResult<AgentBuilder> {
+    Ok(AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(
             GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
             ReasoningPolicy::default(),
@@ -310,8 +362,7 @@ fn compaction_runtime_binding_for(
         .identity_sources(
             Arc::new(FixedClock::new(timestamp()?)),
             Arc::new(SystemIdGenerator),
-        );
-    Ok(SessionRuntimeBinding::new(builder))
+        ))
 }
 
 fn durable_runtime_binding_for(
@@ -361,6 +412,39 @@ fn isolated_tool_scheduler_uses_private_budget() -> TestResult<()> {
     Ok(())
 }
 
+/// A scripted model's session binding over `registry`. `wrap` decorates the
+/// model the agent calls; the bare scripted model is returned for scripting.
+fn scripted_binding(
+    workspace: Arc<WorkspacePolicy>,
+    descriptor: ResolvedModelDescriptor,
+    account: &[u8],
+    registry: FrozenToolRegistry,
+    local_durability: LocalDurabilityDisposition,
+    wrap: impl FnOnce(Arc<dyn LanguageModel>) -> Arc<dyn LanguageModel>,
+) -> TestResult<(
+    SessionRuntimeBinding,
+    Arc<plakous_test_support::ScriptedModel>,
+)> {
+    let authority = scripted_authority(&descriptor, account)?;
+    let model = Arc::new(
+        plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
+            .with_runtime_authority(authority.clone())
+            .with_context_observation(crate::test_model::context_observation()?),
+    );
+    let configured = crate::test_model::configured_model(
+        wrap(Arc::clone(&model) as _),
+        descriptor,
+        authority,
+        registry.definitions().iter().cloned(),
+        local_durability,
+        OutputBoundDisposition::Enforced(
+            NonZeroU32::new(128).ok_or("nonzero session output bound")?,
+        ),
+    )?;
+    let builder = session_builder(configured, registry, workspace)?;
+    Ok((SessionRuntimeBinding::new(builder), model))
+}
+
 fn runtime_binding_with_model_and_durability(
     workspace: Arc<WorkspacePolicy>,
     descriptor: ResolvedModelDescriptor,
@@ -370,40 +454,14 @@ fn runtime_binding_with_model_and_durability(
     SessionRuntimeBinding,
     Arc<plakous_test_support::ScriptedModel>,
 )> {
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
-    let model = Arc::new(
-        plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
-            .with_runtime_authority(authority.clone())
-            .with_context_observation(crate::test_model::context_observation()?),
-    );
-    let registry = ToolRegistryBuilder::default().freeze();
-    let configured = crate::test_model::configured_model(
-        model.clone(),
+    scripted_binding(
+        workspace,
         descriptor,
-        authority,
-        registry.definitions().iter().cloned(),
+        account,
+        ToolRegistryBuilder::default().freeze(),
         local_durability,
-        OutputBoundDisposition::Enforced(
-            NonZeroU32::new(128).ok_or("nonzero session output bound")?,
-        ),
-    )?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-            ReasoningPolicy::default(),
-        ))
-        .identity_sources(
-            Arc::new(FixedClock::new(timestamp()?)),
-            Arc::new(SystemIdGenerator),
-        );
-    Ok((SessionRuntimeBinding::new(builder), Arc::clone(&model)))
+        |model| model,
+    )
 }
 
 #[cfg(all(feature = "codex", feature = "grok", feature = "claude"))]
@@ -415,40 +473,14 @@ fn runtime_binding_with_turn_scoped_model(
     SessionRuntimeBinding,
     Arc<plakous_test_support::ScriptedModel>,
 )> {
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
-    let model = Arc::new(
-        plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
-            .with_runtime_authority(authority.clone())
-            .with_context_observation(crate::test_model::context_observation()?),
-    );
-    let registry = ToolRegistryBuilder::default().freeze();
-    let configured = crate::test_model::configured_model(
-        crate::subscriptions::wrap_turn_scoped_native_model(Arc::clone(&model) as _),
+    scripted_binding(
+        workspace,
         descriptor,
-        authority,
-        registry.definitions().iter().cloned(),
+        account,
+        ToolRegistryBuilder::default().freeze(),
         LocalDurabilityDisposition::Ephemeral,
-        OutputBoundDisposition::Enforced(
-            NonZeroU32::new(128).ok_or("nonzero session output bound")?,
-        ),
-    )?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-            ReasoningPolicy::default(),
-        ))
-        .identity_sources(
-            Arc::new(FixedClock::new(timestamp()?)),
-            Arc::new(SystemIdGenerator),
-        );
-    Ok((SessionRuntimeBinding::new(builder), model))
+        crate::subscriptions::wrap_turn_scoped_native_model,
+    )
 }
 
 fn runtime_binding_with_registry(
@@ -457,39 +489,15 @@ fn runtime_binding_with_registry(
     account: &[u8],
     registry: FrozenToolRegistry,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
-    let model = Arc::new(
-        plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
-            .with_runtime_authority(authority.clone())
-            .with_context_observation(crate::test_model::context_observation()?),
-    );
-    let configured = crate::test_model::configured_model(
-        model,
+    Ok(scripted_binding(
+        workspace,
         descriptor,
-        authority,
-        registry.definitions().iter().cloned(),
+        account,
+        registry,
         LocalDurabilityDisposition::Ephemeral,
-        OutputBoundDisposition::Enforced(
-            NonZeroU32::new(128).ok_or("nonzero session output bound")?,
-        ),
-    )?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-            ReasoningPolicy::default(),
-        ))
-        .identity_sources(
-            Arc::new(FixedClock::new(timestamp()?)),
-            Arc::new(SystemIdGenerator),
-        );
-    Ok(SessionRuntimeBinding::new(builder))
+        |model| model,
+    )?
+    .0)
 }
 
 struct HostedPauseModel {
@@ -730,14 +738,7 @@ fn completing_runtime_binding_with_capture_and_durability(
     SessionRuntimeBinding,
     Arc<Mutex<Option<PreparedCallRecord>>>,
 )> {
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
+    let authority = scripted_authority(&descriptor, account)?;
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
@@ -764,15 +765,7 @@ fn completing_runtime_binding_with_capture_and_durability(
             NonZeroU32::new(128).ok_or("nonzero session output bound")?,
         ),
     )?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-            ReasoningPolicy::default(),
-        ))
-        .identity_sources(
-            Arc::new(FixedClock::new(timestamp()?)),
-            Arc::new(SystemIdGenerator),
-        );
+    let builder = session_builder(configured, registry, workspace)?;
     Ok((SessionRuntimeBinding::new(builder), prepared))
 }
 
@@ -784,14 +777,7 @@ fn instructed_runtime_binding_for(
     account: &[u8],
     instructions: &str,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
+    let authority = scripted_authority(&descriptor, account)?;
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
@@ -855,14 +841,7 @@ fn hosted_pause_runtime_binding_for(
     account: &[u8],
     model: Arc<HostedPauseModel>,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
+    let authority = scripted_authority(&descriptor, account)?;
     let registry = ToolRegistryBuilder::default().freeze();
     let configured = crate::test_model::configured_model(
         model,
@@ -874,17 +853,9 @@ fn hosted_pause_runtime_binding_for(
             NonZeroU32::new(128).ok_or("nonzero session output bound")?,
         ),
     )?;
-    Ok(SessionRuntimeBinding::new(
-        AgentBuilder::new(configured, registry, workspace)
-            .request_policy(AgentRequestPolicy::new(
-                GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-                ReasoningPolicy::default(),
-            ))
-            .identity_sources(
-                Arc::new(FixedClock::new(timestamp()?)),
-                Arc::new(SystemIdGenerator),
-            ),
-    ))
+    Ok(SessionRuntimeBinding::new(session_builder(
+        configured, registry, workspace,
+    )?))
 }
 
 fn completing_compaction_runtime_binding_for(
@@ -893,14 +864,7 @@ fn completing_compaction_runtime_binding_for(
     account: &[u8],
     local_durability: LocalDurabilityDisposition,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
+    let authority = scripted_authority(&descriptor, account)?;
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
@@ -916,15 +880,7 @@ fn completing_compaction_runtime_binding_for(
         authority,
         local_durability,
     )?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-            ReasoningPolicy::default(),
-        ))
-        .identity_sources(
-            Arc::new(FixedClock::new(timestamp()?)),
-            Arc::new(SystemIdGenerator),
-        );
+    let builder = session_builder(configured, registry, workspace)?;
     Ok(SessionRuntimeBinding::new(builder))
 }
 
@@ -995,15 +951,7 @@ fn unauthenticated_runtime_binding(
             NonZeroU32::new(128).ok_or("nonzero session output bound")?,
         ),
     )?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-            ReasoningPolicy::default(),
-        ))
-        .identity_sources(
-            Arc::new(FixedClock::new(timestamp()?)),
-            Arc::new(SystemIdGenerator),
-        );
+    let builder = session_builder(configured, registry, workspace)?;
     Ok(SessionRuntimeBinding::new(builder))
 }
 
@@ -1185,14 +1133,8 @@ async fn seeded_service() -> TestResult<(
 )> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:seeded-service")?,
@@ -1794,14 +1736,7 @@ impl CrashRecoveryModel {
         starts: Arc<AtomicU32>,
         count_path: PathBuf,
     ) -> TestResult<Arc<Self>> {
-        let authority = RuntimeModelAuthority::new(
-            &descriptor,
-            Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-            Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-            1,
-            timestamp()?,
-            None,
-        )?;
+        let authority = scripted_authority(&descriptor, account)?;
         Ok(Arc::new(Self {
             descriptor,
             authority,
@@ -2065,15 +2000,7 @@ fn crash_recovery_runtime_binding(
         authority,
         LocalDurabilityDisposition::DurableRequired,
     )?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-            ReasoningPolicy::default(),
-        ))
-        .identity_sources(
-            Arc::new(FixedClock::new(timestamp()?)),
-            Arc::new(SystemIdGenerator),
-        );
+    let builder = session_builder(configured, registry, workspace)?;
     Ok(SessionRuntimeBinding::new(builder))
 }
 
@@ -3451,10 +3378,7 @@ async fn sqlite_history_inspection_pages_committed_content_without_mutation() ->
         &database,
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("history:inspect:create")?,
@@ -3581,14 +3505,7 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = descriptor()?;
     let account = b"hosted-working-account";
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
+    let authority = scripted_authority(&descriptor, account)?;
     let model = Arc::new(HostedPauseModel {
         scripted: Arc::new(
             plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
@@ -3597,10 +3514,7 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
         ),
         calls: AtomicUsize::new(0),
     });
-    let memory = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
+    let memory = memory_store()?;
     let store = Arc::new(LoseForkAckStore::stopping_after_hosted_working(memory));
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store.clone(),
@@ -3810,14 +3724,8 @@ async fn native_shaped_reopen_accepts_freshness_only_descriptor_rotation() -> Te
 async fn context_status_current_and_pending_are_exact_and_read_only() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let (runtime, model) = runtime_binding_with_model(workspace, descriptor()?, b"context-status")?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
@@ -3864,12 +3772,7 @@ async fn context_status_current_and_pending_are_exact_and_read_only() -> TestRes
         after_checkpoint.manifest().canonical().history().identity(),
         history_identity
     );
-    let after = store.load_branch(locator.session_ref(), "test").await?;
-    assert_eq!(after.head(), before.head());
-    assert_eq!(
-        after.checkpoint().reference(),
-        before.checkpoint().reference()
-    );
+    assert_branch_unchanged(&store, locator, &before).await?;
     assert_eq!(store.stats().await?.retained(), before_stats);
     session.release().await?;
     Ok(())
@@ -3880,14 +3783,8 @@ async fn context_status_current_and_pending_are_exact_and_read_only() -> TestRes
 async fn context_status_turn_scoped_inspect_is_available_without_operation_root() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let (runtime, model) =
         runtime_binding_with_turn_scoped_model(workspace, descriptor()?, b"turn-scoped-inspect")?;
     let CreateSessionOutcome::Created { session, .. } = sessions
@@ -3927,12 +3824,7 @@ async fn context_status_turn_scoped_inspect_is_available_without_operation_root(
         pending.model_input_identity()
     );
     assert_eq!(model.captured_records(), [] as [PreparedCallRecord; 0]);
-    let after = store.load_branch(locator.session_ref(), "test").await?;
-    assert_eq!(after.head(), before.head());
-    assert_eq!(
-        after.checkpoint().reference(),
-        before.checkpoint().reference()
-    );
+    assert_branch_unchanged(&store, locator, &before).await?;
     assert_eq!(store.stats().await?.retained(), before_stats);
     session.release().await?;
     Ok(())
@@ -3990,14 +3882,8 @@ async fn context_status_turn_scoped_inspect_reports_overflow_without_operation_r
 async fn context_status_missing_contract_is_available_unavailable_without_start() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let (runtime, model) = runtime_binding_with_model(
         workspace,
         descriptor_without_context_contract("test.route", "test.model")?,
@@ -4025,12 +3911,7 @@ async fn context_status_missing_contract_is_available_unavailable_without_start(
             if matches!(status.kind(), ContextStatusKind::Unavailable(_))
     ));
     assert_eq!(model.captured_records(), [] as [PreparedCallRecord; 0]);
-    let after = store.load_branch(locator.session_ref(), "test").await?;
-    assert_eq!(after.head(), before.head());
-    assert_eq!(
-        after.checkpoint().reference(),
-        before.checkpoint().reference()
-    );
+    assert_branch_unchanged(&store, locator, &before).await?;
     assert_eq!(store.stats().await?.retained(), before_stats);
     session.release().await?;
     Ok(())
@@ -4196,12 +4077,7 @@ async fn unavailable_compaction_leaves_exact_source_unchanged_and_retries_stable
         RecoverSessionOutcome::NotRequired { source, .. } if source == locator
     ));
 
-    let after = store.load_branch(locator.session_ref(), "test").await?;
-    assert_eq!(after.head(), before.head());
-    assert_eq!(
-        after.checkpoint().reference(),
-        before.checkpoint().reference()
-    );
+    assert_branch_unchanged(&store, locator, &before).await?;
     assert_eq!(store.stats().await?.retained(), before_stats);
     Ok(())
 }
@@ -4356,14 +4232,8 @@ async fn compact_and_recover_return_finalized_receipt_before_source_freshness() 
 async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:fork-source")?,
@@ -4497,10 +4367,7 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
 async fn ordinary_fork_recovers_an_accepted_lost_ack_without_republication() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let inner = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
+    let inner = memory_store()?;
     let store = Arc::new(LoseForkAckStore::new(inner.clone()));
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store,
@@ -4536,10 +4403,7 @@ async fn ordinary_fork_recovers_an_accepted_lost_ack_without_republication() -> 
 async fn ordinary_fork_keeps_its_publication_cause_when_releases_fail_too() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let inner = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
+    let inner = memory_store()?;
     let store = Arc::new(LoseForkAckStore::passing_through(inner));
     let sessions = AgentSessions::new(SessionBackend::from_store(
         Arc::clone(&store) as Arc<dyn SessionStore>,
@@ -4581,14 +4445,8 @@ async fn ordinary_fork_keeps_its_publication_cause_when_releases_fail_too() -> T
 async fn construction_fact_reads_name_the_current_head_when_the_locator_lags() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:created-bound-read")?,
@@ -4659,14 +4517,8 @@ async fn construction_fact_reads_name_the_current_head_when_the_locator_lags() -
 async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:historical-fork")?,
@@ -4791,14 +4643,8 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
 async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:rebind-source")?,
@@ -5095,14 +4941,8 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
 async fn recompiling_rebind_rereads_changed_instruction_sources() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:instructed-source")?,
@@ -5212,14 +5052,8 @@ async fn recompiling_rebind_rereads_changed_instruction_sources() -> TestResult 
 async fn recompiling_fork_rereads_changed_instruction_sources() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let instructed = |instructions: &str| {
         instructed_runtime_binding_for(
             Arc::clone(&workspace),
@@ -5410,10 +5244,7 @@ async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history
             0,
         )?);
         let store = SqliteSessionStore::open_with_clock(&database, Arc::new(clock))?;
-        let sessions = AgentSessions::new(SessionBackend::from_store(
-            Arc::new(store.clone()),
-            RuntimeDurability::Required,
-        ))?;
+        let sessions = sessions_over(&store, RuntimeDurability::Required)?;
         Ok((store, sessions))
     };
     let binding =
@@ -5471,31 +5302,15 @@ async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history
     Ok(())
 }
 
-#[tokio::test]
-async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let database = directory.path().join("working-inspect.sqlite3");
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::open_with_clock(
-        &database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("inspect:working:create")?,
-            durable_runtime_binding_for(workspace, descriptor()?, b"working-inspect-account")?,
-        ))
-        .await?;
-    let source = session.release().await?;
+/// Commits a Working head over the released `source`: a turn root with a
+/// dispatched command and a prepared provider attempt, both owed recovery,
+/// then releases its lease the way a crashed driver leaves it. Returns the
+/// head and its running turn.
+async fn commit_working_head(
+    store: &SqliteSessionStore,
+    source: SessionLocator,
+) -> TestResult<(SessionLocator, TurnId)> {
     let genesis_loaded = store.load_branch(source.session_ref(), "test").await?;
-    assert_eq!(
-        AgentSessions::inspect_recovery_sqlite(&database, source)?,
-        RecoveryRequiredReport::from_checkpoint(source, genesis_loaded.checkpoint().checkpoint())
-    );
     let genesis = Arc::clone(genesis_loaded.checkpoint().checkpoint());
     let source_topology = genesis.manifest().topology();
     let lease = store
@@ -5616,6 +5431,32 @@ async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation
         committed.head().session().branch_id(),
         committed.head().checkpoint().checkpoint_id(),
     );
+    Ok((head, turn_id))
+}
+
+#[tokio::test]
+async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("working-inspect.sqlite3");
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let store = SqliteSessionStore::open_with_clock(
+        &database,
+        Arc::new(FixedLeaseClock::new(timestamp()?)),
+    )?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("inspect:working:create")?,
+            durable_runtime_binding_for(workspace, descriptor()?, b"working-inspect-account")?,
+        ))
+        .await?;
+    let source = session.release().await?;
+    let genesis_loaded = store.load_branch(source.session_ref(), "test").await?;
+    assert_eq!(
+        AgentSessions::inspect_recovery_sqlite(&database, source)?,
+        RecoveryRequiredReport::from_checkpoint(source, genesis_loaded.checkpoint().checkpoint())
+    );
+    let (head, _) = commit_working_head(&store, source).await?;
     let wal = PathBuf::from(format!("{}-wal", database.display()));
     assert!(
         wal.metadata()?.len() > 0,
@@ -5691,10 +5532,7 @@ async fn sqlite_recovery_inspection_is_exact_and_does_not_change_authority() -> 
         &database,
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("inspect:create")?,
@@ -5733,12 +5571,7 @@ async fn sqlite_recovery_inspection_is_exact_and_does_not_change_authority() -> 
         None
     );
 
-    let after = store.load_branch(current.session_ref(), "test").await?;
-    assert_eq!(after.head(), before.head());
-    assert_eq!(
-        after.checkpoint().reference(),
-        before.checkpoint().reference()
-    );
+    assert_branch_unchanged(&store, current, &before).await?;
     assert_eq!(store.stats().await?.retained(), before_stats);
     let connection = rusqlite::Connection::open_with_flags(
         &database,
@@ -5815,10 +5648,7 @@ async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() 
         Arc::new(FixedLeaseClock::new(timestamp()?)),
         sufficient,
     )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(calibration.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&calibration, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(create_id.clone(), runtime(1)?.0))
         .await?;
@@ -5872,10 +5702,7 @@ async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() 
         Arc::new(FixedLeaseClock::new(timestamp()?)),
         tiny,
     )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let (binding, model) = runtime(1)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(create_id, binding))
@@ -5927,10 +5754,7 @@ async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() 
         Arc::new(FixedLeaseClock::new(timestamp()?)),
         tiny,
     )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     assert_eq!(store.stats().await?.retained(), failed_stats);
     let (binding, model) = runtime(129)?;
     // Exact facade open owns local terminal recovery; no caller-built checkpoint repair.
@@ -6019,10 +5843,7 @@ async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() 
         Arc::new(FixedLeaseClock::new(timestamp()?)),
         sufficient,
     )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let (binding, next_model) = runtime(385)?;
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(
@@ -6207,12 +6028,7 @@ async fn exact_open_reports_stale_head_and_never_substitutes_current() -> TestRe
         .expect_err("a stale selector published a fork");
     assert_eq!(fork_error.kind(), AgentSessionsErrorKind::StaleLocator);
     assert_eq!(fork_error.current_locator(), Some(current));
-    let after = store.load_branch(current.session_ref(), "test").await?;
-    assert_eq!(after.head(), before.head());
-    assert_eq!(
-        after.checkpoint().reference(),
-        before.checkpoint().reference()
-    );
+    assert_branch_unchanged(&store, current, &before).await?;
     Ok(())
 }
 
@@ -6252,14 +6068,8 @@ async fn scripted_working_checkpoint_is_recovery_only_and_never_mutated() -> Tes
             ),
         ),
     );
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("working:create")?,
@@ -6268,136 +6078,7 @@ async fn scripted_working_checkpoint_is_recovery_only_and_never_mutated() -> Tes
         .await?;
     let source = session.locator();
     session.release().await?;
-    let loaded_genesis = store.load_branch(source.session_ref(), "test").await?;
-    let genesis = Arc::clone(loaded_genesis.checkpoint().checkpoint());
-    let topology = genesis.manifest().topology();
-    let genesis_bundle = loaded_genesis.checkpoint().bundle().clone();
-    let lease = store
-        .acquire(AcquireBranch::new(
-            source.session_ref(),
-            RunId::try_from(Uuid::from_u128(901))?,
-            NonZeroU64::new(30).ok_or("lease duration must be nonzero")?,
-        ))
-        .await?;
-
-    let turn_id = TurnId::try_from(Uuid::from_u128(902))?;
-    let working_checkpoint_id = CheckpointId::try_from(Uuid::from_u128(903))?;
-    let working_root = RuntimeWorkingRoot::Turn {
-        turn_id,
-        next_round: 1,
-    };
-    let canonical_input = b"ordinary-recovery-root";
-    let command_bytes = serde_json::to_vec(&serde_json::json!({
-        "version": 1,
-        "canonical_input": canonical_input,
-        "effect": "Root",
-        "rejection": null,
-    }))?;
-    let command_component =
-        ReconstructiveComponent::new(RuntimeComponentKind::Command, 1, command_bytes.as_slice())?;
-    let command_binding = Digest::sha256(DigestDomain::Blob, 1, &[canonical_input])?;
-    let command = DurableCommandRecord::new(
-        "ordinary-recovery-root",
-        1,
-        Some(turn_id),
-        command_binding,
-        command_component,
-        DurableCommandDisposition::Accepted,
-        None,
-    )?;
-    let root_operation = DurableOperationRecord::new(
-        1,
-        DurableOperationKind::Command {
-            turn_id: Some(turn_id),
-        },
-        ReconstructiveComponent::new(RuntimeComponentKind::Operation, 1, command_bytes.as_slice())?,
-        vec![
-            DurableOperationTransition::new(
-                topology.checkpoint_id,
-                DurableOperationState::Prepared,
-            ),
-            DurableOperationTransition::new(
-                working_checkpoint_id,
-                DurableOperationState::Dispatched,
-            ),
-        ],
-    )?;
-    let operation = DurableOperationRecord::new(
-        2,
-        DurableOperationKind::Provider {
-            root: working_root.operation_root(),
-            attempt_id: AttemptId::try_from(Uuid::from_u128(904))?,
-        },
-        ReconstructiveComponent::new(RuntimeComponentKind::Operation, 1, [1_u8].as_slice())?,
-        vec![DurableOperationTransition::new(
-            working_checkpoint_id,
-            DurableOperationState::Prepared,
-        )],
-    )?;
-    let ledger = RuntimeOperationLedger::new(vec![command], vec![root_operation, operation])?;
-    let command_signature = RecoveryHandlerSignature::new(
-        RecoveryObligationKind::Command,
-        RecoveryAction::FinalizationRequired,
-    );
-    let provider_signature = RecoveryHandlerSignature::new(
-        RecoveryObligationKind::ProviderAttempt,
-        RecoveryAction::ProviderEvidenceRequired,
-    );
-    let lifecycle = RuntimeLifecycle::Working {
-        root: working_root,
-        recovery_phase: WorkingRecoveryPhase::DispatchEvidence,
-        obligations: vec![
-            RecoveryObligation::new(1, command_signature),
-            RecoveryObligation::new(2, provider_signature),
-        ],
-    };
-    let working_manifest = genesis.manifest();
-    let working = Arc::new(RuntimeCheckpoint::new(RuntimeManifest::new(
-        working_manifest.provenance().clone(),
-        RuntimeTopology {
-            session_id: topology.session_id,
-            branch_id: topology.branch_id,
-            checkpoint_id: working_checkpoint_id,
-            parent_checkpoint_id: Some(topology.checkpoint_id),
-            branch_revision: 1,
-            fork: None,
-            line: topology.line,
-            line_generation: topology.line_generation,
-            lease_fence: lease.fence().get(),
-            commit_identity: Digest::sha256(
-                DigestDomain::ProviderOperation,
-                1,
-                &[b"working-fixture"],
-            )?,
-        },
-        lifecycle,
-        working_manifest.harness_plan_component().clone(),
-        working_manifest.provider_configuration().clone(),
-        working_manifest.canonical().clone(),
-        working_manifest.binding().clone(),
-        working_manifest.tools().clone(),
-        ledger,
-        working_manifest.family_artifact().cloned(),
-        working_manifest.interpreter_observation().cloned(),
-        plakous_agent::internal::JobLedger::default(),
-        working_manifest.named_state().clone(),
-        working_manifest.durability(),
-    )?)?);
-    let working_bundle = RuntimeCheckpointCodec::advance(&working, &genesis_bundle)?;
-    let committed = store
-        .commit(CommitCheckpoint::new(
-            lease.clone(),
-            loaded_genesis.head(),
-            working_bundle,
-        ))
-        .await?;
-    store.release(lease).await?;
-    let committed_head = committed.head();
-    let working_locator = SessionLocator::new(
-        committed_head.session().session_id(),
-        committed_head.session().branch_id(),
-        committed_head.checkpoint().checkpoint_id(),
-    );
+    let (working_locator, _) = commit_working_head(&store, source).await?;
     let before = store
         .load_branch(working_locator.session_ref(), "test")
         .await?;
@@ -6513,14 +6194,7 @@ mod portable_history {
         descriptor: ResolvedModelDescriptor,
         account: &[u8],
     ) -> TestResult<(SessionRuntimeBinding, CapturedHistory)> {
-        let authority = RuntimeModelAuthority::new(
-            &descriptor,
-            Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-            Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-            1,
-            timestamp()?,
-            None,
-        )?;
+        let authority = scripted_authority(&descriptor, account)?;
         let scripted = Arc::new(
             plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
                 .with_runtime_authority(authority.clone())
@@ -6546,15 +6220,7 @@ mod portable_history {
                 NonZeroU32::new(128).ok_or("nonzero session output bound")?,
             ),
         )?;
-        let builder = AgentBuilder::new(configured, registry, workspace)
-            .request_policy(AgentRequestPolicy::new(
-                GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-                ReasoningPolicy::default(),
-            ))
-            .identity_sources(
-                Arc::new(FixedClock::new(timestamp()?)),
-                Arc::new(SystemIdGenerator),
-            );
+        let builder = session_builder(configured, registry, workspace)?;
         Ok((SessionRuntimeBinding::new(builder), history))
     }
 
@@ -7022,14 +6688,8 @@ mod portable_history {
 async fn recompiling_fork_refuses_an_operation_with_other_semantics() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:review-f34-conflict")?,
@@ -7086,14 +6746,8 @@ async fn recompiling_fork_refuses_an_operation_with_other_semantics() -> TestRes
 async fn recompiling_fork_tool_change_refusal_names_canonical_tool_authority() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:recompiling-fork-tools")?,
@@ -7143,14 +6797,8 @@ async fn recompiling_fork_tool_change_refusal_names_canonical_tool_authority() -
 async fn recompiling_fork_source_derived_fork_identity_equals_builder_identity() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let instructed = |instructions: &str| {
         instructed_runtime_binding_for(
             Arc::clone(&workspace),
@@ -7206,10 +6854,7 @@ async fn attached_context_status_uses_driver_authority_without_store_reads() -> 
     let store = CrashCutStore::observing(SqliteSessionStore::open(
         directory.path().join("context-status.sqlite3"),
     )?);
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Required,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("create:driver-context")?,
@@ -7273,10 +6918,7 @@ async fn attached_context_status_revives_expired_but_refuses_taken_over_and_arch
         let clock = Arc::new(AdvancingClock(std::sync::atomic::AtomicU64::new(1)));
         let store =
             SqliteSessionStore::in_memory_with_clock(MemoryStoreLimits::default(), clock.clone())?;
-        let sessions = AgentSessions::new(SessionBackend::from_store(
-            Arc::new(store.clone()),
-            RuntimeDurability::Disabled,
-        ))?;
+        let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
         let CreateSessionOutcome::Created { session, .. } = sessions
             .create(CreateSessionRequest::new(
                 SessionOperationId::new("create:lost-owner-context")?,

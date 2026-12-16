@@ -25,18 +25,6 @@ use crate::hosted::sessions::{
 mod perf_commit;
 mod wake_continuation;
 
-fn project(
-    views: SessionViews,
-    intents: &ProductIntents,
-    records: &[FeedRecord],
-    reads: &dyn ProjectorReads,
-) -> Result<Projection, ProjectError> {
-    let expected = project::project_cloned(&views, intents, records, reads);
-    let actual = super::project(views, intents, records, reads);
-    assert_eq!(actual, expected);
-    actual
-}
-
 fn uuid(n: u64) -> String {
     format!("00000000-0000-4000-8000-{n:012x}")
 }

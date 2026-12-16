@@ -152,10 +152,7 @@ fn mean(samples: &[Sample], pick: fn(&Sample) -> u64) -> u64 {
 async fn a_long_working_turn_prunes_superseded_checkpoints_between_rounds() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
+    let store = memory_store()?;
     let descriptor = descriptor()?;
     let authority = RuntimeModelAuthority::new(
         &descriptor,
@@ -175,10 +172,7 @@ async fn a_long_working_turn_prunes_superseded_checkpoints_between_rounds() -> T
         calls: AtomicUsize::new(0),
         samples: Mutex::new(Vec::new()),
     });
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("long-turn:create")?,
