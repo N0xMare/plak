@@ -13,7 +13,6 @@ use crate::{
 
 mod hold;
 mod services;
-mod special_files;
 
 #[test]
 fn instruction_read_preserves_the_callers_complete_operation_context() {

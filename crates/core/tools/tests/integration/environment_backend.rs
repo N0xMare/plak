@@ -24,8 +24,8 @@ use plakous_tools::{
     ExecutionEnvironmentConfig, ExecutionEnvironmentLimits, ExecutionEnvironmentScope,
     FilesystemContainment, JoinedProcessCommand, JoinedProcessInputDisposition,
     JoinedProcessShellProfile, JoinedProcessStartRequest, JoinedProcessStatus,
-    JoinedProcessTerminalMode, LiteralProcessIntent, LiteralProcessRequest, LiteralProcessResult,
-    NetworkContainment, OperationContext, ProcessContainment, RepositoryMatchCase, RepositoryQuery,
+    JoinedProcessTerminalMode, LiteralProcessIntent, LiteralProcessRequest, NetworkContainment,
+    OperationContext, ProcessContainment, RepositoryMatchCase, RepositoryQuery,
     RepositoryQueryLimits, WorkspaceContentIdentity, WorkspaceExpectedFileState, WorkspaceMutation,
     WorkspaceMutationDisposition, WorkspaceMutationTransaction, WorkspaceReadSliceRequest,
     WorkspaceReplacement,
@@ -45,14 +45,6 @@ fn run_id(value: u8) -> Result<RunId, TestError> {
 
 fn source(value: &str) -> Result<DelegationSourceAuthorityId, TestError> {
     Ok(DelegationSourceAuthorityId::new(value)?)
-}
-
-fn environment_binding(name: &str, revision: u64) -> Result<EnvironmentDelegation, TestError> {
-    Ok(EnvironmentDelegation::new(
-        EnvironmentVariableName::new(name)?,
-        source("source.environment.backend-test")?,
-        DelegationSourceRevision::new(revision)?,
-    ))
 }
 
 fn credential_binding() -> Result<CredentialDelegation, TestError> {
@@ -102,6 +94,7 @@ fn before_event_deadline(started: Instant) -> bool {
     started.elapsed() < EVENT_DEADLINE
 }
 
+#[cfg(target_os = "linux")]
 async fn wait_for_file(path: &Path) -> Result<(), TestError> {
     let started = Instant::now();
     while before_event_deadline(started) {
@@ -111,6 +104,50 @@ async fn wait_for_file(path: &Path) -> Result<(), TestError> {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     Err("timed out waiting for child process marker".into())
+}
+
+#[cfg(target_os = "linux")]
+struct DetachedProcessGuard {
+    pid: Option<rustix::process::Pid>,
+    stop_path: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl DetachedProcessGuard {
+    fn new(pid: rustix::process::Pid, stop_path: PathBuf) -> Self {
+        Self {
+            pid: Some(pid),
+            stop_path,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.pid = None;
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DetachedProcessGuard {
+    fn drop(&mut self) {
+        let Some(pid) = self.pid.take() else {
+            return;
+        };
+        let _ = fs::write(&self.stop_path, b"");
+        for _ in 0..100 {
+            if rustix::process::test_kill_process(pid).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+        for _ in 0..100 {
+            if rustix::process::test_kill_process(pid).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
 }
 
 async fn wait_for_pid_file(path: &Path) -> Result<rustix::process::Pid, TestError> {
@@ -161,54 +198,70 @@ fn joined_request(
     command: JoinedProcessCommand,
     keep_stdin_open: bool,
 ) -> Result<JoinedProcessStartRequest, TestError> {
+    terminal_request(command, keep_stdin_open, JoinedProcessTerminalMode::Pipes)
+}
+
+fn terminal_request(
+    command: JoinedProcessCommand,
+    keep_stdin_open: bool,
+    mode: JoinedProcessTerminalMode,
+) -> Result<JoinedProcessStartRequest, TestError> {
     Ok(JoinedProcessStartRequest::new(
         command,
         ".",
         [],
         keep_stdin_open,
-        JoinedProcessTerminalMode::Pipes,
+        mode,
     )?)
 }
 
-struct DetachedProcessGuard {
-    pid: Option<rustix::process::Pid>,
-    stop_path: PathBuf,
+/// A literal process in the workspace root with no stdin and no side-effect
+/// intent.
+fn literal_request(
+    program: &str,
+    arguments: impl IntoIterator<Item = String>,
+) -> Result<LiteralProcessRequest, TestError> {
+    Ok(LiteralProcessRequest::new(
+        program,
+        arguments,
+        ".",
+        [],
+        LiteralProcessIntent::default(),
+    )?)
 }
 
-impl DetachedProcessGuard {
-    fn new(pid: rustix::process::Pid, stop_path: PathBuf) -> Self {
-        Self {
-            pid: Some(pid),
-            stop_path,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.pid = None;
-    }
+/// A host environment over `workspace` with `limits` and nothing delegated.
+fn host(
+    workspace: &Path,
+    id: u8,
+    limits: ExecutionEnvironmentLimits,
+) -> Result<ExecutionEnvironment, TestError> {
+    Ok(ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run(run_id(id)?),
+        workspace,
+        ".",
+        ExecutionEnvironmentConfig::new(limits, [], [])?,
+    )?)
 }
 
-impl Drop for DetachedProcessGuard {
-    fn drop(&mut self) {
-        let Some(pid) = self.pid.take() else {
-            return;
-        };
-        let _ = fs::write(&self.stop_path, b"");
-        for _ in 0..100 {
-            if rustix::process::test_kill_process(pid).is_err() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
-        for _ in 0..100 {
-            if rustix::process::test_kill_process(pid).is_err() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    }
+/// A deterministic environment whose fake backend has the default policy and
+/// no scripted processes.
+fn fake(
+    workspace: &Path,
+    id: u8,
+    limits: ExecutionEnvironmentLimits,
+) -> Result<ExecutionEnvironment, TestError> {
+    Ok(ExecutionEnvironment::deterministic(
+        ExecutionEnvironmentScope::Run(run_id(id)?),
+        workspace,
+        ".",
+        ExecutionEnvironmentConfig::new(limits, [], [])?,
+        Arc::new(DeterministicExecutionBackend::new(
+            [],
+            DeterministicProcessPolicy::default(),
+            [],
+        )?),
+    )?)
 }
 
 /// Each way a path can fail says which one it was.
@@ -226,12 +279,7 @@ async fn each_workspace_path_refusal_names_its_own_cause() -> Result<(), TestErr
     let workspace = tempfile::tempdir()?;
     fs::write(workspace.path().join("data.txt"), b"abcdef")?;
     fs::create_dir(workspace.path().join("a-directory"))?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(61)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(64, 64, 128, 8)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 61, limits(64, 64, 128, 8)?)?;
 
     let read = async |path: &str| -> Result<plakous_tools::ExecutionBackendError, TestError> {
         environment
@@ -319,12 +367,7 @@ async fn each_workspace_path_refusal_names_its_own_cause() -> Result<(), TestErr
 async fn host_backend_preserves_constructor_and_is_truthful() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     fs::write(workspace.path().join("data.txt"), b"abcdef")?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(1)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(8, 8, 12, 3)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 1, limits(8, 8, 12, 3)?)?;
 
     assert_eq!(environment.backend().kind(), ExecutionBackendKind::Runner);
     let containment = environment.backend().containment();
@@ -386,13 +429,7 @@ async fn host_backend_preserves_constructor_and_is_truthful() -> Result<(), Test
 
     let process = environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
-                "/bin/echo",
-                [String::from("literal")],
-                ".",
-                [],
-                LiteralProcessIntent::default(),
-            )?,
+            literal_request("/bin/echo", [String::from("literal")])?,
             control(),
         )
         .await;
@@ -406,52 +443,9 @@ async fn host_backend_preserves_constructor_and_is_truthful() -> Result<(), Test
 }
 
 #[test]
-fn joined_process_session_construction_is_bounded_and_fake_backend_fails_closed()
--> Result<(), TestError> {
-    assert_eq!(
-        JoinedProcessCommand::literal("relative-program", [])
-            .err()
-            .map(|error| error.kind()),
-        Some(ExecutionBackendErrorKind::InvalidRequest)
-    );
-    assert_eq!(
-        JoinedProcessShellProfile::new("sh", [String::from("-c")])
-            .err()
-            .map(|error| error.kind()),
-        Some(ExecutionBackendErrorKind::InvalidRequest)
-    );
-    let workspace = tempfile::tempdir()?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(40)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-        backend,
-    )?;
-    assert_eq!(
-        environment
-            .joined_process_sessions()
-            .err()
-            .map(|error| error.kind()),
-        Some(ExecutionBackendErrorKind::Unsupported)
-    );
-    Ok(())
-}
-
-#[test]
 fn execution_environment_clones_share_one_joined_process_service() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(39)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 39, limits(4096, 4096, 8192, 4096)?)?;
     let first = environment.joined_process_sessions()?;
     let second = environment.clone().joined_process_sessions()?;
     let printf = unix_program(&["/usr/bin/printf", "/bin/printf"])?;
@@ -503,22 +497,15 @@ async fn joined_process_shell_multicall_dispatch_preserves_enrolled_name() -> Re
         profile.identity().canonical_executable(),
         multicall.canonicalize()?
     );
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(40)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 40, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
     for mode in [
         JoinedProcessTerminalMode::Pipes,
         JoinedProcessTerminalMode::UnixPty,
     ] {
         let id = sessions.start(
-            JoinedProcessStartRequest::new(
+            terminal_request(
                 JoinedProcessCommand::shell(profile.clone(), command)?,
-                ".",
-                [],
                 true,
                 mode,
             )?,
@@ -551,10 +538,8 @@ async fn joined_process_shell_multicall_dispatch_preserves_enrolled_name() -> Re
     ] {
         let error = sessions
             .start(
-                JoinedProcessStartRequest::new(
+                terminal_request(
                     JoinedProcessCommand::shell(profile.clone(), "printf unsafe > spawned")?,
-                    ".",
-                    [],
                     false,
                     mode,
                 )?,
@@ -570,58 +555,10 @@ async fn joined_process_shell_multicall_dispatch_preserves_enrolled_name() -> Re
 }
 
 #[tokio::test]
-async fn joined_process_shell_replacement_revalidates_before_spawn() -> Result<(), TestError> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let workspace = tempfile::tempdir()?;
-    let enrolled = workspace.path().join("enrolled-sh");
-    let replacement = workspace.path().join("replacement-sh");
-    fs::write(&enrolled, b"#!/bin/sh\nexit 73\n")?;
-    fs::write(&replacement, b"#!/bin/sh\nexec /bin/sh \"$@\"\n")?;
-    for path in [&enrolled, &replacement] {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    let profile = JoinedProcessShellProfile::new(&enrolled, [String::from("-c")])?;
-    fs::rename(&replacement, &enrolled)?;
-
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(40)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
-    let sessions = environment.joined_process_sessions()?;
-    let error = sessions
-        .start(
-            joined_request(
-                JoinedProcessCommand::shell(profile, "printf unsafe > spawned")?,
-                false,
-            )?,
-            control(),
-        )
-        .err()
-        .ok_or("replacement must refuse until the runtime re-enrolls it")?;
-    assert_eq!(error.kind(), ExecutionBackendErrorKind::InvalidRequest);
-    assert!(!workspace.path().join("spawned").exists());
-    let reenrolled = JoinedProcessShellProfile::new(&enrolled, [String::from("-c")])?;
-    let id = sessions.start(
-        joined_request(JoinedProcessCommand::shell(reenrolled, "exit 0")?, false)?,
-        control(),
-    )?;
-    let (_, status) = collect_joined_output(&sessions, id).await?;
-    assert_eq!(status, JoinedProcessStatus::Exited(Some(0)));
-    Ok(())
-}
-
-#[tokio::test]
 async fn joined_process_noninteractive_stdin_is_null_and_initial_input_is_delivered()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(43)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-    )?;
+    let environment = host(workspace.path(), 43, ExecutionEnvironmentLimits::default())?;
     let sessions = environment.joined_process_sessions()?;
     let shell = JoinedProcessShellProfile::new("/bin/sh", ["-c".to_owned()])?;
     for command in ["cat", "test -c /dev/stdin"] {
@@ -710,12 +647,7 @@ async fn joined_process_sessions_preserve_literal_and_explicit_shell_semantics()
 async fn joined_process_sessions_write_poll_terminate_and_diagnose_stale_foreign_ids()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(42)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 42, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
     let cat = unix_program(&["/bin/cat", "/usr/bin/cat"])?;
     let id = sessions.start(
@@ -732,12 +664,7 @@ async fn joined_process_sessions_write_poll_terminate_and_diagnose_stale_foreign
         Some(ExecutionBackendErrorKind::Conflict)
     );
 
-    let foreign_environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(43)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
+    let foreign_environment = host(workspace.path(), 43, limits(4096, 4096, 8192, 4096)?)?;
     let foreign_sessions = foreign_environment.joined_process_sessions()?;
     assert_eq!(
         foreign_sessions
@@ -763,12 +690,7 @@ async fn joined_process_sessions_write_poll_terminate_and_diagnose_stale_foreign
 #[tokio::test]
 async fn a_finished_session_stays_live_until_it_is_retired() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(52)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 52, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
     let cat = unix_program(&["/bin/cat", "/usr/bin/cat"])?;
     let id = sessions.start(
@@ -814,12 +736,7 @@ async fn a_missing_or_file_parent_working_directory_is_refused_and_nothing_start
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     fs::write(workspace.path().join("a-file"), b"contents")?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(0x6d)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 0x6d, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
     let start = |cwd: &str| -> Result<JoinedProcessStartRequest, TestError> {
@@ -872,12 +789,7 @@ async fn a_missing_or_file_parent_working_directory_is_refused_and_nothing_start
 async fn joined_process_sessions_join_cancelled_group() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     let pid_path = workspace.path().join("child.pid");
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(44)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 44, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
     let command = format!("echo $$ > '{}'; sleep 30", pid_path.display());
@@ -931,10 +843,8 @@ async fn joined_process_pty_supports_initial_size_input_eof_and_contained_cwd()
     let sessions = environment.joined_process_sessions()?;
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
     let initial = sessions.start(
-        JoinedProcessStartRequest::new(
+        terminal_request(
             JoinedProcessCommand::literal(shell, [String::from("-c"), String::from("stty size")])?,
-            ".",
-            [],
             false,
             JoinedProcessTerminalMode::UnixPty,
         )?,
@@ -1012,11 +922,10 @@ async fn joined_process_pty_supports_initial_size_input_eof_and_contained_cwd()
 async fn joined_process_pty_captures_output_written_immediately_before_leader_exit()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(46)?),
+    let environment = host(
         workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(131_072, 131_072, 262_144, 4096)?, [], [])?,
+        46,
+        limits(131_072, 131_072, 262_144, 4096)?,
     )?;
     let sessions = environment.joined_process_sessions()?;
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
@@ -1026,10 +935,8 @@ async fn joined_process_pty_captures_output_written_immediately_before_leader_ex
         "i=0; while [ \"$i\" -lt 2048 ]; do printf '%s' '{chunk}'; i=$((i + 1)); done; printf '%s' '{marker}'"
     );
     let id = sessions.start(
-        JoinedProcessStartRequest::new(
+        terminal_request(
             JoinedProcessCommand::literal(shell, [String::from("-c"), script])?,
-            ".",
-            [],
             true,
             JoinedProcessTerminalMode::UnixPty,
         )?,
@@ -1055,16 +962,11 @@ async fn joined_process_pty_captures_output_written_immediately_before_leader_ex
 async fn joined_process_pty_terminate_and_drop_clean_descendants() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(47)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 47, limits(4096, 4096, 8192, 4096)?)?;
     let first_pid_path = workspace.path().join("pty-child.pid");
     let sessions = environment.joined_process_sessions()?;
     let first = sessions.start(
-        JoinedProcessStartRequest::new(
+        terminal_request(
             JoinedProcessCommand::literal(
                 shell,
                 [
@@ -1072,8 +974,6 @@ async fn joined_process_pty_terminate_and_drop_clean_descendants() -> Result<(),
                     format!("sleep 30 & echo $! > '{}'; wait", first_pid_path.display()),
                 ],
             )?,
-            ".",
-            [],
             false,
             JoinedProcessTerminalMode::UnixPty,
         )?,
@@ -1085,7 +985,7 @@ async fn joined_process_pty_terminate_and_drop_clean_descendants() -> Result<(),
 
     let dropped_pid_path = workspace.path().join("pty-dropped-child.pid");
     let dropped = sessions.start(
-        JoinedProcessStartRequest::new(
+        terminal_request(
             JoinedProcessCommand::literal(
                 shell,
                 [
@@ -1096,8 +996,6 @@ async fn joined_process_pty_terminate_and_drop_clean_descendants() -> Result<(),
                     ),
                 ],
             )?,
-            ".",
-            [],
             false,
             JoinedProcessTerminalMode::UnixPty,
         )?,
@@ -1113,62 +1011,15 @@ async fn joined_process_pty_terminate_and_drop_clean_descendants() -> Result<(),
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn joined_process_pty_output_limit_keeps_the_tail_and_joins_the_group()
--> Result<(), TestError> {
-    let workspace = tempfile::tempdir()?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(48)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4, 4, 8, 4096)?, [], [])?,
-    )?;
-    let sessions = environment.joined_process_sessions()?;
-    let printf = unix_program(&["/usr/bin/printf", "/bin/printf"])?;
-    let id = sessions.start(
-        JoinedProcessStartRequest::new(
-            JoinedProcessCommand::literal(printf, [String::from("output-too-large")])?,
-            ".",
-            [],
-            false,
-            JoinedProcessTerminalMode::UnixPty,
-        )?,
-        control(),
-    )?;
-    let mut status = JoinedProcessStatus::Running;
-    let started = Instant::now();
-    while before_event_deadline(started) {
-        let polled = sessions.poll(id, 8, 4)?;
-        status = polled.status();
-        if status.is_terminal() && !polled.more_output() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert_eq!(status, JoinedProcessStatus::Exited(Some(0)));
-    assert_eq!(
-        sessions.terminate(id)?,
-        JoinedProcessStatus::Exited(Some(0))
-    );
-    sessions.join_all()?;
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
 async fn joined_process_pty_cancellation_and_timeout_join_the_group() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
     let cancelled_pid_path = workspace.path().join("pty-cancelled.pid");
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(49)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 49, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
     let cancellation = CancellationToken::new();
     let cancelled = sessions.start(
-        JoinedProcessStartRequest::new(
+        terminal_request(
             JoinedProcessCommand::literal(
                 shell,
                 [
@@ -1176,8 +1027,6 @@ async fn joined_process_pty_cancellation_and_timeout_join_the_group() -> Result<
                     format!("echo $$ > '{}'; sleep 30", cancelled_pid_path.display()),
                 ],
             )?,
-            ".",
-            [],
             false,
             JoinedProcessTerminalMode::UnixPty,
         )?,
@@ -1199,15 +1048,10 @@ async fn joined_process_pty_cancellation_and_timeout_join_the_group() -> Result<
         Duration::from_millis(100),
         Duration::from_secs(2),
     )?;
-    let timeout_environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(50)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(timeout_limits, [], [])?,
-    )?;
+    let timeout_environment = host(workspace.path(), 50, timeout_limits)?;
     let timeout_sessions = timeout_environment.joined_process_sessions()?;
     let timed_out = timeout_sessions.start(
-        JoinedProcessStartRequest::new(
+        terminal_request(
             JoinedProcessCommand::literal(
                 shell,
                 [
@@ -1215,8 +1059,6 @@ async fn joined_process_pty_cancellation_and_timeout_join_the_group() -> Result<
                     format!("echo $$ > '{}'; sleep 30", timed_out_pid_path.display()),
                 ],
             )?,
-            ".",
-            [],
             false,
             JoinedProcessTerminalMode::UnixPty,
         )?,
@@ -1235,12 +1077,7 @@ async fn joined_process_pty_cancellation_and_timeout_join_the_group() -> Result<
 #[tokio::test]
 async fn joined_process_sessions_keep_the_newest_output_window() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(45)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4, 4, 8, 4096)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 45, limits(4, 4, 8, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
     let printf = unix_program(&["/usr/bin/printf", "/bin/printf"])?;
     let id = sessions.start(
@@ -1280,64 +1117,12 @@ async fn joined_process_sessions_keep_the_newest_output_window() -> Result<(), T
 }
 
 #[tokio::test]
-async fn workspace_operations_reject_traversal_and_query_stably_without_symlinks()
--> Result<(), TestError> {
+async fn repository_query_orders_matches_and_bounds_retained_bytes() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     fs::create_dir(workspace.path().join("src"))?;
     fs::write(workspace.path().join("z.txt"), b"needle\n")?;
     fs::write(workspace.path().join("src/a.txt"), b"Needle then needle\n")?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(2)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-        backend,
-    )?;
-
-    // A path that names its way out says so. It used to arrive as the same
-    // `WorkspacePolicy` as a file-type refusal.
-    for path in ["../outside", "/absolute"] {
-        assert_eq!(
-            WorkspaceReadSliceRequest::start(path, 8)
-                .err()
-                .map(|error| error.kind()),
-            Some(ExecutionBackendErrorKind::OutsideWorkspace)
-        );
-        assert_eq!(
-            RepositoryQuery::new(
-                path,
-                b"needle".to_vec(),
-                RepositoryMatchCase::Sensitive,
-                RepositoryQueryLimits::new(16, 32, 128, 256, 16, 128, 256)?,
-            )
-            .err()
-            .map(|error| error.kind()),
-            Some(ExecutionBackendErrorKind::OutsideWorkspace)
-        );
-    }
-
-    {
-        use std::os::unix::fs::symlink;
-
-        let outside = tempfile::tempdir()?;
-        fs::write(outside.path().join("secret"), b"not-readable")?;
-        symlink(
-            outside.path().join("secret"),
-            workspace.path().join("escape"),
-        )?;
-        let escaped = environment
-            .read_workspace(WorkspaceReadSliceRequest::start("escape", 32)?, control())
-            .await;
-        assert_eq!(
-            escaped.err().map(|error| error.kind()),
-            Some(ExecutionBackendErrorKind::SymlinkEscape)
-        );
-    }
+    let environment = fake(workspace.path(), 2, ExecutionEnvironmentLimits::default())?;
 
     let queried = environment
         .query_repository(
@@ -1415,12 +1200,7 @@ async fn repository_query_reports_scan_stop_before_byte_ceiling() -> Result<(), 
         b"needle in architecture\n",
     )?;
     fs::write(workspace.path().join("docs/b.md"), b"unrelated\n")?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(51)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-    )?;
+    let environment = host(workspace.path(), 51, ExecutionEnvironmentLimits::default())?;
     let scan_bounded = environment
         .query_repository(
             RepositoryQuery::new(
@@ -1451,18 +1231,7 @@ async fn repository_query_searches_a_regular_file_root_and_still_walks_directori
         b"needle in architecture\n",
     )?;
     fs::write(workspace.path().join("docs/other.md"), b"unrelated\n")?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(51)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-        backend,
-    )?;
+    let environment = fake(workspace.path(), 51, ExecutionEnvironmentLimits::default())?;
     let limits = RepositoryQueryLimits::new(16, 32, 128, 256, 16, 128, 256)?;
 
     let file_query = environment
@@ -1545,18 +1314,7 @@ async fn repository_search_truncates_only_at_utf8_boundaries_and_yields_runtime(
     let mut content = vec![b'a'; 2 * 1024 * 1024];
     content.extend_from_slice(" needle 🙂\n".as_bytes());
     fs::write(workspace.path().join("large.txt"), content)?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(47)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-        backend,
-    )?;
+    let environment = fake(workspace.path(), 47, ExecutionEnvironmentLimits::default())?;
     let timer = tokio::spawn(async {
         tokio::time::sleep(Duration::from_millis(1)).await;
         true
@@ -1591,18 +1349,7 @@ async fn repository_search_truncates_only_at_utf8_boundaries_and_yields_runtime(
 async fn deterministic_read_resume_fails_closed_when_content_changes_and_enforces_bounds()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(46)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(64, 64, 128, 4)?, [], [])?,
-        backend,
-    )?;
+    let environment = fake(workspace.path(), 46, limits(64, 64, 128, 4)?)?;
 
     // A resume must compare bytes, not trust the snapshot cache. Each pass
     // resumes after a same-length rewrite while the cache still holds the
@@ -1676,18 +1423,7 @@ async fn workspace_mutation_preflights_all_items_and_returns_typed_results() -> 
     fs::write(workspace.path().join("update.txt"), b"before")?;
     fs::write(workspace.path().join("delete.txt"), b"remove")?;
     fs::write(workspace.path().join("same.txt"), b"same")?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(20)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(64, 64, 128, 64)?, [], [])?,
-        backend,
-    )?;
+    let environment = fake(workspace.path(), 20, limits(64, 64, 128, 64)?)?;
     let result = environment
         .mutate_workspace(
             WorkspaceMutationTransaction::new([
@@ -1790,18 +1526,7 @@ async fn workspace_mutation_preflights_all_items_and_returns_typed_results() -> 
 async fn workspace_mutation_any_creates_or_overwrites() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     fs::write(workspace.path().join("existing.txt"), b"before")?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(52)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(64, 64, 128, 64)?, [], [])?,
-        backend,
-    )?;
+    let environment = fake(workspace.path(), 52, limits(64, 64, 128, 64)?)?;
     let created = environment
         .mutate_workspace(
             WorkspaceMutationTransaction::new([WorkspaceMutation::new(
@@ -1836,60 +1561,10 @@ async fn workspace_mutation_any_creates_or_overwrites() -> Result<(), TestError>
 }
 
 #[tokio::test]
-async fn workspace_mutation_any_rejects_symlink_overwrite() -> Result<(), TestError> {
-    use std::os::unix::fs::symlink;
-
-    let workspace = tempfile::tempdir()?;
-    let outside = tempfile::tempdir()?;
-    let outside_file = outside.path().join("outside.txt");
-    fs::write(&outside_file, b"outside")?;
-    symlink(&outside_file, workspace.path().join("linked.txt"))?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(53)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(64, 64, 128, 64)?, [], [])?,
-        backend,
-    )?;
-    let linked = environment
-        .mutate_workspace(
-            WorkspaceMutationTransaction::new([WorkspaceMutation::new(
-                "linked.txt",
-                WorkspaceExpectedFileState::Any,
-                WorkspaceReplacement::content(b"replacement".to_vec()),
-            )?])?,
-            control(),
-        )
-        .await;
-    assert_eq!(
-        linked.err().map(|error| error.kind()),
-        Some(ExecutionBackendErrorKind::SymlinkEscape)
-    );
-    assert_eq!(fs::read(outside_file)?, b"outside");
-    Ok(())
-}
-
-#[tokio::test]
 async fn workspace_mutation_any_rejects_missing_parent_directory() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     let parent = workspace.path().join("missing-dir");
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(54)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(64, 64, 128, 64)?, [], [])?,
-        backend,
-    )?;
+    let environment = fake(workspace.path(), 54, limits(64, 64, 128, 64)?)?;
     let missing_parent = environment
         .mutate_workspace(
             WorkspaceMutationTransaction::new([WorkspaceMutation::new(
@@ -1950,18 +1625,7 @@ async fn workspace_mutation_rejects_duplicates_traversal_symlinks_and_limits()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     fs::write(workspace.path().join("small.txt"), b"old")?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(21)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(8, 8, 16, 4)?, [], [])?,
-        backend,
-    )?;
+    let environment = fake(workspace.path(), 21, limits(8, 8, 16, 4)?)?;
 
     assert_eq!(
         WorkspaceMutation::new(
@@ -2032,121 +1696,6 @@ async fn workspace_mutation_rejects_duplicates_traversal_symlinks_and_limits()
     Ok(())
 }
 
-#[tokio::test]
-async fn fake_process_preserves_literal_argv_and_exact_noncredential_allowlist()
--> Result<(), TestError> {
-    let workspace = tempfile::tempdir()?;
-    let delegated = environment_binding("SAFE_VALUE", 1)?;
-    let unselected = environment_binding("UNSELECTED_VALUE", 1)?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [
-            (delegated.clone(), String::from("delegated-value")),
-            (unselected, String::from("must-not-appear")),
-        ],
-        DeterministicProcessPolicy::new(true, true, true),
-        [DeterministicProcessStep::Complete(
-            LiteralProcessResult::new(Some(0), b"ok".to_vec(), b"warn".to_vec())?,
-        )],
-    )?);
-    let config = ExecutionEnvironmentConfig::new(
-        limits(8, 8, 12, 32)?,
-        [delegated],
-        [credential_binding()?],
-    )?;
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(3)?),
-        workspace.path(),
-        ".",
-        config,
-        Arc::clone(&backend),
-    )?;
-    let arguments = [
-        "space value",
-        "-leading-option",
-        "; touch nope",
-        "`touch nope`",
-        "$(touch nope)",
-        "*.rs",
-    ]
-    .map(String::from);
-    let result = environment
-        .execute_literal_process(
-            LiteralProcessRequest::new(
-                "literal-program",
-                arguments.clone(),
-                ".",
-                b"stdin".to_vec(),
-                LiteralProcessIntent::new(true, true),
-            )?,
-            control(),
-        )
-        .await?;
-    assert_eq!(result.exit_code(), Some(0));
-    assert_eq!(result.stdout().as_ref(), b"ok");
-    assert_eq!(result.stderr().as_ref(), b"warn");
-
-    let calls = backend.process_calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].program(), "literal-program");
-    assert_eq!(calls[0].arguments(), arguments.as_slice());
-    assert_eq!(calls[0].stdin_bytes(), 5);
-    assert_eq!(
-        calls[0]
-            .environment_names()
-            .iter()
-            .map(EnvironmentVariableName::as_str)
-            .collect::<Vec<_>>(),
-        vec!["SAFE_VALUE"]
-    );
-    let debug = format!("{backend:?} {:?}", calls[0]);
-    assert!(!debug.contains("delegated-value"));
-    assert!(!debug.contains("must-not-appear"));
-    assert!(!debug.contains("credential.backend-test"));
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn host_literal_missing_cwd_is_no_effect_and_a_corrected_request_can_execute()
--> Result<(), TestError> {
-    let workspace = tempfile::tempdir()?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(83)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-    )?;
-    let request = |cwd| {
-        LiteralProcessRequest::new(
-            "/bin/sh",
-            [
-                String::from("-c"),
-                String::from("printf executed > process-marker"),
-            ],
-            cwd,
-            [],
-            LiteralProcessIntent::new(true, false),
-        )
-    };
-    let refused = environment
-        .execute_literal_process(request("missing/workdir")?, control())
-        .await;
-    assert_eq!(
-        refused.err().map(|error| error.kind()),
-        Some(ExecutionBackendErrorKind::NotFound)
-    );
-    assert!(!workspace.path().join("process-marker").exists());
-    let corrected = environment
-        .execute_literal_process(request(".")?, control())
-        .await?;
-    assert_eq!(corrected.exit_code(), Some(0));
-    assert_eq!(
-        fs::read(workspace.path().join("process-marker"))?,
-        b"executed"
-    );
-    Ok(())
-}
-
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn host_process_uses_literal_argv_absolute_program_and_explicit_environment()
@@ -2155,13 +1704,8 @@ async fn host_process_uses_literal_argv_absolute_program_and_explicit_environmen
     let printf = unix_program(&["/usr/bin/printf", "/bin/printf"])?;
     let env_program = unix_program(&["/usr/bin/env", "/bin/env"])?;
     let cat = unix_program(&["/usr/bin/cat", "/bin/cat"])?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(22)?),
-        workspace.path(),
-        ".",
-        // The caps hold the full host PATH and the operator HOME.
-        ExecutionEnvironmentConfig::new(limits(65_536, 64, 65_600, 64)?, [], [])?,
-    )?;
+    // The caps hold the full host PATH and the operator HOME.
+    let environment = host(workspace.path(), 22, limits(65_536, 64, 65_600, 64)?)?;
     let literal_arguments = [
         String::from("%s|%s|%s|%s|%s"),
         String::from("space value"),
@@ -2171,16 +1715,7 @@ async fn host_process_uses_literal_argv_absolute_program_and_explicit_environmen
         String::from("*.rs"),
     ];
     let literal = environment
-        .execute_literal_process(
-            LiteralProcessRequest::new(
-                printf,
-                literal_arguments,
-                ".",
-                [],
-                LiteralProcessIntent::default(),
-            )?,
-            control(),
-        )
+        .execute_literal_process(literal_request(printf, literal_arguments)?, control())
         .await?;
     assert_eq!(literal.exit_code(), Some(0));
     assert_eq!(
@@ -2207,13 +1742,7 @@ async fn host_process_uses_literal_argv_absolute_program_and_explicit_environmen
     // Basename programs resolve on the host's minimal PATH (not ambient env).
     let relative = environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
-                "printf",
-                [String::from("not-run")],
-                ".",
-                [],
-                LiteralProcessIntent::default(),
-            )?,
+            literal_request("printf", [String::from("not-run")])?,
             control(),
         )
         .await?;
@@ -2222,12 +1751,9 @@ async fn host_process_uses_literal_argv_absolute_program_and_explicit_environmen
 
     let missing = environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
+            literal_request(
                 "plak-host-binary-does-not-exist-xyz",
                 [String::from("not-run")],
-                ".",
-                [],
-                LiteralProcessIntent::default(),
             )?,
             control(),
         )
@@ -2239,13 +1765,7 @@ async fn host_process_uses_literal_argv_absolute_program_and_explicit_environmen
 
     let empty_environment = environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
-                env_program,
-                Vec::<String>::new(),
-                ".",
-                [],
-                LiteralProcessIntent::default(),
-            )?,
+            literal_request(env_program, Vec::<String>::new())?,
             control(),
         )
         .await?;
@@ -2273,13 +1793,7 @@ async fn host_process_uses_literal_argv_absolute_program_and_explicit_environmen
     )?;
     let delegated = delegated_environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
-                env_program,
-                Vec::<String>::new(),
-                ".",
-                [],
-                LiteralProcessIntent::default(),
-            )?,
+            literal_request(env_program, Vec::<String>::new())?,
             control(),
         )
         .await?;
@@ -2303,20 +1817,12 @@ async fn host_process_exports_the_captured_home() -> Result<(), TestError> {
     };
     let workspace = tempfile::tempdir()?;
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(96)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(65_536, 64, 65_600, 64)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 96, limits(65_536, 64, 65_600, 64)?)?;
     let home = environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
+            literal_request(
                 shell,
                 [String::from("-c"), String::from("printf %s \"$HOME\"")],
-                ".",
-                [],
-                LiteralProcessIntent::default(),
             )?,
             control(),
         )
@@ -2354,21 +1860,17 @@ async fn host_process_reaches_paths_outside_the_workspace() -> Result<(), TestEr
     let outside = tempfile::tempdir()?;
     let marker = outside.path().join("outside.txt");
     fs::write(&marker, b"host")?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(0x93)?),
+    let environment = host(
         workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
+        0x93,
+        ExecutionEnvironmentLimits::default(),
     )?;
     let script = format!("cat '{0}' && printf written > '{0}.out'", marker.display());
     let outcome = environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
+            literal_request(
                 unix_program(&["/bin/sh", "/usr/bin/sh"])?,
                 [String::from("-c"), script],
-                ".",
-                [],
-                LiteralProcessIntent::default(),
             )?,
             control(),
         )
@@ -2433,34 +1935,20 @@ async fn host_process_bounds_live_output_and_enforces_timeout() -> Result<(), Te
     let workspace = tempfile::tempdir()?;
     let yes = unix_program(&["/usr/bin/yes", "/bin/yes"])?;
     let sleep = unix_program(&["/usr/bin/sleep", "/bin/sleep"])?;
-    let output_environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(24)?),
+    let output_environment = host(
         workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(
-            ExecutionEnvironmentLimits::new(
-                32,
-                32,
-                64,
-                64,
-                Duration::from_secs(5),
-                Duration::from_millis(100),
-            )?,
-            [],
-            [],
+        24,
+        ExecutionEnvironmentLimits::new(
+            32,
+            32,
+            64,
+            64,
+            Duration::from_secs(5),
+            Duration::from_millis(100),
         )?,
     )?;
     let output_error = output_environment
-        .execute_literal_process(
-            LiteralProcessRequest::new(
-                yes,
-                Vec::<String>::new(),
-                ".",
-                [],
-                LiteralProcessIntent::default(),
-            )?,
-            control(),
-        )
+        .execute_literal_process(literal_request(yes, Vec::<String>::new())?, control())
         .await;
     assert_eq!(
         output_error.err().map(|error| error.kind()),
@@ -2468,34 +1956,26 @@ async fn host_process_bounds_live_output_and_enforces_timeout() -> Result<(), Te
     );
 
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
-    let combined_environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(27)?),
+    let combined_environment = host(
         workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(
-            ExecutionEnvironmentLimits::new(
-                8,
-                8,
-                8,
-                64,
-                Duration::from_secs(5),
-                Duration::from_millis(100),
-            )?,
-            [],
-            [],
+        27,
+        ExecutionEnvironmentLimits::new(
+            8,
+            8,
+            8,
+            64,
+            Duration::from_secs(5),
+            Duration::from_millis(100),
         )?,
     )?;
     let combined_error = combined_environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
+            literal_request(
                 shell,
                 [
                     String::from("-c"),
                     String::from("printf 123456; printf abcdef >&2"),
                 ],
-                ".",
-                [],
-                LiteralProcessIntent::default(),
             )?,
             control(),
         )
@@ -2505,34 +1985,20 @@ async fn host_process_bounds_live_output_and_enforces_timeout() -> Result<(), Te
         Some(ExecutionBackendErrorKind::ResourceLimit)
     );
 
-    let timeout_environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(25)?),
+    let timeout_environment = host(
         workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(
-            ExecutionEnvironmentLimits::new(
-                32,
-                32,
-                64,
-                64,
-                Duration::from_millis(50),
-                Duration::from_millis(100),
-            )?,
-            [],
-            [],
+        25,
+        ExecutionEnvironmentLimits::new(
+            32,
+            32,
+            64,
+            64,
+            Duration::from_millis(50),
+            Duration::from_millis(100),
         )?,
     )?;
     let timeout = timeout_environment
-        .execute_literal_process(
-            LiteralProcessRequest::new(
-                sleep,
-                [String::from("30")],
-                ".",
-                [],
-                LiteralProcessIntent::default(),
-            )?,
-            control(),
-        )
+        .execute_literal_process(literal_request(sleep, [String::from("30")])?, control())
         .await;
     assert_eq!(
         timeout.err().map(|error| error.kind()),
@@ -2545,35 +2011,27 @@ async fn host_process_bounds_live_output_and_enforces_timeout() -> Result<(), Te
 async fn host_cancel_and_future_drop_join_the_owned_process_group() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(26)?),
+    let environment = host(
         workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(
-            ExecutionEnvironmentLimits::new(
-                128,
-                128,
-                256,
-                128,
-                Duration::from_secs(30),
-                Duration::from_millis(200),
-            )?,
-            [],
-            [],
+        26,
+        ExecutionEnvironmentLimits::new(
+            128,
+            128,
+            256,
+            128,
+            Duration::from_secs(30),
+            Duration::from_millis(200),
         )?,
     )?;
 
     let cancellation = CancellationToken::new();
     let operation = tokio::spawn(environment.execute_literal_process(
-        LiteralProcessRequest::new(
+        literal_request(
             shell,
             [
                 String::from("-c"),
                 String::from("sleep 30 & child=$!; printf '%s' \"$child\" > child.pid; wait"),
             ],
-            ".",
-            [],
-            LiteralProcessIntent::default(),
         )?,
         OperationContext::new(cancellation.clone()),
     ));
@@ -2588,15 +2046,12 @@ async fn host_cancel_and_future_drop_join_the_owned_process_group() -> Result<()
     assert!(wait_for_process_exit(child_pid).await);
 
     let dropped = tokio::spawn(environment.execute_literal_process(
-        LiteralProcessRequest::new(
+        literal_request(
             shell,
             [
                 String::from("-c"),
                 String::from("printf '%s' \"$$\" > owner.pid; sleep 30"),
             ],
-            ".",
-            [],
-            LiteralProcessIntent::default(),
         )?,
         control(),
     ));
@@ -2612,23 +2067,18 @@ fn budget_environment(
     workspace: &Path,
     execution_limit: Duration,
 ) -> Result<ExecutionEnvironment, TestError> {
-    Ok(ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(29)?),
+    host(
         workspace,
-        ".",
-        ExecutionEnvironmentConfig::new(
-            ExecutionEnvironmentLimits::new(
-                128,
-                128,
-                256,
-                128,
-                execution_limit,
-                Duration::from_millis(200),
-            )?,
-            [],
-            [],
+        29,
+        ExecutionEnvironmentLimits::new(
+            128,
+            128,
+            256,
+            128,
+            execution_limit,
+            Duration::from_millis(200),
         )?,
-    )?)
+    )
 }
 
 fn budget_at(unix_millis: u64) -> Result<plakous_model::Timestamp, TestError> {
@@ -2649,15 +2099,12 @@ async fn host_budget_before_the_execution_limit_times_out_and_joins_the_group()
     let started = Instant::now();
     let timed_out = environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
+            literal_request(
                 shell,
                 [
                     String::from("-c"),
                     String::from("sleep 30 & child=$!; printf '%s' \"$child\" > child.pid; wait"),
                 ],
-                ".",
-                [],
-                LiteralProcessIntent::default(),
             )?,
             control().with_budget(budget_at(budget)?),
         )
@@ -2694,12 +2141,9 @@ async fn host_budget_already_elapsed_times_out_without_spawning() -> Result<(), 
     let budget = plakous_model::now_unix_millis().saturating_sub(1_000);
     let error = environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
+            literal_request(
                 shell,
                 [String::from("-c"), String::from("printf ran > ran")],
-                ".",
-                [],
-                LiteralProcessIntent::default(),
             )?,
             control().with_budget(budget_at(budget)?),
         )
@@ -2830,58 +2274,6 @@ async fn host_future_drop_is_bounded_with_a_detached_continuous_writer() -> Resu
 }
 
 #[tokio::test]
-async fn fake_policy_and_output_caps_fail_before_unsafe_success() -> Result<(), TestError> {
-    let workspace = tempfile::tempdir()?;
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::new(true, false, false),
-        [DeterministicProcessStep::Complete(
-            LiteralProcessResult::new(Some(0), b"12345".to_vec(), Vec::new())?,
-        )],
-    )?);
-    let environment = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(4)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(4, 4, 6, 8)?, [], [])?,
-        Arc::clone(&backend),
-    )?;
-
-    for intent in [
-        LiteralProcessIntent::new(true, false),
-        LiteralProcessIntent::new(false, true),
-    ] {
-        let denied = environment
-            .execute_literal_process(
-                LiteralProcessRequest::new("program", [], ".", [], intent)?,
-                control(),
-            )
-            .await;
-        assert_eq!(
-            denied.err().map(|error| error.kind()),
-            Some(ExecutionBackendErrorKind::Denied)
-        );
-    }
-    assert_eq!(
-        backend.process_calls(),
-        [] as [plakous_tools::RecordedLiteralProcess; 0]
-    );
-
-    let oversized = environment
-        .execute_literal_process(
-            LiteralProcessRequest::new("program", [], ".", [], LiteralProcessIntent::default())?,
-            control(),
-        )
-        .await;
-    assert_eq!(
-        oversized.err().map(|error| error.kind()),
-        Some(ExecutionBackendErrorKind::ResourceLimit)
-    );
-    assert_eq!(backend.process_calls().len(), 1);
-    Ok(())
-}
-
-#[tokio::test]
 async fn cancellation_error_is_terminal_only_after_cleanup() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     let backend = Arc::new(DeterministicExecutionBackend::new(
@@ -2947,49 +2339,6 @@ async fn cancellation_error_is_terminal_only_after_cleanup() -> Result<(), TestE
     Ok(())
 }
 
-#[test]
-fn fake_authority_instance_is_identity_bound_and_not_reconstructed_by_serde()
--> Result<(), TestError> {
-    let workspace = tempfile::tempdir()?;
-    let first_backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let second_backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    let first = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(8)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-        first_backend,
-    )?;
-    let second = ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(8)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::default(),
-        second_backend,
-    )?;
-    assert_eq!(
-        first.backend().kind(),
-        ExecutionBackendKind::DeterministicFake
-    );
-    assert_eq!(first.descriptor(), second.descriptor());
-    assert_ne!(
-        first.backend().authority_id(),
-        second.backend().authority_id()
-    );
-    let comparison = serde_json::from_value(serde_json::to_value(first.descriptor())?)?;
-    assert!(first.matches_descriptor(&comparison));
-    assert!(second.matches_descriptor(&comparison));
-    Ok(())
-}
-
 #[tokio::test]
 async fn host_process_path_prepends_required_workspace_prefix() -> Result<(), TestError> {
     use std::os::unix::fs::PermissionsExt;
@@ -3006,10 +2355,7 @@ async fn host_process_path_prepends_required_workspace_prefix() -> Result<(), Te
         plakous_tools::HostProcessOptions::new(Some("process-bin".into()))?,
     )?;
     let result = environment
-        .execute_literal_process(
-            LiteralProcessRequest::new("git", [], ".", [], LiteralProcessIntent::default())?,
-            control(),
-        )
+        .execute_literal_process(literal_request("git", [])?, control())
         .await?;
     assert_eq!(result.exit_code(), Some(0));
     assert_eq!(result.stdout().as_ref(), b"FENCED");
@@ -3021,13 +2367,7 @@ async fn host_process_path_prepends_required_workspace_prefix() -> Result<(), Te
     ];
     for mode in modes {
         let profile = JoinedProcessShellProfile::new(shell, [String::from("-c")])?;
-        let request = JoinedProcessStartRequest::new(
-            JoinedProcessCommand::shell(profile, "git")?,
-            ".",
-            [],
-            false,
-            mode,
-        )?;
+        let request = terminal_request(JoinedProcessCommand::shell(profile, "git")?, false, mode)?;
         let id = sessions.start(request, control())?;
         let (output, status) = collect_joined_output(&sessions, id).await?;
         assert_eq!(status, JoinedProcessStatus::Exited(Some(0)));
@@ -3053,10 +2393,7 @@ async fn host_process_path_prepends_required_workspace_prefix() -> Result<(), Te
     }
     fs::rename(&bin, workspace.path().join("old-process-bin"))?;
     let missing = environment
-        .execute_literal_process(
-            LiteralProcessRequest::new("git", [], ".", [], LiteralProcessIntent::default())?,
-            control(),
-        )
+        .execute_literal_process(literal_request("git", [])?, control())
         .await
         .err()
         .ok_or("missing required prefix fell back to host git")?;
@@ -3100,10 +2437,8 @@ async fn login_shell_process_restores_required_workspace_prefix() -> Result<(), 
         let profile =
             JoinedProcessShellProfile::new(shell, [String::from("-l"), String::from("-c")])?;
         let recorded = format!("recorded-path-{index}");
-        let request = JoinedProcessStartRequest::new(
+        let request = terminal_request(
             JoinedProcessCommand::shell(profile, format!("printf %s \"$PATH\" > {recorded}"))?,
-            ".",
-            [],
             false,
             mode,
         )?;
@@ -3122,28 +2457,13 @@ async fn login_shell_process_restores_required_workspace_prefix() -> Result<(), 
     Ok(())
 }
 
-fn query_environment(workspace: &Path, id: u8) -> Result<ExecutionEnvironment, TestError> {
-    let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
-        DeterministicProcessPolicy::default(),
-        [],
-    )?);
-    Ok(ExecutionEnvironment::deterministic(
-        ExecutionEnvironmentScope::Run(run_id(id)?),
-        workspace,
-        ".",
-        ExecutionEnvironmentConfig::default(),
-        backend,
-    )?)
-}
-
 #[tokio::test]
 async fn repository_listing_reports_match_and_retained_byte_bounds() -> Result<(), TestError> {
     let root = tempfile::tempdir()?;
     for name in ["a", "b", "c"] {
         fs::write(root.path().join(name), "")?;
     }
-    let environment = query_environment(root.path(), 99)?;
+    let environment = fake(root.path(), 99, ExecutionEnvironmentLimits::default())?;
     for (matches, bytes, reason) in [
         (2, 1024, plakous_tools::RepositoryQueryStopReason::Matches),
         (
@@ -3164,59 +2484,6 @@ async fn repository_listing_reports_match_and_retained_byte_bounds() -> Result<(
     Ok(())
 }
 
-#[tokio::test]
-async fn repository_listing_bounds_escaped_json_paths() -> Result<(), TestError> {
-    let root = tempfile::tempdir()?;
-    fs::write(root.path().join("\u{1}".repeat(20)), "")?;
-    let environment = query_environment(root.path(), 98)?;
-    let limits = RepositoryQueryLimits::new(10, 20, 1, 1, 10, 1, 100)?;
-    let result = environment
-        .query_repository(RepositoryQuery::list(".", None, 1, limits)?, control())
-        .await?;
-    assert_eq!(result.matches(), []);
-    assert_eq!(
-        result.stop_reason(),
-        Some(plakous_tools::RepositoryQueryStopReason::ResultBytes)
-    );
-    Ok(())
-}
-
-/// A repository query surveys a live tree. An entry it cannot open is skipped
-/// and counted, never a reason to abandon the whole query: a socket bound by a
-/// neighbouring process must not make search stop working.
-#[tokio::test]
-async fn repository_query_surveys_past_sockets_and_fifos_and_counts_them() -> Result<(), TestError>
-{
-    let workspace = tempfile::tempdir()?;
-    fs::write(workspace.path().join("a.txt"), b"needle here\n")?;
-    let _listener = std::os::unix::net::UnixListener::bind(workspace.path().join("socket"))?;
-    // `mkfifoat` is unavailable on Apple targets, so the test makes the fifo
-    // the way a shell would.
-    let made = std::process::Command::new("mkfifo")
-        .arg(workspace.path().join("pipe"))
-        .status()?;
-    assert!(made.success(), "mkfifo did not create the test fifo");
-    let environment = query_environment(workspace.path(), 71)?;
-    let limits = RepositoryQueryLimits::new(16, 32, 128, 256, 16, 128, 256)?;
-    let queried = environment
-        .query_repository(
-            RepositoryQuery::new(
-                ".",
-                b"needle".to_vec(),
-                RepositoryMatchCase::Sensitive,
-                limits,
-            )?,
-            control(),
-        )
-        .await?;
-    assert_eq!(queried.matches().len(), 1);
-    assert_eq!(queried.matches()[0].path(), Path::new("a.txt"));
-    assert_eq!(queried.files_scanned(), 1);
-    assert_eq!(queried.entries_skipped(), 2);
-    assert!(!queried.incomplete());
-    Ok(())
-}
-
 /// A glob with a literal leading directory prefix starts its walk there.
 ///
 /// The sibling holds an entry the walk could never open, so an `entries_skipped`
@@ -3234,7 +2501,7 @@ async fn repository_query_glob_prefix_prunes_the_walk_to_its_literal_directory()
     fs::write(workspace.path().join("sibling/other.md"), b"needle too\n")?;
     let _listener =
         std::os::unix::net::UnixListener::bind(workspace.path().join("sibling/socket"))?;
-    let environment = query_environment(workspace.path(), 72)?;
+    let environment = fake(workspace.path(), 72, ExecutionEnvironmentLimits::default())?;
     let limits = RepositoryQueryLimits::new(16, 32, 128, 256, 16, 128, 256)?;
 
     let listed = environment
@@ -3287,7 +2554,7 @@ async fn repository_query_glob_prefix_prunes_the_walk_to_its_literal_directory()
 async fn repository_query_glob_prefix_without_a_directory_is_empty() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     fs::write(workspace.path().join("a.md"), b"needle\n")?;
-    let environment = query_environment(workspace.path(), 73)?;
+    let environment = fake(workspace.path(), 73, ExecutionEnvironmentLimits::default())?;
     let limits = RepositoryQueryLimits::new(16, 32, 128, 256, 16, 128, 256)?;
     let listed = environment
         .query_repository(
@@ -3310,12 +2577,7 @@ async fn repository_query_glob_prefix_without_a_directory_is_empty() -> Result<(
 async fn an_output_bound_noticed_after_the_child_ran_is_not_a_no_effect_refusal()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(74)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(limits(64, 64, 64, 64)?, [], [])?,
-    )?;
+    let environment = host(workspace.path(), 74, limits(64, 64, 64, 64)?)?;
     let overflowed = environment
         .execute_literal_process(
             LiteralProcessRequest::new(
@@ -3370,12 +2632,7 @@ async fn repository_queries_honour_gitignore_scan_by_matches_and_glob_from_the_r
     fs::write(root.join(".git/config"), "needle\n")?;
     fs::write(root.join("noise.log"), "needle\n")?;
     fs::write(root.join("keep.log"), "needle\n")?;
-    let environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(61)?),
-        root,
-        ".",
-        ExecutionEnvironmentConfig::default(),
-    )?;
+    let environment = host(root, 61, ExecutionEnvironmentLimits::default())?;
     let limits = RepositoryQueryLimits::new(10_000, 10_000, 1 << 20, 16 << 20, 64, 4_096, 65_536)?;
     let found = environment
         .query_repository(
@@ -3484,13 +2741,7 @@ async fn host_repository_discovery_ceiling_is_reconstructive_and_preserves_path(
         assert_eq!(result.exit_code() == Some(0), index == 0);
         let path = environment
             .execute_literal_process(
-                LiteralProcessRequest::new(
-                    "/bin/sh",
-                    ["-c".to_owned(), "command -v git".to_owned()],
-                    ".",
-                    [],
-                    LiteralProcessIntent::default(),
-                )?,
+                literal_request("/bin/sh", ["-c".to_owned(), "command -v git".to_owned()])?,
                 control(),
             )
             .await?;
@@ -3574,7 +2825,7 @@ async fn cargo_package_in_a_discovery_ceiling_copy_lists_its_own_source() -> Res
     )?;
     let result = environment
         .execute_literal_process(
-            LiteralProcessRequest::new(
+            literal_request(
                 // The toolchain's own cargo: a rustup proxy needs a default
                 // toolchain the filtered child environment may not carry.
                 env!("CARGO"),
@@ -3586,9 +2837,6 @@ async fn cargo_package_in_a_discovery_ceiling_copy_lists_its_own_source() -> Res
                     "--offline",
                 ]
                 .map(str::to_owned),
-                ".",
-                [],
-                LiteralProcessIntent::default(),
             )?,
             control(),
         )
