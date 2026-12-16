@@ -51,7 +51,16 @@ pub fn native_provider_route_selection(
     provider: NativeProvider,
     requested_model: ModelId,
 ) -> Result<ProviderRouteSelection, NativeSubscriptionError> {
-    let vertical = super::vertical::require_vertical(provider)?;
+    route_selection(
+        super::vertical::require_vertical(provider)?,
+        requested_model,
+    )
+}
+
+pub(super) fn route_selection(
+    vertical: &dyn super::vertical::NativeVertical,
+    requested_model: ModelId,
+) -> Result<ProviderRouteSelection, NativeSubscriptionError> {
     let pins = vertical.route_ids();
     let profile = ModelAdapterProfileId::new(vertical.notice().profile_id)
         .map_err(|_| NativeSubscriptionError::Internal)?;

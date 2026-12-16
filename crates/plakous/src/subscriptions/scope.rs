@@ -4,8 +4,6 @@
 
 use std::sync::Arc;
 
-#[cfg(not(target_arch = "wasm32"))]
-use plakous_model::ConfiguredLanguageModel;
 use plakous_model::subscription_limit::{
     SubscriptionInferenceScope, SubscriptionInferenceScopeHandle, SubscriptionInferenceScopeLease,
     TurnScopedSubscriptionRequestGate,
@@ -16,9 +14,6 @@ use plakous_model::{
     ModelPreparationError, ModelPreparationErrorKind, PreparedModelCall,
     RuntimeModelAuthorityOperation, Timestamp, ValidatedRequestPlan,
 };
-
-#[cfg(not(target_arch = "wasm32"))]
-use super::{NativeModelResolutionError, NativeSubscriptionError, ResolvedProvider};
 
 struct TurnScopedNativeModel {
     inner: Arc<dyn LanguageModel>,
@@ -174,29 +169,6 @@ pub(crate) fn turn_scoped(
     gate: Arc<TurnScopedSubscriptionRequestGate>,
 ) -> Arc<dyn LanguageModel> {
     Arc::new(TurnScopedNativeModel { inner, gate })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn apply_turn_scoped_provider_gate(
-    mut resolved: ResolvedProvider,
-    turn_gate: Arc<TurnScopedSubscriptionRequestGate>,
-) -> Result<ResolvedProvider, NativeModelResolutionError> {
-    let wrapped = turn_scoped(resolved.model.model(), turn_gate);
-    let configured = ConfiguredLanguageModel::new(
-        &plakous_model::StandardIntegrationAuthority::release_owned(),
-        Arc::clone(&wrapped),
-        resolved.configured.configuration().clone(),
-        resolved.configured.initial_authority().clone(),
-    )
-    .map_err(|_| {
-        NativeModelResolutionError::after_selection(
-            resolved.model.selected_model.clone(),
-            NativeSubscriptionError::ConfiguredAggregateRejected,
-        )
-    })?;
-    resolved.model.model = wrapped;
-    resolved.configured = configured;
-    Ok(resolved)
 }
 
 #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]

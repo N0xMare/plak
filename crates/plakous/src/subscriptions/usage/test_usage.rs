@@ -3,22 +3,8 @@
 use super::{NativeFuture, NativeProvider, NativeSubscriptions, SubscriptionUsageRead};
 use std::sync::Arc;
 
-type Read =
+pub(in crate::subscriptions) type Read =
     dyn Fn(NativeProvider, bool) -> NativeFuture<'static, SubscriptionUsageRead> + Send + Sync;
-
-#[derive(Clone)]
-pub(in crate::subscriptions) struct Fixture(Option<Arc<Read>>);
-pub(in crate::subscriptions) const EMPTY: Fixture = Fixture(None);
-
-impl Fixture {
-    pub fn read(
-        &self,
-        provider: NativeProvider,
-        refreshing: bool,
-    ) -> Option<NativeFuture<'static, SubscriptionUsageRead>> {
-        self.0.as_ref().map(|read| read(provider, refreshing))
-    }
-}
 
 impl NativeSubscriptions {
     /// Replaces native allowance I/O for deterministic host fixtures. The bool
@@ -36,7 +22,7 @@ impl NativeSubscriptions {
         + Sync
         + 'static,
     ) -> Self {
-        self.usage_fixture = Fixture(Some(Arc::new(fixture)));
+        self.usage_fixture = Some(Arc::new(fixture));
         self
     }
 }

@@ -18,7 +18,12 @@ use uuid::Uuid;
 use crate::gateway::GatewayCustody;
 use crate::gateway::pins::openai::{CODEX_CREDENTIAL_HEADERS, CODEX_UPSTREAM_PINS};
 use crate::gateway::server::{InProcessGateway, LocalCustody, new_instance};
-#[cfg(feature = "claude")]
+#[cfg(any(
+    feature = "claude",
+    feature = "anthropic",
+    feature = "xai",
+    feature = "openrouter"
+))]
 use crate::gateway::test_upstream::Respond;
 use crate::gateway::test_upstream::{Upstream, upstream_with};
 use crate::subscriptions::custody::SubscriptionCustodian;
@@ -127,16 +132,13 @@ fn binding(provider: &ResolvedProvider) -> TestResult<impl PartialEq + std::fmt:
     ))
 }
 
-/// One model round through `provider`'s own model, which the fixture
-/// refuses after recording its request.
-async fn dispatch_once(provider: &ResolvedProvider) -> TestResult {
-    let configured = provider.configured_model();
-    let model = provider.model();
-    let authority = provider.initial_authority().clone();
-    let observed = authority.observed_at();
-    let turn = TurnId::try_from(Uuid::from_u128(2))?;
-    let attempt = AttemptId::try_from(Uuid::from_u128(3))?;
-    let request = ModelRequest::builder(
+fn fixture_request(
+    configured: &plakous_model::ConfiguredLanguageModel,
+    observed: plakous_model::Timestamp,
+    attempt: AttemptId,
+    limit: Option<std::num::NonZeroU32>,
+) -> TestResult<plakous_model::ModelRequestBuilder> {
+    Ok(ModelRequest::builder(
         configured.configuration().selected_identity(),
         configured.configuration().effective_identity(),
         ConversationView::from_items(vec![ConversationItem::new(
@@ -147,18 +149,65 @@ async fn dispatch_once(provider: &ResolvedProvider) -> TestResult {
         )?])?,
         RequestMetadata::for_turn(
             RunId::try_from(Uuid::from_u128(1))?,
-            turn,
+            TurnId::try_from(Uuid::from_u128(2))?,
             attempt,
             observed,
         ),
     )
-    .limits(GenerationLimits::new(None, Vec::new())?)
+    .limits(GenerationLimits::new(limit, Vec::new())?)
     .resolved_harness_plan_identity(plakous_model::Digest::sha256(
         plakous_model::DigestDomain::ResolvedHarnessPlan,
         1,
         &[b"fixture-harness-plan"],
-    )?)
-    .build()?;
+    )?))
+}
+
+#[cfg(any(feature = "anthropic", feature = "xai"))]
+fn key_binding(
+    configured: &plakous_model::ConfiguredLanguageModel,
+) -> impl PartialEq + std::fmt::Debug {
+    let authority = configured.initial_authority();
+    (
+        configured.configuration().selected_identity(),
+        configured.configuration().effective_identity(),
+        authority.account_binding(),
+        authority.credential_authority_binding(),
+        authority.credential_generation(),
+    )
+}
+
+#[cfg(any(feature = "anthropic", feature = "xai", feature = "openrouter"))]
+async fn key_call(
+    configured: &plakous_model::ConfiguredLanguageModel,
+    now: plakous_model::Timestamp,
+    limit: u32,
+    policy: impl FnOnce(plakous_model::ModelRequestBuilder) -> plakous_model::ModelRequestBuilder,
+) -> TestResult<(plakous_model::PreparedModelCall, ModelCallContext)> {
+    let attempt = AttemptId::try_from(Uuid::from_u128(3))?;
+    let builder = fixture_request(configured, now, attempt, std::num::NonZeroU32::new(limit))?;
+    let plan = configured
+        .registered()
+        .descriptor()
+        .validate_request(policy(builder).build()?, ValidationMode::Strict)?;
+    let model = configured.model();
+    let authority = model.clone().revalidate_runtime_authority(now).await?;
+    let call = model.prepare_call(plan, ModelPreparationContext::new(authority, now))?;
+    Ok((
+        call,
+        ModelCallContext::new(attempt, CancellationToken::new(), None),
+    ))
+}
+
+/// One model round through `provider`'s own model, which the fixture
+/// refuses after recording its request.
+async fn dispatch_once(provider: &ResolvedProvider) -> TestResult {
+    let model = provider.model();
+    let authority = provider.initial_authority().clone();
+    let observed = authority.observed_at();
+    let turn = TurnId::try_from(Uuid::from_u128(2))?;
+    let attempt = AttemptId::try_from(Uuid::from_u128(3))?;
+    let request =
+        fixture_request(&provider.configured_model(), observed, attempt, None)?.build()?;
     let plan = provider
         .model
         .descriptor()

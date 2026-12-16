@@ -1,11 +1,13 @@
 //! Compatibility acceptance and local credential status.
 
 use super::{
-    CompatibilityStatus, NativeAuthStatus, NativeProvider, NativeSubscriptionError,
-    NativeSubscriptionStatus, NativeSubscriptions, PrivateFilesystemLock, SubscriptionState,
-    run_blocking,
+    CompatibilityStatus, NativeProvider, NativeSubscriptionError, NativeSubscriptionStatus,
+    NativeSubscriptions,
 };
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+use super::{NativeAuthStatus, PrivateFilesystemLock, SubscriptionState, run_blocking};
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 impl NativeSubscriptions {
     pub(super) async fn require_recovered_login(
         &self,
@@ -46,7 +48,9 @@ impl NativeSubscriptions {
         self.require_local_custody()?;
         self.state.try_acquire_compatibility_lock(provider).await
     }
+}
 
+impl NativeSubscriptions {
     /// Persists explicit consent only when the operator supplied the exact
     /// current notice revision.
     ///
@@ -63,22 +67,24 @@ impl NativeSubscriptions {
         if operator_response != notice.notice_revision() {
             return Err(NativeSubscriptionError::AcceptanceRequired);
         }
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        let paths = self.state.clone();
-        run_blocking(move || {
-            lock.verify()?;
-            if paths.receipt_written_by_newer_build(notice)? {
-                return Err(NativeSubscriptionError::CredentialWrittenByNewerBuild);
-            }
-            let now = paths.now()?;
-            let previous = paths.stored_acceptance_generation(provider)?;
-            let next = paths.store_acceptance(notice, now)?;
-            if let Some(previous) = previous {
-                paths.rebind_login_recovery_consent(provider, &previous, &next)?;
-            }
-            lock.verify()
+        route!(provider, {
+            let lock = self.acquire_compatibility_lock(provider).await?;
+            let paths = self.state.clone();
+            run_blocking(move || {
+                lock.verify()?;
+                if paths.receipt_written_by_newer_build(notice)? {
+                    return Err(NativeSubscriptionError::CredentialWrittenByNewerBuild);
+                }
+                let now = paths.now()?;
+                let previous = paths.stored_acceptance_generation(provider)?;
+                let next = paths.store_acceptance(notice, now)?;
+                if let Some(previous) = previous {
+                    paths.rebind_login_recovery_consent(provider, &previous, &next)?;
+                }
+                lock.verify()
+            })
+            .await?
         })
-        .await?
     }
 
     /// Returns compatibility and credential state without provider network I/O.
@@ -93,22 +99,24 @@ impl NativeSubscriptions {
         &self,
         provider: NativeProvider,
     ) -> Result<NativeSubscriptionStatus, NativeSubscriptionError> {
-        self.state.require_provider(provider)?;
-        super::vertical::require_vertical(provider)?;
-        if let Some(gateway) = &self.gateway {
-            return self.gateway_status(gateway, provider).await;
-        }
-        let paths = self.state.clone();
-        if !run_blocking(move || paths.layout_exists()).await?? {
-            return Ok(NativeSubscriptionStatus {
-                compatibility: SubscriptionState::absent_compatibility(Self::notice(provider)?),
-                credential: NativeAuthStatus::SignedOut,
-            });
-        }
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        let status = self.status_unlocked(provider).await?;
-        lock.verify()?;
-        Ok(status)
+        route!(provider, {
+            self.state.require_provider(provider)?;
+            super::vertical::require_vertical(provider)?;
+            if let Some(gateway) = &self.gateway {
+                return self.gateway_status(gateway, provider).await;
+            }
+            let paths = self.state.clone();
+            if !run_blocking(move || paths.layout_exists()).await?? {
+                return Ok(NativeSubscriptionStatus {
+                    compatibility: SubscriptionState::absent_compatibility(Self::notice(provider)?),
+                    credential: NativeAuthStatus::SignedOut,
+                });
+            }
+            let lock = self.acquire_compatibility_lock(provider).await?;
+            let status = self.status_unlocked(provider).await?;
+            lock.verify()?;
+            Ok(status)
+        })
     }
 
     /// Returns the compatibility acceptance state alone, without reading the
@@ -122,25 +130,30 @@ impl NativeSubscriptions {
         &self,
         provider: NativeProvider,
     ) -> Result<CompatibilityStatus, NativeSubscriptionError> {
-        super::vertical::require_vertical(provider)?;
-        if let Some(gateway) = &self.gateway {
-            return Ok(self
-                .gateway_status(gateway, provider)
-                .await?
-                .compatibility());
-        }
-        let paths = self.state.clone();
-        if !run_blocking(move || paths.layout_exists()).await?? {
-            return Ok(SubscriptionState::absent_compatibility(Self::notice(
-                provider,
-            )?));
-        }
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        let compatibility = self.compatibility_status_unlocked(provider).await?;
-        lock.verify()?;
-        Ok(compatibility)
+        route!(provider, {
+            super::vertical::require_vertical(provider)?;
+            if let Some(gateway) = &self.gateway {
+                return Ok(self
+                    .gateway_status(gateway, provider)
+                    .await?
+                    .compatibility());
+            }
+            let paths = self.state.clone();
+            if !run_blocking(move || paths.layout_exists()).await?? {
+                return Ok(SubscriptionState::absent_compatibility(Self::notice(
+                    provider,
+                )?));
+            }
+            let lock = self.acquire_compatibility_lock(provider).await?;
+            let compatibility = self.compatibility_status_unlocked(provider).await?;
+            lock.verify()?;
+            Ok(compatibility)
+        })
     }
+}
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+impl NativeSubscriptions {
     pub(super) async fn status_unlocked(
         &self,
         provider: NativeProvider,
@@ -200,22 +213,18 @@ impl NativeSubscriptions {
     ) -> Result<NativeSubscriptionStatus, NativeSubscriptionError> {
         let notice = Self::notice(provider)?;
         let paths = self.state.clone();
-        let consent_generation = run_blocking(move || {
+        let recovery_required = run_blocking(move || {
             let now = paths.now()?;
-            match paths.load_acceptance_exact(notice, now) {
-                Ok(acceptance) => Ok(Some(acceptance.generation)),
+            let consent_generation = match paths.load_acceptance_exact(notice, now) {
+                Ok(acceptance) => Some(acceptance.generation),
                 // A stale or inactive acceptance is reported as compatibility;
                 // the login stays judged against the acceptance it was made under.
                 Err(
                     NativeSubscriptionError::AcceptanceRequired
                     | NativeSubscriptionError::ProfileInactive,
-                ) => paths.stored_acceptance_generation(provider),
-                Err(error) => Err(error),
-            }
-        })
-        .await??;
-        let paths = self.state.clone();
-        let recovery_required = run_blocking(move || {
+                ) => paths.stored_acceptance_generation(provider)?,
+                Err(error) => return Err(error),
+            };
             paths.login_recovery_required_for_status(
                 provider,
                 consent_generation.as_deref(),

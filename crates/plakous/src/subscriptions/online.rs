@@ -10,49 +10,103 @@ use super::login::{NativePendingLogin, PendingCompatibilityConsent};
 use super::{
     CompatibilityNotice, LoadedAcceptance, NativeAuthStatus, NativeLoginMode, NativeProvider,
     NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, SubscriptionRequestGate,
-    Timestamp, detached, run_blocking,
+    Timestamp, run_blocking,
 };
 
 pub(super) type Gate = Option<Arc<dyn SubscriptionRequestGate>>;
+pub(super) type StartedLogin = Result<Box<dyn NativePendingLogin>, NativeSubscriptionError>;
+
+macro_rules! gateway_manager {
+    ($error:path) => {
+        async fn gateway(
+            custodian: Arc<dyn plakous_providers::auth::custody::CredentialCustodian>,
+            slot: plakous_providers::auth::custody::CustodySlot,
+            client: Client,
+            acceptance: Self::Acceptance,
+        ) -> Result<Self, NativeSubscriptionError> {
+            Self::custodied(custodian, slot, client, acceptance)
+                .await
+                .map_err($error)
+        }
+    };
+}
+pub(super) use gateway_manager;
+
+#[cfg(any(feature = "grok", feature = "claude"))]
+pub(super) fn inference_client(
+    observer: Option<Arc<dyn plakous_providers::transport::ExchangeObserver>>,
+) -> Result<Client, NativeSubscriptionError> {
+    Client::new_http1(plakous_providers::transport::Limits::for_streaming_inference())
+        .map(|client| client.pooled().with_observer(observer))
+        .map_err(|_| NativeSubscriptionError::Internal)
+}
 
 // Keep the object-safe vertical boundary separate from concrete manager futures.
 macro_rules! manager_operations {
-    ($manager:ty, $error:path, $force:ident, $status:expr) => {
-        fn access_expires_at<'a>(&self, subscriptions: &'a NativeSubscriptions) -> NativeFuture<'a, Result<u64, NativeSubscriptionError>> {
+    ($error:path, $force:ident, $status:expr) => {
+        fn catalog<'a>(
+            &self,
+            subscriptions: &'a NativeSubscriptions,
+            gate: Arc<dyn SubscriptionRequestGate>,
+        ) -> Operation<'a, Vec<NativeModelSummary>> {
+            Box::pin(catalog(subscriptions, gate))
+        }
+
+        fn access_expires_at<'a>(
+            &self,
+            subscriptions: &'a NativeSubscriptions,
+        ) -> Operation<'a, u64> {
             Box::pin(async move {
-                let manager = subscriptions.online::<$manager>(None).await?.manager;
+                let manager = subscriptions.online::<Manager>(None).await?.manager;
                 run_blocking(move || manager.access_expires_at().map_err($error)).await?
             })
         }
 
-        fn refresh<'a>(&self, subscriptions: &'a NativeSubscriptions, force: bool) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
+        fn refresh<'a>(
+            &self,
+            subscriptions: &'a NativeSubscriptions,
+            force: bool,
+        ) -> Operation<'a, NativeAuthStatus> {
             Box::pin(async move {
-                super::online::refresh_status(
-                    subscriptions.online::<$manager>(None).await?.manager,
-                    force,
-                    |manager| async move { manager.$force().await },
-                    |manager| async move { manager.refresh_if_needed().await },
-                    $status,
-                    $error,
-                ).await
+                let manager = subscriptions.online::<Manager>(None).await?.manager;
+                if force {
+                    let claimed = Arc::clone(&manager);
+                    super::detached(Box::pin(async move { claimed.$force().await })).await?
+                } else {
+                    Box::pin(manager.refresh_if_needed()).await
+                }
+                .map_err($error)?;
+                run_blocking(move || manager.status().map($status).map_err($error)).await?
             })
         }
 
-        fn begin_login<'a>(&self, subscriptions: &'a NativeSubscriptions, mode: NativeLoginMode, replaced: bool) -> NativeFuture<'a, Result<PendingNativeLogin, NativeSubscriptionError>> {
-            Box::pin(subscriptions.start_login::<$manager>(mode, replaced))
+        fn begin_login<'a>(
+            &self,
+            subscriptions: &'a NativeSubscriptions,
+            mode: NativeLoginMode,
+            replaced: bool,
+        ) -> Operation<'a, PendingNativeLogin> {
+            Box::pin(subscriptions.start_login::<Manager>(mode, replaced))
         }
 
-        fn login_custody<'a>(&self, subscriptions: &'a NativeSubscriptions) -> NativeFuture<'a, Result<Arc<dyn super::custody::LoginCustody>, NativeSubscriptionError>> {
+        fn login_custody<'a>(
+            &self,
+            subscriptions: &'a NativeSubscriptions,
+        ) -> Operation<'a, Arc<dyn super::custody::LoginCustody>> {
             Box::pin(async move {
-                let (local, _) = subscriptions.local_manager::<$manager>(None, true).await?;
+                let (local, _) = subscriptions.local_manager::<Manager>(None, true).await?;
                 Ok(local.manager as Arc<dyn super::custody::LoginCustody>)
             })
         }
 
-        fn usage_reader<'a>(&self, subscriptions: &'a NativeSubscriptions) -> NativeFuture<'a, Result<NativeFuture<'static, SubscriptionUsageRead>, NativeSubscriptionError>> {
+        fn usage_reader<'a>(
+            &self,
+            subscriptions: &'a NativeSubscriptions,
+        ) -> Operation<'a, NativeFuture<'static, SubscriptionUsageRead>> {
             Box::pin(async move {
-                let manager = subscriptions.online::<$manager>(None).await?.manager;
-                let read: NativeFuture<'static, SubscriptionUsageRead> = Box::pin(async move { manager.subscription_usage().await });
+                let manager = subscriptions.online::<Manager>(None).await?.manager;
+                let read: NativeFuture<'static, SubscriptionUsageRead> =
+                    Box::pin(async move { manager.subscription_usage().await });
                 Ok(read)
             })
         }
@@ -68,7 +122,7 @@ macro_rules! offline_operations {
         fn upstream_account_fingerprint<'a>(
             &self,
             subscriptions: &'a NativeSubscriptions,
-        ) -> NativeFuture<'a, Result<Option<plakous_model::Digest>, NativeSubscriptionError>> {
+        ) -> Operation<'a, Option<plakous_model::Digest>> {
             subscriptions.offline(Manager::PROVIDER, |path, slot| {
                 <$slot>::open_explicit(path, slot)
                     .and_then(|admin| admin.upstream_account_fingerprint())
@@ -79,7 +133,7 @@ macro_rules! offline_operations {
         fn offline_status<'a>(
             &self,
             subscriptions: &'a NativeSubscriptions,
-        ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
+        ) -> Operation<'a, NativeAuthStatus> {
             subscriptions.offline(Manager::PROVIDER, |path, slot| {
                 <$slot>::open_explicit(path, slot)
                     .and_then(|admin| admin.status())
@@ -91,7 +145,7 @@ macro_rules! offline_operations {
         fn logout<'a>(
             &self,
             subscriptions: &'a NativeSubscriptions,
-        ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
+        ) -> Operation<'a, NativeAuthStatus> {
             subscriptions.offline(Manager::PROVIDER, |path, slot| {
                 <$slot>::open_explicit(path, slot)
                     .and_then(|admin| admin.logout_local())
@@ -129,10 +183,7 @@ pub(super) trait Dialect: Sized + Send + Sync + 'static {
         subscriptions: &NativeSubscriptions,
         gate: Gate,
     ) -> Result<Self, NativeSubscriptionError>;
-    fn begin(
-        self: Arc<Self>,
-        mode: NativeLoginMode,
-    ) -> impl Future<Output = Result<Box<dyn NativePendingLogin>, NativeSubscriptionError>> + Send;
+    fn begin(self: Arc<Self>, mode: NativeLoginMode) -> impl Future<Output = StartedLogin> + Send;
 }
 
 pub(super) struct Online<M> {
@@ -319,27 +370,4 @@ pub(super) fn map_offline_lifecycle(
         Lifecycle::WrittenByNewerBuild => NativeAuthStatus::WrittenByNewerBuild,
         _ => NativeAuthStatus::Quarantined,
     }
-}
-
-pub(super) async fn refresh_status<M, E, Forced, IfDue>(
-    manager: Arc<M>,
-    force: bool,
-    forced: impl FnOnce(Arc<M>) -> Forced,
-    if_due: impl FnOnce(Arc<M>) -> IfDue,
-    status: impl FnOnce(&M) -> Result<NativeAuthStatus, E> + Send + 'static,
-    map_error: fn(E) -> NativeSubscriptionError,
-) -> Result<NativeAuthStatus, NativeSubscriptionError>
-where
-    M: Send + Sync + 'static,
-    E: Send + 'static,
-    Forced: Future<Output = Result<(), E>> + Send + 'static,
-    IfDue: Future<Output = Result<(), E>>,
-{
-    if force {
-        detached(Box::pin(forced(Arc::clone(&manager)))).await?
-    } else {
-        Box::pin(if_due(Arc::clone(&manager))).await
-    }
-    .map_err(map_error)?;
-    run_blocking(move || status(&manager).map_err(map_error)).await?
 }

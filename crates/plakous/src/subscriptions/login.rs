@@ -1,10 +1,12 @@
 //! Native login: instructions, compatibility consent and completion.
-use super::NativeLoginMode;
-
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use super::{
-    CompatibilityNotice, Future, LoginRecoveryOperation, NativeAuthStatus, NativeLoginInstructions,
-    NativeProvider, NativeSubscriptionError, NativeSubscriptions, PrivateFilesystemLock,
-    SubscriptionState, fmt, run_blocking,
+    CompatibilityNotice, LoginRecoveryOperation, PrivateFilesystemLock, SubscriptionState,
+    run_blocking,
+};
+use super::{
+    NativeAuthStatus, NativeLoginInstructions, NativeLoginMode, NativeProvider,
+    NativeSubscriptionError, NativeSubscriptions, fmt,
 };
 
 /// One non-cloneable native login operation bound to its exact manager.
@@ -17,12 +19,17 @@ pub struct PendingNativeLogin {
 #[derive(Clone)]
 pub(super) struct PendingCompatibilityConsent {
     pub(super) effects: super::NativeLoginEffects,
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) state: SubscriptionState,
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) notice: CompatibilityNotice,
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) exact_receipt: Vec<u8>,
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) generation: String,
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 impl PendingCompatibilityConsent {
     pub(super) async fn validate_at(&self, now: u64) -> Result<(), NativeSubscriptionError> {
         let paths = self.state.clone();
@@ -81,13 +88,15 @@ pub(super) trait NativePendingLogin: Send {
     }
     fn complete(
         self: Box<Self>,
-        consent: PendingCompatibilityConsent,
-    ) -> super::vertical::NativeFuture<'static, Result<NativeAuthStatus, NativeSubscriptionError>>;
+        _consent: PendingCompatibilityConsent,
+    ) -> super::vertical::Operation<'static, NativeAuthStatus> {
+        Box::pin(async { Err(NativeSubscriptionError::Internal) })
+    }
     fn complete_remote(
         self: Box<Self>,
         consent: PendingCompatibilityConsent,
         authorization_input: &str,
-    ) -> super::vertical::NativeFuture<'_, Result<NativeAuthStatus, NativeSubscriptionError>>;
+    ) -> super::vertical::Operation<'_, NativeAuthStatus>;
 }
 
 impl PendingNativeLogin {
@@ -148,6 +157,7 @@ impl PendingNativeLogin {
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 pub(super) async fn complete_pending_with_consent<F, Fut, C>(
     consent: &PendingCompatibilityConsent,
     mut now: C,
@@ -227,11 +237,13 @@ where
 /// still the one seen at arming, so a credential the exchange may already
 /// have committed keeps its recovery marker. A killed process never runs
 /// this, so crash recovery still sees the armed marker.
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 struct ArmedLoginRecovery<'a> {
     consent: &'a PendingCompatibilityConsent,
     pub(super) operation: Option<LoginRecoveryOperation>,
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 impl ArmedLoginRecovery<'_> {
     fn settle(&mut self) -> LoginRecoveryOperation {
         self.operation
@@ -240,6 +252,7 @@ impl ArmedLoginRecovery<'_> {
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 impl Drop for ArmedLoginRecovery<'_> {
     fn drop(&mut self) {
         let Some(operation) = self.operation.take() else {
@@ -274,13 +287,19 @@ impl NativeSubscriptions {
         provider: NativeProvider,
         mode: NativeLoginMode,
     ) -> Result<PendingNativeLogin, NativeSubscriptionError> {
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        let replaced_unusable = self.retire_unusable_login(provider, &lock).await?;
-        let pending = super::vertical::require_vertical(provider)?
-            .begin_login(self, mode, replaced_unusable)
-            .await?;
-        lock.verify()?;
-        Ok(pending)
+        route!(
+            provider,
+            {
+                let lock = self.acquire_compatibility_lock(provider).await?;
+                let replaced_unusable = self.retire_unusable_login(provider, &lock).await?;
+                let pending = super::vertical::require_vertical(provider)?
+                    .begin_login(self, mode, replaced_unusable)
+                    .await?;
+                lock.verify()?;
+                Ok(pending)
+            },
+            mode
+        )
     }
 
     /// Login must open even when a prior credential is quarantined / recovery is
@@ -289,6 +308,7 @@ impl NativeSubscriptions {
     /// payload format or another profile); the latter is announced through
     /// `replaced_unusable_record`. A healthy credential remains in place until
     /// the new login commits. Returns whether an unusable record was replaced.
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     async fn retire_unusable_login(
         &self,
         provider: NativeProvider,

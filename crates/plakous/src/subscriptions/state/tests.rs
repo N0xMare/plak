@@ -175,13 +175,12 @@ use super::super::*;
 use super::*;
 use crate::subscriptions::codex::{
     codex_native_http_config, complete_approved_with_consent, facade_native_tool_mode,
-    first_codex_compatible_model, map_codex_error,
+    map_codex_error,
 };
-use crate::subscriptions::grok::{
-    facade_xai_model_is_selectable, map_xai_error, xai_inference_client, xai_native_http_config,
-};
+use crate::subscriptions::grok::{map_xai_error, xai_native_http_config};
 use crate::subscriptions::login::{PendingCompatibilityConsent, complete_pending_with_consent};
 use crate::subscriptions::model_catalog::run_classified_model_catalog;
+use crate::subscriptions::online::inference_client as xai_inference_client;
 use crate::subscriptions::responses_budget::NATIVE_INFERENCE_OPERATION_TIMEOUT;
 
 pub(in crate::subscriptions) mod child_catalog;
@@ -243,26 +242,6 @@ fn client_device_identity_rejects_symlink() -> Result<(), Box<dyn Error>> {
     ));
     fs::remove_dir_all(root)?;
     Ok(())
-}
-
-#[test]
-fn xai_facade_lists_only_release_enrolled_catalog_rows() {
-    let observed = [
-        plakous_providers::xai::XAI_GROK_BUILD_MODEL,
-        plakous_providers::xai::XAI_GROK_PRIMARY_CODING_MODEL,
-        plakous_providers::xai::XAI_GROK_46_CODING_MODEL,
-    ];
-    let listed = observed
-        .into_iter()
-        .filter(|model| facade_xai_model_is_selectable(model))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        listed,
-        [
-            plakous_providers::xai::XAI_GROK_PRIMARY_CODING_MODEL,
-            plakous_providers::xai::XAI_GROK_46_CODING_MODEL,
-        ]
-    );
 }
 
 #[test]
@@ -368,28 +347,6 @@ fn provider_login_stages_map_to_exact_payload_free_facade_failures() {
     ] {
         assert_eq!(map_xai_error(error), expected);
     }
-}
-
-#[test]
-fn codex_compatible_selection_is_backend_order_and_requires_text_tools_reasoning() {
-    assert_eq!(
-        first_codex_compatible_model([
-            ("image-tools", false, true, true),
-            ("text-only", true, false, true),
-            ("no-reasoning", true, true, false),
-            ("first-compatible", true, true, true),
-            ("later-compatible", true, true, true),
-        ]),
-        Some("first-compatible")
-    );
-    assert_eq!(
-        first_codex_compatible_model([
-            ("image-tools", false, true, true),
-            ("text-only", true, false, true),
-            ("no-reasoning", true, true, false),
-        ]),
-        None
-    );
 }
 
 #[cfg(unix)]
@@ -2327,50 +2284,6 @@ async fn turn_scoped_prepare_without_root_does_not_start_inference() -> Result<(
         observed,
     )?);
     let authority = crate::test_model::runtime_authority(&descriptor, observed)?;
-    let unwrapped: Arc<dyn LanguageModel> = Arc::clone(&inner) as _;
-    let unwrapped_configured = crate::test_model::configured_model(
-        Arc::clone(&unwrapped),
-        descriptor.clone(),
-        authority.clone(),
-        std::iter::empty(),
-        LocalDurabilityDisposition::Ephemeral,
-        OutputBoundDisposition::Enforced(
-            NonZeroU32::new(128).ok_or("nonzero turn-scoped output bound")?,
-        ),
-    )?;
-    let resolved = ResolvedProvider {
-        model: ResolvedNativeModel {
-            service_tiers: Vec::new(),
-            selected_model: descriptor.requested_model().clone(),
-            descriptor: descriptor.clone(),
-            model: unwrapped,
-            evidence: SubscriptionResolutionEvidence {
-                credential_selection_epoch: "fixture-epoch".to_owned(),
-                route_fingerprint: "fixture-route".to_owned(),
-                adapter_revision: "fixture-adapter".to_owned(),
-                catalog_expires_at: observed,
-                exact: None,
-            },
-            retrieval: None,
-            image_gen: None,
-        },
-        configured: unwrapped_configured,
-        native_tool_mode: Some(NativeToolMode::CodeModeOnly),
-        reresolution: None,
-    };
-    let turn_gate = Arc::new(TurnScopedSubscriptionRequestGate::new(
-        SubscriptionRequestLimits::new(1, 1, 8, 1_000_000, Some(Duration::from_secs(30)), 0)?,
-        Arc::new(SystemSubscriptionGateClock::default()),
-    ));
-    let wrapped_provider = apply_turn_scoped_provider_gate(resolved, turn_gate)
-        .map_err(|error| format!("turn-scoped provider wrapping failed: {error:?}"))?;
-    assert_eq!(
-        wrapped_provider.native_tool_mode(),
-        Some(NativeToolMode::CodeModeOnly),
-        "turn-scoped model wrapping must retain already-rotated catalog evidence"
-    );
-    wrapped_provider.require_native_tool_mode(NativeToolMode::CodeModeOnly)?;
-
     let model = wrap_turn_scoped_native_model(Arc::clone(&inner) as _);
     let configured = crate::test_model::configured_model(
         Arc::clone(&model),

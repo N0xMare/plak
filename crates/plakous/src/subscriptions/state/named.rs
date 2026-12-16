@@ -163,14 +163,6 @@ impl SubscriptionState {
         Ok(())
     }
 
-    pub(in crate::subscriptions) fn named_accounts(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<Vec<String>, NativeSubscriptionError> {
-        self.named_accounts_bounded(provider, usize::MAX)
-            .map(|(names, _, _)| names)
-    }
-
     pub(in crate::subscriptions) fn named_accounts_bounded(
         &self,
         provider: NativeProvider,

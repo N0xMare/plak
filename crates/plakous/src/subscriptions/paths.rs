@@ -15,9 +15,11 @@ const DEFAULT_APPLICATION: &str = "plakous";
 pub struct SubscriptionPaths {
     pub(super) state_root: PathBuf,
     pub(super) application: String,
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) named: Option<NamedSlot>,
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 #[derive(Clone)]
 pub(super) struct NamedSlot {
     pub(super) provider: NativeProvider,
@@ -65,6 +67,7 @@ impl SubscriptionPaths {
         Ok(Self {
             state_root,
             application: application.to_owned(),
+            #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
             named: None,
         })
     }
@@ -97,17 +100,19 @@ impl SubscriptionPaths {
         {
             return Err(NativeSubscriptionError::AuthenticationBinding);
         }
-        let vertical = match provider {
-            NativeProvider::Codex => "codex",
-            NativeProvider::Xai => "grok",
-            NativeProvider::Claude => "claude",
-        };
+        #[cfg(not(any(feature = "codex", feature = "grok", feature = "claude")))]
+        let _ = provider;
         Ok(Self {
             state_root: self.state_root.clone(),
             application: self.application.clone(),
+            #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
             named: Some(NamedSlot {
                 provider,
-                vertical,
+                vertical: match provider {
+                    NativeProvider::Codex => "codex",
+                    NativeProvider::Xai => "grok",
+                    NativeProvider::Claude => "claude",
+                },
                 name: name.to_owned(),
             }),
         })

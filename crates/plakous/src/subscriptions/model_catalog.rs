@@ -1,16 +1,21 @@
 //! Gated model catalog reads and their persisted snapshots.
 
-use std::path::{Path, PathBuf};
-
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use plakous_providers::auth::custody::AccountFacts;
+use std::path::Path;
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+use std::path::PathBuf;
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use super::{
     Arc, CatalogPublicationSkipped, CompatibilityStatus, Future, InMemorySubscriptionRequestGate,
-    MODEL_CATALOG_DEADLINE, NativeAuthStatus, NativeModelCatalog, NativeModelSummary,
-    NativeProvider, NativeSubscriptionError, NativeSubscriptionStatus, NativeSubscriptions,
-    SubscriptionLimitSnapshot, SubscriptionRequestClass, SubscriptionRequestGate,
-    SubscriptionRequestLimits, SystemSubscriptionGateClock, dispatch_credential_admitted,
-    run_blocking,
+    MODEL_CATALOG_DEADLINE, NativeAuthStatus, NativeModelSummary, NativeSubscriptionStatus,
+    SubscriptionLimitSnapshot, SubscriptionRequestLimits, SystemSubscriptionGateClock,
+    dispatch_credential_admitted, run_blocking,
+};
+use super::{
+    NativeModelCatalog, NativeProvider, NativeSubscriptionError, NativeSubscriptions,
+    SubscriptionRequestClass, SubscriptionRequestGate,
 };
 
 #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
@@ -27,6 +32,7 @@ where
     run_classified_model_catalog_with_gate(provider, status, gate, operation).await
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 fn model_catalog_gate() -> Result<Arc<InMemorySubscriptionRequestGate>, NativeSubscriptionError> {
     let limits = SubscriptionRequestLimits::new(0, 3, 0, 0, Some(MODEL_CATALOG_DEADLINE), 0)
         .map_err(|_| NativeSubscriptionError::Internal)?;
@@ -36,6 +42,7 @@ fn model_catalog_gate() -> Result<Arc<InMemorySubscriptionRequestGate>, NativeSu
     )))
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 async fn run_classified_model_catalog_with_gate<F, Fut>(
     provider: NativeProvider,
     status: NativeSubscriptionStatus,
@@ -88,6 +95,7 @@ pub(super) fn catalog_operation_deadline(
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 fn validate_model_catalog_snapshot(
     snapshot: SubscriptionLimitSnapshot,
     attempts: u32,
@@ -127,11 +135,20 @@ impl NativeSubscriptions {
     /// Use the product home's cache for gateway-custodied catalogs only.
     #[doc(hidden)]
     #[must_use]
-    pub fn with_gateway_catalog_cache(mut self, home: &Path) -> Self {
-        if let Some(gateway) = &mut self.gateway {
-            gateway.catalog_cache = Some(home.join("cache/subscription-catalogs"));
-        }
-        self
+    pub fn with_gateway_catalog_cache(self, home: &Path) -> Self {
+        native!(
+            {
+                let mut subscriptions = self;
+                if let Some(gateway) = &mut subscriptions.gateway {
+                    gateway.catalog_cache = Some(home.join("cache/subscription-catalogs"));
+                }
+                subscriptions
+            },
+            {
+                let _ = home;
+                self
+            }
+        )
     }
 
     /// Discovers the current authenticated account-scoped model catalog.
@@ -153,39 +170,42 @@ impl NativeSubscriptions {
         &self,
         provider: NativeProvider,
     ) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-        let gate = model_catalog_gate()?;
-        let deadline = tokio::time::Instant::now() + MODEL_CATALOG_DEADLINE;
-        if let Some(gateway) = &self.gateway {
-            let (mut catalog, before) = tokio::time::timeout_at(deadline, async {
-                let before = self.gateway_facts(gateway, provider).await?;
-                let status = Self::gateway_status_of(provider, &before)?;
-                let catalog = self
-                    .discover_catalog(provider, status, gate.clone())
-                    .await?;
-                Ok::<_, NativeSubscriptionError>((catalog, before))
-            })
-            .await
-            .map_err(|_| catalog_operation_deadline(gate.as_ref()))??;
-            if let Some(directory) = &gateway.catalog_cache {
-                let publication = tokio::time::timeout_at(deadline, async {
-                    let after = self
-                        .gateway_facts(gateway, provider)
-                        .await
-                        .map_err(|_| CatalogPublicationSkipped::FactsUnavailable)?;
-                    publish_gateway_snapshot(directory, &catalog, &before, &after).await
+        route!(provider, {
+            let gate = model_catalog_gate()?;
+            let deadline = tokio::time::Instant::now() + MODEL_CATALOG_DEADLINE;
+            if let Some(gateway) = &self.gateway {
+                let (mut catalog, before) = tokio::time::timeout_at(deadline, async {
+                    let before = self.gateway_facts(gateway, provider).await?;
+                    let status = Self::gateway_status_of(provider, &before)?;
+                    let catalog = self
+                        .discover_catalog(provider, status, gate.clone())
+                        .await?;
+                    Ok::<_, NativeSubscriptionError>((catalog, before))
                 })
                 .await
-                .unwrap_or(Err(CatalogPublicationSkipped::Deadline));
-                catalog.publication_skipped = publication.err();
+                .map_err(|_| catalog_operation_deadline(gate.as_ref()))??;
+                if let Some(directory) = &gateway.catalog_cache {
+                    let publication = tokio::time::timeout_at(deadline, async {
+                        let after = self
+                            .gateway_facts(gateway, provider)
+                            .await
+                            .map_err(|_| CatalogPublicationSkipped::FactsUnavailable)?;
+                        publish_gateway_snapshot(directory, &catalog, &before, &after).await
+                    })
+                    .await
+                    .unwrap_or(Err(CatalogPublicationSkipped::Deadline));
+                    catalog.publication_skipped = publication.err();
+                }
+                return Ok(catalog);
             }
-            return Ok(catalog);
-        }
 
-        tokio::time::timeout_at(deadline, self.local_catalog(provider, gate.clone()))
-            .await
-            .map_err(|_| catalog_operation_deadline(gate.as_ref()))?
+            tokio::time::timeout_at(deadline, self.local_catalog(provider, gate.clone()))
+                .await
+                .map_err(|_| catalog_operation_deadline(gate.as_ref()))?
+        })
     }
 
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     async fn local_catalog(
         &self,
         provider: NativeProvider,
@@ -205,6 +225,7 @@ impl NativeSubscriptions {
         Ok(catalog)
     }
 
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     async fn discover_catalog(
         &self,
         provider: NativeProvider,
@@ -243,29 +264,32 @@ impl NativeSubscriptions {
         &self,
         provider: NativeProvider,
     ) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-        if let Some(gateway) = &self.gateway {
-            let directory = gateway
-                .catalog_cache
-                .as_deref()
-                .ok_or(NativeSubscriptionError::GatewayCustody)?;
-            let facts = self.gateway_facts(gateway, provider).await?;
-            require_ready(Self::gateway_status_of(provider, &facts)?)?;
-            let path = gateway_snapshot_path(directory, &facts)?;
-            return run_blocking(move || {
-                super::state::read_catalog_snapshot(&path, provider)
-                    .map_err(|_| NativeSubscriptionError::ModelUnavailable)
-            })
-            .await?;
-        }
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        require_ready(self.status_unlocked(provider).await?)?;
-        let paths = self.state.clone();
-        let catalog = run_blocking(move || paths.load_persisted_catalog(provider)).await??;
-        lock.verify()?;
-        Ok(catalog)
+        route!(provider, {
+            if let Some(gateway) = &self.gateway {
+                let directory = gateway
+                    .catalog_cache
+                    .as_deref()
+                    .ok_or(NativeSubscriptionError::GatewayCustody)?;
+                let facts = self.gateway_facts(gateway, provider).await?;
+                require_ready(Self::gateway_status_of(provider, &facts)?)?;
+                let path = gateway_snapshot_path(directory, &facts)?;
+                return run_blocking(move || {
+                    super::state::read_catalog_snapshot(&path, provider)
+                        .map_err(|_| NativeSubscriptionError::ModelUnavailable)
+                })
+                .await?;
+            }
+            let lock = self.acquire_compatibility_lock(provider).await?;
+            require_ready(self.status_unlocked(provider).await?)?;
+            let paths = self.state.clone();
+            let catalog = run_blocking(move || paths.load_persisted_catalog(provider)).await??;
+            lock.verify()?;
+            Ok(catalog)
+        })
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 async fn publish_gateway_snapshot(
     directory: &Path,
     catalog: &NativeModelCatalog,
@@ -289,6 +313,7 @@ async fn publish_gateway_snapshot(
         .map_err(|_| CatalogPublicationSkipped::SnapshotWriteFailed)
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 fn require_ready(status: NativeSubscriptionStatus) -> Result<(), NativeSubscriptionError> {
     match status.compatibility() {
         CompatibilityStatus::Current => {}
@@ -301,6 +326,7 @@ fn require_ready(status: NativeSubscriptionStatus) -> Result<(), NativeSubscript
     Ok(())
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 fn gateway_snapshot_path(
     directory: &Path,
     facts: &AccountFacts,

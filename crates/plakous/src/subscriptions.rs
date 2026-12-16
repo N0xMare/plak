@@ -1,6 +1,30 @@
 //! Native subscription vocabulary and exact per-route capability dispatch.
 //! An omitted route never falls back to a different provider.
 
+// The facade, including its async signatures, is independent of the optional
+// auth/transport crate. Only the operations behind the route check need it.
+macro_rules! native {
+    ($enabled:expr, $omitted:expr $(,)?) => {{
+        #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+        {
+            $enabled
+        }
+        #[cfg(not(any(feature = "codex", feature = "grok", feature = "claude")))]
+        {
+            $omitted
+        }
+    }};
+}
+
+macro_rules! route {
+    ($provider:ident, $operation:expr $(, $arg:ident)*) => {
+        native!($operation, {
+            $(let _ = $arg;)*
+            std::future::ready(Err(crate::subscriptions::NativeSubscriptionError::NotCompiled($provider))).await
+        })
+    };
+}
+
 /// Freshness of exact-fenced read-only allowance observations. This does not
 /// change legacy fresh reads or their caller's per-session projection aging.
 pub const USAGE_OBSERVATION_FRESHNESS: Duration = Duration::from_secs(30);
@@ -16,11 +40,7 @@ mod child;
 mod claude;
 #[cfg(feature = "codex")]
 mod codex;
-#[cfg(any(feature = "grok", feature = "claude"))]
-mod common_error;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod compatibility;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod credential;
 /// Local custody of the subscription logins, for a credential gateway.
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
@@ -35,34 +55,23 @@ mod gateway_reresolve;
 mod grok;
 #[cfg(feature = "codex")]
 mod guidance;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod login;
 mod login_types;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod model_catalog;
 mod models;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod online;
+#[cfg(any(feature = "grok", feature = "claude"))]
+mod paste;
 mod paths;
 mod provider;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod reresolve;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-mod resolution;
-#[cfg(not(any(feature = "codex", feature = "grok", feature = "claude")))]
-#[path = "subscriptions/resolution_unavailable.rs"]
 mod resolution;
 mod resolution_error;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod resolve;
 #[cfg(any(feature = "codex", feature = "grok"))]
 mod responses_budget;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod runtime;
-#[cfg(not(any(feature = "codex", feature = "grok", feature = "claude")))]
-#[path = "subscriptions/unavailable.rs"]
-mod runtime;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod scope;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod state;
@@ -75,21 +84,16 @@ mod telemetry;
 ))]
 #[doc(hidden)]
 pub mod test_support;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod usage;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-mod vertical;
-#[cfg(not(any(feature = "codex", feature = "grok", feature = "claude")))]
-#[path = "subscriptions/vertical_unavailable.rs"]
 mod vertical;
 
 pub use crate::native_provider::NativeToolMode;
 pub use error::NativeSubscriptionError;
+pub use login::PendingNativeLogin;
 pub use login_types::{
     CompatibilityNotice, NativeDeviceCode, NativeLoginCompletion, NativeLoginEffects,
     NativeLoginInstructions, NativeLoginMode,
 };
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use models::require_exact_native_tool_mode;
 pub use models::{
     CatalogPublicationSkipped, NativeModelCatalog, NativeModelSelector, NativeModelSelectorError,
@@ -116,7 +120,7 @@ pub use plakous_providers::auth::CompatibilityDrift;
 pub use provider::{NativeProvider, native_provider_route_selection};
 pub use resolution::{ResolvedNativeModel, ResolvedProvider};
 pub use resolution_error::NativeModelResolutionError;
-pub use runtime::{NativeSubscriptions, PendingNativeLogin, install_credential_telemetry};
+pub use runtime::NativeSubscriptions;
 pub use status::{CompatibilityStatus, ForcedRefresh, NativeAuthStatus, NativeSubscriptionStatus};
 use std::{
     error::Error,
@@ -125,20 +129,36 @@ use std::{
     time::{Duration, Instant},
 };
 const PRIMARY_SLOT: &str = "primary";
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-use resolution::SubscriptionResolutionEvidence;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-use runtime::support::{
+use model_catalog::catalog_operation_deadline;
+use plakous_model::{
     CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
-    Future, InMemorySubscriptionRequestGate, LanguageModel, LoadedAcceptance,
-    LoginRecoveryOperation, MODEL_CATALOG_DEADLINE, PrivateFilesystemLock, ResolvedModelDescriptor,
-    RuntimeAdmissionWitness, RuntimeModelAuthority, SubscriptionLimitSnapshot, SubscriptionState,
-    SubscriptionUsageCredentialState, SubscriptionUsageUnavailable, Timestamp,
-    apply_turn_scoped_provider_gate, catalog_operation_deadline, credential_refresh_observer,
-    detached, run_blocking, timestamp_now, unix_now,
+    LanguageModel, ResolvedModelDescriptor, RuntimeAdmissionWitness, RuntimeModelAuthority,
+    SubscriptionUsageUnavailable, Timestamp,
 };
 #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
-use runtime::support::{ModelError, ModelPreparationContext};
+use plakous_model::{ModelError, ModelPreparationContext};
+use runtime::{MODEL_CATALOG_DEADLINE, run_blocking, timestamp_now};
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+use std::future::Future;
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+use {
+    plakous_model::SubscriptionUsageCredentialState,
+    plakous_model::subscription_limit::{
+        InMemorySubscriptionRequestGate, SubscriptionLimitSnapshot,
+    },
+    resolution::SubscriptionResolutionEvidence,
+    runtime::{detached, unix_now},
+    state::{LoadedAcceptance, LoginRecoveryOperation, PrivateFilesystemLock, SubscriptionState},
+    telemetry::credential_refresh_observer,
+};
+
+/// Installs process-wide refresh observation for compiled subscription managers.
+pub fn install_credential_telemetry(emitter: Arc<plakous_agent::TelemetryEmitter>) {
+    native!(
+        telemetry::install_credential_telemetry(emitter),
+        drop(emitter)
+    );
+}
 
 #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 pub(crate) use scope::wrap_turn_scoped_native_model;

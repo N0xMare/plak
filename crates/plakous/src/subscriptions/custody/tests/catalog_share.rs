@@ -46,7 +46,7 @@ impl<S> Default for Share<S> {
 
 impl<S> Share<S> {
     /// A share that fails every write.
-    pub(super) fn failing() -> Self {
+    fn failing() -> Self {
         Self {
             failing: true,
             ..Self::default()
@@ -58,7 +58,7 @@ impl<S> Share<S> {
     }
 
     /// The `(get, put)` calls since the last count.
-    pub(super) fn counts(&self) -> (usize, usize) {
+    fn counts(&self) -> (usize, usize) {
         (
             self.gets.swap(0, Ordering::Relaxed),
             self.puts.swap(0, Ordering::Relaxed),
@@ -183,16 +183,12 @@ fn now() -> TestResult<Timestamp> {
 }
 
 #[tokio::test]
-async fn a_second_line_adopts_the_shared_catalog_without_a_catalog_request() -> TestResult {
+async fn codex_shares_only_a_ready_unchanged_login() -> TestResult {
     let fixture = Fixture::new().await?;
-    let share = Share::default();
-    let facts = fixture.facts().await?;
-    assert_eq!(fixture.read(&facts, &share).await?, 1);
-    assert_eq!(share.counts(), (1, 1));
-    // The next line (a new session or a spawned child) sends none.
-    assert_eq!(fixture.read(&facts, &share).await?, 0);
-    assert_eq!(share.counts(), (1, 0));
-    Ok(())
+    check_share(fixture.facts().await?, async |facts, share| {
+        fixture.read(facts, share).await
+    })
+    .await
 }
 
 #[tokio::test]
@@ -219,13 +215,18 @@ async fn a_shared_catalog_of_another_selection_or_past_its_window_is_read_live()
     Ok(())
 }
 
-#[tokio::test]
-async fn a_login_not_ready_or_without_consent_never_reads_the_share() -> TestResult {
-    let fixture = Fixture::new().await?;
+pub(super) async fn check_share<S>(
+    facts: AccountFacts,
+    read: impl AsyncFn(&AccountFacts, &Share<S>) -> TestResult<usize>,
+) -> TestResult {
+    // Only the first line sends a catalog GET.
     let share = Share::default();
-    let facts = fixture.facts().await?;
-    fixture.read(&facts, &share).await?;
-    share.counts();
+    assert_eq!(read(&facts, &share).await?, 1);
+    assert_eq!(share.counts(), (1, 1));
+    assert_eq!(read(&facts, &share).await?, 0);
+    assert_eq!(share.counts(), (1, 0));
+
+    // Loss of readiness or consent bars both reads and publication.
     let changes: [fn(&mut AccountFacts); 3] = [
         |facts| facts.status = CustodyStatus::RefreshRequired,
         |facts| facts.status = CustodyStatus::Quarantined,
@@ -238,35 +239,22 @@ async fn a_login_not_ready_or_without_consent_never_reads_the_share() -> TestRes
     for change in changes {
         let mut before = facts.clone();
         change(&mut before);
-        assert_eq!(
-            CatalogKey::of("codex", &before, CodexCatalogSnapshot::revision()),
-            None
-        );
-        assert_eq!(fixture.read(&before, &share).await?, 1);
+        assert_eq!(read(&before, &share).await?, 1);
         assert_eq!(share.counts(), (0, 0));
     }
-    Ok(())
-}
 
-#[tokio::test]
-async fn a_selection_that_moved_during_the_read_is_not_published() -> TestResult {
-    let fixture = Fixture::new().await?;
+    // A selection that moved during the read is not published.
     let share = Share::default();
-    let mut before = fixture.facts().await?;
+    let mut before = facts.clone();
     before.selection_epoch_digest = Some(IdentityDigest::derive(b"fixture", &[b"old-login"]));
-    assert_eq!(fixture.read(&before, &share).await?, 1);
+    assert_eq!(read(&before, &share).await?, 1);
     assert_eq!(share.counts(), (1, 0));
     assert!(share.kept().is_none());
-    Ok(())
-}
 
-#[tokio::test]
-async fn a_share_that_keeps_nothing_never_fails_the_read() -> TestResult {
-    let fixture = Fixture::new().await?;
+    // Failed writes never fail live reads.
     let share = Share::failing();
-    let facts = fixture.facts().await?;
-    assert_eq!(fixture.read(&facts, &share).await?, 1);
-    assert_eq!(fixture.read(&facts, &share).await?, 1);
+    assert_eq!(read(&facts, &share).await?, 1);
+    assert_eq!(read(&facts, &share).await?, 1);
     assert_eq!(share.counts(), (2, 2));
     Ok(())
 }

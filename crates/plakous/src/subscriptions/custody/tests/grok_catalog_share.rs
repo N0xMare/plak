@@ -8,23 +8,21 @@
 use std::sync::Arc;
 
 use plakous_model::Timestamp;
-use plakous_providers::auth::custody::{
-    AccountFacts, Consent, CredentialCustodian, CustodySlot, CustodyStatus, IdentityDigest,
-};
+use plakous_providers::auth::custody::{AccountFacts, CredentialCustodian, CustodySlot};
 use plakous_providers::transport::{Client, Limits};
 use plakous_providers::xai::{
     StandardXaiHttpConfig, XaiCatalogSnapshot, XaiCompatibilityAcceptance, XaiNativeAuthManager,
     XaiSubscriptionIntegrationProfile,
 };
 
-use super::catalog_share::Share;
+use super::catalog_share::{Share, check_share};
 use super::{GROK_MODEL, TestResult, Upstream, at_review, upstream};
 use crate::gateway::GatewayCustody;
 use crate::gateway::pins::xai::{SUPERGROK_CREDENTIAL_HEADERS, SUPERGROK_UPSTREAM_PINS};
 use crate::gateway::server::{InProcessGateway, LocalCustody, new_instance};
 use crate::subscriptions::NativeProvider;
 use crate::subscriptions::SubscriptionPaths;
-use crate::subscriptions::catalog_share::{CatalogKey, read_grok_catalog};
+use crate::subscriptions::catalog_share::read_grok_catalog;
 use crate::subscriptions::custody::SubscriptionCustodian;
 use crate::subscriptions::state::tests::child_catalog::seed_grok;
 
@@ -137,16 +135,12 @@ fn now() -> TestResult<Timestamp> {
 }
 
 #[tokio::test]
-async fn a_second_grok_line_adopts_the_shared_catalog_without_a_catalog_request() -> TestResult {
+async fn grok_shares_only_a_ready_unchanged_login() -> TestResult {
     let fixture = Fixture::new().await?;
-    let share = GrokShare::default();
-    let facts = fixture.facts().await?;
-    assert_eq!(fixture.read(&facts, &share).await?, 1);
-    assert_eq!(share.counts(), (1, 1));
-    // The next line (a new session or a spawned Grok child) sends none.
-    assert_eq!(fixture.read(&facts, &share).await?, 0);
-    assert_eq!(share.counts(), (1, 0));
-    Ok(())
+    check_share(fixture.facts().await?, async |facts, share| {
+        fixture.read(facts, share).await
+    })
+    .await
 }
 
 #[tokio::test]
@@ -173,57 +167,5 @@ async fn a_shared_grok_catalog_of_another_login_revision_or_window_is_read_live(
         *share.kept() = Some((key.clone(), refused));
         assert_eq!(fixture.read(&facts, &share).await?, 1);
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_grok_login_not_ready_or_without_consent_never_reads_the_share() -> TestResult {
-    let fixture = Fixture::new().await?;
-    let share = GrokShare::default();
-    let facts = fixture.facts().await?;
-    fixture.read(&facts, &share).await?;
-    share.counts();
-    let changes: [fn(&mut AccountFacts); 3] = [
-        |facts| facts.status = CustodyStatus::RefreshRequired,
-        |facts| facts.status = CustodyStatus::Quarantined,
-        |facts| {
-            if let Some(profile) = &mut facts.profile {
-                profile.consent = Consent::Required;
-            }
-        },
-    ];
-    for change in changes {
-        let mut before = facts.clone();
-        change(&mut before);
-        assert_eq!(
-            CatalogKey::of("grok", &before, XaiCatalogSnapshot::revision()),
-            None
-        );
-        assert_eq!(fixture.read(&before, &share).await?, 1);
-        assert_eq!(share.counts(), (0, 0));
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_grok_selection_that_moved_during_the_read_is_not_published() -> TestResult {
-    let fixture = Fixture::new().await?;
-    let share = GrokShare::default();
-    let mut before = fixture.facts().await?;
-    before.selection_epoch_digest = Some(IdentityDigest::derive(b"fixture", &[b"old-login"]));
-    assert_eq!(fixture.read(&before, &share).await?, 1);
-    assert_eq!(share.counts(), (1, 0));
-    assert!(share.kept().is_none());
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_share_that_keeps_no_grok_catalog_never_fails_the_read() -> TestResult {
-    let fixture = Fixture::new().await?;
-    let share = GrokShare::failing();
-    let facts = fixture.facts().await?;
-    assert_eq!(fixture.read(&facts, &share).await?, 1);
-    assert_eq!(fixture.read(&facts, &share).await?, 1);
-    assert_eq!(share.counts(), (2, 2));
     Ok(())
 }

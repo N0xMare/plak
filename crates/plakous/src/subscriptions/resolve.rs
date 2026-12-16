@@ -1,262 +1,206 @@
-//! Gated native model and provider resolution.
+//! Exact-route model resolution, shared by dispatch, attach and renewal.
 
 use super::{
     Arc, ConfiguredLanguageModel, MODEL_CATALOG_DEADLINE, NativeModelResolutionError,
-    NativeModelSelector, NativeProvider, NativeSubscriptionError, NativeSubscriptions,
-    ResolvedNativeModel, ResolvedProvider, RuntimeModelAuthority, SelectedProviderConfiguration,
-    SessionLineage, SubscriptionRequestGate, SubscriptionRequestLimits,
-    SystemSubscriptionGateClock, TurnScopedSubscriptionRequestGate,
-    apply_turn_scoped_provider_gate, catalog_operation_deadline, native_provider_route_selection,
+    NativeSubscriptionError, NativeSubscriptions, ResolvedNativeModel, ResolvedProvider,
+    RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage,
+    SubscriptionRequestLimits, SystemSubscriptionGateClock, TurnScopedSubscriptionRequestGate,
+    catalog_operation_deadline,
+    provider::route_selection,
+    scope::turn_scoped,
     timestamp_now,
+    vertical::{NativeVertical, VERTICALS},
 };
+use tokio::time::Instant;
 
-/// The pinned native provider whose exact route `selected` names, with the
-/// exact model selector for it.
-fn gated_provider_selection(
+fn configure(
     selected: &SelectedProviderConfiguration,
-) -> Result<(NativeProvider, NativeModelSelector), NativeModelResolutionError> {
-    let requested_model = selected.route().requested_model().clone();
-    let provider = [
-        NativeProvider::Codex,
-        NativeProvider::Xai,
-        NativeProvider::Claude,
-    ]
-    .into_iter()
-    .find(|provider| {
-        native_provider_route_selection(*provider, requested_model.clone())
-            .is_ok_and(|route| &route == selected.route())
-    })
-    .ok_or_else(|| {
-        NativeModelResolutionError::after_selection(
-            requested_model.clone(),
-            NativeSubscriptionError::ProviderConfigurationRejected,
-        )
-    })?;
-    let selector = NativeModelSelector::Exact(requested_model.clone());
-    Ok((provider, selector))
-}
-
-/// Compiles one resolved native model and its runtime authority into the
-/// provider's configured model, the step both gated resolvers share.
-fn configure_gated_provider(
-    selected: &SelectedProviderConfiguration,
-    provider: NativeProvider,
-    resolved: ResolvedNativeModel,
+    route: &dyn NativeVertical,
+    model: ResolvedNativeModel,
     authority: RuntimeModelAuthority,
-) -> Result<ResolvedProvider, NativeModelResolutionError> {
-    let requested_model = selected.route().requested_model().clone();
+) -> Result<ResolvedProvider, NativeSubscriptionError> {
     if let plakous_model::ProcessingTierDisposition::ProviderNamed(tier) =
         &selected.behavior().processing_tier
-        && !resolved.service_tiers.iter().any(|id| id == tier.as_str())
+        && !model.service_tiers.iter().any(|id| id == tier.as_str())
     {
-        return Err(NativeModelResolutionError::after_selection(
-            requested_model,
-            NativeSubscriptionError::ProcessingTierNotAdvertised(tier.clone()),
+        return Err(NativeSubscriptionError::ProcessingTierNotAdvertised(
+            tier.clone(),
         ));
     }
-    let vertical = super::vertical::require_vertical(provider)
-        .map_err(NativeModelResolutionError::before_selection)?;
-    let native_tool_mode = resolved.evidence.tool_mode();
-    let configuration = vertical.configure(selected, &resolved, &authority)?;
+    let configuration = route.configure(selected, &model, &authority)?;
     let configured = ConfiguredLanguageModel::new(
         &plakous_model::StandardIntegrationAuthority::release_owned(),
-        resolved.model(),
+        model.model(),
         configuration,
         authority,
     )
-    .map_err(|_| {
-        NativeModelResolutionError::after_selection(
-            resolved.selected_model.clone(),
-            NativeSubscriptionError::ConfiguredAggregateRejected,
-        )
-    })?;
+    .map_err(|_| NativeSubscriptionError::ConfiguredAggregateRejected)?;
     Ok(ResolvedProvider {
-        model: resolved,
+        native_tool_mode: model.evidence.tool_mode(),
+        model,
         configured,
-        native_tool_mode,
         reresolution: None,
     })
 }
 
-impl NativeSubscriptions {
-    /// Resolves one exact native model under a classified physical-request gate.
-    ///
-    /// This is the library **admit** seam for any caller that needs the
-    /// fail-closed catalog + transport gate. It is not a general uncapped model
-    /// client: the same gate is installed on auth refresh, catalog discovery, and
-    /// every resolved inference transport.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`NativeModelResolutionError`] when compatibility locks, online
-    /// admission, catalog selection, or evidence binding fail. `selected_model`
-    /// is set only after a concrete id was chosen.
-    pub(crate) async fn resolve_gated_native_model(
-        &self,
-        provider: NativeProvider,
-        model_selector: &NativeModelSelector,
-        gate: Arc<dyn SubscriptionRequestGate>,
-        lineage: SessionLineage,
-    ) -> Result<ResolvedNativeModel, NativeModelResolutionError> {
-        self.resolve_gated_native_model_phased(provider, model_selector, gate, false, lineage)
-            .await
-            .map(|(model, _)| model)
-    }
+/// Renewal retains the exact validated route, lineage and physical request gate.
+pub(super) struct ProviderResolution {
+    subscriptions: NativeSubscriptions,
+    selected: SelectedProviderConfiguration,
+    route: &'static dyn NativeVertical,
+    gate: Arc<TurnScopedSubscriptionRequestGate>,
+    lineage: SessionLineage,
+}
 
-    async fn resolve_gated_native_model_for_attach(
+impl ProviderResolution {
+    pub(super) async fn resolve(
         &self,
-        provider: NativeProvider,
-        model_selector: &NativeModelSelector,
-        gate: Arc<dyn SubscriptionRequestGate>,
-    ) -> Result<(ResolvedNativeModel, RuntimeModelAuthority), NativeModelResolutionError> {
-        let (model, compile_authority) = self
-            .resolve_gated_native_model_phased(
-                provider,
-                model_selector,
-                gate,
-                true,
-                SessionLineage::Root,
-            )
-            .await?;
-        let mut compile_authority = compile_authority.ok_or_else(|| {
-            NativeModelResolutionError::after_selection(
-                model.selected_model.clone(),
-                NativeSubscriptionError::Internal,
-            )
-        })?;
-        if let Some(witness) = model.evidence.admission_witness() {
-            compile_authority = compile_authority.with_admission_witness(witness.clone());
-        }
-        Ok((model, compile_authority))
-    }
-
-    async fn resolve_gated_native_model_phased(
-        &self,
-        provider: NativeProvider,
-        model_selector: &NativeModelSelector,
-        gate: Arc<dyn SubscriptionRequestGate>,
         attach: bool,
-        lineage: SessionLineage,
-    ) -> Result<(ResolvedNativeModel, Option<RuntimeModelAuthority>), NativeModelResolutionError>
-    {
-        model_selector
-            .validate_for_provider(provider)
-            .map_err(|_| {
-                NativeModelResolutionError::before_selection(
-                    NativeSubscriptionError::ModelUnavailable,
-                )
-            })?;
-        // Under gateway custody the gateway serializes its own store.
-        let _lock = if self.gateway.is_some() {
-            None
-        } else {
-            Some(
-                self.acquire_compatibility_lock(provider)
-                    .await
-                    .map_err(NativeModelResolutionError::before_selection)?,
-            )
-        };
-        super::vertical::require_vertical(provider)
-            .map_err(NativeModelResolutionError::before_selection)?
-            .resolve(self, model_selector, gate, attach, lineage)
-            .await
-    }
+    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
+        let requested = self.selected.route().requested_model();
+        let refuse = |error| NativeModelResolutionError::after_selection(requested.clone(), error);
 
-    /// Resolves one complete explicit native provider configuration under the
-    /// supplied gate: the dispatch path of [`Self::resolve_turn_scoped_provider`]
-    /// and of a windowed re-resolution.
-    ///
-    /// The literal provider route, model, credential selection, behavior, and
-    /// product policy are supplied by the caller. Resolution accepts only an
-    /// exact pinned native route, obtains fresh authority from the same model
-    /// object that will execute, and compiles through that provider's actual
-    /// Responses policy table. It fails when the selected route is not exact,
-    /// live authority cannot be revalidated, catalog facts reject the requested
-    /// behavior, or family compilation fails.
-    pub(super) async fn resolve_gated_provider(
+        let (mut model, initial) = {
+            // The gateway owns its store. Local consent is locked only through
+            // resolution, never across subsequent authority revalidation.
+            #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+            let _lock = if self.subscriptions.gateway.is_some() {
+                None
+            } else {
+                Some(
+                    self.subscriptions
+                        .acquire_compatibility_lock(self.route.notice().provider())
+                        .await
+                        .map_err(NativeModelResolutionError::before_selection)?,
+                )
+            };
+            self.route
+                .resolve(
+                    &self.subscriptions,
+                    requested.clone(),
+                    self.gate.clone(),
+                    attach,
+                    self.lineage,
+                )
+                .await
+                .map_err(refuse)?
+        };
+        let authority = if attach {
+            let mut authority = initial.ok_or_else(|| refuse(NativeSubscriptionError::Internal))?;
+            if let Some(witness) = model.evidence.admission_witness() {
+                authority = authority.with_admission_witness(witness.clone());
+            }
+            authority
+        } else {
+            model
+                .model()
+                .revalidate_runtime_authority(timestamp_now().map_err(refuse)?)
+                .await
+                .map_err(|_| {
+                    refuse(NativeSubscriptionError::ProviderAuthorityRevalidationRejected)
+                })?
+        };
+        model.model = turn_scoped(model.model, Arc::clone(&self.gate));
+        configure(&self.selected, self.route, model, authority).map_err(refuse)
+    }
+}
+
+impl NativeSubscriptions {
+    async fn resolve_once(
         &self,
         selected: SelectedProviderConfiguration,
-        gate: Arc<dyn SubscriptionRequestGate>,
+        limits: SubscriptionRequestLimits,
         lineage: SessionLineage,
+        attach: bool,
+        deadline: Instant,
     ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        let (provider, selector) = gated_provider_selection(&selected)?;
-        let resolved = self
-            .resolve_gated_native_model(provider, &selector, gate, lineage)
-            .await?;
-        let requested_model = selected.route().requested_model().clone();
-        let checked_at = timestamp_now().map_err(|error| {
-            NativeModelResolutionError::after_selection(requested_model.clone(), error)
-        })?;
-        let authority = resolved
-            .model()
-            .revalidate_runtime_authority(checked_at)
+        let requested = selected.route().requested_model();
+        let route = VERTICALS
+            .iter()
+            .copied()
+            .find(|route| {
+                route_selection(*route, requested.clone())
+                    .is_ok_and(|pins| &pins == selected.route())
+            })
+            .ok_or_else(|| {
+                NativeModelResolutionError::after_selection(
+                    requested.clone(),
+                    NativeSubscriptionError::ProviderConfigurationRejected,
+                )
+            })?;
+        let plan = ProviderResolution {
+            subscriptions: self.clone(),
+            selected,
+            route,
+            lineage,
+            gate: Arc::new(TurnScopedSubscriptionRequestGate::new(
+                limits,
+                Arc::new(SystemSubscriptionGateClock::default()),
+            )),
+        };
+        let mut resolved = tokio::time::timeout_at(deadline, plan.resolve(attach))
             .await
             .map_err(|_| {
                 NativeModelResolutionError::after_selection(
-                    requested_model,
-                    NativeSubscriptionError::ProviderAuthorityRevalidationRejected,
+                    plan.selected.route().requested_model().clone(),
+                    catalog_operation_deadline(plan.gate.as_ref()),
                 )
-            })?;
-        configure_gated_provider(&selected, provider, resolved, authority)
+            })??;
+        if resolved.model.evidence.exact.is_some() {
+            resolved.reresolution = Some(Arc::new(plan));
+        }
+        Ok(resolved)
     }
 
-    /// Local-first attach variant of [`Self::resolve_gated_provider`], behind
-    /// [`Self::resolve_turn_scoped_provider_for_attach`].
-    ///
-    /// Skips attach-time `revalidate_runtime_authority` and Claude OAuth
-    /// `refresh_if_needed`. Codex and Grok still perform authenticated catalog
-    /// discovery. First dispatch still revalidates.
-    async fn resolve_gated_provider_for_attach(
-        &self,
-        selected: SelectedProviderConfiguration,
-        gate: Arc<dyn SubscriptionRequestGate>,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        let (provider, selector) = gated_provider_selection(&selected)?;
-        let (resolved, authority) = self
-            .resolve_gated_native_model_for_attach(provider, &selector, gate)
-            .await?;
-        configure_gated_provider(&selected, provider, resolved, authority)
-    }
-
-    /// Resolves an ordinary native provider with one nonrenewable inference
-    /// budget per admitted logical root.
-    ///
-    /// Authentication and catalog requests share the supplied process-level
-    /// limits. Every root turn or session workflow receives an isolated copy of
-    /// the inference allowance and retains it until the runtime publishes that
-    /// root's terminal result.
+    /// Shares auth and catalog limits while granting each admitted logical
+    /// root one nonrenewable inference budget through its terminal result.
     ///
     /// # Errors
-    ///
-    /// Returns a typed native resolution failure when the selected route is not
-    /// exact, live authority cannot be revalidated, catalog facts reject the
-    /// requested behavior, family compilation fails, or the catalog deadline
-    /// passes.
+    /// Rejects an inexact route, unverified authority, unsupported model or
+    /// policy, or a catalog lookup that exceeded its deadline.
     pub async fn resolve_turn_scoped_provider(
         &self,
         selected: SelectedProviderConfiguration,
         limits: SubscriptionRequestLimits,
         lineage: SessionLineage,
     ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        self.resolve_turn_scoped_provider_once(
+        self.resolve_once(
             selected,
             limits,
             lineage,
-            tokio::time::Instant::now() + MODEL_CATALOG_DEADLINE,
+            false,
+            Instant::now() + MODEL_CATALOG_DEADLINE,
         )
         .await
     }
 
-    /// Resolves a spawned child's provider within its caller's startup deadline.
+    /// Local-first attach skips Claude refresh and immediate revalidation.
+    /// Codex/Grok still read authenticated catalogs. First dispatch revalidates.
     ///
+    /// # Errors
+    /// As [`Self::resolve_turn_scoped_provider`], except immediate revalidation.
+    pub async fn resolve_turn_scoped_provider_for_attach(
+        &self,
+        selected: SelectedProviderConfiguration,
+        limits: SubscriptionRequestLimits,
+    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
+        self.resolve_once(
+            selected,
+            limits,
+            SessionLineage::Root,
+            true,
+            Instant::now() + MODEL_CATALOG_DEADLINE,
+        )
+        .await
+    }
+
     /// Uses one catalog GET per operation and retries a transient lookup once,
     /// releasing the failed operation before backoff. Reserves ten seconds for
     /// creation, acknowledgement and registration within `startup_deadline`.
     ///
     /// # Errors
-    ///
-    /// Returns the same typed failures as [`Self::resolve_turn_scoped_provider`],
-    /// retaining the lookup cause when the startup budget cannot fit a retry.
+    /// As [`Self::resolve_turn_scoped_provider`], retaining the lookup cause
+    /// when the startup budget cannot fit a retry.
     pub async fn resolve_spawned_child_provider(
         &self,
         selected: SelectedProviderConfiguration,
@@ -264,165 +208,134 @@ impl NativeSubscriptions {
         startup_deadline: std::time::Instant,
     ) -> Result<ResolvedProvider, NativeModelResolutionError> {
         let single = self.clone().without_model_lookup_retries();
-        super::child::resolve(
-            |deadline| {
-                single.resolve_turn_scoped_provider_once(
-                    selected.clone(),
-                    limits,
-                    SessionLineage::SpawnedChild,
-                    deadline,
-                )
-            },
-            selected.route().requested_model(),
-            Some(tokio::time::Instant::from_std(startup_deadline)),
-            |delay| self.child_lookup_backoff(delay),
-        )
-        .await
-    }
-
-    async fn resolve_turn_scoped_provider_once(
-        &self,
-        selected: SelectedProviderConfiguration,
-        limits: SubscriptionRequestLimits,
-        lineage: SessionLineage,
-        deadline: tokio::time::Instant,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        let turn_gate = Arc::new(TurnScopedSubscriptionRequestGate::new(
-            limits,
-            Arc::new(SystemSubscriptionGateClock::default()),
-        ));
-        let gate: Arc<dyn SubscriptionRequestGate> = turn_gate.clone();
-        let resolved = tokio::time::timeout_at(
-            deadline,
-            self.resolve_gated_provider(selected.clone(), gate, lineage),
-        )
-        .await
-        .map_err(|_| {
-            NativeModelResolutionError::after_selection(
-                selected.route().requested_model().clone(),
-                catalog_operation_deadline(turn_gate.as_ref()),
+        let attempt = |deadline| {
+            single.resolve_once(
+                selected.clone(),
+                limits,
+                SessionLineage::SpawnedChild,
+                false,
+                deadline,
             )
-        })??;
-        let resolved = apply_turn_scoped_provider_gate(resolved, Arc::clone(&turn_gate))?;
-        Ok(self.with_reresolution(resolved, selected, lineage, turn_gate))
-    }
-
-    /// Local-first attach variant of [`Self::resolve_turn_scoped_provider`].
-    ///
-    /// Same turn gate and signature as dispatch resolution. Attach skips Claude
-    /// `refresh_if_needed` and runtime authority revalidation; Codex/Grok catalog
-    /// HTTP may still run. First dispatch still revalidates.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same typed native resolution failures as
-    /// [`Self::resolve_turn_scoped_provider`], except authority revalidation.
-    pub async fn resolve_turn_scoped_provider_for_attach(
-        &self,
-        selected: SelectedProviderConfiguration,
-        limits: SubscriptionRequestLimits,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        let turn_gate = Arc::new(TurnScopedSubscriptionRequestGate::new(
-            limits,
-            Arc::new(SystemSubscriptionGateClock::default()),
-        ));
-        let gate: Arc<dyn SubscriptionRequestGate> = turn_gate.clone();
-        let resolved = tokio::time::timeout(
-            MODEL_CATALOG_DEADLINE,
-            self.resolve_gated_provider_for_attach(selected.clone(), gate),
-        )
-        .await
-        .map_err(|_| {
-            NativeModelResolutionError::after_selection(
-                selected.route().requested_model().clone(),
-                catalog_operation_deadline(turn_gate.as_ref()),
+        };
+        let deadline = Instant::from_std(startup_deadline);
+        native!(
+            super::child::resolve(
+                attempt,
+                selected.route().requested_model(),
+                Some(deadline),
+                |delay| self.child_lookup_backoff(delay)
             )
-        })??;
-        let resolved = apply_turn_scoped_provider_gate(resolved, Arc::clone(&turn_gate))?;
-        Ok(self.with_reresolution(resolved, selected, SessionLineage::Root, turn_gate))
+            .await,
+            attempt(deadline).await
+        )
     }
 }
 
 #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 mod tests {
-    use super::super::NativeProvider;
-    use super::super::reresolve::tests::{BASE, resolved};
     use super::*;
+    use crate::subscriptions::{
+        NativeProvider,
+        reresolve::tests::{BASE, resolved},
+        vertical::require_vertical,
+    };
 
-    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-    /// A scripted resolution and the selection it was configured under, with
-    /// no Codex or SuperGrok catalog evidence.
-    fn inputs() -> TestResult<(
-        SelectedProviderConfiguration,
-        ResolvedNativeModel,
-        RuntimeModelAuthority,
-    )> {
-        let provider = resolved(&BASE)?;
-        let selected = provider.configured.configuration().selected().clone();
-        let authority = provider.configured.initial_authority().clone();
-        Ok((selected, provider.model, authority))
+    #[tokio::test]
+    async fn a_foreign_credential_selection_is_rejected_before_local_io()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let selected = crate::subscriptions::state::tests::child_catalog::selection()?;
+        let pins = selected.route();
+        let foreign = plakous_model::ProviderRouteSelection::new(
+            pins.protocol().clone(),
+            pins.route().clone(),
+            pins.integration_profile().clone(),
+            pins.integration_revision().clone(),
+            pins.auth_profile().clone(),
+            pins.auth_revision().clone(),
+            pins.authority_class().clone(),
+            plakous_model::CredentialSelectionId::new("other")?,
+            pins.requested_model().clone(),
+        );
+        let foreign = SelectedProviderConfiguration::new(foreign, selected.behavior().clone())?;
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("uncreated");
+        let subscriptions = NativeSubscriptions::new(
+            crate::subscriptions::SubscriptionPaths::from_xdg_state_home(&root)?,
+        );
+        let limits = SubscriptionRequestLimits::new(1, 1, 8, 1_000_000, None, 0)?;
+        let result = subscriptions
+            .resolve_turn_scoped_provider_for_attach(foreign, limits)
+            .await;
+        assert_eq!(
+            result.err(),
+            Some(NativeModelResolutionError::after_selection(
+                pins.requested_model().clone(),
+                NativeSubscriptionError::ProviderConfigurationRejected,
+            ))
+        );
+        assert!(!root.exists());
+        Ok(())
     }
 
     #[test]
-    fn missing_catalog_evidence_is_internal_for_each_responses_provider() -> TestResult {
-        for provider in [NativeProvider::Codex, NativeProvider::Xai] {
-            let (selected, resolved, authority) = inputs()?;
-            let requested = selected.route().requested_model().clone();
-            let error = configure_gated_provider(&selected, provider, resolved, authority)
-                .err()
-                .ok_or("configuration without catalog evidence")?;
+    fn configuration_requires_exact_evidence_and_policy() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // The script has no Responses evidence and disables the replay Claude requires.
+        for (provider, expected) in [
+            (NativeProvider::Codex, NativeSubscriptionError::Internal),
+            (NativeProvider::Xai, NativeSubscriptionError::Internal),
+            (
+                NativeProvider::Claude,
+                NativeSubscriptionError::ProviderConfigurationRejected,
+            ),
+        ] {
+            let fixture = resolved(&BASE)?;
+            let selected = fixture.configuration().selected().clone();
+            let authority = fixture.initial_authority().clone();
             assert_eq!(
-                error.kind(),
-                NativeSubscriptionError::Internal,
-                "{provider:?}"
+                configure(
+                    &selected,
+                    require_vertical(provider)?,
+                    fixture.model,
+                    authority
+                )
+                .err(),
+                Some(expected)
             );
-            assert_eq!(error.selected_model, Some(requested));
         }
         Ok(())
     }
 
     #[test]
-    fn a_named_tier_requires_the_exact_fresh_catalog_row() -> TestResult {
-        let (selected, resolved, authority) = inputs()?;
-        let mut behavior = selected.behavior().clone();
-        let ultrafast = plakous_model::ProviderServiceTierId::new("ultrafast")?;
-        behavior.processing_tier =
-            plakous_model::ProcessingTierDisposition::ProviderNamed(ultrafast.clone());
-        let selected = SelectedProviderConfiguration::new(selected.route().clone(), behavior)?;
-        let mut resolved = resolved;
-        resolved.service_tiers.push("priority".into());
-        let error = configure_gated_provider(&selected, NativeProvider::Codex, resolved, authority)
-            .err()
-            .ok_or("unadvertised tier was admitted")?;
-        assert_eq!(
-            error.kind(),
-            NativeSubscriptionError::ProcessingTierNotAdvertised(ultrafast)
-        );
-        let (_, mut resolved, authority) = inputs()?;
-        resolved.service_tiers.push("ultrafast".into());
-        let error = configure_gated_provider(&selected, NativeProvider::Codex, resolved, authority)
-            .err()
-            .ok_or("fixture without authenticated evidence was admitted")?;
-        assert_eq!(error.kind(), NativeSubscriptionError::Internal);
-        Ok(())
-    }
-
-    #[test]
-    fn a_claude_selection_outside_the_messages_policy_is_rejected() -> TestResult {
-        // The scripted selection disables replay, which the Claude OAuth
-        // Messages policy requires: a policy mismatch, not an identity error.
-        let (selected, resolved, authority) = inputs()?;
-        let requested = selected.route().requested_model().clone();
-        let error =
-            configure_gated_provider(&selected, NativeProvider::Claude, resolved, authority)
-                .err()
-                .ok_or("Claude configuration outside the Messages policy")?;
-        assert_eq!(
-            error.kind(),
-            NativeSubscriptionError::ProviderConfigurationRejected
-        );
-        assert_eq!(error.selected_model, Some(requested));
+    fn named_tier_requires_the_exact_fresh_row_before_compilation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tier = plakous_model::ProviderServiceTierId::new("ultrafast")?;
+        for (advertised, expected) in [
+            (
+                "priority",
+                NativeSubscriptionError::ProcessingTierNotAdvertised(tier.clone()),
+            ),
+            ("ultrafast", NativeSubscriptionError::Internal),
+        ] {
+            let mut fixture = resolved(&BASE)?;
+            let selected = fixture.configuration().selected();
+            let mut behavior = selected.behavior().clone();
+            behavior.processing_tier =
+                plakous_model::ProcessingTierDisposition::ProviderNamed(tier.clone());
+            let selected = SelectedProviderConfiguration::new(selected.route().clone(), behavior)?;
+            fixture.model.service_tiers.push(advertised.into());
+            let authority = fixture.initial_authority().clone();
+            assert_eq!(
+                configure(
+                    &selected,
+                    require_vertical(NativeProvider::Codex)?,
+                    fixture.model,
+                    authority
+                )
+                .err(),
+                Some(expected)
+            );
+        }
         Ok(())
     }
 }

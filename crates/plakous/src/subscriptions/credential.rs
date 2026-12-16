@@ -68,14 +68,16 @@ impl NativeSubscriptions {
         &self,
         provider: NativeProvider,
     ) -> Result<NativeAuthStatus, NativeSubscriptionError> {
-        if let Some(gateway) = &self.gateway {
-            super::vertical::require_vertical(provider)?;
-            return Ok(self.gateway_refresh(gateway, provider, false).await?.0);
-        }
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        let status = self.refresh_locked(provider, false).await?;
-        lock.verify()?;
-        Ok(status)
+        route!(provider, {
+            if let Some(gateway) = &self.gateway {
+                super::vertical::require_vertical(provider)?;
+                return Ok(self.gateway_refresh(gateway, provider, false).await?.0);
+            }
+            let lock = self.acquire_compatibility_lock(provider).await?;
+            let status = self.refresh_locked(provider, false).await?;
+            lock.verify()?;
+            Ok(status)
+        })
     }
 
     /// Claims one refresh grant regardless of the stored expiry and reports
@@ -88,17 +90,19 @@ impl NativeSubscriptions {
         &self,
         provider: NativeProvider,
     ) -> Result<ForcedRefresh, NativeSubscriptionError> {
-        if let Some(gateway) = &self.gateway {
-            super::vertical::require_vertical(provider)?;
-            return self.gateway_refresh_now(gateway, provider).await;
-        }
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        let status = self.refresh_locked(provider, true).await?;
-        let access_expires_at = self.access_expires_at_locked(provider).await?;
-        lock.verify()?;
-        Ok(ForcedRefresh {
-            status,
-            access_expires_at,
+        route!(provider, {
+            if let Some(gateway) = &self.gateway {
+                super::vertical::require_vertical(provider)?;
+                return self.gateway_refresh_now(gateway, provider).await;
+            }
+            let lock = self.acquire_compatibility_lock(provider).await?;
+            let status = self.refresh_locked(provider, true).await?;
+            let access_expires_at = self.access_expires_at_locked(provider).await?;
+            lock.verify()?;
+            Ok(ForcedRefresh {
+                status,
+                access_expires_at,
+            })
         })
     }
 
@@ -131,25 +135,33 @@ impl NativeSubscriptions {
         provider: NativeProvider,
         window: Duration,
     ) -> Result<bool, NativeSubscriptionError> {
-        if let Some(gateway) = &self.gateway {
-            let facts = self.gateway_facts(gateway, provider).await?;
-            if facts.status != plakous_providers::auth::custody::CustodyStatus::Ready {
-                return Err(NativeSubscriptionError::CredentialUnavailable);
-            }
-            let access_expires_at = facts
-                .access_expires_at_unix_ms
-                .ok_or(NativeSubscriptionError::CredentialUnavailable)?
-                / 1000;
-            return Ok(access_expires_at <= self.state.now()?.saturating_add(window.as_secs()));
-        }
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        let access_expires_at = self.access_expires_at_locked(provider).await?;
-        lock.verify()?;
-        Ok(access_expires_at <= self.state.now()?.saturating_add(window.as_secs()))
+        route!(
+            provider,
+            {
+                let access_expires_at = if let Some(gateway) = &self.gateway {
+                    let facts = self.gateway_facts(gateway, provider).await?;
+                    if facts.status != plakous_providers::auth::custody::CustodyStatus::Ready {
+                        return Err(NativeSubscriptionError::CredentialUnavailable);
+                    }
+                    facts
+                        .access_expires_at_unix_ms
+                        .ok_or(NativeSubscriptionError::CredentialUnavailable)?
+                        / 1000
+                } else {
+                    let lock = self.acquire_compatibility_lock(provider).await?;
+                    let access_expires_at = self.access_expires_at_locked(provider).await?;
+                    lock.verify()?;
+                    access_expires_at
+                };
+                Ok(access_expires_at <= self.state.now()?.saturating_add(window.as_secs()))
+            },
+            window
+        )
     }
 
     /// Stored access-token expiry under the held compatibility lock; opening
     /// the provider manager performs no network I/O.
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     async fn access_expires_at_locked(
         &self,
         provider: NativeProvider,
@@ -161,6 +173,7 @@ impl NativeSubscriptions {
 
     /// Runs one refresh under the held compatibility lock; `force` claims a
     /// grant even when the stored access token is still fresh.
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) async fn refresh_locked(
         &self,
         provider: NativeProvider,
@@ -177,15 +190,12 @@ impl NativeSubscriptions {
             NativeAuthStatus::Ready | NativeAuthStatus::RefreshRequired
         ) {
             let paths = self.state.clone();
-            let consent = {
-                let paths = self.state.clone();
-                let notice = Self::notice(provider)?;
-                let now = self.state.now()?;
-                run_blocking(move || paths.load_acceptance_exact(notice, now)).await??
-            };
-            let consent_generation = consent.generation.clone();
-            run_blocking(move || paths.repin_after_refresh(provider, &consent_generation))
-                .await??;
+            let notice = Self::notice(provider)?;
+            run_blocking(move || {
+                let consent = paths.load_acceptance_exact(notice, paths.now()?)?;
+                paths.repin_after_refresh(provider, &consent.generation)
+            })
+            .await??;
         }
         Ok(status)
     }
@@ -201,12 +211,14 @@ impl NativeSubscriptions {
         &self,
         provider: NativeProvider,
     ) -> Result<NativeAuthStatus, NativeSubscriptionError> {
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        let status = super::vertical::require_vertical(provider)?
-            .revoke(self)
-            .await?;
-        lock.verify()?;
-        Ok(status)
+        route!(provider, {
+            let lock = self.acquire_compatibility_lock(provider).await?;
+            let status = super::vertical::require_vertical(provider)?
+                .revoke(self)
+                .await?;
+            lock.verify()?;
+            Ok(status)
+        })
     }
 
     /// Retires local credential and login-recovery state without acceptance or
@@ -223,18 +235,20 @@ impl NativeSubscriptions {
         &self,
         provider: NativeProvider,
     ) -> Result<NativeAuthStatus, NativeSubscriptionError> {
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        let status = self.logout_local_unlocked(provider).await?;
-        lock.verify()?;
-        if matches!(
-            status,
-            NativeAuthStatus::Revoked | NativeAuthStatus::SignedOut
-        ) {
-            let paths = self.state.clone();
-            run_blocking(move || paths.retire_login_recovery(provider)).await??;
-        }
-        lock.verify()?;
-        Ok(status)
+        route!(provider, {
+            let lock = self.acquire_compatibility_lock(provider).await?;
+            let status = self.logout_local_unlocked(provider).await?;
+            lock.verify()?;
+            if matches!(
+                status,
+                NativeAuthStatus::Revoked | NativeAuthStatus::SignedOut
+            ) {
+                let paths = self.state.clone();
+                run_blocking(move || paths.retire_login_recovery(provider)).await??;
+            }
+            lock.verify()?;
+            Ok(status)
+        })
     }
 
     /// Replaces a newer build's login state after the operator explicitly
@@ -249,31 +263,34 @@ impl NativeSubscriptions {
         &self,
         provider: NativeProvider,
     ) -> Result<NativeAuthStatus, NativeSubscriptionError> {
-        let lock = self.acquire_compatibility_lock(provider).await?;
-        if !self.written_by_newer_build_unlocked(provider).await? {
-            let status = self.status_unlocked(provider).await?.credential();
+        route!(provider, {
+            let lock = self.acquire_compatibility_lock(provider).await?;
+            if !self.written_by_newer_build_unlocked(provider).await? {
+                let status = self.status_unlocked(provider).await?.credential();
+                lock.verify()?;
+                return Ok(status);
+            }
+            let status = if self.offline_credential_unlocked(provider).await?
+                == NativeAuthStatus::WrittenByNewerBuild
+            {
+                self.logout_local_unlocked(provider).await?
+            } else {
+                self.offline_credential_unlocked(provider).await?
+            };
             lock.verify()?;
-            return Ok(status);
-        }
-        let status = if self.offline_credential_unlocked(provider).await?
-            == NativeAuthStatus::WrittenByNewerBuild
-        {
-            self.logout_local_unlocked(provider).await?
-        } else {
-            self.offline_credential_unlocked(provider).await?
-        };
-        lock.verify()?;
-        let paths = self.state.clone();
-        let notice = Self::notice(provider)?;
-        run_blocking(move || {
-            paths.retire_login_recovery(provider)?;
-            paths.retire_newer_receipt(notice)
+            let paths = self.state.clone();
+            let notice = Self::notice(provider)?;
+            run_blocking(move || {
+                paths.retire_login_recovery(provider)?;
+                paths.retire_newer_receipt(notice)
+            })
+            .await??;
+            lock.verify()?;
+            Ok(status)
         })
-        .await??;
-        lock.verify()?;
-        Ok(status)
     }
 
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) async fn logout_local_unlocked(
         &self,
         provider: NativeProvider,

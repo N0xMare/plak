@@ -1,8 +1,9 @@
-#[cfg(test)]
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+use super::SubscriptionState;
+#[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
 use super::child;
-use super::{Arc, Duration, NativeSubscriptionError, SubscriptionPaths, fmt};
-pub use super::{login::PendingNativeLogin, telemetry::install_credential_telemetry};
-use support::{Future, SubscriptionState, SystemTime, Timestamp, UNIX_EPOCH};
+use super::{Duration, NativeProvider, NativeSubscriptionError, SubscriptionPaths, Timestamp, fmt};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 // Refresh/setup plus the bounded catalog lookup and cleanup margin.
 pub(super) const MODEL_CATALOG_DEADLINE: Duration = Duration::from_secs(120);
@@ -14,8 +15,12 @@ pub(super) const MODEL_CATALOG_DEADLINE: Duration = Duration::from_secs(120);
 /// provider-native route object.
 #[derive(Clone)]
 pub struct NativeSubscriptions {
-    pub(super) usage_fixture: super::usage::test_usage::Fixture,
-    #[cfg(test)]
+    #[cfg(all(
+        feature = "test-support",
+        any(feature = "codex", feature = "grok", feature = "claude")
+    ))]
+    pub(super) usage_fixture: Option<std::sync::Arc<super::usage::test_usage::Read>>,
+    #[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
     pub(super) child_backoff: Option<child::BackoffHook>,
     #[cfg(all(test, feature = "codex"))]
     pub(super) codex_test_transport: Option<(
@@ -32,9 +37,13 @@ pub struct NativeSubscriptions {
     #[cfg(all(test, feature = "claude"))]
     pub(super) claude_test_session: Option<plakous_model::SessionId>,
     pub(super) catalog_retries: bool,
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) state: SubscriptionState,
-    pub(super) exchange_observer: Option<Arc<dyn plakous_providers::transport::ExchangeObserver>>,
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    pub(super) exchange_observer:
+        Option<std::sync::Arc<dyn plakous_providers::transport::ExchangeObserver>>,
     /// The credential gateway holding these logins, under gateway custody.
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) gateway: Option<super::custody::SubscriptionGateway>,
 }
 
@@ -47,21 +56,23 @@ impl NativeSubscriptions {
     /// Refuses an omitted/different vertical and unsafe or foreign state.
     pub async fn upstream_account_fingerprint(
         &self,
-        provider: super::NativeProvider,
+        provider: NativeProvider,
     ) -> Result<Option<plakous_model::Digest>, NativeSubscriptionError> {
-        let vertical = super::vertical::require_vertical(provider)?;
-        self.state.require_provider(provider)?;
-        self.require_local_custody()?;
-        let state = self.state.clone();
-        if !run_blocking(move || state.layout_exists()).await?? {
-            return Ok(None);
-        }
-        let Some(lock) = self.try_acquire_compatibility_lock(provider).await? else {
-            return Ok(None);
-        };
-        let fingerprint = vertical.upstream_account_fingerprint(self).await?;
-        lock.verify()?;
-        Ok(fingerprint)
+        route!(provider, {
+            let vertical = super::vertical::require_vertical(provider)?;
+            self.state.require_provider(provider)?;
+            self.require_local_custody()?;
+            let state = self.state.clone();
+            if !run_blocking(move || state.layout_exists()).await?? {
+                return Ok(None);
+            }
+            let Some(lock) = self.try_acquire_compatibility_lock(provider).await? else {
+                return Ok(None);
+            };
+            let fingerprint = vertical.upstream_account_fingerprint(self).await?;
+            lock.verify()?;
+            Ok(fingerprint)
+        })
     }
     /// Lists local names from the exact vertical's private account directory.
     /// Hidden trash and invalid names are not accounts. No credentials are read.
@@ -70,13 +81,11 @@ impl NativeSubscriptions {
     /// Refuses an omitted vertical and unsafe directory ancestors.
     pub async fn named_accounts(
         &self,
-        provider: super::NativeProvider,
+        provider: NativeProvider,
     ) -> Result<Vec<String>, NativeSubscriptionError> {
-        super::vertical::require_vertical(provider)?;
-        self.state.require_provider(provider)?;
-        self.require_local_custody()?;
-        let state = self.state.clone();
-        run_blocking(move || state.named_accounts(provider)).await?
+        self.named_accounts_bounded(provider, usize::MAX)
+            .await
+            .map(|(names, _, _)| names)
     }
 
     /// Lists at most `maximum` directory entries, reporting a truncated scan.
@@ -86,14 +95,20 @@ impl NativeSubscriptions {
     /// Refuses an omitted vertical and unsafe directory ancestors.
     pub async fn named_accounts_bounded(
         &self,
-        provider: super::NativeProvider,
+        provider: NativeProvider,
         maximum: usize,
     ) -> Result<(Vec<String>, usize, bool), NativeSubscriptionError> {
-        super::vertical::require_vertical(provider)?;
-        self.state.require_provider(provider)?;
-        self.require_local_custody()?;
-        let state = self.state.clone();
-        run_blocking(move || state.named_accounts_bounded(provider, maximum)).await?
+        route!(
+            provider,
+            {
+                super::vertical::require_vertical(provider)?;
+                self.state.require_provider(provider)?;
+                self.require_local_custody()?;
+                let state = self.state.clone();
+                run_blocking(move || state.named_accounts_bounded(provider, maximum)).await?
+            },
+            maximum
+        )
     }
     /// Reports whether this selected named account exists, without creating it.
     /// Bare defaults always exist as selections, even when signed out.
@@ -102,22 +117,24 @@ impl NativeSubscriptions {
     /// Refuses an omitted/different vertical and unsafe storage.
     pub async fn account_exists(
         &self,
-        provider: super::NativeProvider,
+        provider: NativeProvider,
     ) -> Result<bool, NativeSubscriptionError> {
-        super::vertical::require_vertical(provider)?;
-        self.state.require_provider(provider)?;
-        if !self.state.is_named() {
-            return Ok(true);
-        }
-        if let Some(gateway) = &self.gateway {
-            return match self.gateway_facts(gateway, provider).await {
-                Ok(_) => Ok(true),
-                Err(NativeSubscriptionError::CredentialUnavailable) => Ok(false),
-                Err(error) => Err(error),
-            };
-        }
-        let state = self.state.clone();
-        run_blocking(move || state.layout_exists()).await?
+        route!(provider, {
+            super::vertical::require_vertical(provider)?;
+            self.state.require_provider(provider)?;
+            if !self.state.is_named() {
+                return Ok(true);
+            }
+            if let Some(gateway) = &self.gateway {
+                return match self.gateway_facts(gateway, provider).await {
+                    Ok(_) => Ok(true),
+                    Err(NativeSubscriptionError::CredentialUnavailable) => Ok(false),
+                    Err(error) => Err(error),
+                };
+            }
+            let state = self.state.clone();
+            run_blocking(move || state.layout_exists()).await?
+        })
     }
     /// Selects one named account without creating its directory or reading credentials.
     ///
@@ -125,12 +142,20 @@ impl NativeSubscriptions {
     /// Rejects invalid names and mismatched subscription selections.
     pub fn for_named_account(
         &self,
-        provider: super::NativeProvider,
+        provider: NativeProvider,
         name: &str,
     ) -> Result<Self, NativeSubscriptionError> {
-        let mut selected = self.clone();
-        selected.state = self.state.for_named_account(provider, name)?;
-        Ok(selected)
+        native!(
+            {
+                let mut selected = self.clone();
+                selected.state = self.state.for_named_account(provider, name)?;
+                Ok(selected)
+            },
+            {
+                let _ = name;
+                Err(NativeSubscriptionError::NotCompiled(provider))
+            }
+        )
     }
 
     /// Creates a missing named directory for an explicit login attempt.
@@ -142,15 +167,17 @@ impl NativeSubscriptions {
     /// Refuses unsafe paths or a different selected vertical.
     pub async fn create_account_for_login(
         &self,
-        provider: super::NativeProvider,
+        provider: NativeProvider,
     ) -> Result<Self, NativeSubscriptionError> {
-        super::vertical::require_vertical(provider)?;
-        self.state.require_provider(provider)?;
-        self.require_local_custody()?;
-        let mut selected = self.clone();
-        let state = self.state.clone();
-        selected.state = run_blocking(move || state.create_account_for_login()).await??;
-        Ok(selected)
+        route!(provider, {
+            super::vertical::require_vertical(provider)?;
+            self.state.require_provider(provider)?;
+            self.require_local_custody()?;
+            let mut selected = self.clone();
+            let state = self.state.clone();
+            selected.state = run_blocking(move || state.create_account_for_login()).await??;
+            Ok(selected)
+        })
     }
 
     /// Removes only a named slot proved signed out, under its compatibility lock.
@@ -159,23 +186,27 @@ impl NativeSubscriptions {
     /// Defaults, credential-bearing slots, unsafe paths and busy writers refuse.
     pub async fn remove_signed_out_account(
         &self,
-        provider: super::NativeProvider,
+        provider: NativeProvider,
     ) -> Result<(), NativeSubscriptionError> {
-        self.state.require_named()?;
-        let lock = self
-            .try_acquire_compatibility_lock(provider)
-            .await?
-            .ok_or(NativeSubscriptionError::AccountBusy)?;
-        let state = self.state.clone();
-        let profile = Self::notice(provider)?.profile_id();
-        run_blocking(move || state.require_signed_out_for_removal(provider, profile)).await??;
-        let state = self.state.clone();
-        run_blocking(move || state.remove_named_directory(&lock)).await?
+        route!(provider, {
+            self.state.require_named()?;
+            let lock = self
+                .try_acquire_compatibility_lock(provider)
+                .await?
+                .ok_or(NativeSubscriptionError::AccountBusy)?;
+            let state = self.state.clone();
+            let profile = Self::notice(provider)?.profile_id();
+            run_blocking(move || state.require_signed_out_for_removal(provider, profile)).await??;
+            let state = self.state.clone();
+            run_blocking(move || state.remove_named_directory(&lock)).await?
+        })
     }
 
-    pub(super) fn from_state(state: SubscriptionState) -> Self {
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    pub(super) const fn from_state(state: SubscriptionState) -> Self {
         Self {
-            usage_fixture: super::usage::test_usage::EMPTY,
+            #[cfg(feature = "test-support")]
+            usage_fixture: None,
             #[cfg(test)]
             child_backoff: None,
             #[cfg(all(test, feature = "codex"))]
@@ -194,23 +225,17 @@ impl NativeSubscriptions {
     }
     /// Creates the curated facade without filesystem or network I/O.
     #[must_use]
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub const fn new(paths: SubscriptionPaths) -> Self {
+        Self::from_state(SubscriptionState::new(paths))
+    }
+
+    /// Creates the curated facade without filesystem or network I/O.
+    #[must_use]
+    #[cfg(not(any(feature = "codex", feature = "grok", feature = "claude")))]
+    pub fn new(_paths: SubscriptionPaths) -> Self {
         Self {
-            usage_fixture: super::usage::test_usage::EMPTY,
-            #[cfg(test)]
-            child_backoff: None,
-            #[cfg(all(test, feature = "codex"))]
-            codex_test_transport: None,
-            #[cfg(all(test, feature = "grok"))]
-            xai_test_transport: None,
-            #[cfg(all(test, feature = "claude"))]
-            claude_test_transport: None,
-            #[cfg(all(test, feature = "claude"))]
-            claude_test_session: None,
-            state: SubscriptionState::new(paths),
-            exchange_observer: None,
             catalog_retries: true,
-            gateway: None,
         }
     }
 
@@ -218,28 +243,54 @@ impl NativeSubscriptions {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     #[must_use]
-    pub fn with_clock(mut self, clock: Arc<dyn plakous_model::Clock>) -> Self {
-        self.state = self.state.with_clock(clock);
-        self
+    pub fn with_clock(self, clock: std::sync::Arc<dyn plakous_model::Clock>) -> Self {
+        native!(
+            Self {
+                state: self.state.with_clock(clock),
+                ..self
+            },
+            {
+                drop(clock);
+                self
+            }
+        )
     }
 
     /// Uses one physical attempt per model lookup, including background refresh.
     /// Child binding may retry the whole operation after releasing its authority;
     /// receipt renewals are always single-attempt.
     #[must_use]
-    pub fn without_model_lookup_retries(mut self) -> Self {
+    pub const fn without_model_lookup_retries(mut self) -> Self {
         self.catalog_retries = false;
         self
     }
 
     /// Attaches passive observation to Claude and Grok inference, never auth exchanges.
+    #[cfg(any(
+        feature = "codex",
+        feature = "grok",
+        feature = "claude",
+        feature = "openai",
+        feature = "xai",
+        feature = "anthropic",
+        feature = "openrouter",
+        feature = "web-fetch"
+    ))]
     #[must_use]
     pub fn with_exchange_observer(
-        mut self,
-        observer: Option<Arc<dyn plakous_providers::transport::ExchangeObserver>>,
+        self,
+        observer: Option<std::sync::Arc<dyn plakous_providers::transport::ExchangeObserver>>,
     ) -> Self {
-        self.exchange_observer = observer;
-        self
+        native!(
+            Self {
+                exchange_observer: observer,
+                ..self
+            },
+            {
+                drop(observer);
+                self
+            }
+        )
     }
 }
 
@@ -249,6 +300,7 @@ impl fmt::Debug for NativeSubscriptions {
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 pub(super) fn unix_now() -> Result<u64, NativeSubscriptionError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -266,6 +318,7 @@ pub(super) fn timestamp_now() -> Result<Timestamp, NativeSubscriptionError> {
 
 /// Runs a claimed refresh as its own task: a dropped caller (a usage-read
 /// timeout, a closed menu) never strands a started claim mid-exchange.
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 pub(super) async fn detached<F>(refresh: F) -> Result<F::Output, NativeSubscriptionError>
 where
     F: Future + Send + 'static,
@@ -284,30 +337,4 @@ where
     tokio::task::spawn_blocking(operation)
         .await
         .map_err(|_| NativeSubscriptionError::Internal)
-}
-
-pub(super) mod support {
-    pub(in crate::subscriptions) use super::super::model_catalog::catalog_operation_deadline;
-    pub(in crate::subscriptions) use super::super::scope::apply_turn_scoped_provider_gate;
-    pub(in crate::subscriptions) use super::super::state::{
-        LoadedAcceptance, LoginRecoveryOperation, PrivateFilesystemLock, SubscriptionState,
-    };
-    pub(in crate::subscriptions) use super::super::telemetry::credential_refresh_observer;
-    pub(in crate::subscriptions) use super::{
-        MODEL_CATALOG_DEADLINE, detached, run_blocking, timestamp_now, unix_now,
-    };
-    pub(in crate::subscriptions) use plakous_model::subscription_limit::{
-        InMemorySubscriptionRequestGate, SubscriptionLimitSnapshot,
-    };
-    pub(in crate::subscriptions) use plakous_model::{
-        CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
-        LanguageModel, ResolvedModelDescriptor, RuntimeAdmissionWitness, RuntimeModelAuthority,
-        SubscriptionUsageCredentialState, SubscriptionUsageUnavailable, Timestamp,
-    };
-    #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
-    pub(in crate::subscriptions) use plakous_model::{ModelError, ModelPreparationContext};
-    pub(in crate::subscriptions) use std::{
-        future::Future,
-        time::{SystemTime, UNIX_EPOCH},
-    };
 }

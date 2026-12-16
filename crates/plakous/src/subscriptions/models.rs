@@ -179,8 +179,6 @@ pub enum CatalogPublicationSkipped {
 }
 
 /// How to select one account-admitted model during gated catalog resolution.
-///
-/// Resolution consumes it through `NativeSubscriptions::resolve_gated_native_model`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeModelSelector {
     /// Resolve exactly the supplied model identifier.

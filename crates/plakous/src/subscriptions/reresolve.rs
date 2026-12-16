@@ -8,42 +8,8 @@
 //! session, the login or the model changed.
 
 use super::{
-    Arc, NativeModelResolutionError, NativeSubscriptionError, NativeSubscriptions,
-    ResolvedProvider, SelectedProviderConfiguration, SessionLineage, SubscriptionRequestGate,
-    Timestamp, TurnScopedSubscriptionRequestGate, scope::apply_turn_scoped_provider_gate,
+    Arc, NativeModelResolutionError, NativeSubscriptionError, ResolvedProvider, Timestamp,
 };
-
-/// What a fresh resolution of the same model needs: the facade, the exact
-/// selection, its lineage and the turn-scoped gate whose permits and live
-/// inference roots the fresh model must share.
-pub(super) struct Reresolution {
-    subscriptions: NativeSubscriptions,
-    selected: SelectedProviderConfiguration,
-    lineage: SessionLineage,
-    gate: Arc<TurnScopedSubscriptionRequestGate>,
-}
-
-impl NativeSubscriptions {
-    /// Attaches a re-resolution handle to a turn-scoped resolution whose
-    /// evidence is windowed (Codex, SuperGrok). Claude OAuth has none.
-    pub(super) fn with_reresolution(
-        &self,
-        mut resolved: ResolvedProvider,
-        selected: SelectedProviderConfiguration,
-        lineage: SessionLineage,
-        gate: Arc<TurnScopedSubscriptionRequestGate>,
-    ) -> ResolvedProvider {
-        if resolved.model.evidence.exact.is_some() {
-            resolved.reresolution = Some(Arc::new(Reresolution {
-                subscriptions: self.clone(),
-                selected,
-                lineage,
-                gate,
-            }));
-        }
-        resolved
-    }
-}
 
 impl ResolvedProvider {
     /// Returns the end of the admitted catalog evidence window of a
@@ -79,12 +45,7 @@ impl ResolvedProvider {
                 NativeSubscriptionError::ProviderConfigurationRejected,
             ));
         };
-        let gate: Arc<dyn SubscriptionRequestGate> = handle.gate.clone();
-        let fresh = handle
-            .subscriptions
-            .resolve_gated_provider(handle.selected.clone(), gate, handle.lineage)
-            .await?;
-        let mut fresh = apply_turn_scoped_provider_gate(fresh, Arc::clone(&handle.gate))?;
+        let mut fresh = handle.resolve(false).await?;
         if !self.admits_fresh(&fresh) {
             return Err(NativeModelResolutionError::after_selection(
                 self.selected_model().clone(),

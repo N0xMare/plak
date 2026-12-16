@@ -9,17 +9,14 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use plakous_model::{
-    Actor, AttemptId, CachePolicy, CancellationToken, CapacityCertificate, CapacityRule, Clock,
-    ConfiguredLanguageModel, ContentBlock, ContextAdmissionRequirement, ContextContract,
-    ContextEvidenceSource, ConversationItem, ConversationView, CountCertificateKind, Digest,
-    DigestDomain, EntryId, EvidenceFreshness, FixedClock, GenerationLimits,
-    LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelCallContext,
-    ModelPreparationContext, ModelRequest, OutputBoundDisposition, OutputPolicy,
-    ParallelToolDisposition, ProtocolId, Provenance, ProviderBehaviorConfiguration,
-    ProviderProfileRevisionId, ProviderStorageDisposition, ReasoningEffortDisposition,
-    ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata,
-    ResponseStateDisposition, RetentionDisposition, RunId, RuntimeModelAuthority, TextBlock,
-    Timestamp, ToolChoice, ToolPresentationMode, TurnId, ValidationMode,
+    CachePolicy, CapacityCertificate, CapacityRule, Clock, ConfiguredLanguageModel,
+    ContextAdmissionRequirement, ContextContract, ContextEvidenceSource, CountCertificateKind,
+    Digest, DigestDomain, EvidenceFreshness, FixedClock, LocalDurabilityDisposition,
+    MeasurementCertificate, ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy,
+    ParallelToolDisposition, ProtocolId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
+    ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
+    RuntimeModelAuthority, Timestamp, ToolChoice, ToolPresentationMode,
 };
 use plakous_providers::auth::api_key::CredentialProviderTag;
 use plakous_providers::auth::custody::{
@@ -32,7 +29,6 @@ use plakous_providers::openrouter::{
     OpenRouterRetentionPolicy,
 };
 use plakous_providers::transport::{Client, Limits, Origin};
-use uuid::Uuid;
 
 use super::{Respond, TestResult, upstream_with};
 use crate::gateway::GatewayCustody;
@@ -215,48 +211,13 @@ async fn configured(
 /// One Chat round.
 async fn dispatch(configured: &ConfiguredLanguageModel) -> TestResult {
     let now = review_clock()?.now();
-    let attempt = AttemptId::try_from(Uuid::from_u128(3))?;
-    let request = ModelRequest::builder(
-        configured.configuration().selected_identity(),
-        configured.configuration().effective_identity(),
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(6))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("fixture prompt", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(1))?,
-            TurnId::try_from(Uuid::from_u128(2))?,
-            attempt,
-            now,
-        ),
-    )
-    .tool_choice(ToolChoice::None)
-    .limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?)
-    .resolved_harness_plan_identity(Digest::sha256(
-        DigestDomain::ResolvedHarnessPlan,
-        1,
-        &[b"fixture-harness-plan"],
-    )?)
-    .build()?;
-    let model = configured.model();
-    let plan = configured
-        .registered()
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
-    let authority = model.clone().revalidate_runtime_authority(now).await?;
-    let call = model.prepare_call(plan, ModelPreparationContext::new(authority, now))?;
+    let (call, context) = super::key_call(configured, now, 64, |request| {
+        request.tool_choice(ToolChoice::None)
+    })
+    .await?;
     // The wire bytes are the evidence; the fixture's stream need not satisfy
     // the lane's terminal accounting.
-    if let Ok(mut stream) = call
-        .start(ModelCallContext::new(
-            attempt,
-            CancellationToken::new(),
-            None,
-        ))
-        .await
-    {
+    if let Ok(mut stream) = call.start(context).await {
         while stream.next().await.is_some() {}
     }
     Ok(())

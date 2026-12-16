@@ -9,16 +9,12 @@ use std::sync::Arc;
 
 use futures_util::StreamExt as _;
 use plakous_model::{
-    Actor, AttemptId, CachePolicy, CancellationToken, CapabilityRequirement,
-    ConfiguredLanguageModel, ContentBlock, ContextAdmissionRequirement, ConversationItem,
-    ConversationView, Digest, DigestDomain, EntryId, GenerationLimits, LocalDurabilityDisposition,
-    ModelAdapterProfileId, ModelCallContext, ModelPreparationContext, ModelRequest,
-    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, Provenance,
-    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
-    ReasoningEffort, ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
-    ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata, ResponseStateDisposition,
-    RetentionDisposition, RunId, SystemClock, TextBlock, ToolChoice, ToolPresentationMode, TurnId,
-    ValidationMode,
+    CachePolicy, CapabilityRequirement, ConfiguredLanguageModel, ContextAdmissionRequirement,
+    LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy,
+    ParallelToolDisposition, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderStorageDisposition, ReasoningEffort, ReasoningEffortDisposition,
+    ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition,
+    ResponseStateDisposition, RetentionDisposition, SystemClock, ToolChoice, ToolPresentationMode,
 };
 use plakous_providers::anthropic::{AnthropicKeySource, AnthropicLanguageModel, ApiKey};
 use plakous_providers::auth::api_key::{CredentialProviderTag, StaticApiKeySource};
@@ -27,9 +23,8 @@ use plakous_providers::auth::custody::{
     LocalKeyStore,
 };
 use plakous_providers::transport::{Client, Limits, Origin};
-use uuid::Uuid;
 
-use super::{Respond, TestResult, upstream_with};
+use super::{Respond, TestResult, key_binding as binding, upstream_with};
 use crate::gateway::GatewayCustody;
 use crate::gateway::pins::anthropic::{
     ANTHROPIC_API_CREDENTIAL_HEADERS, ANTHROPIC_API_UPSTREAM_PINS,
@@ -148,65 +143,20 @@ fn configured(
     )?)
 }
 
-/// The non-secret binding a host freezes for a configured model.
-fn binding(configured: &ConfiguredLanguageModel) -> impl PartialEq + std::fmt::Debug {
-    let authority = configured.initial_authority();
-    (
-        configured.configuration().selected_identity(),
-        configured.configuration().effective_identity(),
-        authority.account_binding(),
-        authority.credential_authority_binding(),
-        authority.credential_generation(),
-    )
-}
-
 /// One Messages round.
 async fn dispatch(configured: &ConfiguredLanguageModel) -> TestResult {
     let now = plakous_model::Clock::now(&SystemClock);
-    let attempt = AttemptId::try_from(Uuid::from_u128(3))?;
-    let request = ModelRequest::builder(
-        configured.configuration().selected_identity(),
-        configured.configuration().effective_identity(),
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(6))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("fixture prompt", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(1))?,
-            TurnId::try_from(Uuid::from_u128(2))?,
-            attempt,
-            now,
-        ),
-    )
-    .reasoning(ReasoningPolicy::Enabled {
-        effort: Some(ReasoningEffort::Low),
-        requirement: CapabilityRequirement::Required,
+    let (call, context) = super::key_call(configured, now, 64, |request| {
+        request
+            .reasoning(ReasoningPolicy::Enabled {
+                effort: Some(ReasoningEffort::Low),
+                requirement: CapabilityRequirement::Required,
+            })
+            .tool_choice(ToolChoice::None)
+            .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
     })
-    .tool_choice(ToolChoice::None)
-    .limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?)
-    .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
-    .resolved_harness_plan_identity(Digest::sha256(
-        DigestDomain::ResolvedHarnessPlan,
-        1,
-        &[b"fixture-harness-plan"],
-    )?)
-    .build()?;
-    let model = configured.model();
-    let plan = configured
-        .registered()
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
-    let authority = model.clone().revalidate_runtime_authority(now).await?;
-    let call = model.prepare_call(plan, ModelPreparationContext::new(authority, now))?;
-    let mut stream = call
-        .start(ModelCallContext::new(
-            attempt,
-            CancellationToken::new(),
-            None,
-        ))
-        .await?;
+    .await?;
+    let mut stream = call.start(context).await?;
     while let Some(event) = stream.next().await {
         event?;
     }

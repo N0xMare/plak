@@ -1,13 +1,20 @@
-//! Sealed native verticals; absent entries refuse before state or transport work.
+//! Only compiled verticals participate in both lookup and exact route selection.
 use super::{
-    Arc, CompatibilityNotice, CompiledProviderConfiguration, NativeAuthStatus, NativeLoginMode,
-    NativeModelResolutionError, NativeModelSelector, NativeModelSummary, NativeProvider,
-    NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, ResolvedNativeModel,
-    RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage, SubscriptionRequestGate,
+    Arc, CompatibilityNotice, CompiledProviderConfiguration, ModelId, NativeProvider,
+    NativeSubscriptionError, NativeSubscriptions, ResolvedNativeModel, RuntimeModelAuthority,
+    SelectedProviderConfiguration, SessionLineage, SubscriptionRequestGate,
+};
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+use super::{
+    NativeAuthStatus, NativeLoginMode, NativeModelSummary, PendingNativeLogin,
     SubscriptionUsageRead,
 };
-pub(super) type NativeFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+pub(super) type NativeFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub(super) type Operation<'a, T> = NativeFuture<'a, Result<T, NativeSubscriptionError>>;
+pub(super) type Resolution = (ResolvedNativeModel, Option<RuntimeModelAuthority>);
+
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 macro_rules! compatibility_notice {
     ($profile:path $(, $secondary:ident)?) => {
         fn notice(&self) -> CompatibilityNotice {
@@ -29,6 +36,7 @@ macro_rules! compatibility_notice {
     (@secondary $profile:ident) => { None };
     (@secondary $profile:ident, $method:ident) => { Some($profile.$method()) };
 }
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 pub(super) use compatibility_notice;
 
 pub(super) trait NativeVertical: Sync {
@@ -36,90 +44,81 @@ pub(super) trait NativeVertical: Sync {
     fn notice(&self) -> CompatibilityNotice;
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable;
     fn maximum_output_tokens(&self, model: &str) -> Option<u32>;
-    fn offline_status<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>>;
-    fn upstream_account_fingerprint<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<Option<plakous_model::Digest>, NativeSubscriptionError>>;
-    fn access_expires_at<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<u64, NativeSubscriptionError>>;
-    fn refresh<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-        force: bool,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>>;
-    fn revoke<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>>;
-    fn logout<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>>;
-    fn catalog<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-        gate: Arc<dyn SubscriptionRequestGate>,
-    ) -> NativeFuture<'a, Result<Vec<NativeModelSummary>, NativeSubscriptionError>>;
     fn resolve<'a>(
         &self,
         subscriptions: &'a NativeSubscriptions,
-        model_selector: &'a NativeModelSelector,
+        model: ModelId,
         gate: Arc<dyn SubscriptionRequestGate>,
         attach: bool,
         lineage: SessionLineage,
-    ) -> NativeFuture<
-        'a,
-        Result<(ResolvedNativeModel, Option<RuntimeModelAuthority>), NativeModelResolutionError>,
-    >;
-    fn begin_login<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-        mode: NativeLoginMode,
-        replaced_unusable: bool,
-    ) -> NativeFuture<'a, Result<PendingNativeLogin, NativeSubscriptionError>>;
+    ) -> Operation<'a, Resolution>;
     fn configure(
         &self,
         selected: &SelectedProviderConfiguration,
         resolved: &ResolvedNativeModel,
         authority: &RuntimeModelAuthority,
-    ) -> Result<CompiledProviderConfiguration, NativeModelResolutionError>;
+    ) -> Result<CompiledProviderConfiguration, NativeSubscriptionError>;
+
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    fn offline_status<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, NativeAuthStatus>;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    fn upstream_account_fingerprint<'a>(
+        &self,
+        s: &'a NativeSubscriptions,
+    ) -> Operation<'a, Option<plakous_model::Digest>>;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    fn access_expires_at<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, u64>;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    fn refresh<'a>(
+        &self,
+        s: &'a NativeSubscriptions,
+        force: bool,
+    ) -> Operation<'a, NativeAuthStatus>;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    fn revoke<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, NativeAuthStatus>;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    fn logout<'a>(&self, s: &'a NativeSubscriptions) -> Operation<'a, NativeAuthStatus>;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    fn catalog<'a>(
+        &self,
+        s: &'a NativeSubscriptions,
+        gate: Arc<dyn SubscriptionRequestGate>,
+    ) -> Operation<'a, Vec<NativeModelSummary>>;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+    fn begin_login<'a>(
+        &self,
+        s: &'a NativeSubscriptions,
+        mode: NativeLoginMode,
+        replaced: bool,
+    ) -> Operation<'a, PendingNativeLogin>;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     fn usage_reader<'a>(
         &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<
-        'a,
-        Result<NativeFuture<'static, SubscriptionUsageRead>, NativeSubscriptionError>,
-    >;
-    /// The opened login a gateway serves facts, fields and refresh from.
+        s: &'a NativeSubscriptions,
+    ) -> Operation<'a, NativeFuture<'static, SubscriptionUsageRead>>;
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     fn login_custody<'a>(
         &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<Arc<dyn super::custody::LoginCustody>, NativeSubscriptionError>>;
+        s: &'a NativeSubscriptions,
+    ) -> Operation<'a, Arc<dyn super::custody::LoginCustody>>;
 }
-pub(super) struct NativeVerticalEntry {
-    pub(super) provider: NativeProvider,
-    pub(super) vertical: &'static dyn NativeVertical,
-}
-const VERTICALS: &[&NativeVerticalEntry] = &[
+
+pub(super) const VERTICALS: &[&dyn NativeVertical] = &[
     #[cfg(feature = "codex")]
-    &super::codex::ENTRY,
+    &super::codex::Vertical,
     #[cfg(feature = "grok")]
-    &super::grok::ENTRY,
+    &super::grok::Vertical,
     #[cfg(feature = "claude")]
-    &super::claude::ENTRY,
+    &super::claude::Vertical,
 ];
+
 pub(super) fn vertical(provider: NativeProvider) -> Option<&'static dyn NativeVertical> {
     VERTICALS
         .iter()
-        .find(|entry| entry.provider == provider)
-        .map(|entry| entry.vertical)
+        .copied()
+        .find(|route| route.notice().provider == provider)
 }
+
 pub(super) fn require_vertical(
     provider: NativeProvider,
 ) -> Result<&'static dyn NativeVertical, NativeSubscriptionError> {

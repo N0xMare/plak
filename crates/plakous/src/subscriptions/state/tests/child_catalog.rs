@@ -480,6 +480,9 @@ async fn spawned_child_resolves_through_the_real_codex_catalog_and_releases_back
                 Instant::now() + Duration::from_secs(120),
             )
             .await;
+        if let Ok(provider) = &result {
+            provider.require_native_tool_mode(NativeToolMode::Direct)?;
+        }
         assert_eq!(
             result.is_ok(),
             statuses.last() == Some(&200),

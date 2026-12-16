@@ -4,7 +4,7 @@ use super::{
     Arc, CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
     LanguageModel, ModelId, NativeToolMode, NativeToolModeRequirementError,
     ResolvedModelDescriptor, RuntimeAdmissionWitness, RuntimeModelAuthority, Timestamp,
-    require_exact_native_tool_mode, reresolve,
+    require_exact_native_tool_mode, resolve::ProviderResolution,
 };
 
 /// One gated native model resolution with fresh account-scoped evidence.
@@ -28,7 +28,7 @@ pub struct ResolvedProvider {
     pub(super) model: ResolvedNativeModel,
     pub(super) configured: ConfiguredLanguageModel,
     pub(super) native_tool_mode: Option<NativeToolMode>,
-    pub(super) reresolution: Option<Arc<reresolve::Reresolution>>,
+    pub(super) reresolution: Option<Arc<ProviderResolution>>,
 }
 
 impl ResolvedProvider {
@@ -163,11 +163,10 @@ pub(super) enum ExactNativeEvidence {
 // compilation and project only the fields used by re-resolution.
 #[cfg(any(feature = "codex", feature = "grok"))]
 macro_rules! resolve_receipt {
-    ($variant:ident, $receipt:ident, $model:ident, $attach:ident) => {{
-        let refuse = |error| NativeModelResolutionError::after_selection($model.clone(), error);
+    ($variant:ident, $receipt:ident, $attach:ident) => {{
         let descriptor = $receipt
             .validated_descriptor()
-            .map_err(|_| refuse(NativeSubscriptionError::ResolutionEvidenceRejected))?
+            .map_err(|_| NativeSubscriptionError::ResolutionEvidenceRejected)?
             .clone();
         let authority = if $attach {
             Some(
@@ -179,9 +178,7 @@ macro_rules! resolve_receipt {
                     $receipt.catalog_observed_at(),
                     Some($receipt.catalog_expires_at()),
                 )
-                .map_err(|_| {
-                    refuse(NativeSubscriptionError::ProviderAuthorityRevalidationRejected)
-                })?,
+                .map_err(|_| NativeSubscriptionError::ProviderAuthorityRevalidationRejected)?,
             )
         } else {
             None
@@ -201,19 +198,21 @@ pub(super) use resolve_receipt;
 
 impl SubscriptionResolutionEvidence {
     pub(super) fn admission_witness(&self) -> Option<&RuntimeAdmissionWitness> {
-        #[cfg(feature = "grok")]
-        if let Some(ExactNativeEvidence::Xai(receipt)) = &self.exact {
-            return Some(receipt.runtime_admission_witness());
+        match &self.exact {
+            #[cfg(feature = "grok")]
+            Some(ExactNativeEvidence::Xai(receipt)) => Some(receipt.runtime_admission_witness()),
+            _ => None,
         }
-        None
     }
 
     pub(super) fn tool_mode(&self) -> Option<NativeToolMode> {
-        #[cfg(feature = "codex")]
-        if let Some(ExactNativeEvidence::Codex(receipt)) = &self.exact {
-            return super::codex::facade_native_tool_mode(receipt.tool_mode());
+        match &self.exact {
+            #[cfg(feature = "codex")]
+            Some(ExactNativeEvidence::Codex(receipt)) => {
+                super::codex::facade_native_tool_mode(receipt.tool_mode())
+            }
+            _ => None,
         }
-        None
     }
 
     pub(super) fn window_provider(&self) -> Option<std::mem::Discriminant<ExactNativeEvidence>> {
