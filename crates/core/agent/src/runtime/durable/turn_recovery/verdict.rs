@@ -9,32 +9,6 @@ use crate::{
     AgentError, AgentErrorKind, RuntimeCheckpoint, RuntimeLifecycle, WorkingRecoveryPhase,
 };
 
-/// The exact head checkpoint: its ledger, its continuation and
-/// effect-decision frames, and its canonical history. Nothing outside the
-/// runtime's own checkpoint enters the verdict.
-#[derive(Clone, Copy)]
-pub(in crate::runtime) struct RecoveryEvidence<'a> {
-    head: &'a RuntimeCheckpoint,
-    /// What the open does with an effect-decision barrier: restore it (the
-    /// default) or close it like an unfinished turn it cannot restore.
-    barrier: DecisionBarrier,
-}
-
-impl<'a> RecoveryEvidence<'a> {
-    pub(in crate::runtime) const fn head(head: &'a RuntimeCheckpoint) -> Self {
-        Self {
-            head,
-            barrier: DecisionBarrier::Restore,
-        }
-    }
-
-    /// The same head, for an open that closes an effect-decision barrier
-    /// rather than restoring it.
-    pub(in crate::runtime) const fn with_barrier(self, barrier: DecisionBarrier) -> Self {
-        Self { barrier, ..self }
-    }
-}
-
 /// What a newly opened owner does with a head, and what every read-only caller
 /// predicts it does.
 pub(in crate::runtime) enum RecoveryVerdict {
@@ -51,20 +25,7 @@ pub(in crate::runtime) enum RecoveryVerdict {
     /// the open with the workflow's `WorkflowSettled` fact.
     SettleWorkflow(Box<WorkflowClosure>),
     /// Typed integrity: a live driver of this build never writes this head.
-    Refuse(RecoveryRefusal),
-}
-
-pub(in crate::runtime) enum RecoveryRefusal {
-    /// A record whose evidence does not decode, or a shape no row admits.
-    Integrity(AgentError),
-}
-
-impl RecoveryRefusal {
-    pub(in crate::runtime) fn into_error(self) -> AgentError {
-        match self {
-            Self::Integrity(error) => error,
-        }
-    }
+    Refuse(AgentError),
 }
 
 impl RecoveryVerdict {
@@ -79,7 +40,7 @@ impl RecoveryVerdict {
     pub(in crate::runtime) fn into_closure(self) -> Result<Option<RootClosure>, AgentError> {
         match self {
             Self::Close(closure) => Ok(Some(*closure)),
-            Self::Refuse(refusal) => Err(refusal.into_error()),
+            Self::Refuse(refusal) => Err(refusal),
             Self::Quiescent | Self::RecoverCommit | Self::Restore(_) | Self::SettleWorkflow(_) => {
                 Ok(None)
             }
@@ -88,8 +49,10 @@ impl RecoveryVerdict {
 }
 
 /// The single production recovery decision.
-pub(in crate::runtime) fn recovery_verdict(evidence: RecoveryEvidence<'_>) -> RecoveryVerdict {
-    let head = evidence.head;
+pub(in crate::runtime) fn recovery_verdict(
+    head: &RuntimeCheckpoint,
+    barrier: DecisionBarrier,
+) -> RecoveryVerdict {
     let RuntimeLifecycle::Working { recovery_phase, .. } = head.manifest().lifecycle() else {
         return RecoveryVerdict::Quiescent;
     };
@@ -99,23 +62,23 @@ pub(in crate::runtime) fn recovery_verdict(evidence: RecoveryEvidence<'_>) -> Re
     match workflow_compaction_closure(head) {
         Ok(Some(closure)) => return RecoveryVerdict::SettleWorkflow(Box::new(closure)),
         Ok(None) => {}
-        Err(error) => return RecoveryVerdict::Refuse(RecoveryRefusal::Integrity(error)),
+        Err(error) => return RecoveryVerdict::Refuse(error),
     }
-    let refusal = match newest_root_turn_closure(head, evidence.barrier) {
+    let refusal = match newest_root_turn_closure(head, barrier) {
         Ok(Some(closure)) => return RecoveryVerdict::Close(Box::new(closure)),
         Ok(None) => {
-            return RecoveryVerdict::Refuse(RecoveryRefusal::Integrity(AgentError::new(
+            return RecoveryVerdict::Refuse(AgentError::new(
                 AgentErrorKind::Internal,
                 "a working head has no closure",
-            )));
+            ));
         }
         Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => error,
-        Err(error) => return RecoveryVerdict::Refuse(RecoveryRefusal::Integrity(error)),
+        Err(error) => return RecoveryVerdict::Refuse(error),
     };
     if decode_restored_continuation(head).is_ok() {
         return RecoveryVerdict::Restore(*recovery_phase);
     }
-    RecoveryVerdict::Refuse(RecoveryRefusal::Integrity(refusal))
+    RecoveryVerdict::Refuse(refusal)
 }
 
 /// The one recovery predicate's verdict over an exact head (spec 01 §5.5),
@@ -141,7 +104,7 @@ pub enum CheckpointRecoveryVerdict {
 #[doc(hidden)]
 #[must_use]
 pub fn checkpoint_recovery_verdict(checkpoint: &RuntimeCheckpoint) -> CheckpointRecoveryVerdict {
-    match recovery_verdict(RecoveryEvidence::head(checkpoint)) {
+    match recovery_verdict(checkpoint, DecisionBarrier::Restore) {
         RecoveryVerdict::Quiescent => CheckpointRecoveryVerdict::Quiescent,
         RecoveryVerdict::RecoverCommit => CheckpointRecoveryVerdict::RecoverCommit,
         RecoveryVerdict::Restore(phase) => CheckpointRecoveryVerdict::Restore(phase),

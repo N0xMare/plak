@@ -22,13 +22,13 @@ use crate::{
     RuntimeOperationLedger, SessionStore, StoreAdmission,
 };
 
-pub(super) struct RecoveryPublicationOwner<'a> {
-    pub(super) store: Arc<dyn SessionStore>,
-    pub(super) store_timeout: Duration,
-    pub(super) lease: &'a mut BranchLease,
-    pub(super) head: BranchHead,
-    pub(super) checkpoint: Arc<RuntimeCheckpoint>,
-    pub(super) bundle: CheckpointObjectBundle,
+pub(in crate::runtime) struct RecoveryPublicationOwner<'a> {
+    pub(in crate::runtime) store: Arc<dyn SessionStore>,
+    pub(in crate::runtime) store_timeout: Duration,
+    pub(in crate::runtime) lease: &'a mut BranchLease,
+    pub(in crate::runtime) head: BranchHead,
+    pub(in crate::runtime) checkpoint: Arc<RuntimeCheckpoint>,
+    pub(in crate::runtime) bundle: CheckpointObjectBundle,
 }
 
 impl DurableSessionRuntime {

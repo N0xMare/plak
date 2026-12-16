@@ -1,33 +1,21 @@
 use super::{
-    AgentError, AgentErrorKind, Arc, BranchHead, BranchLease, CheckpointId, CheckpointObjectBundle,
-    DurabilityCommitTelemetry, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, Duration, RecoveryObligation, RootClosure, RootClosureState,
-    RuntimeCheckpoint, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
-    SessionStore, SessionStoreError, abandonment_closure_state, runtime_component,
-    runtime_manifest_error, terminal_closure_state, terminal_record_for_command, working_lifecycle,
+    AgentError, AgentErrorKind, CheckpointId, DurabilityCommitTelemetry, DurableOperationKind,
+    DurableOperationRecord, DurableOperationState, DurableOperationTransition, RootClosure,
+    RootClosureState, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
+    SessionStoreError, abandonment_closure_state, runtime_component, runtime_manifest_error,
+    terminal_closure_state, terminal_record_for_command, working_lifecycle,
 };
 use crate::runtime::checkpoint::candidate::{SuccessorFacts, successor_candidate};
 use crate::runtime::durable::RecoveryPublicationOwner;
 
 pub(in crate::runtime) async fn recover_root_turn_publication(
-    store: &Arc<dyn SessionStore>,
-    lease: &mut BranchLease,
-    head: BranchHead,
-    source: &Arc<RuntimeCheckpoint>,
-    source_bundle: &CheckpointObjectBundle,
+    owner: &mut RecoveryPublicationOwner<'_>,
     closure: RootClosure,
-    permitted: &[RecoveryObligation],
-    timeout: Duration,
     checkpoint_id: CheckpointId,
     durability_telemetry: Option<&DurabilityCommitTelemetry>,
-) -> Result<(Arc<RuntimeCheckpoint>, CheckpointObjectBundle, BranchHead), AgentError> {
+) -> Result<(), AgentError> {
+    let source = &owner.checkpoint;
     let source_manifest = source.manifest();
-    if permitted != source_manifest.lifecycle().obligations() {
-        return Err(AgentError::new(
-            AgentErrorKind::Session,
-            "recovery permit disagrees with the exact checkpoint obligations",
-        ));
-    }
     let report = crate::runtime::checkpoint::owner::root_closure_report(source, &closure)?;
     let RootClosureState {
         history,
@@ -101,7 +89,7 @@ pub(in crate::runtime) async fn recover_root_turn_publication(
         .branch_revision
         .checked_add(1)
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    if branch_revision != head.revision().get().saturating_add(1) {
+    if branch_revision != owner.head.revision().get().saturating_add(1) {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
     let context = source_manifest
@@ -122,7 +110,7 @@ pub(in crate::runtime) async fn recover_root_turn_publication(
     terminal_record_for_command(&ledger, command)?;
     let candidate = successor_candidate(
         source,
-        source_bundle,
+        &owner.bundle,
         SuccessorFacts {
             checkpoint_id,
             lifecycle,
@@ -133,19 +121,10 @@ pub(in crate::runtime) async fn recover_root_turn_publication(
             context,
             family: family_artifact,
         },
-        lease.fence().get(),
+        owner.lease.fence().get(),
         source_manifest.interpreter_observation().cloned(),
     )?;
-    let mut owner = RecoveryPublicationOwner {
-        store: Arc::clone(store),
-        store_timeout: timeout,
-        lease,
-        head,
-        checkpoint: Arc::clone(source),
-        bundle: source_bundle.clone(),
-    };
     owner
         .publish_candidate(candidate, durability_telemetry)
-        .await?;
-    Ok((owner.checkpoint, owner.bundle, owner.head))
+        .await
 }

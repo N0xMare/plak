@@ -52,7 +52,7 @@ pub(in crate::runtime) fn live_cancel_report(
     fold.barrier_cause = Some(cause);
     let claim = abandoned_turn_claim(&fold);
     let segment =
-        abandonment_rows::abandonment_segment(&closure_facts(checkpoint, &fold, claim, cause)?)?;
+        abandonment_rows::abandonment_segment(&closure_facts(checkpoint, &fold, claim, cause))?;
     let note = match segment
         .items()
         .first()

@@ -8,7 +8,7 @@ use super::{
     RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
     SessionStoreError, TERMINAL_RESULT_RECORD_VERSION, TextBlock, TurnFoldFacts, TurnId, TurnRow,
     TurnUsage, abandoned_turn_entry_id, abandonment_rows, controls, encode_pending_terminal_record,
-    finalized_operation_evidence, fold_rows, in_turn_compaction, is_accepted_root, last_root_turn,
+    finalized_operation_evidence, in_turn_compaction, is_accepted_root, last_root_turn,
     operation_turn_id, provider_outcome, replay, runtime_component, runtime_manifest_error,
     terminal_record_for_command,
 };
@@ -146,10 +146,16 @@ pub(super) fn abandonment_fold(
             _ => None,
         };
         if let Some(workflow) = workflow {
-            if !in_turn_compaction::abandonable_debt(record, obligation)
-                || compaction_workflow
-                    .replace(workflow)
-                    .is_some_and(|seen| seen != workflow)
+            if !matches!(
+                (obligation.action(), record.state()),
+                (RecoveryAction::ProviderEvidenceRequired, _)
+                    | (
+                        RecoveryAction::FinalizationRequired,
+                        DurableOperationState::Completed(_)
+                    )
+            ) || compaction_workflow
+                .replace(workflow)
+                .is_some_and(|seen| seen != workflow)
             {
                 return Err(refuse(
                     "this checkpoint's compaction is outside abandonment scope",
@@ -231,10 +237,6 @@ pub(super) fn abandonment_fold(
         Some(operation) => replay::unsent_decision(ledger, turn_id, operation)?.is_some(),
         _ => false,
     };
-    let fold_row = match root_operation {
-        Some(operation) => fold_rows::fold_row(checkpoint, turn_id, operation)?,
-        None => None,
-    };
     let root_dispatched_without_result = asked_for_a_tool
         && settled_operations.iter().all(|operation| {
             ledger.operations().into_iter().any(|record| {
@@ -260,7 +262,9 @@ pub(super) fn abandonment_fold(
         && !root_without_work
         && !tool_round_completed
         && !decision_unsent
-        && fold_row.is_none()
+        && !root_operation.is_some_and(|operation| {
+            root_dispatched && in_turn_compaction::committed_since_round(ledger, turn_id, operation)
+        })
     {
         return Err(refuse(
             "this checkpoint has no unfinished work for a turn to abandon",

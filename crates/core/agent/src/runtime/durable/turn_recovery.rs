@@ -3,7 +3,6 @@
 mod abandonment;
 mod abandonment_rows;
 pub(in crate::runtime) mod controls;
-mod fold_rows;
 mod in_turn_compaction;
 mod live_cancel;
 mod publication;
@@ -35,7 +34,7 @@ pub(in crate::runtime) use live_cancel::observe_live_abandonment;
 
 use abandonment_rows::{ClosureFacts, TurnFoldFacts, TurnRow};
 pub use verdict::{CheckpointRecoveryVerdict, checkpoint_recovery_verdict};
-pub(in crate::runtime) use verdict::{RecoveryEvidence, RecoveryVerdict, recovery_verdict};
+pub(in crate::runtime) use verdict::{RecoveryVerdict, recovery_verdict};
 
 use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
@@ -56,21 +55,18 @@ use crate::runtime::terminal::{
 };
 use crate::runtime::{AbandonedTurnClaim, AbandonmentCause, OperationId};
 use crate::{
-    AgentError, AgentErrorKind, BranchHead, BranchLease, BranchRevision, CheckpointId,
-    CheckpointObjectBundle, CommandId, DurableCommandDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, ReconstructiveComponent, RecoveryAction, RecoveryObligation,
-    RecoveryObligationKind, RuntimeCheckpoint, RuntimeComponentKind, RuntimeDurability,
-    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStore, SessionStoreError,
-    StoredCheckpoint, TurnUsage, WorkingRecoveryPhase,
+    AgentError, AgentErrorKind, BranchHead, BranchRevision, CheckpointId, CommandId,
+    DurableCommandDisposition, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
+    DurableOperationState, DurableOperationTransition, ReconstructiveComponent, RecoveryAction,
+    RecoveryObligation, RecoveryObligationKind, RuntimeCheckpoint, RuntimeComponentKind,
+    RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
+    SessionStoreError, StoredCheckpoint, TurnUsage, WorkingRecoveryPhase,
 };
 use plakous_model::{
     Actor, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId, HistorySegment,
     HistorySegmentKind, ModelOperationRoot, ModelResponse, PreparedCallRecord, Provenance,
     TextBlock, TurnId, WorkingProjection,
 };
-use std::sync::Arc;
-use std::time::Duration;
 
 pub(super) fn validate_loaded_address(
     loaded: &crate::LoadedBranch,
@@ -308,44 +304,26 @@ pub(crate) fn reopen_closes_working_turn_at(
     checkpoint: &RuntimeCheckpoint,
     barrier: DecisionBarrier,
 ) -> bool {
-    recovery_verdict(RecoveryEvidence::head(checkpoint).with_barrier(barrier)).closes()
+    recovery_verdict(checkpoint, barrier).closes()
 }
 
 pub(in crate::runtime) fn verdict_closure_at(
     checkpoint: &RuntimeCheckpoint,
     barrier: DecisionBarrier,
 ) -> Result<Option<RootClosure>, AgentError> {
-    recovery_verdict(RecoveryEvidence::head(checkpoint).with_barrier(barrier)).into_closure()
-}
-
-/// The session-workflow row the one predicate assigns to this head, if any.
-pub(in crate::runtime) fn verdict_workflow_closure(
-    checkpoint: &RuntimeCheckpoint,
-) -> Option<crate::runtime::durable::workflow_closure::WorkflowClosure> {
-    match recovery_verdict(RecoveryEvidence::head(checkpoint)) {
-        RecoveryVerdict::SettleWorkflow(closure) => Some(*closure),
-        _ => None,
-    }
-}
-
-/// The typed integrity failure the one predicate refuses this head with.
-pub(in crate::runtime) fn verdict_refusal(checkpoint: &RuntimeCheckpoint) -> Option<AgentError> {
-    match recovery_verdict(RecoveryEvidence::head(checkpoint)) {
-        RecoveryVerdict::Refuse(refusal) => Some(refusal.into_error()),
-        _ => None,
-    }
+    recovery_verdict(checkpoint, barrier).into_closure()
 }
 
 /// Whether the one predicate refuses this head as typed integrity.
 pub(crate) fn recovery_verdict_refuses(checkpoint: &RuntimeCheckpoint) -> bool {
-    recovery_verdict(RecoveryEvidence::head(checkpoint)).refuses()
+    recovery_verdict(checkpoint, DecisionBarrier::Restore).refuses()
 }
 
 /// Whether a newly opened owner abandons this head's unfinished turn, which
 /// carries no definite result a record could have missed.
 #[cfg(test)]
 pub(in crate::runtime) fn reopen_abandons_working_turn(checkpoint: &RuntimeCheckpoint) -> bool {
-    match recovery_verdict(RecoveryEvidence::head(checkpoint)) {
+    match recovery_verdict(checkpoint, DecisionBarrier::Restore) {
         RecoveryVerdict::Close(closure) => matches!(*closure, RootClosure::Abandon { .. }),
         _ => false,
     }
@@ -438,21 +416,24 @@ fn closure_facts<'a>(
     fold: &'a AbandonedTurnRecoveryFold,
     claim: AbandonedTurnClaim,
     cause: AbandonmentCause,
-) -> Result<ClosureFacts<'a>, AgentError> {
-    // A fold row words its own note when its claim is the strongest one.
-    let row = fold_rows::fold_row(source, fold.turn_id, fold.root_operation)?
-        .filter(|row| row.claim() == claim);
-    let facts = ClosureFacts {
+) -> ClosureFacts<'a> {
+    ClosureFacts {
         source,
         fold,
         claim,
         cause,
-        row,
+        compacted: matches!(
+            claim,
+            AbandonedTurnClaim::NothingStarted | AbandonedTurnClaim::ToolRoundCompleted
+        ) && in_turn_compaction::committed_since_round(
+            source.manifest().ledger(),
+            fold.turn_id,
+            fold.root_operation,
+        ),
         completed_effect_only: !fold.uncommitted_effect_operations.is_empty()
             && fold.effect_operations.is_empty()
             && fold.process_operations.is_empty(),
-    };
-    Ok(facts)
+    }
 }
 
 /// The note for one claim under one cause. Each asserts only its own claim:
@@ -474,7 +455,7 @@ fn abandonment_closure_state(
             ledger = controls::settle_control(&ledger, record, checkpoint_id)?;
         }
     }
-    let facts = closure_facts(source, &fold, claim, abandonment_cause(&fold))?;
+    let facts = closure_facts(source, &fold, claim, abandonment_cause(&fold));
     let history = source_manifest
         .canonical()
         .history()
@@ -591,14 +572,12 @@ fn recovery_required_note(
     ledger: &RuntimeOperationLedger,
     fold: &AbandonedTurnRecoveryFold,
 ) -> Result<HistorySegment, AgentError> {
-    let facts = ClosureFacts {
+    let facts = closure_facts(
         source,
         fold,
-        claim: abandoned_turn_claim(fold),
-        cause: abandonment_cause(fold),
-        row: None,
-        completed_effect_only: false,
-    };
+        abandoned_turn_claim(fold),
+        abandonment_cause(fold),
+    );
     abandonment_note(&facts, ledger)
 }
 

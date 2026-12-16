@@ -79,21 +79,7 @@ pub(in crate::runtime) enum RoundBoundary {
 /// finalized with `ToolBatch` or `Continue`, and every other same-turn record
 /// finalized, an accepted control, or (after a tool batch) a live process
 /// session.
-///
-/// # Errors
-///
-/// A record whose outcome does not decode is typed integrity.
-pub(in crate::runtime) fn finalized_round_boundary(
-    ledger: &RuntimeOperationLedger,
-    turn_id: TurnId,
-    root: OperationId,
-) -> Result<Option<RoundBoundary>, AgentError> {
-    closing_round_boundary(ledger, turn_id, root, None)
-}
-
-/// [`finalized_round_boundary`] for a closure that finalizes `closing`, a
-/// promoted server-pause baton a closing open does not restore (§5.5): the
-/// baton counts as finalized.
+/// A promoted server-pause baton this closure finalizes counts as settled.
 ///
 /// # Errors
 ///

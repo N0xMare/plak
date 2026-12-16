@@ -22,19 +22,18 @@ use crate::runtime::compaction::{
     CompactionCompletionError, DurableCompactionIdentity, DurableCompactionRequestRecord,
 };
 use crate::{
-    AgentError, AgentErrorKind, BranchHead, BranchLease, CheckpointObjectBundle,
-    DurableOperationKind, DurableOperationState, RuntimeCheckpoint, RuntimeLifecycle,
-    RuntimeWorkingRoot, SessionStore,
+    AgentError, AgentErrorKind, DurableOperationKind, DurableOperationState, RuntimeCheckpoint,
+    RuntimeLifecycle, RuntimeWorkingRoot,
 };
 
 /// The row a workflow head matches, decided from the ledger alone.
 pub(in crate::runtime) struct WorkflowClosure {
     identity: DurableCompactionIdentity,
-    operations: DurableCompactionOperations,
-    row: WorkflowRow,
+    pub(super) operations: DurableCompactionOperations,
+    pub(super) row: WorkflowRow,
 }
 
-pub(in crate::runtime) enum WorkflowRow {
+pub(super) enum WorkflowRow {
     /// The summary was Prepared (settles with `summary_unsent`) or is
     /// uncertain; the closure commit's evidence carries which.
     Abandon,
@@ -145,12 +144,7 @@ pub(in crate::runtime) fn workflow_compaction_closure(
                     .map_err(|_| integrity("a completed compaction summary does not decode"))?,
             ))
         }
-        (compaction, provider)
-            if open(compaction)
-                && (matches!(provider, DurableOperationState::Prepared) || uncertain(provider)) =>
-        {
-            WorkflowRow::Abandon
-        }
+        (compaction, provider) if open(compaction) && open(provider) => WorkflowRow::Abandon,
         _ => {
             return Err(integrity(
                 "a working session workflow has a shape no closure row admits",
@@ -164,36 +158,7 @@ pub(in crate::runtime) fn workflow_compaction_closure(
     }))
 }
 
-/// The opening owner's branch authority over the head it closes.
-pub(in crate::runtime) struct WorkflowClosureBranch<'a> {
-    pub(in crate::runtime) store: Arc<dyn SessionStore>,
-    pub(in crate::runtime) store_timeout: Duration,
-    pub(in crate::runtime) lease: &'a mut BranchLease,
-    pub(in crate::runtime) head: BranchHead,
-    pub(in crate::runtime) checkpoint: Arc<RuntimeCheckpoint>,
-    pub(in crate::runtime) bundle: CheckpointObjectBundle,
-}
-
-/// Publishes the closure under the opening owner's lease, in one commit, and
-/// returns the closed head.
 pub(in crate::runtime) async fn publish_workflow_closure(
-    branch: WorkflowClosureBranch<'_>,
-    closure: WorkflowClosure,
-    runtime: WorkflowClosureRuntime<'_>,
-) -> Result<(Arc<RuntimeCheckpoint>, CheckpointObjectBundle, BranchHead), AgentError> {
-    let mut owner = RecoveryPublicationOwner {
-        store: branch.store,
-        store_timeout: branch.store_timeout,
-        lease: branch.lease,
-        head: branch.head,
-        checkpoint: branch.checkpoint,
-        bundle: branch.bundle,
-    };
-    Box::pin(publish_row(&mut owner, closure, runtime)).await?;
-    Ok((owner.checkpoint, owner.bundle, owner.head))
-}
-
-async fn publish_row(
     owner: &mut RecoveryPublicationOwner<'_>,
     closure: WorkflowClosure,
     runtime: WorkflowClosureRuntime<'_>,

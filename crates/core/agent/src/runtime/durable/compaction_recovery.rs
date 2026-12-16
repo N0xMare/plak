@@ -2,7 +2,7 @@
 
 use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, store_call};
 use crate::runtime::compaction::continuation::with_post_compaction_note;
-use crate::runtime::compaction::fold::{build_compaction_success_fold, reconstruct_compaction_cut};
+use crate::runtime::compaction::fold::build_compaction_success_fold;
 use crate::runtime::compaction::record::{
     CompactionReceiptKind, compaction_operation_component, validate_compaction_receipt,
 };
@@ -13,7 +13,7 @@ use crate::runtime::compaction::{
 };
 use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
 use crate::runtime::driver::model_cleanup::ambiguous_compaction_error;
-use crate::runtime::durable::turn_recovery::verdict_refusal;
+use crate::runtime::durable::workflow_closure::{WorkflowRow, workflow_compaction_closure};
 use crate::runtime::durable::{
     DecodedCompactionWorkflow, DurableCompactionOperations, DurableCompactionReceipt,
     DurableCompactionRecoveryOutcome, DurableSessionAddress, DurableSessionRuntime,
@@ -175,11 +175,34 @@ impl DurableSessionRuntime {
         source: DurableSessionAddress,
         builder: AgentBuilder,
     ) -> Result<DurableCompactionRecoveryOutcome, AgentError> {
+        self.resolve_compaction(operation_id, source, Some(builder))
+            .await
+    }
+
+    /// Closes an interrupted workflow without provider lookup or redispatch.
+    #[doc(hidden)]
+    pub async fn abandon_compaction(
+        &self,
+        operation_id: &str,
+        source: DurableSessionAddress,
+    ) -> Result<DurableCompactionRecoveryOutcome, AgentError> {
+        self.resolve_compaction(operation_id, source, None).await
+    }
+
+    async fn resolve_compaction(
+        &self,
+        operation_id: &str,
+        source: DurableSessionAddress,
+        builder: Option<AgentBuilder>,
+    ) -> Result<DurableCompactionRecoveryOutcome, AgentError> {
         let receipt = self.compaction_receipt(operation_id, source).await?;
         if let Some(outcome) = finalized_outcome(receipt) {
             return Ok(outcome);
         }
         if matches!(receipt, DurableCompactionReceipt::NotFound) {
+            if builder.is_none() {
+                return Ok(DurableCompactionRecoveryOutcome::NotRequired(source));
+            }
             let loaded = store_call(
                 StorePhase::LoadBranch,
                 self.store_timeouts.operation,
@@ -230,106 +253,91 @@ impl DurableSessionRuntime {
                     "compaction recovery source was superseded by an unrelated head",
                 ));
             }
-            // The explicit workflow reads the same verdict as an open and
-            // keeps its typed integrity failure.
-            if let Some(refusal) = verdict_refusal(checkpoint) {
-                return Err(refusal);
-            }
-            let operations = decode_paid_compaction_operations(checkpoint, identity)?;
-            if operations.request.source() != source {
-                return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
-            }
-            if operations.request.version < 3 {
-                reconstruct_compaction_cut(checkpoint.manifest(), identity, &operations.request)?;
-            }
-            // The recovered fold gets the note the live publication would
-            // have appended, from the same builder function.
-            let note = builder.post_compaction_note.clone();
-            let ids = Arc::clone(&builder.ids);
-            let runtime = exact_compaction_runtime(
-                builder,
-                checkpoint,
-                operations.request.request.metadata().run_id(),
-            )
-            .await?;
+            // A turn owns its own compaction. Explicit recovery can only
+            // settle a standalone workflow that a normal open could close.
+            let unavailable = DurableCompactionRecoveryOutcome::RecoveryRequired(head_address(
+                checkpoint.manifest().topology(),
+            ));
+            let Some(closure) = workflow_compaction_closure(checkpoint)? else {
+                return Ok(unavailable);
+            };
             let DurableCompactionOperations {
                 compaction,
                 provider,
                 request,
                 prepared,
-            } = operations;
-            if owner.checkpoint.manifest().topology().checkpoint_id
-                == identity.failure_evidence_checkpoint
-            {
-                let state = owner
-                    .checkpoint
-                    .manifest()
-                    .ledger()
-                    .operation(compaction.0)
-                    .map(DurableOperationRecord::state)
-                    .ok_or_else(|| {
-                        ambiguous_compaction_error(
-                            "compaction failure-evidence phase lost its terminal cause",
+            } = closure.operations;
+            if request.source() != source || request.operation_id != operation_id {
+                return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
+            }
+            let Some(builder) = builder else {
+                if crate::recovery_scope::require_recoverable(checkpoint).is_err() {
+                    return Ok(unavailable);
+                }
+                match closure.row {
+                    WorkflowRow::Abandon => {
+                        let target = close_abandoned_compaction(
+                            &mut owner, identity, compaction, provider, &request,
                         )
-                    })?;
-                // A compaction stopped before its provider dispatch records its
-                // cause as proven-not-dispatched; any later stop as completed.
-                if let DurableOperationState::Completed(evidence)
-                | DurableOperationState::ProvenNotDispatched(evidence) = state
-                {
-                    let error = decode_compaction_failure_evidence(evidence)?;
+                        .await?;
+                        return Ok(DurableCompactionRecoveryOutcome::Abandoned { source, target });
+                    }
+                    WorkflowRow::ApplySummary(_) => {
+                        let target = recovery_fail_compaction(
+                            &mut owner,
+                            identity,
+                            compaction,
+                            provider,
+                            &request,
+                            None,
+                            &abandonment_error(),
+                        )
+                        .await?;
+                        return Ok(DurableCompactionRecoveryOutcome::Failed { source, target });
+                    }
+                    WorkflowRow::PublishRecordedFailure(_) => return Ok(unavailable),
+                }
+            };
+            // The recovered fold gets the note the live publication would
+            // have appended, from the same builder function.
+            let note = builder.post_compaction_note.clone();
+            let ids = Arc::clone(&builder.ids);
+            let runtime =
+                exact_compaction_runtime(builder, checkpoint, request.request.metadata().run_id())
+                    .await?;
+            let response = match closure.row {
+                WorkflowRow::PublishRecordedFailure(error) => {
                     let target = recovery_fail_compaction(
                         &mut owner, identity, compaction, provider, &request, None, &error,
                     )
                     .await?;
                     return Ok(DurableCompactionRecoveryOutcome::Failed { source, target });
                 }
-                if !matches!(state, DurableOperationState::OutcomeUnknown(_)) {
-                    return Err(ambiguous_compaction_error(
-                        "compaction failure-evidence phase is contradictory",
-                    ));
-                }
-            }
-            let provider_record = owner
-                .checkpoint
-                .manifest()
-                .ledger()
-                .operation(provider.0)
-                .cloned()
-                .ok_or_else(|| {
-                    AgentError::new(
-                        AgentErrorKind::Session,
-                        "compaction provider recovery operation disappeared",
-                    )
-                })?;
-            let recovered_response = match provider_record.state() {
-                DurableOperationState::Completed(evidence) => {
-                    serde_json::from_slice::<ModelResponse>(evidence.bytes()).ok()
-                }
-                _ => None,
-            };
-            let response = if let Some(response) = recovered_response {
-                Some(response)
-            } else {
-                let locator = provider_record
-                    .latest_locator()
-                    .and_then(|component| {
-                        serde_json::from_slice::<ProviderCallRecoveryLocator>(component.bytes())
-                            .ok()
-                    })
-                    .or_else(|| prepared.recovery_locator().cloned());
-                let Some(locator) = locator else {
-                    if matches!(provider_record.state(), DurableOperationState::Dispatched) {
-                        let error = ambiguous_compaction_error(
-                            "dispatched compaction has no provider recovery locator",
-                        );
-                        let evidence = operation_result_component::<()>(&Err(error))?;
-                        let manifest = owner.checkpoint.manifest();
-                        let mut ledger = manifest.ledger().clone();
-                        for operation in [compaction, provider] {
+                WorkflowRow::ApplySummary(response) => *response,
+                WorkflowRow::Abandon => {
+                    let provider_record = checkpoint
+                        .manifest()
+                        .ledger()
+                        .operation(provider.0)
+                        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+                    let locator = provider_record
+                        .latest_locator()
+                        .and_then(|component| {
+                            serde_json::from_slice::<ProviderCallRecoveryLocator>(component.bytes())
+                                .ok()
+                        })
+                        .or_else(|| prepared.recovery_locator().cloned());
+                    let Some(locator) = locator else {
+                        if matches!(provider_record.state(), DurableOperationState::Dispatched) {
+                            let error = ambiguous_compaction_error(
+                                "dispatched compaction has no provider recovery locator",
+                            );
+                            let evidence = operation_result_component::<()>(&Err(error))?;
                             if !matches!(
-                                ledger
-                                    .operation(operation.0)
+                                checkpoint
+                                    .manifest()
+                                    .ledger()
+                                    .operation(compaction.0)
                                     .map(DurableOperationRecord::state),
                                 Some(DurableOperationState::Dispatched)
                             ) {
@@ -337,38 +345,23 @@ impl DurableSessionRuntime {
                                     "no-locator compaction obligations are contradictory",
                                 ));
                             }
-                            ledger = ledger
-                                .transition_operation(
-                                    operation.0,
-                                    DurableOperationTransition::new(
-                                        identity.failure_evidence_checkpoint,
-                                        DurableOperationState::OutcomeUnknown(evidence.clone()),
-                                    ),
-                                )
-                                .map_err(runtime_manifest_error)?;
-                        }
-                        let lifecycle = working_lifecycle_for_root(
-                            ModelOperationRoot::SessionWorkflow(identity.workflow_id),
-                            &ledger,
-                        )?;
-                        owner
-                            .publish(
-                                identity.failure_evidence_checkpoint,
-                                lifecycle,
-                                manifest.canonical().history().clone(),
-                                ledger,
-                                manifest.canonical().context().retained_for_exact_resume(),
-                                manifest.family_artifact().cloned(),
+                            publish_recovery_evidence(
+                                &mut owner,
+                                identity,
+                                [compaction, provider],
+                                DurableOperationTransition::new(
+                                    identity.failure_evidence_checkpoint,
+                                    DurableOperationState::OutcomeUnknown(evidence),
+                                ),
                             )
                             .await?;
-                    }
-                    let topology = owner.checkpoint.manifest().topology();
-                    return Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(
-                        head_address(topology),
-                    ));
-                };
-                let recovery_request =
-                    prepared
+                        }
+                        let topology = owner.checkpoint.manifest().topology();
+                        return Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(
+                            head_address(topology),
+                        ));
+                    };
+                    let recovery_request = prepared
                         .recovery_request_with_locator(locator)
                         .map_err(|_| {
                             AgentError::new(
@@ -376,94 +369,78 @@ impl DurableSessionRuntime {
                                 "persisted compaction recovery locator is contradictory",
                             )
                         })?;
-                let Ok(Ok(result)) = crate::executor::timeout(
-                    runtime.model_operation_timeout,
-                    Arc::clone(&runtime.model).recover_call(recovery_request.clone()),
-                )
-                .await
-                else {
-                    let topology = owner.checkpoint.manifest().topology();
-                    return Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(
-                        head_address(topology),
-                    ));
-                };
-                result
-                    .validate_for_request(&recovery_request)
-                    .map_err(|_| {
-                        AgentError::new(
-                            AgentErrorKind::Session,
-                            "provider compaction recovery result is contradictory",
-                        )
-                    })?;
-                match result.outcome() {
-                    ModelCallRecoveryOutcome::Completed(response) => Some((**response).clone()),
-                    ModelCallRecoveryOutcome::ProvenNotDispatched => {
-                        let Ok(recovery_evidence) = compaction_operation_component(&result) else {
-                            let topology = owner.checkpoint.manifest().topology();
-                            return Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(
-                                head_address(topology),
-                            ));
-                        };
-                        let error = AgentError::new(
-                            AgentErrorKind::Model,
-                            "provider proved compaction dispatch did not occur",
-                        );
-                        let target = recovery_fail_compaction(
-                            &mut owner,
-                            identity,
-                            compaction,
-                            provider,
-                            &request,
-                            Some(DurableOperationState::ProvenNotDispatched(
-                                recovery_evidence,
-                            )),
-                            &error,
-                        )
-                        .await?;
-                        return Ok(DurableCompactionRecoveryOutcome::Failed { source, target });
-                    }
-                    ModelCallRecoveryOutcome::DefinitelyFailed(error) => {
-                        let Ok(recovery_evidence) = compaction_operation_component(&result) else {
-                            let topology = owner.checkpoint.manifest().topology();
-                            return Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(
-                                head_address(topology),
-                            ));
-                        };
-                        let error = AgentError::from_model((**error).clone());
-                        let target = recovery_fail_compaction(
-                            &mut owner,
-                            identity,
-                            compaction,
-                            provider,
-                            &request,
-                            Some(DurableOperationState::Completed(recovery_evidence)),
-                            &error,
-                        )
-                        .await?;
-                        return Ok(DurableCompactionRecoveryOutcome::Failed { source, target });
-                    }
-                    _ => {
-                        let topology = owner.checkpoint.manifest().topology();
-                        return Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(
-                            head_address(topology),
-                        ));
+                    let Ok(Ok(result)) = crate::executor::timeout(
+                        runtime.model_operation_timeout,
+                        Arc::clone(&runtime.model).recover_call(recovery_request.clone()),
+                    )
+                    .await
+                    else {
+                        return Ok(unavailable);
+                    };
+                    result
+                        .validate_for_request(&recovery_request)
+                        .map_err(|_| {
+                            AgentError::new(
+                                AgentErrorKind::Session,
+                                "provider compaction recovery result is contradictory",
+                            )
+                        })?;
+                    match result.outcome() {
+                        ModelCallRecoveryOutcome::Completed(response) => {
+                            let Ok(evidence) = compaction_operation_component(response) else {
+                                return Ok(unavailable);
+                            };
+                            publish_recovery_evidence(
+                                &mut owner,
+                                identity,
+                                [compaction, provider],
+                                DurableOperationTransition::new(
+                                    identity.completed_checkpoint,
+                                    DurableOperationState::Completed(evidence),
+                                ),
+                            )
+                            .await?;
+                            (**response).clone()
+                        }
+                        outcome @ (ModelCallRecoveryOutcome::ProvenNotDispatched
+                        | ModelCallRecoveryOutcome::DefinitelyFailed(_)) => {
+                            let Ok(recovery_evidence) = compaction_operation_component(&result)
+                            else {
+                                return Ok(unavailable);
+                            };
+                            let (terminal, error) =
+                                if let ModelCallRecoveryOutcome::DefinitelyFailed(error) = outcome {
+                                    (
+                                        DurableOperationState::Completed(recovery_evidence),
+                                        AgentError::from_model((**error).clone()),
+                                    )
+                                } else {
+                                    (
+                                        DurableOperationState::ProvenNotDispatched(
+                                            recovery_evidence,
+                                        ),
+                                        AgentError::new(
+                                            AgentErrorKind::Model,
+                                            "provider proved compaction dispatch did not occur",
+                                        ),
+                                    )
+                                };
+                            let target = recovery_fail_compaction(
+                                &mut owner,
+                                identity,
+                                compaction,
+                                provider,
+                                &request,
+                                Some(terminal),
+                                &error,
+                            )
+                            .await?;
+                            return Ok(DurableCompactionRecoveryOutcome::Failed { source, target });
+                        }
+                        _ => return Ok(unavailable),
                     }
                 }
             };
-            let response = response.ok_or_else(|| {
-                AgentError::new(
-                    AgentErrorKind::Session,
-                    "completed compaction recovery lost its provider response",
-                )
-            })?;
-            let Ok(evidence) = compaction_operation_component(&response) else {
-                let topology = owner.checkpoint.manifest().topology();
-                return Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(
-                    head_address(topology),
-                ));
-            };
-            recovery_complete_compaction_call(&mut owner, identity, compaction, provider, evidence)
-                .await?;
             match recovery_publish_compaction_success(
                 &mut owner,
                 identity,
@@ -502,115 +479,6 @@ impl DurableSessionRuntime {
         })
         .await;
         self.release_recovery_lease(lease, recovery).await
-    }
-
-    /// Deliberately terminalizes one exact ambiguous compaction without lookup
-    /// or redispatch, preserving its semantic source in a quiescent descendant.
-    #[doc(hidden)]
-    pub async fn abandon_compaction(
-        &self,
-        operation_id: &str,
-        source: DurableSessionAddress,
-    ) -> Result<DurableCompactionRecoveryOutcome, AgentError> {
-        let receipt = self.compaction_receipt(operation_id, source).await?;
-        if let Some(outcome) = finalized_outcome(receipt) {
-            return Ok(outcome);
-        }
-        if matches!(receipt, DurableCompactionReceipt::NotFound) {
-            return Ok(DurableCompactionRecoveryOutcome::NotRequired(source));
-        }
-        let identity = DurableCompactionIdentity::new(operation_id, source)?;
-        let mut lease = self.acquire_recovery_lease(operation_id, source).await?;
-        let abandonment = async {
-            let mut owner = self.load_recovery_owner(&mut lease, source).await?;
-            let source_checkpoint = Arc::clone(&owner.checkpoint);
-            let checkpoint = &source_checkpoint;
-            if !matches!(
-                checkpoint.manifest().lifecycle(),
-                RuntimeLifecycle::Working {
-                    root: RuntimeWorkingRoot::SessionWorkflow(workflow_id),
-                    ..
-                } if *workflow_id == identity.workflow_id
-            ) {
-                let receipt = self.compaction_receipt(operation_id, source).await?;
-                if let Some(outcome) = finalized_outcome(receipt) {
-                    return Ok(outcome);
-                }
-                if let DurableCompactionReceipt::RecoveryRequired(address) = receipt {
-                    return Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(address));
-                }
-                if checkpoint.id() == source.checkpoint_id {
-                    return Ok(DurableCompactionRecoveryOutcome::NotRequired(source));
-                }
-                return Err(AgentError::new(
-                    AgentErrorKind::Session,
-                    "compaction abandonment source was superseded by an unrelated head",
-                ));
-            }
-            // The explicit workflow reads the same verdict as an open and
-            // keeps its typed integrity failure.
-            if let Some(refusal) = verdict_refusal(checkpoint) {
-                return Err(refusal);
-            }
-            let DurableCompactionOperations {
-                compaction,
-                provider,
-                request,
-                ..
-            } = decode_paid_compaction_operations(checkpoint, identity)?;
-            if request.version < 3 {
-                reconstruct_compaction_cut(checkpoint.manifest(), identity, &request)?;
-            }
-            // The preflight predicate must not hide typed validation failures.
-            if !super::checkpoint_can_abandon_compaction(checkpoint, operation_id, source) {
-                let topology = checkpoint.manifest().topology();
-                return Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(
-                    head_address(topology),
-                ));
-            }
-            let settled = [compaction, provider].map(|operation| {
-                owner
-                    .checkpoint
-                    .manifest()
-                    .ledger()
-                    .operation(operation.0)
-                    .is_some_and(|record| {
-                        matches!(record.state(), DurableOperationState::Completed(_))
-                    })
-            });
-            match settled {
-                // Completed evidence already permits the original failure
-                // publication; do not replace its receipt with abandonment.
-                [true, true] => {
-                    let target = recovery_fail_compaction(
-                        &mut owner,
-                        identity,
-                        compaction,
-                        provider,
-                        &request,
-                        None,
-                        &abandonment_error(),
-                    )
-                    .await?;
-                    Ok(DurableCompactionRecoveryOutcome::Failed { source, target })
-                }
-                [false, false] => {
-                    let target = close_abandoned_compaction(
-                        &mut owner, identity, compaction, provider, &request,
-                    )
-                    .await?;
-                    Ok(DurableCompactionRecoveryOutcome::Abandoned { source, target })
-                }
-                _ => {
-                    let topology = owner.checkpoint.manifest().topology();
-                    Ok(DurableCompactionRecoveryOutcome::RecoveryRequired(
-                        head_address(topology),
-                    ))
-                }
-            }
-        }
-        .await;
-        self.release_recovery_lease(lease, abandonment).await
     }
 }
 
@@ -904,56 +772,17 @@ pub(in crate::runtime) fn decode_paid_compaction_operations(
     }
 }
 
-async fn recovery_complete_compaction_call(
+async fn publish_recovery_evidence(
     owner: &mut RecoveryPublicationOwner<'_>,
     identity: DurableCompactionIdentity,
-    compaction: OperationId,
-    provider: OperationId,
-    evidence: ReconstructiveComponent,
+    operations: [OperationId; 2],
+    transition: DurableOperationTransition,
 ) -> Result<(), AgentError> {
     let manifest = owner.checkpoint.manifest();
-    let current_checkpoint = manifest.topology().checkpoint_id;
-    let current_states = [compaction, provider].map(|operation| {
-        manifest
-            .ledger()
-            .operation(operation.0)
-            .map(|record| record.state().clone())
-    });
-    if current_checkpoint == identity.completed_checkpoint {
-        if current_states
-            .iter()
-            .all(|state| matches!(state, Some(DurableOperationState::Completed(value)) if value == &evidence))
-        {
-            return Ok(());
-        }
-        return Err(ambiguous_compaction_error(
-            "completed compaction checkpoint carries contradictory response evidence",
-        ));
-    }
-    if current_states.iter().any(|state| {
-        matches!(
-            state,
-            Some(
-                DurableOperationState::Completed(_)
-                    | DurableOperationState::ProvenNotDispatched(_)
-                    | DurableOperationState::Finalized(_),
-            )
-        )
-    }) {
-        return Err(ambiguous_compaction_error(
-            "compaction response evidence appeared at a contradictory recovery phase",
-        ));
-    }
     let mut ledger = manifest.ledger().clone();
-    for operation in [compaction, provider] {
+    for operation in operations {
         ledger = ledger
-            .transition_operation(
-                operation.0,
-                DurableOperationTransition::new(
-                    identity.completed_checkpoint,
-                    DurableOperationState::Completed(evidence.clone()),
-                ),
-            )
+            .transition_operation(operation.0, transition.clone())
             .map_err(runtime_manifest_error)?;
     }
     let lifecycle = working_lifecycle_for_root(
@@ -962,7 +791,7 @@ async fn recovery_complete_compaction_call(
     )?;
     owner
         .publish(
-            identity.completed_checkpoint,
+            transition.checkpoint_id(),
             lifecycle,
             manifest.canonical().history().clone(),
             ledger,

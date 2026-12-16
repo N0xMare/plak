@@ -226,7 +226,7 @@ async fn recovery_completed_newest_provider_settles_queued_steer_unapplied() -> 
             false,
         )?;
         let result = crate::runtime::terminal::checkpoint_root_terminal_result(
-            &Arc::new(checkpoint),
+            &std::sync::Arc::new(checkpoint),
             &closed.command_id,
         )?
         .ok_or("terminal result")?;

@@ -1,7 +1,6 @@
 //! Turn abandonment by obligation kind: how each outstanding obligation folds
 //! (spec 01 section 13), and how each folded debt closes.
 
-use super::fold_rows::FoldRow;
 use super::{
     abandoned_compaction_evidence, abandoned_effect_evidence, abandoned_operation_evidence,
     abandoned_process_evidence, abandoned_turn_segment, abandoned_turn_segment_with_note,
@@ -67,105 +66,61 @@ pub(super) fn turn_row(
     record: &DurableOperationRecord,
     root_open: bool,
 ) -> Option<TurnRow> {
-    let (action, state) = (obligation.action(), record.state());
-    match obligation.kind() {
-        RecoveryObligationKind::Command => command_row(facts, record, action, state, root_open),
-        RecoveryObligationKind::Effect => effect_row(facts, record, action, state),
-        RecoveryObligationKind::ProviderAttempt => provider_row(action, state),
-        RecoveryObligationKind::ProcessSession => process_row(action, state),
-        RecoveryObligationKind::EffectDecision
-            if facts.closed_decision == Some(record.operation_id()) =>
-        {
-            decision_row(action, state)
-        }
-        RecoveryObligationKind::HostedContinuation
-            if facts.closed_continuation == Some(record.operation_id()) =>
-        {
-            continuation_row(action, state)
-        }
-        RecoveryObligationKind::EffectDecision
-        | RecoveryObligationKind::HostedContinuation
-        | RecoveryObligationKind::CodeCell
-        | RecoveryObligationKind::Commit
-        | RecoveryObligationKind::Compaction => None,
-    }
-}
+    use DurableOperationState as State;
+    use RecoveryAction as Action;
+    use RecoveryObligationKind as Kind;
 
-fn command_row(
-    facts: &TurnFoldFacts<'_>,
-    record: &DurableOperationRecord,
-    action: RecoveryAction,
-    state: &DurableOperationState,
-    root_open: bool,
-) -> Option<TurnRow> {
-    match (action, state) {
-        (RecoveryAction::ProvenNotDispatched, DurableOperationState::Prepared)
+    // The manifest already checked the kind and action against this record.
+    // A missing effect result never grants permission to run the tool again.
+    let id = record.operation_id();
+    match (obligation.kind(), obligation.action(), record.state()) {
+        (Kind::Command, Action::ProvenNotDispatched, _)
             if root_open
-                && root_is_only_turn_operation(
-                    facts.ledger,
-                    facts.turn_id,
-                    OperationId(record.operation_id()),
-                ) =>
+                && root_is_only_turn_operation(facts.ledger, facts.turn_id, OperationId(id)) =>
         {
             Some(TurnRow::Root)
         }
-        (RecoveryAction::FinalizationRequired, DurableOperationState::Dispatched) if root_open => {
+        (Kind::Command, Action::FinalizationRequired, State::Dispatched) if root_open => {
             Some(TurnRow::Root)
         }
-        _ => None,
-    }
-}
-
-/// An effect decision a closing open finds unmade. The decision guards its
-/// effect, so the effect never started: the tool is closed as unrun, the way
-/// a denied or shut-down decision closes it live.
-fn decision_row(action: RecoveryAction, state: &DurableOperationState) -> Option<TurnRow> {
-    match (action, state) {
-        (RecoveryAction::RestoreEffectDecision, DurableOperationState::DecisionRequired(_))
-        | (RecoveryAction::ProvenNotDispatched, DurableOperationState::Prepared) => {
-            Some(TurnRow::EffectUnrun)
-        }
-        _ => None,
-    }
-}
-
-/// The hosted baton a closure finalizes instead of restoring: a promoted
-/// server pause a closing open does not restore (its response is already in
-/// history), or the restored frame a live cancel's terminal closes. Either
-/// owes only finalization, the way a definite refusal finalizes it live.
-fn continuation_row(action: RecoveryAction, state: &DurableOperationState) -> Option<TurnRow> {
-    match (action, state) {
-        (
-            RecoveryAction::RestoreServerPause | RecoveryAction::RestoreToolBatch,
-            DurableOperationState::ContinuationRequired(_),
-        ) => Some(TurnRow::Settled),
-        _ => None,
-    }
-}
-
-fn effect_row(
-    facts: &TurnFoldFacts<'_>,
-    record: &DurableOperationRecord,
-    action: RecoveryAction,
-    state: &DurableOperationState,
-) -> Option<TurnRow> {
-    match (action, state) {
-        (RecoveryAction::FinalizationRequired, DurableOperationState::Completed(_))
+        (Kind::Effect, Action::FinalizationRequired, State::Completed(_))
             if facts.root_dispatched && asking_round_completed(facts, record) =>
         {
             Some(TurnRow::CompletedUnadded)
         }
+        (Kind::Effect, Action::EffectEvidenceRequired, _) => Some(TurnRow::EffectUncertain),
+        (Kind::ProviderAttempt, Action::ProviderEvidenceRequired, _) => {
+            Some(TurnRow::ProviderUncertain)
+        }
+        (Kind::ProcessSession, Action::EffectEvidenceRequired, _) => {
+            Some(TurnRow::ProcessUncertain)
+        }
         (
-            RecoveryAction::EffectEvidenceRequired,
-            DurableOperationState::Prepared
-            | DurableOperationState::Claimed(_)
-            | DurableOperationState::Dispatched
-            | DurableOperationState::OutcomeUnknown(_),
-        ) => Some(TurnRow::EffectUncertain),
-        // The one effect state that is evidence rather than silence. Closing
-        // it as uncertain would put a warning about the workspace in front of
-        // a user over a command this session can prove never started.
-        (RecoveryAction::EffectEvidenceRequired, DurableOperationState::ProvenNotDispatched(_)) => {
+            Kind::ProviderAttempt | Kind::ProcessSession,
+            Action::FinalizationRequired,
+            State::Completed(_),
+        ) => Some(TurnRow::Settled),
+        (
+            Kind::ProviderAttempt,
+            Action::FinalizationRequired,
+            State::ProvenNotDispatched(evidence),
+        ) if evidence.bytes() == super::relay::UNCLAIMED => Some(TurnRow::Settled),
+        (Kind::EffectDecision, action, state) if facts.closed_decision == Some(id) => {
+            decision_row(action, state)
+        }
+        (Kind::HostedContinuation, Action::RestoreServerPause | Action::RestoreToolBatch, _)
+            if facts.closed_continuation == Some(id) =>
+        {
+            Some(TurnRow::Settled)
+        }
+        _ => None,
+    }
+}
+
+fn decision_row(action: RecoveryAction, state: &DurableOperationState) -> Option<TurnRow> {
+    match (action, state) {
+        (RecoveryAction::RestoreEffectDecision, DurableOperationState::DecisionRequired(_))
+        | (RecoveryAction::ProvenNotDispatched, DurableOperationState::Prepared) => {
             Some(TurnRow::EffectUnrun)
         }
         _ => None,
@@ -186,51 +141,13 @@ fn asking_round_completed(facts: &TurnFoldFacts<'_>, effect: &DurableOperationRe
     })
 }
 
-// Completed rounds and joined processes retain their exact evidence. Another
-// obligation may still be unfinished, but these are not uncertain and cannot
-// justify abandonment on their own.
-
-fn provider_row(action: RecoveryAction, state: &DurableOperationState) -> Option<TurnRow> {
-    match (action, state) {
-        (
-            RecoveryAction::ProviderEvidenceRequired,
-            DurableOperationState::Prepared
-            | DurableOperationState::Dispatched
-            | DurableOperationState::LocatorBound(_)
-            | DurableOperationState::OutcomeUnknown(_),
-        ) => Some(TurnRow::ProviderUncertain),
-        (RecoveryAction::FinalizationRequired, DurableOperationState::Completed(_)) => {
-            Some(TurnRow::Settled)
-        }
-        (
-            RecoveryAction::FinalizationRequired,
-            DurableOperationState::ProvenNotDispatched(evidence),
-        ) if evidence.bytes() == super::relay::UNCLAIMED => Some(TurnRow::Settled),
-        _ => None,
-    }
-}
-
-fn process_row(action: RecoveryAction, state: &DurableOperationState) -> Option<TurnRow> {
-    match (action, state) {
-        (RecoveryAction::FinalizationRequired, DurableOperationState::Completed(_)) => {
-            Some(TurnRow::Settled)
-        }
-        (
-            RecoveryAction::EffectEvidenceRequired,
-            DurableOperationState::Prepared | DurableOperationState::Dispatched,
-        ) => Some(TurnRow::ProcessUncertain),
-        _ => None,
-    }
-}
-
 /// What a closure knows about the abandonment it writes.
 pub(super) struct ClosureFacts<'a> {
     pub(super) source: &'a RuntimeCheckpoint,
     pub(super) fold: &'a AbandonedTurnRecoveryFold,
     pub(super) claim: AbandonedTurnClaim,
     pub(super) cause: AbandonmentCause,
-    /// A fold row that words its own note and cancellation.
-    pub(super) row: Option<FoldRow>,
+    pub(super) compacted: bool,
     /// The only outstanding tool work is completed effects whose results
     /// were never added.
     pub(super) completed_effect_only: bool,
@@ -244,12 +161,15 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
         fold,
         claim,
         cause,
-        row,
+        compacted,
         completed_effect_only,
     } = *facts;
     let turn_id = fold.turn_id;
-    if let Some(note) = row.and_then(|row| row.note(cause)) {
-        return abandoned_turn_segment_with_note(turn_id, note);
+    if compacted {
+        return abandoned_turn_segment_with_note(
+            turn_id,
+            "this turn was interrupted before its next model request. The committed compaction remains in history and is not retried; no further request was sent.",
+        );
     }
     if claim == AbandonedTurnClaim::CompactionNotApplied
         && source
@@ -555,12 +475,12 @@ fn dispatched_root_cancellation(facts: &ClosureFacts<'_>) -> &'static str {
         source,
         fold,
         claim,
-        row,
+        compacted,
         completed_effect_only,
         ..
     } = *facts;
-    if let Some(cancellation) = row.and_then(FoldRow::cancellation) {
-        return cancellation;
+    if compacted {
+        return "the turn was interrupted after compaction, before its next model request";
     }
     match claim {
         AbandonedTurnClaim::ModelRequest => {

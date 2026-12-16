@@ -194,61 +194,39 @@ async fn capacity_checkpoint_commit(
     store: &Arc<dyn SessionStore>,
     timeout: Duration,
     mut request: CommitCheckpoint,
-) -> (Result<CommitReceipt, StoreCallError>, BranchLease) {
+    lease: &mut BranchLease,
+) -> Result<CommitReceipt, StoreCallError> {
     let pause = StoragePause::current();
     let mut waiting = None;
-    let mut parked = false;
     loop {
-        if parked
-            && store.lease_now().is_ok_and(|now| {
-                now.same_domain_cmp(request.lease().expires_at())
-                    .is_ok_and(|order| order != std::cmp::Ordering::Less)
-            })
-        {
-            // Revival can only retain this owner and fence. It cannot acquire
-            // a replacement lease, nor change the prepared checkpoint.
-            match capacity_store_call(
-                StorePhase::Renew,
-                timeout,
-                || store.revive(request.lease().clone()),
-                || store.storage_wait_cancelled(),
-            )
-            .await
-            {
-                Ok(lease)
-                    if lease.fence() == request.lease().fence()
-                        && lease.owner() == request.lease().owner()
-                        && lease.session() == request.lease().session() =>
-                {
-                    request = CommitCheckpoint::new(
-                        lease,
-                        request.expected(),
-                        request.checkpoint().clone(),
-                    )
-                    .with_admission(request.admission())
-                    .with_feed_facts(request.feed_facts().to_vec())
-                    .with_consumed_line_terminals(request.consumed_line_terminals().to_vec());
-                }
-                Ok(_) => {
-                    return (
-                        Err(StoreCallError::Store(SessionStoreError::FenceSuperseded)),
-                        request.lease().clone(),
-                    );
-                }
-                Err(error) => return (Err(error), request.lease().clone()),
-            }
-        }
         let result = store_call(StorePhase::Commit, timeout, store.commit(request.clone())).await;
         if !matches!(
             result,
             Err(StoreCallError::Store(SessionStoreError::StorageFull))
         ) {
-            return (result, request.lease().clone());
+            return result;
         }
-        parked = true;
         waiting.get_or_insert_with(|| pause.enter());
         if !pause.retry(&|| store.storage_wait_cancelled()).await {
-            return (result, request.lease().clone());
+            return result;
+        }
+        // Publication holds the heartbeat gate while parked. Refresh only the
+        // same grant, keeping both the prepared checkpoint and its CAS intact.
+        if store.lease_now().is_ok_and(|now| {
+            now.same_domain_cmp(lease.expires_at())
+                .is_ok_and(|order| !order.is_lt())
+        }) {
+            let renewed = capacity_store_call(
+                StorePhase::Renew,
+                timeout,
+                || store.revive(lease.clone()),
+                || store.storage_wait_cancelled(),
+            )
+            .await?;
+            request
+                .refresh_lease(renewed)
+                .map_err(StoreCallError::Store)?;
+            lease.clone_from(request.lease());
         }
     }
 }
@@ -345,10 +323,7 @@ pub(in crate::runtime) async fn commit_with_acknowledgement_recovery(
         }
     };
     let commit_started = crate::executor::now();
-    let (committed, latest_lease) = capacity_checkpoint_commit(store, timeout, request).await;
-    // Revival is authoritative even when publication or acknowledgement
-    // recovery fails. The caller retains this grant for renewal and release.
-    *lease = latest_lease;
+    let committed = capacity_checkpoint_commit(store, timeout, request, lease).await;
     let receipt = match committed {
         Ok(receipt) => {
             if let Some(telemetry) = telemetry {

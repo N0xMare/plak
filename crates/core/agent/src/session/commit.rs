@@ -79,6 +79,20 @@ impl CommitCheckpoint {
         &self.lease
     }
 
+    pub(crate) fn refresh_lease(
+        &mut self,
+        renewed: BranchLease,
+    ) -> Result<(), crate::SessionStoreError> {
+        if renewed.session() != self.lease.session()
+            || renewed.owner() != self.lease.owner()
+            || renewed.fence() != self.lease.fence()
+        {
+            return Err(crate::SessionStoreError::FenceSuperseded);
+        }
+        self.lease = renewed;
+        Ok(())
+    }
+
     /// Returns the exact old branch head CAS value.
     #[must_use]
     pub const fn expected(&self) -> BranchHead {

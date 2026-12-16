@@ -11,7 +11,6 @@ use crate::runtime::checkpoint::identity::deterministic_checkpoint_id;
 use crate::runtime::checkpoint::io::{StorePhase, store_call};
 use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
 use crate::runtime::durable::RecoveryPublicationOwner;
-use crate::runtime::durable::workflow_closure::WorkflowClosureBranch;
 use crate::runtime::operation_record::{
     FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision, recorded_relay_locator,
     working_lifecycle,
@@ -25,37 +24,29 @@ use crate::runtime::{
     AbandonedTurnClaim, DurableActorCommandEffect, DurableCommandEnvelope, OperationId,
 };
 use crate::{
-    AgentError, BranchHead, CheckpointObjectBundle, DurableOperationKind, DurableOperationState,
-    DurableOperationTransition, RuntimeCheckpoint, RuntimeComponentKind, SessionStoreError,
+    AgentError, DurableOperationKind, DurableOperationState, DurableOperationTransition,
+    RuntimeComponentKind, SessionStoreError,
 };
 
 pub(super) const UNCLAIMED: &[u8] = br#"["plakous-agent/relay-consumed-unclaimed-v1",null]"#;
 
 pub(in crate::runtime) async fn recover_relay_round(
-    branch: WorkflowClosureBranch<'_>,
+    owner: &mut RecoveryPublicationOwner<'_>,
     closure: &RootClosure,
     model: Arc<dyn LanguageModel>,
     clock: &dyn Clock,
     barrier: DecisionBarrier,
     interrupt: &CancellationToken,
-) -> Result<Option<(Arc<RuntimeCheckpoint>, CheckpointObjectBundle, BranchHead)>, AgentError> {
-    let mut owner = RecoveryPublicationOwner {
-        store: branch.store,
-        store_timeout: branch.store_timeout,
-        lease: branch.lease,
-        head: branch.head,
-        checkpoint: branch.checkpoint,
-        bundle: branch.bundle,
-    };
+) -> Result<bool, AgentError> {
     let RootClosure::Abandon {
         fold,
         claim: AbandonedTurnClaim::ModelRequest,
     } = closure
     else {
-        return Ok(None);
+        return Ok(false);
     };
     if !matches!(fold.root, AbandonedRoot::Dispatched) {
-        return Ok(None);
+        return Ok(false);
     }
     let checkpoint = Arc::clone(&owner.checkpoint);
     let manifest = checkpoint.manifest();
@@ -63,10 +54,10 @@ pub(in crate::runtime) async fn recover_relay_round(
     let Some(record) = replay::newest_round(ledger, fold.turn_id)
         .filter(|record| matches!(record.state(), DurableOperationState::Dispatched))
     else {
-        return Ok(None);
+        return Ok(false);
     };
     let Some((locator, mut budgets, over_budget)) = recorded_relay_locator(record)? else {
-        return Ok(None);
+        return Ok(false);
     };
     let now = clock.now();
     let now_ms = now
@@ -82,7 +73,7 @@ pub(in crate::runtime) async fn recover_relay_round(
         )
         || interrupt.is_cancelled()
     {
-        return Ok(None);
+        return Ok(false);
     }
     let mut steering = Vec::new();
     for command in ledger.operations() {
@@ -96,7 +87,7 @@ pub(in crate::runtime) async fn recover_relay_round(
         };
         match envelope.effect {
             DurableActorCommandEffect::CancelRequested | DurableActorCommandEffect::Shutdown => {
-                return Ok(None);
+                return Ok(false);
             }
             DurableActorCommandEffect::SteerQueued { .. }
                 if !matches!(command.state(), DurableOperationState::Finalized(_)) =>
@@ -176,7 +167,7 @@ pub(in crate::runtime) async fn recover_relay_round(
         }),
     };
     let state = match recovered {
-        ModelJournalRecovery::Unknown => return Ok(None),
+        ModelJournalRecovery::Unknown => return Ok(false),
         ModelJournalRecovery::Unclaimed => {
             if record
                 .transitions()
@@ -191,7 +182,7 @@ pub(in crate::runtime) async fn recover_relay_round(
                         })
                 })
             {
-                return Ok(None);
+                return Ok(false);
             }
             DurableOperationState::ProvenNotDispatched(runtime_component(
                 RuntimeComponentKind::Operation,
@@ -206,7 +197,7 @@ pub(in crate::runtime) async fn recover_relay_round(
                     .validate_output_format(manifest.canonical().stable_prefix().output().format())
                     .is_err()
             {
-                return Ok(None);
+                return Ok(false);
             }
             let history = plakous_model::ConversationView::from_shared(
                 manifest.canonical().history().clone(),
@@ -287,7 +278,7 @@ pub(in crate::runtime) async fn recover_relay_round(
             }
             let error = AgentError::from_model(*error);
             if error.kind() == crate::AgentErrorKind::OutcomeUnknown {
-                return Ok(None);
+                return Ok(false);
             }
             let failure = DurableAgentError::from_error(&error)?;
             let decision = failure_decision(&error, failure.clone());
@@ -330,5 +321,5 @@ pub(in crate::runtime) async fn recover_relay_round(
             manifest.family_artifact().cloned(),
         )
         .await?;
-    Ok(Some((owner.checkpoint, owner.bundle, owner.head)))
+    Ok(true)
 }
