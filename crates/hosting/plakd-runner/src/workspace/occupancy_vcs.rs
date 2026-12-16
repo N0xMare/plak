@@ -496,6 +496,54 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// How [`seed_private`] filled its new file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Seeded {
+    /// The file shares the source's extents copy-on-write.
+    Cloned,
+    /// The file holds a byte copy.
+    Copied,
+}
+
+/// Creates `dest` as a new owner-only (0600) copy of `source`, sharing its
+/// extents copy-on-write where the filesystem can: `FICLONE` on Linux
+/// (btrfs, XFS, bcachefs) and `fclonefileat` on APFS. Any refusal, such as
+/// ext4, tmpfs or a destination on another device, falls back to a byte
+/// copy. Like [`create_private`], it never follows or reuses an existing
+/// `dest`. Call it with `dest` in a private directory: on APFS the clone
+/// exists with the source's mode until it is narrowed to 0600.
+fn seed_private(source: &Path, dest: &Path) -> std::io::Result<Seeded> {
+    seed_private_with(source, dest, true)
+}
+
+/// [`seed_private`], with `clone` false forcing the byte-copy fallback so
+/// a test can cover it on any filesystem.
+fn seed_private_with(source: &Path, dest: &Path, clone: bool) -> std::io::Result<Seeded> {
+    let mut source = std::fs::File::open(source)?;
+    #[cfg(target_vendor = "apple")]
+    if clone
+        && rustix::fs::fclonefileat(
+            &source,
+            rustix::fs::CWD,
+            dest,
+            rustix::fs::CloneFlags::NOFOLLOW | rustix::fs::CloneFlags::NOOWNERCOPY,
+        )
+        .is_ok()
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::File::open(dest)?.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        return Ok(Seeded::Cloned);
+    }
+    let mut file = create_private(dest)?;
+    #[cfg(target_os = "linux")]
+    if clone && rustix::fs::ioctl_ficlone(&file, &source).is_ok() {
+        return Ok(Seeded::Cloned);
+    }
+    let _ = clone;
+    std::io::copy(&mut source, &mut file)?;
+    Ok(Seeded::Copied)
+}
+
 pub(super) fn append_exclude_lines(path: &Path) -> Result<(), VcsError> {
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     let mut extra = String::new();

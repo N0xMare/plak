@@ -18,6 +18,7 @@ async fn leftover_jobs_leader_exit_wakes_an_already_held_quiet_poll() -> TestRes
     plakous_tools::internal::set_process_notice_delivery_available(&sessions, true);
     let tools = ProcessSessionTools::posix_sh()?.with_config(ProcessPackConfig {
         completion_notices: true,
+        ..ProcessPackConfig::default()
     });
     let started = tools
         .start_canonical(
@@ -1362,5 +1363,72 @@ pub(super) async fn assert_notice_wait(
     assert_eq!(poll.projection.output, "");
     assert_eq!(poll.projection.exit_code, Some(7));
     assert_eq!(poll.projection.session_id, None);
+    Ok(())
+}
+
+/// A minimized start keeps every byte: the page drops only progress noise,
+/// and its `full output:` file holds the complete page. Without a jobs root
+/// to spill into, or with the toggle off, the page is unchanged.
+#[tokio::test]
+async fn minimized_output_spills_the_full_page_first() -> TestResult {
+    use std::fmt::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut full = String::new();
+    for crate_index in 0..40 {
+        let _ = writeln!(full, "   Compiling c{crate_index} v0.1.0");
+    }
+    full.push_str("error[E0308]: mismatched types\n");
+    for (minimize_output, bind) in [(true, true), (true, false), (false, true)] {
+        let directory = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let script = directory.path().join("cargo");
+        std::fs::write(
+            &script,
+            "i=0; while [ $i -lt 40 ]; do printf '   Compiling c%d v0.1.0\\n' $i; i=$((i+1)); done\nprintf 'error[E0308]: mismatched types\\n'; exit 101\n",
+        )?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        let environment = environment(directory.path())?;
+        let sessions = environment.joined_process_sessions()?;
+        if bind {
+            sessions.bind_job_outputs(
+                plakous_tools::JobOutputRoot::open(&state.path().join("jobs"))?,
+                plakous_model::SessionId::from_str("00000000-0000-0000-0000-0000000000b1")?,
+                plakous_model::BranchId::from_str("00000000-0000-0000-0000-0000000000c1")?,
+            );
+        }
+        let tools = ProcessSessionTools::posix_sh()?.with_config(ProcessPackConfig {
+            minimize_output,
+            ..ProcessPackConfig::default()
+        });
+        let result = tools
+            .start_canonical(
+                &environment,
+                CanonicalProcessStartRequest {
+                    command: String::from("./cargo build --all-targets 2>&1"),
+                    workdir: PathBuf::from("."),
+                    login: false,
+                    tty: false,
+                    keep_stdin_open: false,
+                    _model_description: None,
+                    yield_time_ms: 30_000,
+                    max_output_bytes: PROCESS_OBSERVATION_BYTES,
+                },
+                OperationContext::new(CancellationToken::new()),
+            )
+            .await?;
+        assert!(result.joined);
+        assert_eq!(result.projection.exit_code, Some(101));
+        let output = result.projection.output;
+        if !(minimize_output && bind) {
+            assert_eq!(output, full, "minimize={minimize_output} bind={bind}");
+            continue;
+        }
+        let (page, path) = output.split_once("full output: ").ok_or("no file line")?;
+        assert_eq!(
+            page,
+            "error[E0308]: mismatched types\n[cargo output minimized: 40 of 41 progress and passing lines omitted; read the full output file for them]\n"
+        );
+        assert_eq!(std::fs::read_to_string(path)?, full);
+    }
     Ok(())
 }

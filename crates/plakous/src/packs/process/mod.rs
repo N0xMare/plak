@@ -9,6 +9,7 @@ mod canonical;
 #[cfg(all(test, unix))]
 #[path = "jobs_tests.rs"]
 mod jobs;
+mod minimize;
 mod ops;
 mod output;
 mod pack;

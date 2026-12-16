@@ -11,11 +11,18 @@ use super::{
     ToolRuntimeErrorKind, fmt, projection,
 };
 
-/// Host guarantees that enable coalescing repeated quiet observations.
+/// Host guarantees and opt-in presentation for process results.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessPackConfig {
     /// The host reports process completion without another model poll.
     pub completion_notices: bool,
+    /// A foreground `cargo` build, check, clippy or test, `pytest`,
+    /// `git status`, `git diff --stat`, or JavaScript test or lint run that
+    /// finished drops its progress and passing-test lines. Errors, warnings,
+    /// failures and summaries stay. The complete page is spilled to an issued
+    /// output file first and named on a `full output:` line; when it cannot
+    /// be spilled, the page is returned unchanged. Off by default.
+    pub minimize_output: bool,
 }
 
 /// The one exclusive-resource executor: joined process sessions, their four

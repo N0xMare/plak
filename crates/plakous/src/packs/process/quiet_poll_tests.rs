@@ -29,6 +29,7 @@ fn control() -> OperationContext {
 async fn start(environment: &ExecutionEnvironment, notices: bool) -> TestResult<u64> {
     let tools = ProcessSessionTools::posix_sh()?.with_config(ProcessPackConfig {
         completion_notices: notices,
+        ..ProcessPackConfig::default()
     });
     // Shell startup and the supervisor use OS threads, not the virtual clock.
     tokio::time::resume();

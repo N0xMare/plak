@@ -2626,3 +2626,61 @@ fn git_attribute_scan_bounds_large_worktree_and_committed_blobs() {
             .contains("size limit")
     );
 }
+
+/// Both the clone path (whatever this filesystem supports) and the forced
+/// byte-copy fallback yield an exact, independent, owner-only file.
+#[test]
+fn seed_private_clones_or_copies_into_an_independent_owner_only_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("index");
+    // Several blocks and a ragged tail: a clone or copy that drops or rounds
+    // a block shows.
+    let bytes: Vec<u8> = (0..300_001_u32)
+        .map(|i| u8::try_from(i.wrapping_mul(31) % 251).unwrap())
+        .collect();
+    std::fs::write(&source, &bytes).unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644)).unwrap();
+    for clone in [true, false] {
+        let dest = dir.path().join(format!("seeded-{clone}"));
+        let seeded = seed_private_with(&source, &dest, clone).unwrap();
+        if !clone {
+            assert_eq!(seeded, Seeded::Copied);
+        }
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes, "clone={clone}");
+        let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "clone={clone}");
+        // Shared extents are copy-on-write: writing the seed never reaches
+        // the source, and the source keeps its own mode.
+        std::fs::write(&dest, b"rewritten").unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), bytes, "clone={clone}");
+        let mode = std::fs::metadata(&source).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "clone={clone}");
+    }
+}
+
+#[test]
+fn seed_private_never_reuses_or_follows_an_existing_destination() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("index");
+    std::fs::write(&source, b"source").unwrap();
+    for clone in [true, false] {
+        let existing = dir.path().join(format!("existing-{clone}"));
+        std::fs::write(&existing, b"keep").unwrap();
+        let error = seed_private_with(&source, &existing, clone).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+
+        let target = dir.path().join(format!("target-{clone}"));
+        let link = dir.path().join(format!("link-{clone}"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let error = seed_private_with(&source, &link, clone).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(!target.exists(), "a dangling link must not be followed");
+
+        let missing = dir.path().join(format!("missing-{clone}"));
+        let dest = dir.path().join(format!("absent-source-{clone}"));
+        assert!(seed_private_with(&missing, &dest, clone).is_err());
+        assert!(!dest.exists(), "a failed seed leaves no file behind");
+    }
+}

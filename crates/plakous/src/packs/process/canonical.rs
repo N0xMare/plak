@@ -583,6 +583,11 @@ impl ProcessSessionTools {
         control: OperationContext,
     ) -> Result<ProcessExecutionResult, ToolRuntimeError> {
         request.validate()?;
+        let noise = self
+            .config
+            .minimize_output
+            .then(|| super::minimize::classify(&request.command))
+            .flatten();
         let yield_time_ms = request.yield_time_ms.clamp(250, 600_000);
         let max_output_bytes = request.max_output_bytes;
         let profile = if request.login {
@@ -603,14 +608,19 @@ impl ProcessSessionTools {
             },
         )
         .map_err(backend_runtime_error)?;
-        self.start_joined(
-            environment,
-            request,
-            yield_time_ms,
-            max_output_bytes,
-            control,
-        )
-        .await
+        let result = self
+            .start_joined(
+                environment,
+                request,
+                yield_time_ms,
+                max_output_bytes,
+                control,
+            )
+            .await?;
+        Ok(match noise {
+            Some(noise) => super::minimize::minimize_result(result, noise).await,
+            None => result,
+        })
     }
 
     async fn start_joined(

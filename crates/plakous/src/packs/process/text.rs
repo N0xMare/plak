@@ -32,6 +32,10 @@ pub const PLAKOUS_TOOL_OUTPUT_OMITTED: &str = "\n[... {omitted} bytes of output 
 /// output file; the path follows.
 pub(crate) const PROCESS_OUTPUT_FILE: &str = "full output: ";
 
+/// Above the `full output:` line of a minimized page. `{tool}`, `{dropped}`
+/// and `{total}` are replaced by the command family and the line counts.
+pub(crate) const PROCESS_OUTPUT_MINIMIZED: &str = "[{tool} output minimized: {dropped} of {total} progress and passing lines omitted; read the full output file for them]";
+
 /// Renders [`PLAKOUS_TOOL_OUTPUT_OMITTED`] for `omitted` bytes.
 #[must_use]
 pub fn output_omitted_marker(omitted: u64) -> String {
