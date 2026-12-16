@@ -23,9 +23,11 @@ container or VM when you need an isolation boundary. See the
 
 ## Run a host
 
-Supported platforms are Apple Silicon macOS and Linux x86_64. The standalone
-`plak-gateway` and `plak-runner` binaries build for musl; the local host runs
-under the pinned workerd, which needs macOS or glibc Linux. With Rust 1.100.0
+Supported platforms are Apple Silicon macOS and Linux x86_64. Each release
+ships `plak`, `plak-gateway` and `plak-runner` for both, installed by
+[`install.sh`](docs/user-guide/getting-started.md#install-the-executables);
+the Linux builds are static musl. The local host runs under the pinned
+workerd, which needs macOS or glibc Linux. With Rust 1.100.0
 and `just dev-tools install`, self-host locally with no Cloudflare account;
 state persists in SQLite under `~/.local/state/plak-local`:
 

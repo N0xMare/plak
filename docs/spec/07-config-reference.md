@@ -406,7 +406,7 @@ An `openai-compat` template binds a non-empty model literal, omits
 | `cost_tier` | integer | `(unset)` | 0..=255 | Static label a parent sees on the spawn card; never a measured cost. |
 | `max_turns` | integer | `(unset)` | 1 or more | Turn budget for a copy of this template. |
 | `on_mint` | string | `(unset)` | not validated at parse; runs in the copy's workspace | Command run once when a copy is minted, before its first turn. |
-| `runner` | string | `(unset)` | `local` or a runner name; pairing and readiness checked at spawn | Default child placement when `spawn_agent` omits `runner`. Does not place a root. |
+| `runner` | string | `(unset)` | `local` or a runner name; pairing and readiness checked at spawn | A root template's runner must be the session's. A spawn of a template that sets it refuses `mint_unavailable`; `spawn_agent`'s `machine` places a child instead. |
 | `show_model` | bool | `false` | — | Put the model id on the spawn card next to the description. |
 | `compaction.trigger_percent` | integer | `(unset)` | 1..=100 | Live lower-only compaction trigger, overriding the home value for this template. |
 | `env` | table of string | `{}` | keys are not validated; values are strings | Environment for on_mint only; not passed to the copy's tool calls. |

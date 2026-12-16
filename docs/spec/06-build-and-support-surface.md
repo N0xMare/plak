@@ -9,12 +9,12 @@ version and is pinned exactly. The registry cohort is defined in §6.5;
 a checkout is a complete build.
 Compatibility is limited to the [persisted-version rules](00-overview.md#persisted-versions).
 
-Four things ship. The `plak-gateway` and `plak-runner` executables ship
-as release artifacts: each release tag carries one tarball per supported
-target and `SHA256SUMS` (§6.6). The host ships as source: the owner builds
-the `deploy/cloudflare/host` bundle and deploys it to Cloudflare or runs
-it under the pinned workerd (§6.2). The `plak` command-line client ships as
-source and builds from a checkout; it is not a release artifact. There is no self-update (§6.3).
+Four things ship. The `plak`, `plak-gateway` and `plak-runner` executables
+ship as release artifacts: each release tag carries one tarball per
+supported target and `SHA256SUMS` (§6.6). The host ships as source: the
+owner builds the `deploy/cloudflare/host` bundle and deploys it to
+Cloudflare or runs it under the pinned workerd (§6.2). There is no
+self-update (§6.3).
 Provider feature selection grants neither retry nor credential authority;
 the header-free exchange observer is shared across those routes.
 
@@ -28,8 +28,8 @@ toolchain file, so offline toolchain entry does not try to download it.
 
 | Target | Status |
 | --- | --- |
-| `x86_64-unknown-linux-musl` | Supported for `plak-gateway` and `plak-runner`; musl evidence comes from an explicit `--target x86_64-unknown-linux-musl` build |
-| `aarch64-apple-darwin` | Supported for `plak-gateway`, `plak-runner`, the local host and daily development builds |
+| `x86_64-unknown-linux-musl` | Supported for `plak`, `plak-gateway` and `plak-runner`; musl evidence comes from an explicit `--target x86_64-unknown-linux-musl` build |
+| `aarch64-apple-darwin` | Supported for `plak`, `plak-gateway`, `plak-runner`, the local host and daily development builds |
 | `x86_64-apple-darwin` | Not supported. Process tools fail closed |
 | `wasm32-unknown-unknown` on Cloudflare Workers or workerd | The host (`plakd-cloudflare`), in preview |
 
@@ -178,9 +178,9 @@ authorize store/runtime mutation. The pinned public
 names and exceptions live in the checker; see [05 §2.4](05-testing-and-evidence.md#derived-pins-and-fixtures)
 for regeneration.
 
-To count linkage evidence, check the release `plak-gateway` and
+To count linkage evidence, check the release `plak`, `plak-gateway` and
 `plak-runner` symbols against the Code Mode engine markers in
-`tools/gate/check_workspace.py`: neither executable links an evaluator.
+`tools/gate/check_workspace.py`: no shipped executable links an evaluator.
 Missing or stale artifacts, or an unreadable symbol listing, are not proof.
 Inspect the release selection, not all-features test output.
 
@@ -208,9 +208,10 @@ resume install/check the same prerequisites, including the appropriate targets.
 
 ### 6.1 Cargo-native executable build
 
-Build `plak-gateway` and `plak-runner` each in its own locked Cargo
-resolution with the `release` profile. Neither links a Code Mode evaluator;
-`plak-runner` links no provider crate and `plak-gateway` no runner crate.
+Build `plak`, `plak-gateway` and `plak-runner` each in its own locked
+Cargo resolution with the `release` profile. None links a Code Mode
+evaluator; `plak-runner` links no provider crate, `plak-gateway` no runner
+crate, and `plak` only the wire client.
 No build script invokes Cargo or downloads dependencies. Use separate target
 dirs for simultaneous worktrees and a stable compiler-cache scratch root.
 
@@ -270,7 +271,7 @@ imports no local authentication path.
 
 ### 6.3 Updating
 
-There is no in-product updater. Install a new `plak-gateway` and
+There is no in-product updater. Install a new `plak`, `plak-gateway` and
 `plak-runner` with the matching tagged installer (§6.6): new launches
 follow the stable link and running processes keep their images.
 Installation is not migration or restart. Drain and restart the gateway
@@ -300,15 +301,15 @@ Dev-dependencies between publishable packages are path-only so Cargo
 omits them from the registry manifests. Verify the packaged cohort
 against a local registry overlay before publication.
 The host layer and executables are not published to the registry.
-Distribute `plak-gateway` and `plak-runner` as release artifacts through
-the installer (§6.6).
+Distribute `plak`, `plak-gateway` and `plak-runner` as release artifacts
+through the installer (§6.6).
 
 ### 6.6 Release artifacts and the installer
 
 Package clean tagged revisions only (untagged is rehearsal). A numbered
 RC suffix names the archive, not the executable version. Linux artifacts
 are x86_64 musl without an ELF interpreter; a source GNU install is not
-shipping evidence. Package the `plak-gateway` and `plak-runner`
+shipping evidence. Package the `plak`, `plak-gateway` and `plak-runner`
 executables, each built in its own Cargo resolution, a closed manifest and
 complete third-party notices/licenses. Deterministic archive metadata
 and the wire schema plus checksums bind deployment

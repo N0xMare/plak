@@ -38,22 +38,21 @@ the framed protocol and the serialized product DTOs. The facade never
 re-exports it. It owns no product handlers, configuration, persistence or
 runtime authority.
 
-The `plakd` binary package owns product policy and composition. Its
-repository-only `plakd-core` dependency owns hosted execution, the agent
-tree and its store; its `plakd-runner` dependency owns the runner machine and
-the `git`/`jj` workspaces it serves; its `plakd-gateway` dependency owns the
-credential gateway service; `plakd-accounts` owns account identity and the
-home's secret files, shared by all of them. The repository-only
-`plak-client` owns the client side of the wire for the `plak` command line
-and depends on `plakd-wire-types` alone among workspace crates. The core consumes the facade and
-`plakd-wire-types` (the host wire and the hosted settings document) and never depends on
-the binary package. Neither
-product library supplies a supported Rust API.
+The repository-only host libraries own the product. `plakd-core` owns
+hosted execution, product composition, the agent tree and its store;
+`plakd-runner` owns the runner machine and the `git`/`jj` workspaces it
+serves; `plakd-gateway` owns the credential gateway service;
+`plakd-accounts` owns account identity and the home's secret files, shared
+by all of them. The repository-only `plak-client` owns the client side of
+the wire for the `plak` command line and depends on `plakd-wire-types` alone
+among workspace crates. The core consumes the facade and `plakd-wire-types`
+(the host wire and the hosted settings document) and never depends on an
+executable package. None of these libraries supplies a supported Rust API.
 
 The repository-only `plakd-cloudflare` package under
 `deploy/cloudflare/host` is the composition root of the preview hosted
 host (chapter 02 §4.8). It depends on `plakd-core`, `plakd-wire-types`
-and the facade, never on the `plakd` binary, and contains only platform
+and the facade, never on an executable package, and contains only platform
 bindings: object entry points and storage, socket, alarm, RPC and binding
 adapters. It adds no agent loop, tree logic, wire semantics or
 configuration parser.
@@ -66,11 +65,11 @@ consume the same product-owned catalog facts.
 | --- | --- | --- |
 | Plakous L0 (`plakous-model`, `plakous-tools`, `plakous-agent`, `plakous`) | the loop, canonical history, checkpoints, tools and effects, profiles and resolved plans, providers and dialects, credentials, admission, revalidation, durable store and its change feed, recovery | UI, product configuration and defaults, queues, workflow, live-test procedure, topology |
 | Host wire (`plakd-wire-types`) | host wire vocabulary, typed views and serialized product DTOs | runtime, stores, product configuration and defaults |
-| plakd (`bin/plakd`) | operator CLI and host transports, hosted session and its feed-derived projector, workspaces, agent tree and tree store, product configuration and defaults, home, product and telemetry stores | agent loop, canonical history, provider dispatch, credentials and checkpoint authority |
+| Host (`plakd-core`, `plakd-cloudflare`) | host transports, hosted session and its feed-derived projector, workspaces, agent tree and tree store, product configuration and defaults, home and product stores | agent loop, canonical history, provider dispatch, credentials and checkpoint authority |
 
-plakd resolves its defaults, makes them visible, and passes a **complete**
+The host resolves its defaults, makes them visible, and passes a **complete**
 configuration into the facade. Product defaults are never resume or
-revalidation authority. plakd never calls a provider directly, never keeps a
+revalidation authority. The host never calls a provider directly, never keeps a
 second inference loop, and never reconstructs canonical history from displayed
 text. An account, model, or route change is a validated construction input that
 creates an explicit rebind or fork boundary, not an in-place mutation.
@@ -115,7 +114,7 @@ SQLite is statically embedded (3.54.0) with the reviewed compile options.
 Every workspace member declares its architectural `layer` and support class in
 `[package.metadata.plakous]`. The fuzz crate is not a workspace member and carries no such table. Libraries are grouped by
 responsibility under `crates/`; the complete-workflow crate is
-`crates/plakous`, and the product is `bin/plakd`. Directory groups do not
+`crates/plakous`, and the executables are under `bin/`. Directory groups do not
 authorize dependency edges. Chapter 06 §3 owns the legal dependencies, support
 classes and directory policy.
 
@@ -133,7 +132,8 @@ classes and directory policy.
 | `plakd-runner` | `crates/hosting/plakd-runner` | `host` | The runner machine: runner home, native daemon serve and ssh bridge, edge uplink, operator-terminal admission and the `git`/`jj` workspace operations the daemon serves; no provider, credential store, Code Mode or agent tree |
 | `plakd-gateway` | `crates/hosting/plakd-gateway` | `host` | The credential gateway service: holder lock, Unix and TCP listeners, caller keys and scopes, the kill switch, audit, local API-key and subscription custody with an optional host custody extension, the account worker, the service verbs and the account admin verbs; no runner, Code Mode, agent tree or product configuration |
 | `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator over `plakd-runner`'s workspace operations, agent tree and its persistence, product session rows, intents and projections, hosted settings admission, wire v14 session handlers and the session directory |
-| `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, native product store files and admission, the telemetry store, and the composition root |
+| `plak-client` | `crates/client/plak-client` | `host` | The client side of the host wire: host configuration, credentials, authenticated wire protocol 14 connections and the session API; depends on `plakd-wire-types` alone among workspace crates |
+| `plak` | `bin/plak` | `bin` | The command line over `plak-client`, argument parsing and output only, including the `plak mcp` stdio server; links no provider, runner, gateway or Code Mode crate |
 | `plak-runner` | `bin/plak-runner` | `bin` | The standalone runner binary over `plakd-runner`: `serve`, `connect --stdio`/`--edge`, `allow`, `edge-key`, `ps`, `status`; links no provider or Code Mode crate |
 | `plak-gateway` | `bin/plak-gateway` | `bin` | The standalone credential gateway binary over `plakd-gateway`: `serve`, `init`, `status`, `check`, `doctor`, `caller`, `disable`, `enable`, `drain`, `audit`, and the account verbs `accounts`, `login`, `logout`, `refresh`, `key`, `remove`; accepts `plakd gateway`'s group word; links no runner or Code Mode crate |
 | `plakd-cloudflare` | `deploy/cloudflare/host` | `bin` | Preview hosted composition root: Worker and object entry points and platform adapters over `plakd-core`; no runtime, tree or wire logic of its own |
@@ -143,9 +143,8 @@ classes and directory policy.
 
 Code Mode evaluators are not workspace crates: the facade links the pinned
 djs (JavaScript and TypeScript) and micro-monty (Python) git dependencies
-in process under `codemode`. The product ships `plakd`; runner machines may
-run the standalone `plak-runner`, and credential gateway machines the
-standalone `plak-gateway`, instead.
+in process under `codemode`. Releases ship `plak`, `plak-runner` and
+`plak-gateway` (chapter 06 §1); the host ships as source.
 
 ## Facade features
 

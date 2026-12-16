@@ -9,8 +9,8 @@ parts:
   pinned `workerd`.
 - **`plak-gateway`**: the credential gateway. It holds provider logins and API
   keys and relays model calls for the host, which never sees a credential.
-- **`plak-runner`**: the runner machine. Hosted lines run their `shell` tool
-  there, in a workspace you consent to.
+- **`plak-runner`**: the runner machine. Hosted lines run their `bash` and
+  file tools there, in a workspace you consent to.
 - **`plak`**: the command line. It runs prompts, waits for answers and reads
   transcripts on a host, for you, your scripts or an agent.
 
@@ -55,6 +55,6 @@ The normative contracts are in [spec 02](../spec/02-plak-product.md):
 [the credential gateway](../spec/02-plak-product.md#47-the-credential-gateway)
 and [the hosted host](../spec/02-plak-product.md#48-the-hosted-host).
 
-> A runner's `shell` tool runs with the full authority of the user who runs
+> A runner's `bash` tool runs with the full authority of the user who runs
 > `plak-runner`, with no approval gate and no OS sandbox. Run the runner as a
 > dedicated user, in a container or in a VM if you need a boundary.

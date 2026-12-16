@@ -117,7 +117,10 @@ The gateway relays the subscription logins `codex`, `claude` and `grok`, the
 API-key accounts `openai`, `anthropic`, `xai-api` and `openrouter`, the
 `amp` service key that hosted external-agent tools use, and, when
 `gateway.toml` names one, the [`openai-compat`](#a-local-or-lan-model-server)
-server. Each goes only to its provider's pinned upstream. Facts, status, allowance and refresh for those
+server. Each goes only to its provider's pinned upstream. Each `[mcp.<server>]`
+table relays the bearer stored as account `mcp-<server>` only by POST to that
+table's exact URL, for a `line_tools` server marked `"gateway": true` (see
+[Configuration](configuration.md#gatewaytoml)). Facts, status, allowance and refresh for those
 accounts come from the same custody.
 
 These environment variables in the gateway's environment override the stored

@@ -10,7 +10,9 @@ x86_64 (`Intel macOS is not supported; build from source: ...`), a download
 whose checksum does not match (`checksum mismatch for <tarball>`), and a
 failed attestation check when `gh` is signed in. A release that ships `plakd`
 instead of `plak-gateway` and `plak-runner` is refused with the URL of that
-release's own `install.sh`; use that script for that release.
+release's own `install.sh`; use that script for that release. A release
+tarball without `plak` fails with `cannot extract the release executables`:
+install that release with its own tagged `install.sh` too.
 
 ## The local host
 
@@ -177,7 +179,7 @@ A model round that was sent but whose response was lost is never sent again.
 If the gateway still holds the response, the line reattaches to it; otherwise
 the round settles as an abandoned model request.
 
-A runner `shell` call interrupted by a reset settles as an unknown outcome:
+A runner `bash` call interrupted by a reset settles as an unknown outcome:
 the command may have run. Check the workspace before asking for it again.
 
 `session store is full`, `session store reserve is exhausted` and `session

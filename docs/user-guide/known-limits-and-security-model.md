@@ -7,7 +7,7 @@ authority.
 
 ## The runner runs with its user's authority
 
-A line's `shell` tool runs on the paired runner as the user who runs
+A line's `bash` tool runs on the paired runner as the user who runs
 `plak-runner`, with that user's full authority. A model-launched command can
 read every file that user can read, write anywhere it can write, signal its
 processes and use the network. There is no OS sandbox. The workspace roots in

@@ -57,8 +57,9 @@ a request slot or parked on a busy gateway does not count.
 
 ## Commands on the runner
 
-A `shell` command runs in the foreground for 30 seconds, then continues in
-the background and reports its completion to the line. Any command stops at
+A `bash` command without a `timeout` runs in the foreground for 30 seconds,
+then continues in the background and reports its completion to the line;
+`process_wait` waits for it and `process_stop` stops it. Any command stops at
 the hard runtime cap of 10 hours. One runner runs at most 128 processes at
 once across all its lines. A line holds its runner jobs under an owner lease
 of 300 seconds, which it renews while a turn or runner call is unsettled.

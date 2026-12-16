@@ -38,8 +38,8 @@ A session is created on a paired runner with an absolute workspace under one
 of that runner's roots (wire `new_session` with a `request_id`, a `runner`
 object naming the runner and its paired machine ID, a `workspace` and an
 optional `profile`). If the root template sets `runner`, it must be that
-runner. By default every agent in the tree runs its `shell` tool on the same
-runner as the root.
+runner. By default every agent in the tree runs its `bash` and file tools on
+the same runner as the root.
 
 ## Tiers
 

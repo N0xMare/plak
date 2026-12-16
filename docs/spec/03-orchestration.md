@@ -2140,8 +2140,10 @@ its stable identity, never by repeating the effect.
 
 A hosted tree runs its workspace effects on the session's paired runner,
 the one its root runs on. `workspace=fork` mints the child's copy there;
-another `runner`, candidate `inputs` and a template's `requires_native_mint`
-stay refused `mint_unavailable` until copies cross runners.
+a template that pins `runner`, candidate `inputs` and a template's
+`requires_native_mint` stay refused `mint_unavailable` until copies cross
+runners; `spawn_agent`'s `machine` places a child on another runner
+(section 2).
 
 Each effect is one stage: an `agent_operations` row of kind `vcs_stage`,
 named `plak:vcs_stage:<id>`, whose request is the exact `vcs.effect`

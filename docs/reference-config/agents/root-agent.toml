@@ -64,7 +64,7 @@ delegation = "explicit"
 # type: string · default: (unset) · not validated at parse; runs in the copy's workspace
 # on_mint = "cargo fetch"
 
-# Default child placement when spawn_agent omits runner. Does not place a root.
+# A root template's runner must be the session's. A spawn of a template that sets it refuses mint_unavailable; spawn_agent's machine places a child instead.
 # type: string · default: (unset) · local or a runner name; pairing and readiness checked at spawn
 # runner = "build"
 

@@ -35,8 +35,8 @@ The product is three deliverables:
   its `connect --stdio` bridge and its outbound edge uplink. It holds no provider
   credential and runs no model.
 
-`install.sh` installs only `plak-gateway` and `plak-runner` from a GitHub
-Release, into a versioned directory with links in the user's binary
+`install.sh` installs `plak`, `plak-gateway` and `plak-runner` from a
+GitHub Release, into a versioned directory with links in the user's binary
 directory. It refuses a release that ships `plakd` and names that release's
 own installer instead.
 
@@ -1375,10 +1375,10 @@ actors and is not a second runtime.
   Admission fails closed without the gateway key. A reset after possible
   dispatch reattaches or settles as `OutcomeUnknown` under chapter 01 section
   5.5 and never redispatches.
-- **Runners.** A line whose node places it on a runner registers one
-  `shell` tool. Each call is a keyed `process.execute` effect on that runner,
-  journaled in the line's storage before it is sent and answered from the
-  journal afterwards; a retried or reset call replays its key and gets the
+- **Runners.** A line whose node places it on a runner registers the
+  coding packs (section 6.3). Each runner operation a tool call makes is a
+  keyed effect on that runner, journaled by call, attempt and verb in the
+  line's storage before it is sent and answered from the journal afterwards; a retried or reset call replays its key and gets the
   runner's retained outcome, never a second run. A reset during a call
   settles it as an unknown outcome; the line still records and acknowledges
   the runner's retained answer, which the model does not see. A call is

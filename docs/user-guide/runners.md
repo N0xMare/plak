@@ -1,9 +1,9 @@
 # Runners
 
 A hosted session runs on a paired runner. The line's model runs in the host;
-its `shell` tool runs on the runner machine, in the session's workspace, as
-the user who runs `plak-runner`. `plak-runner` holds no provider credential
-and runs no model. A Cloudflare host reaches a runner through the
+its `bash` and file tools run on the runner machine, in the session's
+workspace, as the user who runs `plak-runner`. `plak-runner` holds no
+provider credential and runs no model. A Cloudflare host reaches a runner through the
 `runner-link` relay Worker; the runner dials out, so it needs no listener.
 
 The local host cannot pair runners: its relay admits runners only through
@@ -252,7 +252,7 @@ gives its lines' channels back at once, even while their commands run.
 
 ## How lines use the runner
 
-Each `shell` call is journaled in the line's storage before it is sent and
+Each `bash` call is journaled in the line's storage before it is sent and
 answered from the journal afterwards. A retried call replays its key and gets
 the runner's retained outcome, never a second run. A reset during a call
 settles it as an unknown outcome. When a line goes idle it closes its channel

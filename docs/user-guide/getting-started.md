@@ -1,8 +1,8 @@
 # Getting started
 
-This page sets up a self-hosted Plak host on one machine: install
-`plak-gateway` and `plak-runner`, start the gateway, sign in to an account, run
-the local host against the gateway and push a settings document. For a
+This page sets up a self-hosted Plak host on one machine: install `plak`,
+`plak-gateway` and `plak-runner`, start the gateway, sign in to an account,
+run the local host against the gateway and push a settings document. For a
 Cloudflare deployment, follow the
 [host README](../../deploy/cloudflare/host/README.md#deploying) and then
 [Runners](runners.md) to pair a runner.
@@ -12,9 +12,10 @@ Cloudflare deployment, follow the
 > configure settings, check the gateway and connect a wire client, but you
 > cannot create a session. Sessions need the Cloudflare deployment.
 
-## Install the gateway and runner
+## Install the executables
 
-`install.sh` installs `plak-gateway` and `plak-runner` from GitHub Releases for
+`install.sh` installs the `plak` command line (see [The `plak` command
+line](cli.md)), `plak-gateway` and `plak-runner` from GitHub Releases for
 `aarch64-apple-darwin` and `x86_64-unknown-linux-musl`. It refuses every other
 platform. Use the script from the release tag you install. Set `PLAK_VERSION`
 to that release (for example `PLAK_VERSION=1.2.3`) and run:
@@ -31,7 +32,7 @@ the GitHub build attestation when `gh` is installed and signed in
 own installer.
 
 Each release unpacks into `~/.local/lib/plak/release/<version>-<triple>`, with
-`plak-gateway` and `plak-runner` links in `~/.local/bin`. Nothing needs `sudo`.
+`plak`, `plak-gateway` and `plak-runner` links in `~/.local/bin`. Nothing needs `sudo`.
 Put `~/.local/bin` on your `PATH`. Updating means running the installer again
 with the new version.
 
@@ -55,10 +56,10 @@ With Rust 1.100.0 (pinned by `rust-toolchain.toml`) and a C toolchain:
 ```sh
 git clone https://github.com/N0xMare/plak.git
 cd plak
-cargo build --release --locked -p plak-gateway -p plak-runner
+cargo build --release --locked -p plak -p plak-gateway -p plak-runner
 ```
 
-The executables are `target/release/plak-gateway` and
+The executables are `target/release/plak`, `target/release/plak-gateway` and
 `target/release/plak-runner`.
 
 ## Start the gateway

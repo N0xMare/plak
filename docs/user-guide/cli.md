@@ -9,13 +9,13 @@ answer of the prompt's own turn on stdout.
 
 ## Install
 
-Build it from a checkout:
+`install.sh` installs `plak` beside `plak-gateway` and `plak-runner`; see
+[Getting started](getting-started.md#install-the-executables). To build it
+from a checkout instead:
 
 ```sh
 cargo install --locked --path bin/plak
 ```
-
-It is not in the release tarballs or `install.sh`.
 
 ## Configure a host
 
