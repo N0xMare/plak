@@ -18,20 +18,11 @@ pub fn resolved_provider(
     let model = configured.model();
     let route = configured.configuration().selected().route();
     let evidence = SubscriptionResolutionEvidence {
-        account_fingerprint: "binding-fixture-account".into(),
-        credential_authority_binding: "binding-fixture-authority".into(),
-        credential_generation: 1,
         credential_selection_epoch: "binding-fixture-epoch".into(),
         route_fingerprint: route.route().as_str().to_owned(),
-        descriptor_digest: "binding-fixture-descriptor".into(),
-        dialect: route.protocol().as_str().to_owned(),
         adapter_revision: "binding-fixture-adapter".into(),
-        catalog_observed_at: Timestamp::new(1, 0)?,
         catalog_expires_at: Timestamp::new(u64::MAX / 4, 0)?,
-        runtime_admission_witness: None,
-        profile_revision: route.integration_profile().as_str().to_owned(),
         exact: None,
-        exact_provider: None,
     };
     Ok(ResolvedProvider {
         model: ResolvedNativeModel {

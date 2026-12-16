@@ -2,6 +2,7 @@ use super::*;
 use crate::exchange::attempt::RetryClass;
 use crate::exchange::family::FamilyWire;
 
+#[cfg(feature = "fault-injection")]
 mod incomplete_retry;
 
 #[test]
@@ -32,6 +33,7 @@ fn replay_required_history_refusals_preserve_the_protected_history_remedy() {
 
 use crate::families::responses::{ResponsesProviderErrorClass, ResponsesStoragePolicy};
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test(start_paused = true)]
 async fn responses_unsent_ride_out_includes_incomplete_and_honors_hard_deadline() -> TestResult {
     for workflow in [false, true] {
@@ -115,6 +117,7 @@ use crate::families::responses::{
     CanonicalIdSources, LifecycleDialectPolicy, ResponsesDialectProfile,
     ResponsesSemanticRevisions, ResponsesStreamLimits,
 };
+use crate::test_http::{WireEndpoint, read_request as read_wire_request, wire_endpoint};
 use crate::transport::{HeaderMap, HeaderValue, Limits, Method, Origin, TlsConfigIdentity};
 use plakous_model::{
     Actor, AttemptId, Capability, CapabilityConstraints, CapabilitySet, ContentBlock,
@@ -126,16 +129,13 @@ use plakous_model::{
     ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
     TurnId, Usage, ValidationMode,
 };
-use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::ClientConfig;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
 use uuid::Uuid;
 
 use crate::families::responses::{
@@ -377,89 +377,6 @@ fn lifecycle_revalidate(
         request.cancellation().cancel();
     }
     Ok(())
-}
-
-struct WireEndpoint {
-    listener: TcpListener,
-    acceptor: TlsAcceptor,
-    client_config: ClientConfig,
-    tls_identity: TlsConfigIdentity,
-    origin: Origin,
-}
-
-async fn wire_endpoint() -> TestResult<WireEndpoint> {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])?;
-    let certificate = cert.der().clone();
-    let tls_identity =
-        TlsConfigIdentity::from_parts(1, &[b"responses-attempt-test-tls", certificate.as_ref()])?;
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut server_config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)?;
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(certificate.to_vec()))?;
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin = Origin::parse(&format!("https://{}", listener.local_addr()?))?;
-    Ok(WireEndpoint {
-        listener,
-        acceptor: TlsAcceptor::from(Arc::new(server_config)),
-        client_config,
-        tls_identity,
-        origin,
-    })
-}
-
-async fn read_wire_request(stream: &mut TlsStream<TcpStream>) -> TestResult<Vec<u8>> {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 1_024];
-    let header_end = loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request ended before its head",
-            )
-            .into());
-        }
-        request.extend_from_slice(&buffer[..read]);
-        if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-            break end + 4;
-        }
-        if request.len() > 128 * 1_024 {
-            return Err(io::Error::other("test request head exceeded bound").into());
-        }
-    };
-    let head = std::str::from_utf8(&request[..header_end])?;
-    let content_length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    let total = header_end.saturating_add(content_length);
-    while request.len() < total {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request ended before its body",
-            )
-            .into());
-        }
-        request.extend_from_slice(&buffer[..read]);
-    }
-    Ok(request)
 }
 
 type WirePeer<T> = (Client, Origin, JoinHandle<TestResult<T>>);
@@ -5764,6 +5681,7 @@ async fn a_session_workflow_retries_unsent_tls_but_never_an_http_refusal() -> Te
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 fn refuse_wire_redispatch(
     dialect: &WireDialect,
     request: ResponsesRevalidationRequest<'_, WireGuard>,
@@ -5775,6 +5693,7 @@ fn refuse_wire_redispatch(
     wire_revalidate(dialect, request)
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn record_rejected_workflow_resends_immediately_on_a_fresh_connection() -> TestResult {
     let (client, origin, peer) =
@@ -5831,6 +5750,7 @@ async fn record_rejected_workflow_resends_immediately_on_a_fresh_connection() ->
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn workflow_connect_retry_is_refused_when_fresh_revalidation_fails() -> TestResult {
     let endpoint = wire_endpoint().await?;

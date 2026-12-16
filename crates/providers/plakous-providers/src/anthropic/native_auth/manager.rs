@@ -331,27 +331,9 @@ impl ClaudeNativeAuthManager {
             }
             Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
         }
-        let fence = match store.load() {
-            Ok(Some(fence)) => fence,
-            Ok(None) => return unavailable(SubscriptionUsageUnavailable::NotConnected),
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
-        };
-        // A durable Unknown record whose claim another process still holds is
-        // a refresh in flight, not a settled quarantine.
-        if fence.status() == CredentialStatus::RefreshOutcomeUnknown {
-            match store.refresh_outcome_settled(&fence) {
-                Ok(true) => {}
-                Ok(false) => return unavailable(SubscriptionUsageUnavailable::Busy),
-                Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
-            }
-        }
-        if let Some(reason) = usage_credential_refusal(fence.status()) {
-            return unavailable(reason);
-        }
-        let lease = match store.try_acquire_ready(&fence) {
-            Ok(Some(lease)) => lease,
-            Ok(None) => return unavailable(SubscriptionUsageUnavailable::Busy),
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
+        let (fence, lease) = match crate::auth::native_auth::usage_lease(store) {
+            Ok(ready) => ready,
+            Err(reason) => return unavailable(reason),
         };
         let stored: StoredTokens = match serde_json::from_slice(lease.payload().expose_secret()) {
             Ok(stored) => stored,
@@ -376,76 +358,8 @@ impl ClaudeNativeAuthManager {
             Ok(headers) => headers,
             Err(reason) => return unavailable(reason),
         };
-        let Ok(usage_request) = self
-            .core
-            .oauth_control_get(CLAUDE_SUBSCRIPTION_USAGE_PATH, headers.clone())
-        else {
-            return unavailable(SubscriptionUsageUnavailable::LocalState);
-        };
-        let profile_request = self
-            .core
-            .oauth_control_get(CLAUDE_SUBSCRIPTION_PROFILE_PATH, headers)
-            .ok();
-        let (usage_reply, profile_reply) =
-            tokio::join!(self.core.execute_usage(usage_request), async {
-                match profile_request {
-                    Some(request) => self.core.execute_usage(request).await.ok(),
-                    None => None,
-                }
-            });
-        let (status, is_json, body) = match usage_reply {
-            Ok(reply) => reply,
-            Err(AuthBodyError::TooLarge) => {
-                return unavailable(SubscriptionUsageUnavailable::InvalidResponse);
-            }
-            Err(AuthBodyError::Failure(failure)) => {
-                return unavailable(SubscriptionUsageUnavailable::Transport(network_failure(
-                    failure,
-                )));
-            }
-        };
-        let observed_at = Timestamp::new(system_unix_seconds().unwrap_or(now), 0)
-            .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp"));
-        let reason = match status.as_u16() {
-            200 => None,
-            401 | 403 => Some(SubscriptionUsageUnavailable::Unauthorized),
-            429 => Some(SubscriptionUsageUnavailable::RateLimited),
-            _ => Some(SubscriptionUsageUnavailable::ProviderUnavailable),
-        };
-        if let Some(reason) = reason {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason,
-            };
-        }
-        if !is_json {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason: SubscriptionUsageUnavailable::InvalidResponse,
-            };
-        }
-        if lease.fence() != fence {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason: SubscriptionUsageUnavailable::AccountChanged,
-            };
-        }
-        match crate::anthropic::decode_claude_subscription_usage(&body, observed_at) {
-            Ok(snapshot) if snapshot.contains_ended_window() => {
-                SubscriptionUsageRead::Unavailable {
-                    observed_at,
-                    reason: SubscriptionUsageUnavailable::Stale,
-                }
-            }
-            Ok(snapshot) => SubscriptionUsageRead::Snapshot(attach_claude_profile(
-                snapshot,
-                profile_reply.as_ref(),
-            )),
-            Err(_) => SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason: SubscriptionUsageUnavailable::InvalidResponse,
-            },
-        }
+        self.usage_exchange(headers, now, || lease.fence() == fence)
+            .await
     }
 
     /// The pinned usage and optional profile GETs use the same custodied field.
@@ -487,6 +401,21 @@ impl ClaudeNativeAuthManager {
             Ok(headers) => headers,
             Err(reason) => return unavailable(reason),
         };
+        self.usage_exchange(headers, now, || true).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn usage_exchange(
+        &self,
+        headers: crate::transport::HeaderMap,
+        now: u64,
+        held: impl FnOnce() -> bool,
+    ) -> SubscriptionUsageRead {
+        let unavailable = |reason| SubscriptionUsageRead::Unavailable {
+            observed_at: Timestamp::new(system_unix_seconds().unwrap_or(0), 0)
+                .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp")),
+            reason,
+        };
         let Ok(usage_request) = self
             .core
             .oauth_control_get(CLAUDE_SUBSCRIPTION_USAGE_PATH, headers.clone())
@@ -500,10 +429,15 @@ impl ClaudeNativeAuthManager {
         let (usage_reply, profile_reply) =
             tokio::join!(self.core.execute_usage(usage_request), async {
                 let request = profile_request?;
-                tokio::time::timeout(CUSTODIED_PROFILE_TIMEOUT, self.core.execute_usage(request))
-                    .await
-                    .ok()?
-                    .ok()
+                let profile = self.core.execute_usage(request);
+                if self.custodied.is_some() {
+                    tokio::time::timeout(CUSTODIED_PROFILE_TIMEOUT, profile)
+                        .await
+                        .ok()?
+                        .ok()
+                } else {
+                    profile.await.ok()
+                }
             });
         let (status, is_json, body) = match usage_reply {
             Ok(reply) => reply,
@@ -518,35 +452,14 @@ impl ClaudeNativeAuthManager {
         };
         let observed_at = Timestamp::new(system_unix_seconds().unwrap_or(now), 0)
             .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp"));
-        let reason = match status.as_u16() {
-            200 if is_json => None,
-            200 => Some(SubscriptionUsageUnavailable::InvalidResponse),
-            401 | 403 => Some(SubscriptionUsageUnavailable::Unauthorized),
-            429 => Some(SubscriptionUsageUnavailable::RateLimited),
-            _ => Some(SubscriptionUsageUnavailable::ProviderUnavailable),
-        };
-        if let Some(reason) = reason {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason,
-            };
-        }
-        match crate::anthropic::decode_claude_subscription_usage(&body, observed_at) {
-            Ok(snapshot) if snapshot.contains_ended_window() => {
-                SubscriptionUsageRead::Unavailable {
-                    observed_at,
-                    reason: SubscriptionUsageUnavailable::Stale,
-                }
+        crate::auth::native_auth::usage_reply(observed_at, status.as_u16(), is_json, held, || {
+            let snapshot = crate::anthropic::decode_claude_subscription_usage(&body, observed_at)
+                .map_err(|_| SubscriptionUsageUnavailable::InvalidResponse)?;
+            if snapshot.contains_ended_window() {
+                return Err(SubscriptionUsageUnavailable::Stale);
             }
-            Ok(snapshot) => SubscriptionUsageRead::Snapshot(attach_claude_profile(
-                snapshot,
-                profile_reply.as_ref(),
-            )),
-            Err(_) => SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason: SubscriptionUsageUnavailable::InvalidResponse,
-            },
-        }
+            Ok(attach_claude_profile(snapshot, profile_reply.as_ref()))
+        })
     }
 
     /// Begins PKCE Claude OAuth. Completion is always paste of code or callback URL.

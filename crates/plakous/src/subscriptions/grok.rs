@@ -1,17 +1,23 @@
 use super::common_error::{map_credential_status, map_optional_credential_status};
 use super::login::{PendingCompatibilityConsent, complete_pending_with_consent};
-use super::online::{LocalLogin, auth_client, map_offline_lifecycle, refresh_status};
-use super::vertical::{NativeFuture, NativeVertical, NativeVerticalEntry};
+use super::online::{Dialect, Gate, LocalLogin, manager_operations, map_offline_lifecycle};
+use super::resolution::{ExactNativeEvidence, resolve_receipt, responses_configuration_error};
+use super::vertical::{NativeFuture, NativeVertical, NativeVerticalEntry, compatibility_notice};
 use super::{
-    Arc, CompatibilityNotice, CompiledProviderConfiguration, LoadedAcceptance, ModelId,
-    NativeAuthStatus, NativeLoginCompletion, NativeLoginInstructions, NativeLoginMode,
-    NativeModelResolutionError, NativeModelSelector, NativeModelSummary, NativeModelVisibility,
-    NativeProvider, NativeSubscriptionError, NativeSubscriptions, NativeToolMode,
-    PendingNativeLogin, ResolvedModelDescriptor, ResolvedNativeModel, RuntimeModelAuthority,
-    SelectedProviderConfiguration, SessionLineage, SubscriptionRequestGate,
+    Arc, CompatibilityNotice, CompiledProviderConfiguration, NativeAuthStatus,
+    NativeLoginCompletion, NativeLoginInstructions, NativeLoginMode, NativeModelResolutionError,
+    NativeModelSelector, NativeModelSummary, NativeModelVisibility, NativeProvider,
+    NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, ResolvedNativeModel,
+    RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage, SubscriptionRequestGate,
     SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp, credential_refresh_observer,
     run_blocking, unix_now,
 };
+use plakous_providers::auth::{
+    PrivateStoreError as StoreError,
+    custody::{CredentialCustodian, CustodySlot},
+};
+use plakous_providers::transport::Client;
+use plakous_providers::xai::{XaiNativeAuthError as AuthError, XaiNativeAuthManager as Manager};
 
 pub(super) fn xai_native_http_config()
 -> Result<plakous_providers::xai::StandardXaiHttpConfig, NativeSubscriptionError> {
@@ -23,194 +29,120 @@ pub(super) fn xai_native_http_config()
     .map_err(|_| NativeSubscriptionError::Internal)
 }
 
-pub(super) struct XaiOnline {
-    pub(super) manager: Arc<plakous_providers::xai::XaiNativeAuthManager>,
-    /// The local consent receipt; `None` under gateway custody.
-    pub(super) acceptance: Option<LoadedAcceptance>,
-}
-
 pub(super) fn xai_inference_client(
     observer: Option<Arc<dyn plakous_providers::transport::ExchangeObserver>>,
-) -> Result<plakous_providers::transport::Client, NativeSubscriptionError> {
-    plakous_providers::transport::Client::new_http1(
-        plakous_providers::transport::Limits::for_streaming_inference(),
-    )
-    .map(|client| client.pooled().with_observer(observer))
-    .map_err(|_| NativeSubscriptionError::Internal)
+) -> Result<Client, NativeSubscriptionError> {
+    Client::new_http1(plakous_providers::transport::Limits::for_streaming_inference())
+        .map(|client| client.pooled().with_observer(observer))
+        .map_err(|_| NativeSubscriptionError::Internal)
 }
 
-impl NativeSubscriptions {
-    pub(super) async fn xai_online(&self) -> Result<XaiOnline, NativeSubscriptionError> {
-        self.xai_online_with_gate(None, true).await
-    }
+impl Dialect for Manager {
+    const PROVIDER: NativeProvider = NativeProvider::Xai;
+    type Acceptance = plakous_providers::xai::XaiCompatibilityAcceptance;
 
-    pub(super) async fn xai_online_for_login(&self) -> Result<XaiOnline, NativeSubscriptionError> {
-        self.xai_online_with_gate(None, false).await
-    }
-
-    pub(super) async fn xai_online_with_gate(
-        &self,
-        request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
-        enforce_login_recovery: bool,
-    ) -> Result<XaiOnline, NativeSubscriptionError> {
-        match &self.gateway {
-            Some(gateway) => self.xai_custodied(gateway, request_gate).await,
-            None => {
-                self.xai_online_local(request_gate, enforce_login_recovery)
-                    .await
-            }
-        }
-    }
-
-    /// The SuperGrok surface of a login a credential gateway holds: consent
-    /// is the gateway's, the manager answers from its facts and its client
-    /// relays through it.
-    async fn xai_custodied(
-        &self,
-        gateway: &super::custody::SubscriptionGateway,
-        request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
-    ) -> Result<XaiOnline, NativeSubscriptionError> {
-        let provider = NativeProvider::Xai;
-        let (notice, timestamp) = self.gateway_login_consent(gateway, provider).await?;
-        let acceptance = plakous_providers::xai::XaiCompatibilityAcceptance::accept_exact(
+    fn accept(
+        notice: CompatibilityNotice,
+        at: Timestamp,
+    ) -> Result<Self::Acceptance, NativeSubscriptionError> {
+        let secondary = notice
+            .secondary_source_revision
+            .ok_or(NativeSubscriptionError::Internal)?;
+        Self::Acceptance::accept_exact(
             notice.profile_id,
             notice.source_revision,
-            notice
-                .secondary_source_revision
-                .ok_or(NativeSubscriptionError::Internal)?,
+            secondary,
             notice.notice_revision,
             notice.kill_switch_revision,
-            timestamp,
+            at,
         )
-        .map_err(map_xai_error)?;
-        let client = gateway.transport.client(auth_client()?);
-        let mut manager = plakous_providers::xai::XaiNativeAuthManager::custodied(
-            Arc::clone(&gateway.custodian),
-            self.custody_slot(provider)?,
-            client,
-            acceptance,
-        )
-        .await
-        .map_err(map_xai_error)?
-        .with_catalog_observer(self.exchange_observer.clone())
-        .map_err(map_xai_error)?;
-        if !self.catalog_retries {
-            manager = manager.without_catalog_retries().map_err(map_xai_error)?;
-        }
-        if let Some(gate) = request_gate {
-            manager = manager
-                .with_subscription_request_gate(gate)
-                .map_err(map_xai_error)?;
-        }
-        Ok(XaiOnline {
-            manager: Arc::new(manager),
-            acceptance: None,
-        })
+        .map_err(map_xai_error)
     }
 
-    /// The auth and catalog client of a local login. Auth and catalog keep
-    /// the default phase bounds; inference uses its own H1 client with the
-    /// model's longer response-head budget.
-    #[cfg_attr(
-        not(test),
-        allow(clippy::unused_self, reason = "only tests read the fixture transport")
-    )]
-    fn xai_auth_client(
-        &self,
-    ) -> Result<plakous_providers::transport::Client, NativeSubscriptionError> {
-        let client = auth_client()?;
-        #[cfg(test)]
-        let client = self.xai_test_transport.clone().unwrap_or(client);
-        Ok(client)
+    fn local(
+        _: &NativeSubscriptions,
+        login: &LocalLogin,
+        client: Client,
+        acceptance: Self::Acceptance,
+    ) -> Result<Self, NativeSubscriptionError> {
+        Self::open_selected_slot(&login.path, login.slot.clone(), client, acceptance)
+            .map_err(map_xai_error)
     }
 
-    async fn xai_online_local(
-        &self,
-        request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
-        enforce_login_recovery: bool,
-    ) -> Result<XaiOnline, NativeSubscriptionError> {
-        let LocalLogin {
-            notice,
-            acceptance: loaded_acceptance,
-            path,
-            slot,
-        } = self
-            .prepare_local_login(NativeProvider::Xai, enforce_login_recovery)
-            .await?;
-        let accepted_at = loaded_acceptance.accepted_at;
-        let catalog_observer = self.exchange_observer.clone();
-        let catalog_retries = self.catalog_retries;
-        let client = self.xai_auth_client()?;
-        let source_scope = self.state.source_scope();
-        let refresh_observer =
-            credential_refresh_observer(NativeProvider::Xai, source_scope.clone());
-        run_blocking(move || {
-            let timestamp =
-                Timestamp::new(accepted_at, 0).map_err(|_| NativeSubscriptionError::Internal)?;
-            let secondary = notice
-                .secondary_source_revision
-                .ok_or(NativeSubscriptionError::Internal)?;
-            let provider_acceptance =
-                plakous_providers::xai::XaiCompatibilityAcceptance::accept_exact(
-                    notice.profile_id,
-                    notice.source_revision,
-                    secondary,
-                    notice.notice_revision,
-                    notice.kill_switch_revision,
-                    timestamp,
-                )
-                .map_err(map_xai_error)?;
+    async fn gateway(
+        custodian: Arc<dyn CredentialCustodian>,
+        slot: CustodySlot,
+        client: Client,
+        acceptance: Self::Acceptance,
+    ) -> Result<Self, NativeSubscriptionError> {
+        Self::custodied(custodian, slot, client, acceptance)
+            .await
+            .map_err(map_xai_error)
+    }
 
-            let mut manager = plakous_providers::xai::XaiNativeAuthManager::open_selected_slot(
-                path,
-                slot,
-                client,
-                provider_acceptance,
-            )
-            .map_err(map_xai_error)?;
-            if let Some(scope) = source_scope {
-                manager = manager
-                    .with_credential_source_scope(scope)
-                    .map_err(map_xai_error)?;
-            }
-            manager = manager
-                .with_catalog_observer(catalog_observer)
-                .map_err(map_xai_error)?;
-            if !catalog_retries {
-                manager = manager.without_catalog_retries().map_err(map_xai_error)?;
-            }
-            if let Some(gate) = request_gate {
-                manager = manager
-                    .with_subscription_request_gate(gate)
-                    .map_err(map_xai_error)?;
-            }
-            if let Some(observer) = refresh_observer {
-                manager = manager
+    fn bind(
+        mut self,
+        subscriptions: &NativeSubscriptions,
+        gate: Gate,
+    ) -> Result<Self, NativeSubscriptionError> {
+        if subscriptions.gateway.is_none() {
+            let scope = subscriptions.state.source_scope();
+            if let Some(observer) = credential_refresh_observer(Self::PROVIDER, scope.clone()) {
+                self = self
                     .with_credential_refresh_observer(observer)
                     .map_err(map_xai_error)?;
             }
-            Ok(XaiOnline {
-                manager: Arc::new(manager),
-                acceptance: Some(loaded_acceptance),
-            })
-        })
-        .await?
+            if let Some(scope) = scope {
+                self = self
+                    .with_credential_source_scope(scope)
+                    .map_err(map_xai_error)?;
+            }
+        }
+        self = self
+            .with_catalog_observer(subscriptions.exchange_observer.clone())
+            .map_err(map_xai_error)?;
+        if !subscriptions.catalog_retries {
+            self = self.without_catalog_retries().map_err(map_xai_error)?;
+        }
+        if let Some(gate) = gate {
+            self = self
+                .with_subscription_request_gate(gate)
+                .map_err(map_xai_error)?;
+        }
+        Ok(self)
     }
 
+    fn begin(
+        self: Arc<Self>,
+        _: NativeLoginMode,
+    ) -> impl Future<Output = Result<Box<dyn super::login::NativePendingLogin>, NativeSubscriptionError>>
+    {
+        // Grok Build always presents a paste code, even on the local machine.
+        std::future::ready(
+            self.begin_remote_browser_login()
+                .map(|login| {
+                    Box::new(PendingLogin(login)) as Box<dyn super::login::NativePendingLogin>
+                })
+                .map_err(map_xai_error),
+        )
+    }
+}
+
+impl NativeSubscriptions {
     /// The selectable models of a fresh SuperGrok catalog.
     pub(super) async fn xai_catalog_models(
         &self,
         gate: Arc<dyn SubscriptionRequestGate>,
     ) -> Result<Vec<NativeModelSummary>, NativeSubscriptionError> {
         {
-            let online = self.xai_online_with_gate(None, true).await?;
+            let online = self.online::<Manager>(None).await?;
             online
                 .manager
                 .refresh_if_needed()
                 .await
                 .map_err(map_xai_error)?;
         }
-        let online = self.xai_online_with_gate(Some(gate), true).await?;
+        let online = self.online::<Manager>(Some(gate)).await?;
         let receipt = online
             .manager
             .refresh_catalog()
@@ -260,55 +192,31 @@ pub(super) fn map_xai_error(
     error: plakous_providers::xai::XaiNativeAuthError,
 ) -> NativeSubscriptionError {
     let mapped = match &error {
-        plakous_providers::xai::XaiNativeAuthError::CompatibilityDrift(reason) => {
-            NativeSubscriptionError::CompatibilityDrift {
-                provider: NativeProvider::Xai,
-                reason: reason.clone(),
-            }
-        }
-        plakous_providers::xai::XaiNativeAuthError::CompatibilityNotAccepted => {
-            NativeSubscriptionError::AcceptanceRequired
-        }
-        plakous_providers::xai::XaiNativeAuthError::CompatibilityInactive => {
-            NativeSubscriptionError::ProfileInactive
-        }
-        plakous_providers::xai::XaiNativeAuthError::Store(
-            plakous_providers::auth::PrivateStoreError::ForeignProfile,
-        )
-        | plakous_providers::xai::XaiNativeAuthError::StoredCredentialFormatRetired => {
+        AuthError::CompatibilityDrift(reason) => NativeSubscriptionError::CompatibilityDrift {
+            provider: NativeProvider::Xai,
+            reason: reason.clone(),
+        },
+        AuthError::CompatibilityNotAccepted => NativeSubscriptionError::AcceptanceRequired,
+        AuthError::CompatibilityInactive => NativeSubscriptionError::ProfileInactive,
+        AuthError::Store(StoreError::ForeignProfile) | AuthError::StoredCredentialFormatRetired => {
             NativeSubscriptionError::CredentialProfileChanged
         }
-        plakous_providers::xai::XaiNativeAuthError::Store(
-            plakous_providers::auth::PrivateStoreError::WrittenByNewerBuild,
-        )
-        | plakous_providers::xai::XaiNativeAuthError::StoredCredentialWrittenByNewerBuild => {
+        AuthError::Store(StoreError::WrittenByNewerBuild)
+        | AuthError::StoredCredentialWrittenByNewerBuild => {
             NativeSubscriptionError::CredentialWrittenByNewerBuild
         }
-        plakous_providers::xai::XaiNativeAuthError::Store(
-            plakous_providers::auth::PrivateStoreError::StoreBusy,
-        ) => NativeSubscriptionError::AccountBusy,
-        plakous_providers::xai::XaiNativeAuthError::Store(_) => {
-            NativeSubscriptionError::UnsafeStorage
-        }
-        plakous_providers::xai::XaiNativeAuthError::Custodied => {
-            NativeSubscriptionError::GatewayCustody
-        }
-        plakous_providers::xai::XaiNativeAuthError::NotLoggedIn
-        | plakous_providers::xai::XaiNativeAuthError::NotReady
-        | plakous_providers::xai::XaiNativeAuthError::RefreshQuarantined => {
+        AuthError::Store(StoreError::StoreBusy) => NativeSubscriptionError::AccountBusy,
+        AuthError::Store(_) => NativeSubscriptionError::UnsafeStorage,
+        AuthError::Custodied => NativeSubscriptionError::GatewayCustody,
+        AuthError::NotLoggedIn | AuthError::NotReady | AuthError::RefreshQuarantined => {
             NativeSubscriptionError::CredentialUnavailable
         }
-        plakous_providers::xai::XaiNativeAuthError::CatalogUnavailable
-        | plakous_providers::xai::XaiNativeAuthError::RequestedModelNotAdmitted
-        | plakous_providers::xai::XaiNativeAuthError::Model(_)
-        | plakous_providers::xai::XaiNativeAuthError::LanguageModel(_) => {
-            NativeSubscriptionError::ModelUnavailable
-        }
-        plakous_providers::xai::XaiNativeAuthError::Request
-        | plakous_providers::xai::XaiNativeAuthError::HttpRequest(_) => {
-            NativeSubscriptionError::Transport(None)
-        }
-        plakous_providers::xai::XaiNativeAuthError::Lookup(error) => error.exhaustion().map_or(
+        AuthError::CatalogUnavailable
+        | AuthError::RequestedModelNotAdmitted
+        | AuthError::Model(_)
+        | AuthError::LanguageModel(_) => NativeSubscriptionError::ModelUnavailable,
+        AuthError::Request | AuthError::HttpRequest(_) => NativeSubscriptionError::Transport(None),
+        AuthError::Lookup(error) => error.exhaustion().map_or(
             NativeSubscriptionError::Internal,
             |(attempts, cause, retry_after)| NativeSubscriptionError::ModelLookup {
                 attempts,
@@ -316,49 +224,29 @@ pub(super) fn map_xai_error(
                 retry_after,
             },
         ),
-        plakous_providers::xai::XaiNativeAuthError::Transport(cause) => {
-            NativeSubscriptionError::Transport(*cause)
-        }
-        plakous_providers::xai::XaiNativeAuthError::LoginTokenExchange => {
-            NativeSubscriptionError::LoginTokenExchange
-        }
-        plakous_providers::xai::XaiNativeAuthError::LoginSigningKeys => {
-            NativeSubscriptionError::LoginSigningKeys
-        }
-        plakous_providers::xai::XaiNativeAuthError::LoginAccountVerification => {
-            NativeSubscriptionError::LoginAccountVerification
-        }
-        plakous_providers::xai::XaiNativeAuthError::LoginPersistence => {
-            NativeSubscriptionError::LoginPersistence
-        }
-        plakous_providers::xai::XaiNativeAuthError::AccountReplacementRefused => {
-            NativeSubscriptionError::AccountReplacementRefused
-        }
-        plakous_providers::xai::XaiNativeAuthError::InvalidCallback => {
-            NativeSubscriptionError::InvalidCallback
-        }
-        plakous_providers::xai::XaiNativeAuthError::LoginExpired => {
-            NativeSubscriptionError::InvalidCallback
-        }
-        plakous_providers::xai::XaiNativeAuthError::RandomnessUnavailable
-        | plakous_providers::xai::XaiNativeAuthError::LoopbackUnavailable
-        | plakous_providers::xai::XaiNativeAuthError::AuthorizationDenied
-        | plakous_providers::xai::XaiNativeAuthError::InvalidTokenResponse(_)
-        | plakous_providers::xai::XaiNativeAuthError::InvalidIdToken(_)
-        | plakous_providers::xai::XaiNativeAuthError::InvalidJwks
-        | plakous_providers::xai::XaiNativeAuthError::UnknownSigningKey
-        | plakous_providers::xai::XaiNativeAuthError::AccountChanged
-        | plakous_providers::xai::XaiNativeAuthError::SelectionChanged
-        | plakous_providers::xai::XaiNativeAuthError::InvalidStoredCredential
-        | plakous_providers::xai::XaiNativeAuthError::HttpStatus(_) => {
-            NativeSubscriptionError::Authentication
-        }
-        plakous_providers::xai::XaiNativeAuthError::Binding(_)
-        | plakous_providers::xai::XaiNativeAuthError::CredentialValue(_)
-        | plakous_providers::xai::XaiNativeAuthError::Route(_)
-        | plakous_providers::xai::XaiNativeAuthError::Identity(_) => {
-            NativeSubscriptionError::Internal
-        }
+        AuthError::Transport(cause) => NativeSubscriptionError::Transport(*cause),
+        AuthError::LoginTokenExchange => NativeSubscriptionError::LoginTokenExchange,
+        AuthError::LoginSigningKeys => NativeSubscriptionError::LoginSigningKeys,
+        AuthError::LoginAccountVerification => NativeSubscriptionError::LoginAccountVerification,
+        AuthError::LoginPersistence => NativeSubscriptionError::LoginPersistence,
+        AuthError::AccountReplacementRefused => NativeSubscriptionError::AccountReplacementRefused,
+        AuthError::InvalidCallback => NativeSubscriptionError::InvalidCallback,
+        AuthError::LoginExpired => NativeSubscriptionError::InvalidCallback,
+        AuthError::RandomnessUnavailable
+        | AuthError::LoopbackUnavailable
+        | AuthError::AuthorizationDenied
+        | AuthError::InvalidTokenResponse(_)
+        | AuthError::InvalidIdToken(_)
+        | AuthError::InvalidJwks
+        | AuthError::UnknownSigningKey
+        | AuthError::AccountChanged
+        | AuthError::SelectionChanged
+        | AuthError::InvalidStoredCredential
+        | AuthError::HttpStatus(_) => NativeSubscriptionError::Authentication,
+        AuthError::Binding(_)
+        | AuthError::CredentialValue(_)
+        | AuthError::Route(_)
+        | AuthError::Identity(_) => NativeSubscriptionError::Internal,
         _ => NativeSubscriptionError::Internal,
     };
     drop(error);
@@ -366,47 +254,6 @@ pub(super) fn map_xai_error(
 }
 pub(super) fn facade_xai_model_is_selectable(model_id: &str) -> bool {
     plakous_providers::xai::is_subscription_coding_model_id(model_id)
-}
-impl NativeSubscriptions {
-    pub(super) fn attach_compile_authority_from_xai(
-        requested_model: &ModelId,
-        descriptor: &ResolvedModelDescriptor,
-        evidence: &plakous_providers::xai::XaiModelResolutionEvidence,
-    ) -> Result<RuntimeModelAuthority, NativeModelResolutionError> {
-        RuntimeModelAuthority::new(
-            descriptor,
-            evidence.account_fingerprint(),
-            evidence.credential_authority_binding(),
-            evidence.selected_credential_generation(),
-            evidence.catalog_observed_at(),
-            Some(evidence.catalog_expires_at()),
-        )
-        .map_err(|_| {
-            NativeModelResolutionError::after_selection(
-                requested_model.clone(),
-                NativeSubscriptionError::ProviderAuthorityRevalidationRejected,
-            )
-        })
-        .map(|authority| {
-            authority.with_admission_witness(evidence.runtime_admission_witness().clone())
-        })
-    }
-}
-fn responses_configuration_error(
-    error: plakous_providers::families::responses::ResponsesProviderConfigurationError,
-) -> NativeSubscriptionError {
-    match error {
-        plakous_providers::families::responses::ResponsesProviderConfigurationError::PolicyMismatch(field) => {
-            NativeSubscriptionError::ProviderConfigurationPolicyMismatch(field)
-        }
-        plakous_providers::families::responses::ResponsesProviderConfigurationError::Identity => {
-            NativeSubscriptionError::ProviderConfigurationIdentityRejected
-        }
-        plakous_providers::families::responses::ResponsesProviderConfigurationError::ProviderConfiguration(error) => {
-            NativeSubscriptionError::ProviderConfigurationCompileRejected(error)
-        }
-        _ => NativeSubscriptionError::ProviderConfigurationRejected,
-    }
 }
 struct PendingLogin(plakous_providers::xai::XaiRemoteBrowserLogin);
 impl super::login::NativePendingLogin for PendingLogin {
@@ -450,26 +297,20 @@ impl super::login::NativePendingLogin for PendingLogin {
     }
 }
 impl NativeVertical for Vertical {
-    fn route_ids(
-        &self,
-    ) -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    ) {
-        (
-            plakous_providers::xai::SUPERGROK_RESPONSES_DIALECT.protocol_id(),
-            plakous_providers::xai::SUPERGROK_RESPONSES_DIALECT
-                .route()
-                .route_id(),
-            plakous_providers::xai::XAI_GROK_COMPATIBILITY_PROFILE,
-            plakous_providers::xai::XAI_RESPONSES_ADAPTER_REVISION,
-            plakous_providers::xai::XAI_GROK_COMPATIBILITY_PROFILE,
-            plakous_providers::xai::XAI_GROK_BUILD_SOURCE_REVISION,
-        )
+    manager_operations!(Manager, map_xai_error, refresh_now, |manager| manager
+        .status()
+        .map(|status| map_optional_credential_status(
+            status.map(|value| value.status())
+        )));
+
+    fn route_ids(&self) -> super::provider::RoutePins {
+        use plakous_providers::xai;
+        super::provider::RoutePins {
+            protocol: xai::SUPERGROK_RESPONSES_DIALECT.protocol_id(),
+            route: xai::SUPERGROK_RESPONSES_DIALECT.route().route_id(),
+            adapter_revision: xai::XAI_RESPONSES_ADAPTER_REVISION,
+            source_revision: xai::XAI_GROK_BUILD_SOURCE_REVISION,
+        }
     }
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
         plakous_providers::xai::SUPERGROK_HOSTED_RETRIEVAL
@@ -477,95 +318,15 @@ impl NativeVertical for Vertical {
     fn maximum_output_tokens(&self, model: &str) -> Option<u32> {
         plakous_providers::xai::grok_max_output_tokens(model)
     }
-    fn notice(&self) -> CompatibilityNotice {
-        let provider = NativeProvider::Xai;
-        {
-            let profile = plakous_providers::xai::XaiSubscriptionIntegrationProfile;
-            CompatibilityNotice {
-                provider,
-                profile_id: profile.id(),
-                source_revision: profile.source_revision(),
-                secondary_source_revision: Some(profile.official_model_source_revision()),
-                notice_revision: profile.notice_revision(),
-                provenance: "pinned_compatibility",
-                reviewed_at: profile.reviewed_at(),
-                review_due_at: profile.review_due_at(),
-                kill_switch_revision: profile.kill_switch_revision(),
-                killed: profile.is_killed(),
-            }
-        }
-    }
-    fn upstream_account_fingerprint<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<Option<plakous_model::Digest>, NativeSubscriptionError>> {
-        let state = subscriptions.state.clone();
-        Box::pin(async move {
-            run_blocking(move || {
-                plakous_providers::xai::XaiOfflineSelectedSlot::open_explicit(
-                    state.provider_record(NativeProvider::Xai),
-                    state.slot_id()?,
-                )
-                .map_err(map_xai_error)?
-                .upstream_account_fingerprint()
-                .map_err(map_xai_error)
-            })
-            .await?
-        })
-    }
-
-    fn offline_status<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let provider = NativeProvider::Xai;
-            Ok({
-                let path = subscriptions.state.provider_record(provider);
-                let slot = subscriptions.state.slot_id()?;
-                run_blocking(move || {
-                    let admin =
-                        plakous_providers::xai::XaiOfflineSelectedSlot::open_explicit(path, slot)
-                            .map_err(map_xai_error)?;
-                    admin
-                        .status()
-                        .map(map_xai_offline_status)
-                        .map_err(map_xai_error)
-                })
-                .await??
-            })
-        })
-    }
-    fn access_expires_at<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<u64, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let manager = subscriptions.xai_online().await?.manager;
-            run_blocking(move || manager.access_expires_at().map_err(map_xai_error)).await?
-        })
-    }
-    fn refresh<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-        force: bool,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
-        Box::pin(async move {
-            refresh_status(
-                subscriptions.xai_online().await?.manager,
-                force,
-                |manager| async move { manager.refresh_now().await },
-                |manager| async move { manager.refresh_if_needed().await },
-                |manager| {
-                    manager.status().map(|status| {
-                        map_optional_credential_status(status.map(|value| value.status()))
-                    })
-                },
-                map_xai_error,
-            )
-            .await
-        })
-    }
+    compatibility_notice!(
+        plakous_providers::xai::XaiSubscriptionIntegrationProfile,
+        official_model_source_revision
+    );
+    super::online::offline_operations!(
+        plakous_providers::xai::XaiOfflineSelectedSlot,
+        map_xai_error,
+        map_xai_offline_status
+    );
     fn revoke<'a>(
         &self,
         subscriptions: &'a NativeSubscriptions,
@@ -573,33 +334,13 @@ impl NativeVertical for Vertical {
         Box::pin(async move {
             {
                 subscriptions
-                    .xai_online()
+                    .online::<Manager>(None)
                     .await?
                     .manager
                     .revoke()
                     .await
                     .map_err(map_xai_error)?;
                 Ok(NativeAuthStatus::Revoked)
-            }
-        })
-    }
-    fn logout<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let provider = NativeProvider::Xai;
-            {
-                let path = subscriptions.state.provider_record(provider);
-                let slot = subscriptions.state.slot_id()?;
-                run_blocking(move || {
-                    plakous_providers::xai::XaiOfflineSelectedSlot::open_explicit(path, slot)
-                        .map_err(map_xai_error)?
-                        .logout_local()
-                        .map(map_xai_offline_status)
-                        .map_err(map_xai_error)
-                })
-                .await?
             }
         })
     }
@@ -629,12 +370,16 @@ impl NativeVertical for Vertical {
                     ));
                 };
                 let selected_model = selected_model.clone();
-                let online = subscriptions
-                    .xai_online_with_gate(Some(gate), true)
-                    .await
-                    .map_err(|error| {
-                        NativeModelResolutionError::after_selection(selected_model.clone(), error)
-                    })?;
+                let online =
+                    subscriptions
+                        .online::<Manager>(Some(gate))
+                        .await
+                        .map_err(|error| {
+                            NativeModelResolutionError::after_selection(
+                                selected_model.clone(),
+                                error,
+                            )
+                        })?;
                 let config = xai_native_http_config().map_err(|error| {
                     NativeModelResolutionError::after_selection(selected_model.clone(), error)
                 })?;
@@ -663,42 +408,8 @@ impl NativeVertical for Vertical {
                             map_xai_error(error),
                         )
                     })?;
-                let descriptor = resolution
-                    .validated_descriptor()
-                    .map_err(|_| {
-                        NativeModelResolutionError::after_selection(
-                            selected_model.clone(),
-                            NativeSubscriptionError::ResolutionEvidenceRejected,
-                        )
-                    })?
-                    .clone();
-                let compile_authority = if attach {
-                    Some(NativeSubscriptions::attach_compile_authority_from_xai(
-                        &selected_model,
-                        &descriptor,
-                        &resolution,
-                    )?)
-                } else {
-                    None
-                };
-                let evidence = SubscriptionResolutionEvidence {
-                    account_fingerprint: resolution.account_fingerprint().to_string(),
-                    credential_authority_binding: resolution
-                        .credential_authority_binding()
-                        .to_string(),
-                    credential_generation: resolution.selected_credential_generation(),
-                    credential_selection_epoch: resolution.credential_selection_epoch().to_owned(),
-                    route_fingerprint: resolution.route_fingerprint().to_owned(),
-                    descriptor_digest: resolution.descriptor_digest().to_string(),
-                    dialect: descriptor.protocol().as_str().to_owned(),
-                    adapter_revision: resolution.adapter_revision().to_owned(),
-                    catalog_observed_at: resolution.catalog_observed_at(),
-                    catalog_expires_at: resolution.catalog_expires_at(),
-                    runtime_admission_witness: Some(resolution.runtime_admission_witness().clone()),
-                    profile_revision: resolution.profile_revision().to_owned(),
-                    exact: Some(Arc::new(resolution)),
-                    exact_provider: Some(NativeProvider::Xai),
-                };
+                let (descriptor, evidence, compile_authority) =
+                    resolve_receipt!(Xai, resolution, selected_model, attach);
                 Ok((
                     ResolvedNativeModel {
                         service_tiers: Vec::new(),
@@ -718,45 +429,6 @@ impl NativeVertical for Vertical {
             }
         })
     }
-    fn begin_login<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-        mode: NativeLoginMode,
-        replaced_unusable: bool,
-    ) -> NativeFuture<'a, Result<PendingNativeLogin, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let provider = NativeProvider::Xai;
-            {
-                let online = subscriptions.xai_online_for_login().await?;
-                let acceptance = online
-                    .acceptance
-                    .as_ref()
-                    .ok_or(NativeSubscriptionError::GatewayCustody)?;
-                let consent = PendingCompatibilityConsent {
-                    effects: crate::subscriptions::NativeLoginEffects(Arc::default()),
-                    state: subscriptions.state.clone(),
-                    notice: NativeSubscriptions::notice(provider)?,
-                    exact_receipt: acceptance.exact_bytes.clone(),
-                    generation: acceptance.generation.clone(),
-                };
-                // xAI's hosted page always shows a code to paste into Grok Build,
-                // local or remote. Do not bind or wait on loopback.
-                let inner = match mode {
-                    NativeLoginMode::Browser | NativeLoginMode::Remote => Box::new(PendingLogin(
-                        online
-                            .manager
-                            .begin_remote_browser_login()
-                            .map_err(map_xai_error)?,
-                    )),
-                };
-                Ok(PendingNativeLogin {
-                    inner,
-                    consent,
-                    replaced_unusable,
-                })
-            }
-        })
-    }
     fn configure(
         &self,
         selected: &SelectedProviderConfiguration,
@@ -764,22 +436,12 @@ impl NativeVertical for Vertical {
         authority: &RuntimeModelAuthority,
     ) -> Result<CompiledProviderConfiguration, NativeModelResolutionError> {
         let requested_model = selected.route().requested_model().clone();
-        let evidence = resolved
-            .evidence
-            .exact
-            .as_ref()
-            .and_then(|value| {
-                value
-                    .as_ref()
-                    .as_any()
-                    .downcast_ref::<plakous_providers::xai::XaiModelResolutionEvidence>()
-            })
-            .ok_or_else(|| {
-                NativeModelResolutionError::after_selection(
-                    requested_model.clone(),
-                    NativeSubscriptionError::Internal,
-                )
-            })?;
+        let Some(ExactNativeEvidence::Xai(evidence)) = &resolved.evidence.exact else {
+            return Err(NativeModelResolutionError::after_selection(
+                requested_model,
+                NativeSubscriptionError::Internal,
+            ));
+        };
         plakous_providers::xai::compile_supergrok_subscription_configuration(
             selected, authority, evidence,
         )
@@ -788,34 +450,6 @@ impl NativeVertical for Vertical {
                 requested_model,
                 responses_configuration_error(error),
             )
-        })
-    }
-    fn tool_mode(&self, _resolved: &ResolvedNativeModel) -> Option<NativeToolMode> {
-        None
-    }
-    fn login_custody<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<Arc<dyn super::custody::LoginCustody>, NativeSubscriptionError>>
-    {
-        Box::pin(async move {
-            let manager: Arc<dyn super::custody::LoginCustody> =
-                subscriptions.xai_online_local(None, true).await?.manager;
-            Ok(manager)
-        })
-    }
-    fn usage_reader<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<
-        'a,
-        Result<NativeFuture<'static, SubscriptionUsageRead>, NativeSubscriptionError>,
-    > {
-        Box::pin(async move {
-            let manager = subscriptions.xai_online().await?.manager;
-            let read: NativeFuture<'static, SubscriptionUsageRead> =
-                Box::pin(async move { manager.subscription_usage().await });
-            Ok(read)
         })
     }
 }

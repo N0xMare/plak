@@ -26,7 +26,7 @@
 use crate::exchange::family::Client;
 use crate::exchange::time::Instant;
 
-use crate::transport::{HeaderMap, HeaderName, HeaderValue, Origin};
+use crate::transport::{HeaderValue, Origin};
 use plakous_model::ReasoningEffort;
 use serde::Deserialize;
 use serde_json::Value;
@@ -41,8 +41,6 @@ pub(in crate::xai) const XAI_MODELS_PATH: &str = "/v1/models";
 const BUNDLED_TABLE: &str = include_str!("api_models.json");
 const MAX_MODELS: usize = 2048;
 const MAX_ID_BYTES: usize = 128;
-pub(in crate::xai) const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const EFFORT_LADDER: &[(&str, ReasoningEffort)] = &[
     ("none", ReasoningEffort::None),
     ("low", ReasoningEffort::Low),
@@ -360,15 +358,12 @@ pub async fn list_xai_api_models(
     >,
     transport: &crate::transport::RouteTransport,
 ) -> Result<Vec<XaiListedModel>, XaiApiModelError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let client = transport.client(
-        Client::new_http1(crate::transport::Limits::default())
-            .map_err(|_| transport_error())?
-            .with_observer(observer),
-    );
-    #[cfg(target_arch = "wasm32")]
-    let client = Client::relayed_route(transport, crate::transport::Limits::default())
-        .ok_or_else(|| list_error("requires gateway custody"))?;
+    let client = crate::exchange::catalog::listing::client(
+        transport,
+        #[cfg(not(target_arch = "wasm32"))]
+        observer,
+    )
+    .map_err(list_error)?;
     list_xai_api_models_over(source, &client).await
 }
 
@@ -389,20 +384,22 @@ pub async fn list_xai_api_models_over(
         .prepare()
         .await
         .map_err(|_| list_error("credential is unavailable"))?;
-    let authorization = platform_authorization(source)?;
-    let body = get_models(client, origin, authorization, deadline_instant()?).await?;
-    parse_xai_models_page(&body)
+    list_via(source, client, origin).await
 }
 
-/// The real listing over a test transport (loopback dial and trust root).
-#[cfg(test)]
 async fn list_via(
     source: &XaiPlatformKeySource,
     client: &Client,
     dial_origin: Origin,
 ) -> Result<Vec<XaiListedModel>, XaiApiModelError> {
     let authorization = platform_authorization(source)?;
-    let body = get_models(client, dial_origin, authorization, deadline_instant()?).await?;
+    let body = get_models(
+        client,
+        dial_origin,
+        authorization,
+        crate::exchange::catalog::listing::deadline().map_err(list_error)?,
+    )
+    .await?;
     parse_xai_models_page(&body)
 }
 
@@ -423,46 +420,31 @@ fn platform_authorization(source: &XaiPlatformKeySource) -> Result<HeaderValue, 
         .map_err(|_| list_error("credential is unavailable"))
 }
 
-fn model_list_headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert("accept", HeaderValue::from_static("application/json"));
-    headers
-}
-
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 /// Builds the reviewed xAI platform model-list probe.
 pub fn models_probe() -> crate::auth::custody::ProbeRead {
     crate::auth::custody::ProbeRead::new(
         XAI_PLATFORM_API_KEY_ORIGIN,
         XAI_MODELS_PATH,
-        model_list_headers(),
+        crate::exchange::catalog::json_headers(),
     )
 }
 
-pub(in crate::xai) async fn get_models(
+async fn get_models(
     client: &Client,
     origin: Origin,
     authorization: HeaderValue,
     deadline: Instant,
 ) -> Result<Vec<u8>, XaiApiModelError> {
-    let mut headers = model_list_headers();
-    headers.insert(HeaderName::from_static("authorization"), authorization);
-    crate::exchange::catalog::get_page(
+    crate::exchange::catalog::listing::authorized_page(
         client,
         origin,
         XAI_MODELS_PATH,
-        headers,
-        crate::exchange::lookup::LookupBudget::from_deadline(deadline),
-        MAX_BODY_BYTES,
+        authorization,
+        deadline,
     )
     .await
     .map_err(|error| list_error(&error.to_string()))
-}
-
-fn deadline_instant() -> Result<Instant, XaiApiModelError> {
-    Instant::now()
-        .checked_add(LIST_TIMEOUT)
-        .ok_or_else(|| list_error("deadline is invalid"))
 }
 
 fn classify(
@@ -660,11 +642,6 @@ fn table_error() -> XaiApiModelError {
 
 fn list_error(reason: &str) -> XaiApiModelError {
     XaiApiModelError(format!("xAI model list {reason}"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn transport_error() -> XaiApiModelError {
-    list_error("request failed")
 }
 
 /// Listing or table failure. The message names the reason and no credential.

@@ -2,22 +2,37 @@
 use super::{
     Arc, CompatibilityNotice, CompiledProviderConfiguration, NativeAuthStatus, NativeLoginMode,
     NativeModelResolutionError, NativeModelSelector, NativeModelSummary, NativeProvider,
-    NativeSubscriptionError, NativeSubscriptions, NativeToolMode, PendingNativeLogin,
-    ResolvedNativeModel, RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage,
-    SubscriptionRequestGate, SubscriptionUsageRead,
+    NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, ResolvedNativeModel,
+    RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage, SubscriptionRequestGate,
+    SubscriptionUsageRead,
 };
 pub(super) type NativeFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+macro_rules! compatibility_notice {
+    ($profile:path $(, $secondary:ident)?) => {
+        fn notice(&self) -> CompatibilityNotice {
+            let profile = $profile;
+            CompatibilityNotice {
+                provider: Manager::PROVIDER,
+                profile_id: profile.id(),
+                source_revision: profile.source_revision(),
+                secondary_source_revision: compatibility_notice!(@secondary profile $(, $secondary)?),
+                notice_revision: profile.notice_revision(),
+                provenance: "pinned_compatibility",
+                reviewed_at: profile.reviewed_at(),
+                review_due_at: profile.review_due_at(),
+                kill_switch_revision: profile.kill_switch_revision(),
+                killed: profile.is_killed(),
+            }
+        }
+    };
+    (@secondary $profile:ident) => { None };
+    (@secondary $profile:ident, $method:ident) => { Some($profile.$method()) };
+}
+pub(super) use compatibility_notice;
+
 pub(super) trait NativeVertical: Sync {
-    fn route_ids(
-        &self,
-    ) -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    );
+    fn route_ids(&self) -> super::provider::RoutePins;
     fn notice(&self) -> CompatibilityNotice;
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable;
     fn maximum_output_tokens(&self, model: &str) -> Option<u32>;
@@ -74,7 +89,6 @@ pub(super) trait NativeVertical: Sync {
         resolved: &ResolvedNativeModel,
         authority: &RuntimeModelAuthority,
     ) -> Result<CompiledProviderConfiguration, NativeModelResolutionError>;
-    fn tool_mode(&self, resolved: &ResolvedNativeModel) -> Option<NativeToolMode>;
     fn usage_reader<'a>(
         &self,
         subscriptions: &'a NativeSubscriptions,

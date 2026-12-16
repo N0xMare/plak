@@ -11,6 +11,33 @@ use super::{
 pub struct NativeSubscriptions {
     _state_root: std::path::PathBuf,
 }
+
+macro_rules! unavailable {
+    (resolve: $($method:ident($($arg:ident: $ty:ty),*);)+) => {
+        $(
+            /// # Errors
+            /// Refuses the selected route without I/O.
+            pub async fn $method(
+                &self,
+                selected: SelectedProviderConfiguration,
+                _limits: SubscriptionRequestLimits,
+                $($arg: $ty),*
+            ) -> Result<ResolvedProvider, NativeModelResolutionError> {
+                Err(refused_selection(selected))
+            }
+        )+
+    };
+    ($($method:ident($($arg:ident: $ty:ty),*) -> $result:ty;)+) => {
+        $(
+            /// # Errors
+            /// Returns the exact omitted route without I/O.
+            pub async fn $method(&self, provider: NativeProvider, $($arg: $ty),*) -> Result<$result, NativeSubscriptionError> {
+                Err(NativeSubscriptionError::NotCompiled(provider))
+            }
+        )+
+    };
+}
+
 #[allow(
     clippy::unused_async,
     clippy::unused_async_trait_impl,
@@ -27,47 +54,27 @@ impl NativeSubscriptions {
     ) -> Result<Option<[u8; 32]>, plakous_model::SubscriptionUsageUnavailable> {
         Err(plakous_model::SubscriptionUsageUnavailable::NotConnected)
     }
-    /// Refuses account comparison for an omitted native route before I/O.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route.
-    pub async fn upstream_account_fingerprint(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<Option<plakous_model::Digest>, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses enumeration of an omitted native route before I/O.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route.
-    pub async fn named_accounts(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<Vec<String>, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-
-    /// Refuses bounded enumeration before I/O when the native route is omitted.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route.
-    pub async fn named_accounts_bounded(
-        &self,
-        provider: NativeProvider,
-        _maximum: usize,
-    ) -> Result<(Vec<String>, usize, bool), NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an existence read for an omitted native route before I/O.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route.
-    pub async fn account_exists(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<bool, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
+    unavailable! {
+        upstream_account_fingerprint() -> Option<plakous_model::Digest>;
+        named_accounts() -> Vec<String>;
+        named_accounts_bounded(_maximum: usize) -> (Vec<String>, usize, bool);
+        account_exists() -> bool;
+        create_account_for_login() -> Self;
+        remove_signed_out_account() -> ();
+        begin_login(_mode: NativeLoginMode) -> PendingNativeLogin;
+        acknowledge_exact(_operator_response: &str) -> ();
+        status() -> NativeSubscriptionStatus;
+        compatibility_status() -> CompatibilityStatus;
+        admit_for_dispatch() -> NativeSubscriptionStatus;
+        refresh() -> NativeAuthStatus;
+        refresh_now() -> ForcedRefresh;
+        access_token_expired() -> bool;
+        access_token_expires_within(_window: std::time::Duration) -> bool;
+        revoke() -> NativeAuthStatus;
+        logout_local() -> NativeAuthStatus;
+        replace_newer_build_state() -> NativeAuthStatus;
+        model_catalog() -> NativeModelCatalog;
+        model_catalog_persisted() -> NativeModelCatalog;
     }
     /// Refuses selection of an omitted native route before I/O.
     ///
@@ -78,39 +85,6 @@ impl NativeSubscriptions {
         provider: NativeProvider,
         _name: &str,
     ) -> Result<Self, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-
-    /// Refuses creation of an omitted native route before I/O.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route.
-    pub async fn create_account_for_login(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<Self, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-
-    /// Refuses removal of an omitted native route before I/O.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route.
-    pub async fn remove_signed_out_account(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<(), NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses a login to an omitted native route before I/O.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route.
-    pub async fn begin_login(
-        &self,
-        provider: NativeProvider,
-        _mode: NativeLoginMode,
-    ) -> Result<PendingNativeLogin, NativeSubscriptionError> {
         Err(NativeSubscriptionError::NotCompiled(provider))
     }
     /// Creates a subscription facade without I/O.
@@ -134,184 +108,16 @@ impl NativeSubscriptions {
     pub const fn without_model_lookup_retries(self) -> Self {
         self
     }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn acknowledge_exact(
-        &self,
-        provider: NativeProvider,
-        operator_response: &str,
-    ) -> Result<(), NativeSubscriptionError> {
-        let _ = operator_response;
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn status(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeSubscriptionStatus, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn compatibility_status(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<CompatibilityStatus, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn admit_for_dispatch(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeSubscriptionStatus, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn refresh(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeAuthStatus, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn refresh_now(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<ForcedRefresh, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn access_token_expired(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<bool, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn access_token_expires_within(
-        &self,
-        provider: NativeProvider,
-        _window: std::time::Duration,
-    ) -> Result<bool, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn revoke(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeAuthStatus, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn logout_local(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeAuthStatus, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn replace_newer_build_state(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeAuthStatus, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn model_catalog(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
     /// No catalog cache is needed when native routes are omitted.
     #[doc(hidden)]
     #[must_use]
     pub fn with_gateway_catalog_cache(self, _home: &std::path::Path) -> Self {
         self
     }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn model_catalog_persisted(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-        Err(NativeSubscriptionError::NotCompiled(provider))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn resolve_turn_scoped_provider(
-        &self,
-        selected: SelectedProviderConfiguration,
-        limits: SubscriptionRequestLimits,
-        lineage: SessionLineage,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        let _ = limits;
-        let _ = lineage;
-        Err(refused_selection(selected))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn resolve_spawned_child_provider(
-        &self,
-        selected: SelectedProviderConfiguration,
-        limits: SubscriptionRequestLimits,
-        startup_deadline: Instant,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        let _ = limits;
-        let _ = startup_deadline;
-        Err(refused_selection(selected))
-    }
-    /// Refuses an exact native operation without a compiled vertical.
-    ///
-    /// # Errors
-    /// Returns the exact omitted route without I/O.
-    pub async fn resolve_turn_scoped_provider_for_attach(
-        &self,
-        selected: SelectedProviderConfiguration,
-        limits: SubscriptionRequestLimits,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        let _ = limits;
-        Err(refused_selection(selected))
+    unavailable! { resolve:
+        resolve_turn_scoped_provider(_lineage: SessionLineage);
+        resolve_spawned_child_provider(_startup_deadline: Instant);
+        resolve_turn_scoped_provider_for_attach();
     }
 
     /// Reports no connected subscription when no native route was linked.

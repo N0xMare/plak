@@ -56,7 +56,7 @@ fn configure_gated_provider(
     }
     let vertical = super::vertical::require_vertical(provider)
         .map_err(NativeModelResolutionError::before_selection)?;
-    let native_tool_mode = vertical.tool_mode(&resolved);
+    let native_tool_mode = resolved.evidence.tool_mode();
     let configuration = vertical.configure(selected, &resolved, &authority)?;
     let configured = ConfiguredLanguageModel::new(
         &plakous_model::StandardIntegrationAuthority::release_owned(),
@@ -118,12 +118,15 @@ impl NativeSubscriptions {
                 SessionLineage::Root,
             )
             .await?;
-        let compile_authority = compile_authority.ok_or_else(|| {
+        let mut compile_authority = compile_authority.ok_or_else(|| {
             NativeModelResolutionError::after_selection(
                 model.selected_model.clone(),
                 NativeSubscriptionError::Internal,
             )
         })?;
+        if let Some(witness) = model.evidence.admission_witness() {
+            compile_authority = compile_authority.with_admission_witness(witness.clone());
+        }
         Ok((model, compile_authority))
     }
 

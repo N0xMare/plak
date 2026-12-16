@@ -7,20 +7,16 @@ use crate::auth::subscription_limit::{
     SubscriptionRequestLimits, SystemSubscriptionGateClock,
 };
 use crate::auth::{CredentialSlotId, CredentialStatus};
+use crate::test_http::{TestEndpoint, read_request, test_endpoint};
 use crate::transport::Limits;
 use plakous_model::{
     Actor, AttemptId, ContentBlock, ConversationItem, ConversationView,
     EffectiveProviderConfigurationId, EntryId, ModelRequest, Provenance, RequestMetadata, RunId,
     SelectedProviderConfigurationId, TextBlock, TurnId, ValidationMode,
 };
-use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncWriteExt as _;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use uuid::Uuid;
 
 use super::*;
@@ -89,35 +85,6 @@ pub(super) fn manager_with_client(path: PathBuf, client: Client) -> ClaudeNative
     .unwrap()
 }
 
-async fn read_local_request(stream: &mut TlsStream<TcpStream>) -> Vec<u8> {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 2048];
-    let head_end = loop {
-        let count = stream.read(&mut buffer).await.unwrap();
-        assert!(count > 0, "request head ended early");
-        request.extend_from_slice(&buffer[..count]);
-        if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
-            break end + 4;
-        }
-    };
-    let head = String::from_utf8_lossy(&request[..head_end]);
-    let content_length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    while request.len() < head_end + content_length {
-        let count = stream.read(&mut buffer).await.unwrap();
-        assert!(count > 0, "request body ended early");
-        request.extend_from_slice(&buffer[..count]);
-    }
-    request
-}
-
 pub(super) async fn local_peer(
     responses: Vec<Vec<u8>>,
 ) -> (Client, Origin, JoinHandle<Vec<Vec<u8>>>) {
@@ -128,46 +95,19 @@ pub(super) async fn local_peer_with_first_response_gate(
     responses: Vec<Vec<u8>>,
     gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 ) -> (Client, Origin, JoinHandle<Vec<Vec<u8>>>) {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(vec!["localhost".to_owned(), "127.0.0.1".to_owned()]).unwrap();
-    let certificate = cert.der().clone();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let mut server = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)
-        .unwrap();
-    server.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let mut roots = RootCertStore::empty();
-    roots
-        .add(CertificateDer::from(certificate.to_vec()))
-        .unwrap();
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let client = Client::with_tls_config_and_identity(
-        Limits::default(),
-        client_config,
-        crate::transport::TlsConfigIdentity::from_parts(
-            1,
-            &[b"claude-oauth-model-local-v1", certificate.as_ref()],
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = Origin::parse(&format!("https://{}", listener.local_addr().unwrap())).unwrap();
-    let acceptor = TlsAcceptor::from(Arc::new(server));
+    let TestEndpoint {
+        client,
+        listener,
+        acceptor,
+        origin,
+    } = test_endpoint().await.unwrap();
+    let origin = Origin::parse(&origin).unwrap();
     let peer = tokio::spawn(async move {
         let mut requests = Vec::new();
         for (index, response) in responses.into_iter().enumerate() {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = acceptor.accept(stream).await.unwrap();
-            requests.push(read_local_request(&mut stream).await);
+            requests.push(read_request(&mut stream).await.unwrap());
             if index == 0
                 && let Some((observed, release)) = &gate
             {
@@ -1755,6 +1695,7 @@ async fn production_oauth_turn_refreshes_after_local_401_with_new_permit() {
     assert_eq!(refresh.dispatched(), 1);
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn production_oauth_session_workflow_connect_retry_requires_fresh_authorization() {
     for inference_limit in [1, 2] {
@@ -1804,6 +1745,7 @@ async fn production_oauth_session_workflow_connect_retry_requires_fresh_authoriz
     }
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn production_oauth_incomplete_requests_never_refund() {
     for fault in ["record-rejected", "write-reset"] {

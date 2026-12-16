@@ -628,13 +628,13 @@ impl<S: GatewayService> ServerInner<S> {
             .is_some_and(|value| value.as_bytes() == b"wait=0");
         let Ok(body) = tokio::time::timeout(
             self.request_body_timeout,
-            read_whole(request.into_body(), call::MAX_CALL_BYTES),
+            read_whole(request.into_body(), call::MAX_CALL_BYTES, None),
         )
         .await
         else {
             return Ok(body_timeout_reply());
         };
-        let body = body?;
+        let (body, _) = body?;
         if endpoint.resumable() {
             return self
                 .delivery_control(endpoint, &peer, key.as_ref(), &body, try_only)
@@ -704,7 +704,7 @@ impl<S: GatewayService> ServerInner<S> {
         }
         let Ok(body) = tokio::time::timeout(
             self.request_body_timeout,
-            read_whole_budgeted(request.into_body(), bound, &self.request_budget),
+            read_whole(request.into_body(), bound, Some(&self.request_budget)),
         )
         .await
         else {
@@ -1256,36 +1256,12 @@ async fn send(sender: &Sink, frame: &Frame) -> Result<(), ()> {
         .await
 }
 
-/// Reads a whole request body within its byte bound.
-async fn read_whole(mut body: Incoming, bound: usize) -> Result<Bytes, GatewayRefusal> {
-    let capacity = body
-        .size_hint()
-        .exact()
-        .and_then(|bytes| usize::try_from(bytes).ok())
-        .map_or(0, |bytes| bytes.min(bound).min(INITIAL_READ_CAPACITY_CAP));
-    let mut whole = Vec::with_capacity(capacity);
-    while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|_| GatewayRefusal::EnvelopeInvalid {})?;
-        if let Ok(data) = frame.into_data() {
-            let Some(new_len) = whole.len().checked_add(data.len()) else {
-                return Err(GatewayRefusal::LimitExceeded {});
-            };
-            if new_len > bound {
-                return Err(GatewayRefusal::LimitExceeded {});
-            }
-            whole.extend_from_slice(&data);
-        }
-    }
-    Ok(Bytes::from(whole))
-}
-
-/// Reads a whole relay request body while acquiring permits incrementally from
-/// `budget` as bytes arrive, so chunked or stalled requests never eagerly
-/// allocate or lock the full maximum body size up front.
-async fn read_whole_budgeted(
+/// Both endpoints enforce a byte bound. Relay bodies also charge the shared
+/// budget as bytes arrive, so a stalled request cannot reserve the maximum.
+async fn read_whole(
     mut body: Incoming,
     bound: usize,
-    budget: &Arc<Semaphore>,
+    budget: Option<&Arc<Semaphore>>,
 ) -> Result<(Bytes, Option<OwnedSemaphorePermit>), GatewayRefusal> {
     let capacity = body
         .size_hint()
@@ -1306,16 +1282,19 @@ async fn read_whole_budgeted(
             if new_len > bound {
                 return Err(GatewayRefusal::LimitExceeded {});
             }
-            let permits =
-                u32::try_from(data.len()).map_err(|_| GatewayRefusal::LimitExceeded {})?;
-            let chunk_hold = Arc::clone(budget)
-                .try_acquire_many_owned(permits)
-                .map_err(|_| GatewayRefusal::Busy {
-                    retry_after_ms: 500,
-                })?;
-            match &mut held {
-                Some(existing) => existing.merge(chunk_hold),
-                None => held = Some(chunk_hold),
+            if let Some(budget) = budget {
+                let permits =
+                    u32::try_from(data.len()).map_err(|_| GatewayRefusal::LimitExceeded {})?;
+                let chunk_hold =
+                    Arc::clone(budget)
+                        .try_acquire_many_owned(permits)
+                        .map_err(|_| GatewayRefusal::Busy {
+                            retry_after_ms: 500,
+                        })?;
+                match &mut held {
+                    Some(existing) => existing.merge(chunk_hold),
+                    None => held = Some(chunk_hold),
+                }
             }
             whole.extend_from_slice(&data);
         }

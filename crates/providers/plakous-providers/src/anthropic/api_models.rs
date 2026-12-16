@@ -32,8 +32,6 @@ const PAGE_LIMIT: usize = 1000;
 const MAX_PAGES: usize = 8;
 const MAX_MODELS: usize = 2048;
 const MAX_ID_BYTES: usize = 128;
-const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const LIFECYCLES: [&str; 3] = ["active", "deprecated", "retired"];
 const EFFORT_LADDER: [(&str, ReasoningEffort); 5] = [
     ("low", ReasoningEffort::Low),
@@ -230,11 +228,6 @@ fn safe_id(id: &str) -> bool {
     crate::exchange::catalog::safe_id(id, MAX_ID_BYTES, b"-._")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn transport_error<E>(_: E) -> AnthropicError {
-    list_error("request failed")
-}
-
 fn list_error(reason: &str) -> AnthropicError {
     AnthropicError::new(
         AnthropicErrorKind::InvalidResponse,
@@ -284,15 +277,12 @@ pub async fn list_anthropic_api_models(
     >,
     transport: &crate::transport::RouteTransport,
 ) -> Result<Vec<AnthropicListedModel>, AnthropicError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let client = transport.client(
-        Client::new_http1(crate::transport::Limits::default())
-            .map_err(transport_error)?
-            .with_observer(observer),
-    );
-    #[cfg(target_arch = "wasm32")]
-    let client = Client::relayed_route(transport, crate::transport::Limits::default())
-        .ok_or_else(|| list_error("requires gateway custody"))?;
+    let client = crate::exchange::catalog::listing::client(
+        transport,
+        #[cfg(not(target_arch = "wasm32"))]
+        observer,
+    )
+    .map_err(list_error)?;
     list_anthropic_api_models_over(source, &client).await
 }
 
@@ -313,13 +303,13 @@ pub async fn list_anthropic_api_models_over(
         .prepare()
         .await
         .map_err(crate::anthropic::route::api_key_error)?;
-    list_from(source, client, origin, list_deadline()?).await
-}
-
-fn list_deadline() -> Result<Instant, AnthropicError> {
-    Instant::now()
-        .checked_add(LIST_TIMEOUT)
-        .ok_or_else(|| list_error("deadline is invalid"))
+    list_from(
+        source,
+        client,
+        origin,
+        crate::exchange::catalog::listing::deadline().map_err(list_error)?,
+    )
+    .await
 }
 
 async fn list_from(
@@ -365,8 +355,7 @@ async fn list_from(
 }
 
 fn model_list_headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert("accept", HeaderValue::from_static("application/json"));
+    let mut headers = crate::exchange::catalog::json_headers();
     headers.insert(
         "anthropic-version",
         HeaderValue::from_static(ANTHROPIC_API_VERSION),
@@ -393,9 +382,16 @@ async fn get_page(
 ) -> Result<Vec<u8>, AnthropicError> {
     let mut headers = model_list_headers();
     headers.insert(HeaderName::from_static("x-api-key"), key_header);
-    crate::exchange::catalog::get_page(client, origin, path, headers, deadline, MAX_BODY_BYTES)
-        .await
-        .map_err(|error| list_error(&error.to_string()))
+    crate::exchange::catalog::get_page(
+        client,
+        origin,
+        path,
+        headers,
+        deadline,
+        crate::exchange::catalog::listing::MAX_BODY_BYTES,
+    )
+    .await
+    .map_err(|error| list_error(&error.to_string()))
 }
 
 #[derive(Deserialize)]

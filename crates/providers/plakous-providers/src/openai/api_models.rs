@@ -14,9 +14,7 @@
 use std::time::Instant;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::transport::{
-    Client, HeaderMap, HeaderName, HeaderValue, Origin, sensitive_header_value,
-};
+use crate::transport::{Client, Origin, sensitive_header_value};
 use plakous_model::{ModelErrorKind, ReasoningEffort};
 use serde::Deserialize;
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,10 +34,6 @@ pub(in crate::openai) const REVIEWED_OUTPUT_BOUND: u32 = 128_000;
 const BUNDLED_TABLE: &str = include_str!("api_models.json");
 const MAX_MODELS: usize = 2048;
 const MAX_ID_BYTES: usize = 128;
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
-const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const EFFORT_LADDER: &[(&str, ReasoningEffort)] = &[
     ("none", ReasoningEffort::None),
     ("low", ReasoningEffort::Low),
@@ -150,11 +144,6 @@ fn table_error() -> OpenAiError {
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn transport_error() -> OpenAiError {
-    list_error("request failed")
-}
-
 /// Non-secret 16-hex-digit fingerprint of the key the route would send.
 ///
 /// # Errors
@@ -186,22 +175,16 @@ pub async fn list_openai_api_models(
 ) -> Result<Vec<OpenAiListedModel>, OpenAiError> {
     let origin =
         Origin::parse(OPENAI_PLATFORM_ORIGIN).map_err(|_| list_error("origin is invalid"))?;
-    let client = transport.client(
-        Client::new_http1(crate::transport::Limits::default())
-            .map_err(|_| transport_error())?
-            .with_observer(observer),
-    );
+    let client =
+        crate::exchange::catalog::listing::client(transport, observer).map_err(list_error)?;
     source
         .prepare()
         .await
         .map_err(|_| list_error("credential is unavailable"))?;
-    let credential = platform_credential(reference, source)?;
-    let body = get_models(&client, origin, credential, deadline_instant()?).await?;
-    parse_openai_models_page(&body)
+    list_via(reference, source, &client, origin).await
 }
 
-/// The real listing over a test transport (loopback dial and trust root).
-#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 async fn list_via(
     reference: &CredentialReference,
     source: &OpenAiKeySource,
@@ -209,7 +192,13 @@ async fn list_via(
     dial_origin: Origin,
 ) -> Result<Vec<OpenAiListedModel>, OpenAiError> {
     let credential = platform_credential(reference, source)?;
-    let body = get_models(client, dial_origin, credential, deadline_instant()?).await?;
+    let body = get_models(
+        client,
+        dial_origin,
+        credential,
+        crate::exchange::catalog::listing::deadline().map_err(list_error)?,
+    )
+    .await?;
     parse_openai_models_page(&body)
 }
 
@@ -226,20 +215,13 @@ fn platform_credential(
         .map_err(|_| list_error("credential is unavailable"))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn model_list_headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert("accept", HeaderValue::from_static("application/json"));
-    headers
-}
-
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 /// Builds the reviewed OpenAI platform model-list probe.
 pub fn models_probe() -> crate::auth::custody::ProbeRead {
     crate::auth::custody::ProbeRead::new(
         OPENAI_PLATFORM_ORIGIN,
         OPENAI_MODELS_PATH,
-        model_list_headers(),
+        crate::exchange::catalog::json_headers(),
     )
 }
 
@@ -250,29 +232,17 @@ async fn get_models(
     credential: crate::auth::custody::CredentialField,
     deadline: Instant,
 ) -> Result<Vec<u8>, OpenAiError> {
-    let mut headers = model_list_headers();
-    headers.insert(
-        HeaderName::from_static("authorization"),
-        sensitive_header_value(credential.into_header_bytes())
-            .map_err(|_| list_error("credential is not a header value"))?,
-    );
-    crate::exchange::catalog::get_page(
+    let authorization = sensitive_header_value(credential.into_header_bytes())
+        .map_err(|_| list_error("credential is not a header value"))?;
+    crate::exchange::catalog::listing::authorized_page(
         client,
         origin,
         OPENAI_MODELS_PATH,
-        headers,
-        crate::exchange::lookup::LookupBudget::from_deadline(deadline),
-        MAX_BODY_BYTES,
+        authorization,
+        deadline,
     )
     .await
     .map_err(|error| list_error(&error.to_string()))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn deadline_instant() -> Result<Instant, OpenAiError> {
-    Instant::now()
-        .checked_add(LIST_TIMEOUT)
-        .ok_or_else(|| list_error("deadline is invalid"))
 }
 
 /// Hosted-feature names a reviewed row may record. Nothing reads them.

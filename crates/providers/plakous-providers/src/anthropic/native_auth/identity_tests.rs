@@ -152,7 +152,7 @@ async fn fixture_with_response(
 ) {
     let temp = tempfile::tempdir().unwrap();
     let mut manager = tests::manager(tests::private_store(&temp));
-    let endpoint = crate::native_auth_fixture::test_endpoint().await.unwrap();
+    let endpoint = crate::test_http::test_endpoint().await.unwrap();
     let listener = endpoint.listener;
     let origin = endpoint.origin.trim_end_matches('/').to_owned();
     let core = Arc::get_mut(&mut manager.core).unwrap();

@@ -41,6 +41,8 @@ mod operation;
 mod portable;
 mod refresh;
 mod revoke;
+#[cfg(test)]
+mod test_support;
 
 /// Content-free signed identity rejection classification (feature `jwt`).
 #[cfg(feature = "auth-jwt")]

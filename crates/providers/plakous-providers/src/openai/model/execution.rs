@@ -19,25 +19,11 @@ use super::{ContextEvidenceClass, NonZeroU32, TEST_OUTPUT_HARD_CAP};
 #[cfg(feature = "openai-native-auth")]
 impl LanguageModel for OpenAiLanguageModel {
     #[cfg(feature = "gateway-client")]
-    fn recover_round(
-        self: Arc<Self>,
-        prepared: PreparedCallRecord,
-        locator: plakous_model::ModelJournalLocator,
-        cancellation: plakous_model::CancellationToken,
-    ) -> plakous_model::ModelJournalRecoveryOperation {
-        Box::pin(async move {
-            Box::pin(crate::families::responses::recover_responses_round(
-                &self.client,
-                &self.attempt_data,
-                &self.descriptor,
-                &crate::families::responses::CanonicalIdSources::system(),
-                prepared,
-                locator,
-                cancellation,
-            ))
-            .await
-        })
-    }
+    crate::families::responses::responses_recovery!(
+        self,
+        self.client,
+        crate::families::responses::CanonicalIdSources::system()
+    );
     #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = crate::transport::Origin::parse(

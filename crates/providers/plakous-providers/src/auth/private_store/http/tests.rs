@@ -21,20 +21,18 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::test_http::{WireEndpoint as Endpoint, read_request, wire_endpoint as endpoint};
 use crate::transport::{
     Bytes, CancellationToken, Client, ExchangeControl, Failure as HttpFailure, HeaderMap, Limits,
     Method, Origin, Request, StatusCode, TransmissionFact,
 };
-use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::ClientConfig;
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
 
 type ServerError = Box<dyn std::error::Error + Send + Sync>;
 type ServerResult<T = ()> = Result<T, ServerError>;
@@ -80,41 +78,6 @@ impl HttpFixture {
     }
 }
 
-struct Endpoint {
-    listener: TcpListener,
-    acceptor: TlsAcceptor,
-    client_config: ClientConfig,
-    origin: Origin,
-}
-
-async fn endpoint() -> ServerResult<Endpoint> {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])?;
-    let certificate = cert.der().clone();
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut server_config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)?;
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(certificate.to_vec()))?;
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    Ok(Endpoint {
-        listener,
-        acceptor: TlsAcceptor::from(Arc::new(server_config)),
-        client_config,
-        origin: Origin::parse(&format!("https://{address}"))?,
-    })
-}
-
 fn client(config: ClientConfig, limits: Limits) -> ServerResult<Client> {
     Ok(Client::with_tls_config(limits, config)?)
 }
@@ -135,51 +98,6 @@ fn control() -> ExchangeControl {
     // subprocess tests. Leave enough absolute-deadline headroom for a
     // loaded test host without changing any production timeout.
     ExchangeControl::new(Instant::now() + Duration::from_secs(30))
-}
-
-async fn read_request(stream: &mut TlsStream<TcpStream>) -> ServerResult<Vec<u8>> {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 1_024];
-    let header_end = loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request ended before its head",
-            )
-            .into());
-        }
-        request.extend_from_slice(&buffer[..read]);
-        if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-            break end + 4;
-        }
-        if request.len() > 128 * 1_024 {
-            return Err(io::Error::other("test request head exceeded bound").into());
-        }
-    };
-    let head = std::str::from_utf8(&request[..header_end])?;
-    let content_length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    let total = header_end.saturating_add(content_length);
-    while request.len() < total {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request ended before its body",
-            )
-            .into());
-        }
-        request.extend_from_slice(&buffer[..read]);
-    }
-    Ok(request)
 }
 
 fn spawn_response_server(
@@ -232,6 +150,7 @@ async fn successful_claimed_response_with_control(
         acceptor,
         client_config,
         origin,
+        ..
     } = endpoint;
     let server = spawn_response_server(
         listener,
@@ -255,6 +174,7 @@ async fn successful_response_returns_exact_started_claim() -> ServerResult {
         acceptor,
         client_config,
         origin,
+        ..
     } = endpoint().await?;
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
@@ -399,6 +319,7 @@ async fn body_failure_never_becomes_clean_eof_or_completable() -> ServerResult {
         acceptor,
         client_config,
         origin,
+        ..
     } = endpoint().await?;
     let server = spawn_response_server(
         listener,
@@ -458,6 +379,7 @@ async fn cancelled_body_pull_permanently_prevents_completion() -> ServerResult {
         acceptor,
         client_config,
         origin,
+        ..
     } = endpoint().await?;
     let (release_sender, release_receiver) = oneshot::channel();
     let server = tokio::spawn(async move {
@@ -719,6 +641,7 @@ async fn post_write_disconnect_is_verified_quarantine() -> ServerResult {
         acceptor,
         client_config,
         origin,
+        ..
     } = endpoint().await?;
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
@@ -782,6 +705,7 @@ async fn dropping_in_flight_future_after_start_leaves_unknown() -> ServerResult 
         acceptor,
         client_config,
         origin,
+        ..
     } = endpoint().await?;
     let (request_seen_sender, request_seen_receiver) = oneshot::channel();
     let (release_sender, release_receiver) = oneshot::channel();

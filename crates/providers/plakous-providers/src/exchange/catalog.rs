@@ -12,6 +12,100 @@ use plakous_model::ReasoningEffort;
 #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 use crate::exchange::lookup::{LookupBudget, LookupError};
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
+pub(crate) fn page_request(
+    client: &Client,
+    origin: Origin,
+    path: &str,
+    headers: HeaderMap,
+) -> Result<Request, crate::transport::RequestError> {
+    Request::new(
+        origin,
+        Method::GET,
+        path,
+        headers,
+        SensitiveBytes::new(Vec::new()).into_bytes(),
+        client.limits(),
+    )
+}
+
+#[cfg(all(
+    any(not(target_arch = "wasm32"), feature = "gateway-client"),
+    any(
+        feature = "anthropic",
+        feature = "openrouter",
+        feature = "xai",
+        all(feature = "openai", not(target_arch = "wasm32"))
+    )
+))]
+pub(crate) fn json_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "accept",
+        crate::transport::HeaderValue::from_static("application/json"),
+    );
+    headers
+}
+
+#[cfg(all(
+    any(not(target_arch = "wasm32"), feature = "gateway-client"),
+    any(
+        feature = "anthropic",
+        feature = "xai",
+        all(feature = "openai", not(target_arch = "wasm32"))
+    )
+))]
+pub(crate) mod listing {
+    use super::Client;
+    use crate::exchange::time::Instant;
+    use crate::transport::{Limits, RouteTransport};
+
+    pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+    pub const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+    pub fn deadline() -> Result<Instant, &'static str> {
+        Instant::now()
+            .checked_add(LIST_TIMEOUT)
+            .ok_or("deadline is invalid")
+    }
+
+    #[cfg(any(feature = "xai", all(feature = "openai", not(target_arch = "wasm32"))))]
+    pub async fn authorized_page(
+        client: &Client,
+        origin: super::Origin,
+        path: &str,
+        authorization: crate::transport::HeaderValue,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, super::CatalogFetchError> {
+        let mut headers = super::json_headers();
+        headers.insert("authorization", authorization);
+        super::get_page(
+            client,
+            origin,
+            path,
+            headers,
+            super::LookupBudget::from_deadline(deadline),
+            MAX_BODY_BYTES,
+        )
+        .await
+    }
+
+    pub fn client(
+        transport: &RouteTransport,
+        #[cfg(not(target_arch = "wasm32"))] observer: Option<
+            std::sync::Arc<dyn crate::transport::ExchangeObserver>,
+        >,
+    ) -> Result<Client, &'static str> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = Client::new_http1(Limits::default()).map_err(|_| "request failed")?;
+            Ok(transport.client(client.with_observer(observer)))
+        }
+        #[cfg(target_arch = "wasm32")]
+        Client::relayed_route(transport, Limits::default()).ok_or("requires gateway custody")
+    }
+}
+
 /// A catalog GET failed before its provider-specific parser ran.
 #[derive(Debug)]
 #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
@@ -59,15 +153,8 @@ pub async fn get_page(
     budget: LookupBudget,
     max_body_bytes: usize,
 ) -> Result<Vec<u8>, CatalogFetchError> {
-    let request = Request::new(
-        origin,
-        Method::GET,
-        path,
-        headers,
-        SensitiveBytes::new(Vec::new()).into_bytes(),
-        client.limits(),
-    )
-    .map_err(|_| CatalogFetchError::Request)?;
+    let request =
+        page_request(client, origin, path, headers).map_err(|_| CatalogFetchError::Request)?;
     let reply = crate::exchange::lookup::get(client, request, budget, max_body_bytes)
         .await
         .map_err(CatalogFetchError::Lookup)?;

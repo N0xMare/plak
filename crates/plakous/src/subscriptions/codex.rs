@@ -1,16 +1,24 @@
-use super::login::{PendingCompatibilityConsent, complete_pending_with_consent};
-use super::online::{LocalLogin, auth_client, refresh_status};
-use super::vertical::{NativeFuture, NativeVertical, NativeVerticalEntry};
-use super::{
-    Arc, CompatibilityNotice, CompiledProviderConfiguration, LoadedAcceptance, ModelId,
-    NativeAuthStatus, NativeDeviceCode, NativeLoginCompletion, NativeLoginInstructions,
-    NativeLoginMode, NativeModelResolutionError, NativeModelSelector, NativeModelSummary,
-    NativeModelVisibility, NativeProvider, NativeServiceTierSummary, NativeSubscriptionError,
-    NativeSubscriptions, NativeToolMode, PendingNativeLogin, ResolvedModelDescriptor,
-    ResolvedNativeModel, RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage,
-    SubscriptionRequestGate, SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp,
-    credential_refresh_observer, guidance, run_blocking, unix_now,
+use super::login::{
+    NativePendingLogin, PendingCompatibilityConsent, complete_pending_with_consent,
 };
+use super::online::{Dialect, Gate, LocalLogin, manager_operations};
+use super::resolution::{ExactNativeEvidence, resolve_receipt, responses_configuration_error};
+use super::vertical::{NativeFuture, NativeVertical, NativeVerticalEntry, compatibility_notice};
+use super::{
+    Arc, CompatibilityNotice, CompiledProviderConfiguration, ModelId, NativeAuthStatus,
+    NativeDeviceCode, NativeLoginCompletion, NativeLoginInstructions, NativeLoginMode,
+    NativeModelResolutionError, NativeModelSelector, NativeModelSummary, NativeModelVisibility,
+    NativeProvider, NativeServiceTierSummary, NativeSubscriptionError, NativeSubscriptions,
+    NativeToolMode, PendingNativeLogin, ResolvedNativeModel, RuntimeModelAuthority,
+    SelectedProviderConfiguration, SessionLineage, SubscriptionRequestGate,
+    SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp, credential_refresh_observer,
+    guidance, run_blocking, unix_now,
+};
+use plakous_providers::auth::custody::{CredentialCustodian, CustodySlot};
+use plakous_providers::openai::{
+    CodexSubscriptionCredentialManager as Manager, NativeCodexAuthError as AuthError,
+};
+use plakous_providers::transport::Client;
 
 pub(super) fn codex_native_http_config()
 -> Result<plakous_providers::openai::StandardOpenAiHttpConfig, NativeSubscriptionError> {
@@ -22,160 +30,103 @@ pub(super) fn codex_native_http_config()
     .map_err(|_| NativeSubscriptionError::Internal)
 }
 
-pub(super) struct CodexOnline {
-    pub(super) manager: Arc<plakous_providers::openai::CodexSubscriptionCredentialManager>,
-    pub(super) client: plakous_providers::transport::Client,
-    /// The local consent receipt; `None` under gateway custody.
-    pub(super) acceptance: Option<LoadedAcceptance>,
-}
+impl Dialect for Manager {
+    const PROVIDER: NativeProvider = NativeProvider::Codex;
+    type Acceptance = plakous_providers::openai::CodexCompatibilityAcceptance;
 
-impl NativeSubscriptions {
-    pub(super) async fn codex_online(&self) -> Result<CodexOnline, NativeSubscriptionError> {
-        self.codex_online_with_gate(None, true).await
-    }
-
-    /// Open Codex online surface for an explicit login (skips recovery quarantine).
-    pub(super) async fn codex_online_for_login(
-        &self,
-    ) -> Result<CodexOnline, NativeSubscriptionError> {
-        self.codex_online_with_gate(None, false).await
-    }
-
-    pub(super) async fn codex_online_with_gate(
-        &self,
-        request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
-        enforce_login_recovery: bool,
-    ) -> Result<CodexOnline, NativeSubscriptionError> {
-        match &self.gateway {
-            Some(gateway) => self.codex_custodied(gateway, request_gate).await,
-            None => {
-                self.codex_online_local(request_gate, enforce_login_recovery)
-                    .await
-            }
-        }
-    }
-
-    async fn codex_online_local(
-        &self,
-        request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
-        enforce_login_recovery: bool,
-    ) -> Result<CodexOnline, NativeSubscriptionError> {
-        let LocalLogin {
-            notice,
-            acceptance: loaded_acceptance,
-            path,
-            slot,
-        } = self
-            .prepare_local_login(NativeProvider::Codex, enforce_login_recovery)
-            .await?;
-        let accepted_at = loaded_acceptance.accepted_at;
-        #[cfg(any(test, feature = "test-support"))]
-        let clock = self.state.clock();
-        #[cfg(test)]
-        let fixture_transport = self.codex_test_transport.clone();
-        let refresh_observer =
-            credential_refresh_observer(NativeProvider::Codex, self.state.source_scope());
-        run_blocking(move || {
-            let timestamp =
-                Timestamp::new(accepted_at, 0).map_err(|_| NativeSubscriptionError::Internal)?;
-            let provider_acceptance =
-                plakous_providers::openai::CodexCompatibilityAcceptance::accept_exact(
-                    notice.profile_id,
-                    notice.source_revision,
-                    notice.notice_revision,
-                    timestamp,
-                )
-                .map_err(map_codex_error)?;
-            let client = auth_client()?;
-            #[cfg(test)]
-            let client = fixture_transport
-                .as_ref()
-                .map_or(client, |(client, _)| client.clone());
-            #[cfg(any(test, feature = "test-support"))]
-            let manager =
-                plakous_providers::openai::CodexSubscriptionCredentialManager::new_with_clock(
-                    path,
-                    slot,
-                    client.clone(),
-                    provider_acceptance,
-                    clock,
-                )
-                .map_err(map_codex_error)?;
-            #[cfg(not(any(test, feature = "test-support")))]
-            let manager = plakous_providers::openai::CodexSubscriptionCredentialManager::new(
-                path,
-                slot,
-                client.clone(),
-                provider_acceptance,
-            )
-            .map_err(map_codex_error)?;
-            let mut manager = manager;
-            if let Some(gate) = request_gate {
-                manager = manager.with_subscription_request_gate(gate);
-            }
-            if let Some(observer) = refresh_observer {
-                manager = manager.with_credential_refresh_observer(observer);
-            }
-            // Unit tests never bind the pinned Codex callback ports.
-            #[cfg(test)]
-            {
-                manager = manager
-                    .with_fixture_endpoints_for_tests(fixture_transport.map(|(_, origin)| origin));
-            }
-            Ok(CodexOnline {
-                manager: Arc::new(manager),
-                client,
-                acceptance: Some(loaded_acceptance),
-            })
-        })
-        .await?
-    }
-
-    /// The Codex surface of a login a credential gateway holds: consent is
-    /// the gateway's, the manager answers from its facts and the client
-    /// relays through it.
-    async fn codex_custodied(
-        &self,
-        gateway: &super::custody::SubscriptionGateway,
-        request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
-    ) -> Result<CodexOnline, NativeSubscriptionError> {
-        let provider = NativeProvider::Codex;
-        let (notice, timestamp) = self.gateway_login_consent(gateway, provider).await?;
-        let acceptance = plakous_providers::openai::CodexCompatibilityAcceptance::accept_exact(
+    fn accept(
+        notice: CompatibilityNotice,
+        at: Timestamp,
+    ) -> Result<Self::Acceptance, NativeSubscriptionError> {
+        Self::Acceptance::accept_exact(
             notice.profile_id,
             notice.source_revision,
             notice.notice_revision,
-            timestamp,
+            at,
         )
-        .map_err(map_codex_error)?;
-        let client = gateway.transport.client(auth_client()?);
-        let mut manager = plakous_providers::openai::CodexSubscriptionCredentialManager::custodied(
-            Arc::clone(&gateway.custodian),
-            self.custody_slot(provider)?,
-            client.clone(),
-            acceptance,
-        )
-        .await
-        .map_err(map_codex_error)?;
-        if let Some(gate) = request_gate {
-            manager = manager.with_subscription_request_gate(gate);
-        }
-        if let Some(observer) = credential_refresh_observer(provider, self.state.source_scope()) {
-            manager = manager.with_credential_refresh_observer(observer);
-        }
-        Ok(CodexOnline {
-            manager: Arc::new(manager),
-            client,
-            acceptance: None,
-        })
+        .map_err(map_codex_error)
     }
 
+    fn local(
+        subscriptions: &NativeSubscriptions,
+        login: &LocalLogin,
+        client: Client,
+        acceptance: Self::Acceptance,
+    ) -> Result<Self, NativeSubscriptionError> {
+        #[cfg(any(test, feature = "test-support"))]
+        let manager = Self::new_with_clock(
+            &login.path,
+            login.slot.clone(),
+            client,
+            acceptance,
+            subscriptions.state.clock(),
+        );
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = subscriptions;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let manager = Self::new(&login.path, login.slot.clone(), client, acceptance);
+        let manager = manager.map_err(map_codex_error)?;
+        #[cfg(test)]
+        let manager = manager.with_fixture_endpoints_for_tests(
+            subscriptions
+                .codex_test_transport
+                .as_ref()
+                .map(|(_, origin)| origin.clone()),
+        );
+        Ok(manager)
+    }
+
+    async fn gateway(
+        custodian: Arc<dyn CredentialCustodian>,
+        slot: CustodySlot,
+        client: Client,
+        acceptance: Self::Acceptance,
+    ) -> Result<Self, NativeSubscriptionError> {
+        Self::custodied(custodian, slot, client, acceptance)
+            .await
+            .map_err(map_codex_error)
+    }
+
+    fn bind(
+        mut self,
+        subscriptions: &NativeSubscriptions,
+        gate: Gate,
+    ) -> Result<Self, NativeSubscriptionError> {
+        if let Some(gate) = gate {
+            self = self.with_subscription_request_gate(gate);
+        }
+        if let Some(observer) =
+            credential_refresh_observer(Self::PROVIDER, subscriptions.state.source_scope())
+        {
+            self = self.with_credential_refresh_observer(observer);
+        }
+        Ok(self)
+    }
+
+    async fn begin(
+        self: Arc<Self>,
+        mode: NativeLoginMode,
+    ) -> Result<Box<dyn NativePendingLogin>, NativeSubscriptionError> {
+        Ok(Box::new(match mode {
+            NativeLoginMode::Browser => PendingNativeLoginKind::CodexLocal {
+                login: self.begin_browser_login().await.map_err(map_codex_error)?,
+                manager: self,
+            },
+            NativeLoginMode::Remote => PendingNativeLoginKind::CodexDevice {
+                login: self.begin_device_login().await.map_err(map_codex_error)?,
+                manager: self,
+            },
+        }))
+    }
+}
+
+impl NativeSubscriptions {
     /// The account-admitted text models of a fresh Codex catalog.
     pub(super) async fn codex_catalog_models(
         &self,
         gate: Arc<dyn SubscriptionRequestGate>,
     ) -> Result<Vec<NativeModelSummary>, NativeSubscriptionError> {
-        let online = self.codex_online_with_gate(Some(gate), true).await?;
+        let online = self.online::<Manager>(Some(gate)).await?;
         let resolver = plakous_providers::openai::CodexModelResolver::new(
             Arc::clone(&online.manager),
             online.client.with_observer(self.exchange_observer.clone()),
@@ -240,115 +191,56 @@ pub(super) use super::online::map_offline_lifecycle as map_codex_status;
 pub(super) fn map_codex_error(
     error: plakous_providers::openai::NativeCodexAuthError,
 ) -> NativeSubscriptionError {
-    use plakous_providers::openai::NativeCodexAuthError as Codex;
     match error {
-        plakous_providers::openai::NativeCodexAuthError::CompatibilityDrift(reason) => {
-            NativeSubscriptionError::CompatibilityDrift {
-                provider: NativeProvider::Codex,
-                reason,
-            }
-        }
-        plakous_providers::openai::NativeCodexAuthError::ProfileNotAccepted => {
-            NativeSubscriptionError::AcceptanceRequired
-        }
-        plakous_providers::openai::NativeCodexAuthError::ProfileNotCurrent => {
-            NativeSubscriptionError::ProfileInactive
-        }
-        Codex::StoreBusy => NativeSubscriptionError::AccountBusy,
-        plakous_providers::openai::NativeCodexAuthError::Store => {
-            NativeSubscriptionError::UnsafeStorage
-        }
-        plakous_providers::openai::NativeCodexAuthError::WrittenByNewerBuild => {
-            NativeSubscriptionError::CredentialWrittenByNewerBuild
-        }
-        plakous_providers::openai::NativeCodexAuthError::ProfileChanged => {
-            NativeSubscriptionError::CredentialProfileChanged
-        }
+        AuthError::CompatibilityDrift(reason) => NativeSubscriptionError::CompatibilityDrift {
+            provider: NativeProvider::Codex,
+            reason,
+        },
+        AuthError::ProfileNotAccepted => NativeSubscriptionError::AcceptanceRequired,
+        AuthError::ProfileNotCurrent => NativeSubscriptionError::ProfileInactive,
+        AuthError::StoreBusy => NativeSubscriptionError::AccountBusy,
+        AuthError::Store => NativeSubscriptionError::UnsafeStorage,
+        AuthError::WrittenByNewerBuild => NativeSubscriptionError::CredentialWrittenByNewerBuild,
+        AuthError::ProfileChanged => NativeSubscriptionError::CredentialProfileChanged,
         // A login stored by an earlier build (no selection epoch) needs a new login.
-        plakous_providers::openai::NativeCodexAuthError::Unavailable
-        | plakous_providers::openai::NativeCodexAuthError::LoginRequired => {
+        AuthError::Unavailable | AuthError::LoginRequired => {
             NativeSubscriptionError::CredentialUnavailable
         }
-        plakous_providers::openai::NativeCodexAuthError::Catalog => {
-            NativeSubscriptionError::ModelUnavailable
-        }
-        plakous_providers::openai::NativeCodexAuthError::CatalogCredential => {
-            NativeSubscriptionError::CatalogCredentialRejected
-        }
-        plakous_providers::openai::NativeCodexAuthError::CatalogAuthorizationHeader => {
+        AuthError::Catalog => NativeSubscriptionError::ModelUnavailable,
+        AuthError::CatalogCredential => NativeSubscriptionError::CatalogCredentialRejected,
+        AuthError::CatalogAuthorizationHeader => {
             NativeSubscriptionError::CatalogAuthorizationHeaderRejected
         }
-        plakous_providers::openai::NativeCodexAuthError::CatalogAccountHeader => {
-            NativeSubscriptionError::CatalogAccountHeaderRejected
-        }
-        plakous_providers::openai::NativeCodexAuthError::CatalogRefresh => {
-            NativeSubscriptionError::CatalogRefreshRejected
-        }
-        plakous_providers::openai::NativeCodexAuthError::CatalogMediaType => {
-            NativeSubscriptionError::CatalogMediaTypeRejected
-        }
-        plakous_providers::openai::NativeCodexAuthError::CatalogDocument => {
-            NativeSubscriptionError::CatalogDocumentRejected
-        }
-        plakous_providers::openai::NativeCodexAuthError::CatalogIdentifier => {
-            NativeSubscriptionError::CatalogIdentifierRejected
-        }
-        plakous_providers::openai::NativeCodexAuthError::LoginTokenTransport => {
-            NativeSubscriptionError::LoginTokenTransport
-        }
-        plakous_providers::openai::NativeCodexAuthError::LoginTokenRejected => {
-            NativeSubscriptionError::LoginTokenRejected
-        }
-        plakous_providers::openai::NativeCodexAuthError::LoginTokenResponseInvalid => {
-            NativeSubscriptionError::LoginTokenResponseInvalid
-        }
-        plakous_providers::openai::NativeCodexAuthError::LoginSigningKeys => {
-            NativeSubscriptionError::LoginSigningKeys
-        }
-        plakous_providers::openai::NativeCodexAuthError::LoginAccountVerification => {
-            NativeSubscriptionError::LoginAccountVerification
-        }
-        Codex::LoginPersistence => NativeSubscriptionError::LoginPersistence,
-        Codex::AccountReplacementRefused => NativeSubscriptionError::AccountReplacementRefused,
-        plakous_providers::openai::NativeCodexAuthError::Lookup(error) => {
-            error.exhaustion().map_or(
-                NativeSubscriptionError::Internal,
-                |(attempts, cause, retry_after)| NativeSubscriptionError::ModelLookup {
-                    attempts,
-                    cause,
-                    retry_after,
-                },
-            )
-        }
-        plakous_providers::openai::NativeCodexAuthError::Transport(cause) => {
-            NativeSubscriptionError::Transport(cause)
-        }
-        plakous_providers::openai::NativeCodexAuthError::Coordination => {
-            NativeSubscriptionError::Internal
-        }
-        plakous_providers::openai::NativeCodexAuthError::Callback => {
-            NativeSubscriptionError::InvalidCallback
-        }
-        plakous_providers::openai::NativeCodexAuthError::DeviceLoginUnavailable => {
-            NativeSubscriptionError::DeviceLoginUnavailable
-        }
-        plakous_providers::openai::NativeCodexAuthError::DeviceCodeExpired => {
-            NativeSubscriptionError::DeviceCodeExpired
-        }
-        plakous_providers::openai::NativeCodexAuthError::LoopbackBusy => {
-            NativeSubscriptionError::AccountBusy
-        }
-        plakous_providers::openai::NativeCodexAuthError::Binding => {
-            NativeSubscriptionError::AuthenticationBinding
-        }
-        plakous_providers::openai::NativeCodexAuthError::Provider => {
-            NativeSubscriptionError::AuthenticationProviderRejected
-        }
-        plakous_providers::openai::NativeCodexAuthError::Validation => {
-            NativeSubscriptionError::AuthenticationValidation
-        }
-        plakous_providers::openai::NativeCodexAuthError::AccountChanged
-        | plakous_providers::openai::NativeCodexAuthError::SelectionChanged => {
+        AuthError::CatalogAccountHeader => NativeSubscriptionError::CatalogAccountHeaderRejected,
+        AuthError::CatalogRefresh => NativeSubscriptionError::CatalogRefreshRejected,
+        AuthError::CatalogMediaType => NativeSubscriptionError::CatalogMediaTypeRejected,
+        AuthError::CatalogDocument => NativeSubscriptionError::CatalogDocumentRejected,
+        AuthError::CatalogIdentifier => NativeSubscriptionError::CatalogIdentifierRejected,
+        AuthError::LoginTokenTransport => NativeSubscriptionError::LoginTokenTransport,
+        AuthError::LoginTokenRejected => NativeSubscriptionError::LoginTokenRejected,
+        AuthError::LoginTokenResponseInvalid => NativeSubscriptionError::LoginTokenResponseInvalid,
+        AuthError::LoginSigningKeys => NativeSubscriptionError::LoginSigningKeys,
+        AuthError::LoginAccountVerification => NativeSubscriptionError::LoginAccountVerification,
+        AuthError::LoginPersistence => NativeSubscriptionError::LoginPersistence,
+        AuthError::AccountReplacementRefused => NativeSubscriptionError::AccountReplacementRefused,
+        AuthError::Lookup(error) => error.exhaustion().map_or(
+            NativeSubscriptionError::Internal,
+            |(attempts, cause, retry_after)| NativeSubscriptionError::ModelLookup {
+                attempts,
+                cause,
+                retry_after,
+            },
+        ),
+        AuthError::Transport(cause) => NativeSubscriptionError::Transport(cause),
+        AuthError::Coordination => NativeSubscriptionError::Internal,
+        AuthError::Callback => NativeSubscriptionError::InvalidCallback,
+        AuthError::DeviceLoginUnavailable => NativeSubscriptionError::DeviceLoginUnavailable,
+        AuthError::DeviceCodeExpired => NativeSubscriptionError::DeviceCodeExpired,
+        AuthError::LoopbackBusy => NativeSubscriptionError::AccountBusy,
+        AuthError::Binding => NativeSubscriptionError::AuthenticationBinding,
+        AuthError::Provider => NativeSubscriptionError::AuthenticationProviderRejected,
+        AuthError::Validation => NativeSubscriptionError::AuthenticationValidation,
+        AuthError::AccountChanged | AuthError::SelectionChanged => {
             NativeSubscriptionError::AuthenticationAccountChanged
         }
         _ => NativeSubscriptionError::Internal,
@@ -362,11 +254,6 @@ pub(super) fn facade_codex_visibility(
         plakous_providers::openai::CodexCatalogVisibility::Hide => NativeModelVisibility::Hide,
         plakous_providers::openai::CodexCatalogVisibility::None => NativeModelVisibility::None,
     }
-}
-pub(super) fn codex_native_tool_mode(
-    evidence: &plakous_providers::openai::CodexModelResolutionEvidence,
-) -> Option<NativeToolMode> {
-    facade_native_tool_mode(evidence.tool_mode())
 }
 pub(super) fn facade_native_tool_mode(
     mode: Option<plakous_providers::openai::CodexCatalogToolMode>,
@@ -386,44 +273,6 @@ pub(super) fn first_codex_compatible_model<'a>(
         .into_iter()
         .find_map(|(model, text, tools, reasoning)| (text && tools && reasoning).then_some(model))
 }
-impl NativeSubscriptions {
-    pub(super) fn attach_compile_authority_from_codex(
-        requested_model: &ModelId,
-        descriptor: &ResolvedModelDescriptor,
-        evidence: &plakous_providers::openai::CodexModelResolutionEvidence,
-    ) -> Result<RuntimeModelAuthority, NativeModelResolutionError> {
-        RuntimeModelAuthority::new(
-            descriptor,
-            evidence.account_fingerprint(),
-            evidence.credential_authority_binding(),
-            evidence.selected_credential_generation(),
-            evidence.catalog_observed_at(),
-            Some(evidence.catalog_expires_at()),
-        )
-        .map_err(|_| {
-            NativeModelResolutionError::after_selection(
-                requested_model.clone(),
-                NativeSubscriptionError::ProviderAuthorityRevalidationRejected,
-            )
-        })
-    }
-}
-fn responses_configuration_error(
-    error: plakous_providers::openai::ResponsesProviderConfigurationError,
-) -> NativeSubscriptionError {
-    match error {
-        plakous_providers::openai::ResponsesProviderConfigurationError::PolicyMismatch(field) => {
-            NativeSubscriptionError::ProviderConfigurationPolicyMismatch(field)
-        }
-        plakous_providers::openai::ResponsesProviderConfigurationError::Identity => {
-            NativeSubscriptionError::ProviderConfigurationIdentityRejected
-        }
-        plakous_providers::openai::ResponsesProviderConfigurationError::ProviderConfiguration(
-            error,
-        ) => NativeSubscriptionError::ProviderConfigurationCompileRejected(error),
-        _ => NativeSubscriptionError::ProviderConfigurationRejected,
-    }
-}
 enum PendingNativeLoginKind {
     CodexLocal {
         manager: Arc<plakous_providers::openai::CodexSubscriptionCredentialManager>,
@@ -434,7 +283,7 @@ enum PendingNativeLoginKind {
         login: plakous_providers::openai::CodexDeviceLogin,
     },
 }
-impl super::login::NativePendingLogin for PendingNativeLoginKind {
+impl NativePendingLogin for PendingNativeLoginKind {
     fn keep_signed_in_account(&mut self) {
         let same = plakous_providers::auth::LoginReplacement::SameAccount;
         match self {
@@ -518,24 +367,21 @@ impl super::login::NativePendingLogin for PendingNativeLoginKind {
     }
 }
 impl NativeVertical for Vertical {
-    fn route_ids(
-        &self,
-    ) -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    ) {
-        (
-            plakous_providers::openai::OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
-            plakous_providers::openai::OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID,
-            plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
-            plakous_providers::openai::OPENAI_RESPONSES_ADAPTER_REVISION,
-            plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
-            plakous_providers::openai::OPENAI_CODEX_SOURCE_REVISION,
-        )
+    manager_operations!(
+        Manager,
+        map_codex_error,
+        refresh_after_rejection,
+        |manager| manager.status().map(map_codex_status)
+    );
+
+    fn route_ids(&self) -> super::provider::RoutePins {
+        use plakous_providers::openai;
+        super::provider::RoutePins {
+            protocol: openai::OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
+            route: openai::OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID,
+            adapter_revision: openai::OPENAI_RESPONSES_ADAPTER_REVISION,
+            source_revision: openai::OPENAI_CODEX_SOURCE_REVISION,
+        }
     }
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
         plakous_providers::openai::CODEX_HOSTED_RETRIEVAL
@@ -543,24 +389,7 @@ impl NativeVertical for Vertical {
     fn maximum_output_tokens(&self, _model: &str) -> Option<u32> {
         None
     }
-    fn notice(&self) -> CompatibilityNotice {
-        let provider = NativeProvider::Codex;
-        {
-            let profile = plakous_providers::openai::CodexSubscriptionIntegrationProfile;
-            CompatibilityNotice {
-                provider,
-                profile_id: profile.id(),
-                source_revision: profile.source_revision(),
-                secondary_source_revision: None,
-                notice_revision: profile.notice_revision(),
-                provenance: "pinned_compatibility",
-                reviewed_at: profile.reviewed_at(),
-                review_due_at: profile.review_due_at(),
-                kill_switch_revision: profile.kill_switch_revision(),
-                killed: profile.is_killed(),
-            }
-        }
-    }
+    compatibility_notice!(plakous_providers::openai::CodexSubscriptionIntegrationProfile);
     fn upstream_account_fingerprint<'a>(
         &self,
         subscriptions: &'a NativeSubscriptions,
@@ -596,39 +425,13 @@ impl NativeVertical for Vertical {
             .map_err(map_codex_error)
         })
     }
-    fn access_expires_at<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<u64, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let manager = subscriptions.codex_online().await?.manager;
-            run_blocking(move || manager.access_expires_at().map_err(map_codex_error)).await?
-        })
-    }
-    fn refresh<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-        force: bool,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
-        Box::pin(async move {
-            refresh_status(
-                subscriptions.codex_online().await?.manager,
-                force,
-                |manager| async move { manager.refresh_after_rejection().await },
-                |manager| async move { manager.refresh_if_needed().await },
-                |manager| manager.status().map(map_codex_status),
-                map_codex_error,
-            )
-            .await
-        })
-    }
     fn revoke<'a>(
         &self,
         subscriptions: &'a NativeSubscriptions,
     ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
         Box::pin(async move {
             subscriptions
-                .codex_online()
+                .online::<Manager>(None)
                 .await?
                 .manager
                 .revoke()
@@ -676,15 +479,16 @@ impl NativeVertical for Vertical {
         Box::pin(async move {
             {
                 let exact_selection = model_selector.exact_model().cloned();
-                let online = subscriptions
-                    .codex_online_with_gate(Some(gate), true)
-                    .await
-                    .map_err(|error| match exact_selection.clone() {
-                        Some(selected) => {
-                            NativeModelResolutionError::after_selection(selected, error)
-                        }
-                        None => NativeModelResolutionError::before_selection(error),
-                    })?;
+                let online =
+                    subscriptions
+                        .online::<Manager>(Some(gate))
+                        .await
+                        .map_err(|error| match exact_selection.clone() {
+                            Some(selected) => {
+                                NativeModelResolutionError::after_selection(selected, error)
+                            }
+                            None => NativeModelResolutionError::before_selection(error),
+                        })?;
                 let resolver = plakous_providers::openai::CodexModelResolver::new(
                     Arc::clone(&online.manager),
                     online
@@ -699,7 +503,7 @@ impl NativeVertical for Vertical {
                 )
                 .map_err(|error| {
                     let error = match error {
-                        plakous_providers::openai::NativeCodexAuthError::Validation => {
+                        AuthError::Validation => {
                             NativeSubscriptionError::ProviderClientConstructionRejected
                         }
                         other => map_codex_error(other),
@@ -719,9 +523,7 @@ impl NativeVertical for Vertical {
                 };
                 let catalog = resolver.refresh_catalog().await.map_err(|error| {
                     let error = match error {
-                        plakous_providers::openai::NativeCodexAuthError::Validation => {
-                            NativeSubscriptionError::CatalogValidationRejected
-                        }
+                        AuthError::Validation => NativeSubscriptionError::CatalogValidationRejected,
                         other => map_codex_error(other),
                     };
                     match exact_selection.clone() {
@@ -759,7 +561,7 @@ impl NativeVertical for Vertical {
                     .resolve_with_retrieval(selected_model.as_str())
                     .map_err(|error| {
                         let error = match error {
-                            plakous_providers::openai::NativeCodexAuthError::Validation => {
+                            AuthError::Validation => {
                                 NativeSubscriptionError::ResolutionEvidenceRejected
                             }
                             other => map_codex_error(other),
@@ -770,42 +572,8 @@ impl NativeVertical for Vertical {
                     model,
                     resolution.content_filter_guidance(),
                 );
-                let descriptor = resolution
-                    .validated_descriptor()
-                    .map_err(|_| {
-                        NativeModelResolutionError::after_selection(
-                            selected_model.clone(),
-                            NativeSubscriptionError::ResolutionEvidenceRejected,
-                        )
-                    })?
-                    .clone();
-                let compile_authority = if attach {
-                    Some(NativeSubscriptions::attach_compile_authority_from_codex(
-                        &selected_model,
-                        &descriptor,
-                        &resolution,
-                    )?)
-                } else {
-                    None
-                };
-                let evidence = SubscriptionResolutionEvidence {
-                    account_fingerprint: resolution.account_fingerprint().to_string(),
-                    credential_authority_binding: resolution
-                        .credential_authority_binding()
-                        .to_string(),
-                    credential_generation: resolution.selected_credential_generation(),
-                    credential_selection_epoch: resolution.credential_selection_epoch().to_string(),
-                    route_fingerprint: resolution.route_fingerprint().to_string(),
-                    descriptor_digest: resolution.descriptor_digest().to_string(),
-                    dialect: descriptor.protocol().as_str().to_owned(),
-                    adapter_revision: resolution.adapter_revision().to_owned(),
-                    catalog_observed_at: resolution.catalog_observed_at(),
-                    catalog_expires_at: resolution.catalog_expires_at(),
-                    runtime_admission_witness: None,
-                    profile_revision: resolution.profile_revision().to_owned(),
-                    exact: Some(Arc::new(resolution)),
-                    exact_provider: Some(NativeProvider::Codex),
-                };
+                let (descriptor, evidence, compile_authority) =
+                    resolve_receipt!(Codex, resolution, selected_model, attach);
                 Ok((
                     ResolvedNativeModel {
                         service_tiers: catalog
@@ -835,52 +603,6 @@ impl NativeVertical for Vertical {
             }
         })
     }
-    fn begin_login<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-        mode: NativeLoginMode,
-        replaced_unusable: bool,
-    ) -> NativeFuture<'a, Result<PendingNativeLogin, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let provider = NativeProvider::Codex;
-            {
-                let online = subscriptions.codex_online_for_login().await?;
-                let acceptance = online
-                    .acceptance
-                    .as_ref()
-                    .ok_or(NativeSubscriptionError::GatewayCustody)?;
-                let consent = PendingCompatibilityConsent {
-                    effects: crate::subscriptions::NativeLoginEffects(Arc::default()),
-                    state: subscriptions.state.clone(),
-                    notice: NativeSubscriptions::notice(provider)?,
-                    exact_receipt: acceptance.exact_bytes.clone(),
-                    generation: acceptance.generation.clone(),
-                };
-                let manager = online.manager;
-                let inner = match mode {
-                    NativeLoginMode::Browser => PendingNativeLoginKind::CodexLocal {
-                        login: manager
-                            .begin_browser_login()
-                            .await
-                            .map_err(map_codex_error)?,
-                        manager,
-                    },
-                    NativeLoginMode::Remote => PendingNativeLoginKind::CodexDevice {
-                        login: manager
-                            .begin_device_login()
-                            .await
-                            .map_err(map_codex_error)?,
-                        manager,
-                    },
-                };
-                Ok(PendingNativeLogin {
-                    inner: Box::new(inner),
-                    consent,
-                    replaced_unusable,
-                })
-            }
-        })
-    }
     fn configure(
         &self,
         selected: &SelectedProviderConfiguration,
@@ -888,22 +610,12 @@ impl NativeVertical for Vertical {
         authority: &RuntimeModelAuthority,
     ) -> Result<CompiledProviderConfiguration, NativeModelResolutionError> {
         let requested_model = selected.route().requested_model().clone();
-        let evidence = resolved
-            .evidence
-            .exact
-            .as_ref()
-            .and_then(|value| {
-                value
-                    .as_ref()
-                    .as_any()
-                    .downcast_ref::<plakous_providers::openai::CodexModelResolutionEvidence>()
-            })
-            .ok_or_else(|| {
-                NativeModelResolutionError::after_selection(
-                    requested_model.clone(),
-                    NativeSubscriptionError::Internal,
-                )
-            })?;
+        let Some(ExactNativeEvidence::Codex(evidence)) = &resolved.evidence.exact else {
+            return Err(NativeModelResolutionError::after_selection(
+                requested_model,
+                NativeSubscriptionError::Internal,
+            ));
+        };
         plakous_providers::openai::compile_codex_subscription_configuration(
             selected, authority, evidence,
         )
@@ -912,44 +624,6 @@ impl NativeVertical for Vertical {
                 requested_model,
                 responses_configuration_error(error),
             )
-        })
-    }
-    fn tool_mode(&self, resolved: &ResolvedNativeModel) -> Option<NativeToolMode> {
-        resolved
-            .evidence
-            .exact
-            .as_ref()
-            .and_then(|value| {
-                value
-                    .as_ref()
-                    .as_any()
-                    .downcast_ref::<plakous_providers::openai::CodexModelResolutionEvidence>()
-            })
-            .and_then(codex_native_tool_mode)
-    }
-    fn login_custody<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<Arc<dyn super::custody::LoginCustody>, NativeSubscriptionError>>
-    {
-        Box::pin(async move {
-            let manager: Arc<dyn super::custody::LoginCustody> =
-                subscriptions.codex_online_local(None, true).await?.manager;
-            Ok(manager)
-        })
-    }
-    fn usage_reader<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<
-        'a,
-        Result<NativeFuture<'static, SubscriptionUsageRead>, NativeSubscriptionError>,
-    > {
-        Box::pin(async move {
-            let manager = subscriptions.codex_online().await?.manager;
-            let read: NativeFuture<'static, SubscriptionUsageRead> =
-                Box::pin(async move { manager.subscription_usage().await });
-            Ok(read)
         })
     }
 }

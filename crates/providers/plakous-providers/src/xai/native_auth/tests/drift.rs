@@ -32,7 +32,7 @@ pub(super) fn oidc_document() -> serde_json::Value {
 
 #[tokio::test]
 async fn foreign_oidc_token_endpoint_refuses_before_token_or_device_dispatch() -> TestResult {
-    let endpoint = crate::native_auth_fixture::test_endpoint().await?;
+    let endpoint = crate::test_http::test_endpoint().await?;
     let temp = tempdir()?;
     let manager = XaiNativeAuthManager::open_test_slot(
         private_store(&temp)?,
@@ -42,11 +42,11 @@ async fn foreign_oidc_token_endpoint_refuses_before_token_or_device_dispatch() -
     let peer = tokio::spawn(async move {
         let (tcp, _) = endpoint.listener.accept().await?;
         let mut stream = endpoint.acceptor.accept(tcp).await?;
-        let request = crate::native_auth_fixture::read_request(&mut stream).await?;
+        let request = crate::test_http::read_request(&mut stream).await?;
         assert!(request.starts_with(b"GET /.well-known/openid-configuration "));
         let mut document = oidc_document();
         document["token_endpoint"] = json!("https://foreign.invalid/oauth2/token");
-        let reply = crate::native_auth_fixture::response(
+        let reply = crate::test_http::response(
             "200 OK",
             "application/json",
             document.to_string().as_bytes(),
@@ -81,7 +81,7 @@ async fn foreign_oidc_token_endpoint_refuses_before_token_or_device_dispatch() -
 
 #[tokio::test]
 async fn foreign_oidc_issuer_refuses_a_browser_callback_before_the_code_exchange() -> TestResult {
-    let endpoint = crate::native_auth_fixture::test_endpoint().await?;
+    let endpoint = crate::test_http::test_endpoint().await?;
     let temp = tempdir()?;
     let manager = XaiNativeAuthManager::open_test_slot(
         private_store(&temp)?,
@@ -92,11 +92,11 @@ async fn foreign_oidc_issuer_refuses_a_browser_callback_before_the_code_exchange
     let peer = tokio::spawn(async move {
         let (tcp, _) = endpoint.listener.accept().await?;
         let mut stream = endpoint.acceptor.accept(tcp).await?;
-        let request = crate::native_auth_fixture::read_request(&mut stream).await?;
+        let request = crate::test_http::read_request(&mut stream).await?;
         assert!(request.starts_with(b"GET /.well-known/openid-configuration "));
         let mut document = oidc_document();
         document["issuer"] = json!("https://foreign.invalid");
-        let reply = crate::native_auth_fixture::response(
+        let reply = crate::test_http::response(
             "200 OK",
             "application/json",
             document.to_string().as_bytes(),

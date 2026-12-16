@@ -2,20 +2,13 @@
 //! `after_id` pagination, cursor checks and every bound. Only the dial origin
 //! and trust root differ from production; there is no public dial seam.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::transport::{Client, Origin};
+use std::time::Duration;
 
-use crate::transport::{Client, Limits, Origin};
-use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
-use tokio_rustls::TlsAcceptor;
-
-use super::{LIST_TIMEOUT, MAX_BODY_BYTES, list_deadline, list_from};
+use super::list_from;
 use crate::anthropic::{AnthropicError, ApiKey};
+use crate::exchange::catalog::listing::{LIST_TIMEOUT, MAX_BODY_BYTES, deadline as list_deadline};
+use crate::test_http::{http_response, serve};
 
 const KEY: &str = "plak-test-anthropic-models-key";
 
@@ -50,77 +43,6 @@ impl crate::auth::api_key::ApiKeySource<crate::anthropic::AnthropicApiKeyRequest
         }
         Ok(key)
     }
-}
-
-/// Serves one canned response per connection, in order, and returns each
-/// request head.
-async fn serve(responses: Vec<Vec<u8>>) -> (Client, Origin, JoinHandle<Vec<String>>) {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("cert");
-    let certificate = cert.der().clone();
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut server_config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)
-        .expect("server cert");
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let mut roots = RootCertStore::empty();
-    roots
-        .add(CertificateDer::from(certificate.as_ref().to_vec()))
-        .expect("root");
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let origin = Origin::parse(&format!(
-        "https://{}/",
-        listener.local_addr().expect("addr")
-    ))
-    .expect("origin");
-    let identity = crate::transport::TlsConfigIdentity::from_parts(
-        1,
-        &[certificate.as_ref(), b"anthropic-models-list-test"],
-    )
-    .expect("identity");
-    let client = Client::with_tls_config_and_identity(Limits::default(), client_config, identity)
-        .expect("client");
-    let acceptor = TlsAcceptor::from(Arc::new(server_config));
-    let server = tokio::spawn(async move {
-        let mut heads = Vec::new();
-        for response in responses {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let mut stream = acceptor.accept(stream).await.expect("tls");
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 1024];
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                let read = stream.read(&mut buffer).await.expect("read");
-                assert!(read > 0, "request closed early");
-                request.extend_from_slice(&buffer[..read]);
-            }
-            heads.push(String::from_utf8(request).expect("utf8"));
-            let _ = stream.write_all(&response).await;
-            let _ = stream.shutdown().await;
-        }
-        heads
-    });
-    (client, origin, server)
-}
-
-fn http_response(status: &str, body: &[u8]) -> Vec<u8> {
-    let mut response = format!(
-        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    response.extend_from_slice(body);
-    response
 }
 
 fn page(ids: &[String], has_more: bool, last_id: Option<&str>) -> Vec<u8> {
@@ -269,24 +191,11 @@ async fn a_repeated_id_across_pages_fails_the_list() {
 }
 
 #[tokio::test]
-async fn the_existing_attempt_deadline_prevents_an_expired_listing() {
+async fn the_existing_attempt_deadline_prevents_an_expired_listing() -> crate::test_http::TestResult
+{
     assert_eq!(LIST_TIMEOUT, Duration::from_secs(20));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let origin = Origin::parse(&format!(
-        "https://{}/",
-        listener.local_addr().expect("addr")
-    ))
-    .expect("origin");
-    let client = Client::new_http1(Limits::default()).expect("client");
-    let deadline = Instant::now();
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    let error = list_from(&Fixture, &client, origin, deadline)
-        .await
-        .expect_err("deadline");
-    assert!(error.to_string().contains("DeadlineExceeded"), "{error}");
-    let accepted = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
-    assert!(
-        accepted.is_err(),
-        "a past deadline must not open a connection"
-    );
+    crate::test_http::expired_listing(async |client, origin, deadline| {
+        list_from(&Fixture, client, origin, deadline).await
+    })
+    .await
 }

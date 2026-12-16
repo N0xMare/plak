@@ -433,7 +433,7 @@ Qur+amqrwl9uDA6MsnnG6Q==
 )
 .as_bytes();
 
-use crate::native_auth_fixture::{read_request, response};
+use crate::test_http::{read_request, response};
 
 struct TestEndpoint {
     listener: TcpListener,
@@ -443,7 +443,7 @@ struct TestEndpoint {
 }
 
 async fn test_endpoint() -> TestResult<TestEndpoint> {
-    let peer = crate::native_auth_fixture::test_endpoint().await?;
+    let peer = crate::test_http::test_endpoint().await?;
     Ok(TestEndpoint {
         listener: peer.listener,
         acceptor: peer.acceptor,
@@ -3996,6 +3996,7 @@ async fn codex_observation_and_terminal_canonical_ids_are_distinct() -> TestResu
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn codex_not_started_refunds_inference_permit_and_input() -> TestResult {
     let endpoint = test_endpoint().await?;
@@ -5697,22 +5698,8 @@ async fn subscription_usage_expired_access_reports_refresh_required_without_refr
     let (_directory, slot) = private_slot()?;
     seed_ready_credential(&slot, "usage-account", "usage-subject", now_unix_secs())?;
     let manager = manager_for_endpoint(&slot, &endpoint)?;
-    let before = manager.load_fence().await?;
-    // Dropped after its first poll, as the hosted timeout drops a slow read.
-    let _ = tokio::time::timeout(Duration::ZERO, manager.subscription_usage()).await;
-    // A liveness bound only: generous, so load never trips it.
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(30), manager.subscription_usage()).await?,
-        SubscriptionUsageRead::Unavailable {
-            reason: SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::RefreshRequired
-            ),
-            ..
-        }
-    ));
-    let after = manager.load_fence().await?;
-    assert_eq!(after, before);
-    assert_eq!(after.status(), CredentialStatus::Ready);
+    crate::native_auth_fixture::expired_access(manager.store()?, || manager.subscription_usage())
+        .await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(100), endpoint.listener.accept())
             .await
@@ -5739,29 +5726,12 @@ async fn subscription_usage_reports_peer_refresh_claim_as_busy_not_quarantined()
         AuthProfileId::new(OPENAI_CODEX_COMPATIBILITY_PROFILE_ID)?,
         CredentialSlotId::new("primary")?,
     )?;
-    let fence = peer.load()?.ok_or("missing Ready fence")?;
-    let claim = peer.begin_refresh(&fence)?.start();
-    assert_eq!(
-        manager.load_fence().await?.status(),
-        CredentialStatus::RefreshOutcomeUnknown
-    );
-    assert!(matches!(
-        manager.subscription_usage().await,
-        SubscriptionUsageRead::Unavailable {
-            reason: SubscriptionUsageUnavailable::Busy,
-            ..
-        }
-    ));
-    drop(claim);
-    assert!(matches!(
-        manager.subscription_usage().await,
-        SubscriptionUsageRead::Unavailable {
-            reason: SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::Quarantined
-            ),
-            ..
-        }
-    ));
+    crate::native_auth_fixture::peer_refresh_claim(
+        &peer,
+        async || Ok(manager.load_fence().await?.status()),
+        || manager.subscription_usage(),
+    )
+    .await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(100), endpoint.listener.accept())
             .await

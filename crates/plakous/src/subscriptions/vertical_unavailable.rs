@@ -1,15 +1,6 @@
 use super::{CompatibilityNotice, NativeProvider, NativeSubscriptionError};
 pub(super) trait NativeVertical {
-    fn route_ids(
-        &self,
-    ) -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    );
+    fn route_ids(&self) -> super::provider::RoutePins;
     fn notice(&self) -> CompatibilityNotice;
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable;
     fn maximum_output_tokens(&self, model: &str) -> Option<u32>;

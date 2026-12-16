@@ -19,7 +19,7 @@ use plakous_providers::openai::{
     ApiKey, CredentialAuthorityId, CredentialReference, EndpointOrigin,
     OPENAI_PLATFORM_AUTH_PROFILE_ID, OPENAI_PLATFORM_AUTH_REVISION,
     OPENAI_PLATFORM_AUTHORITY_CLASS, OPENAI_PLATFORM_CREDENTIAL_SELECTION,
-    OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiKeyGeneration, OpenAiPlatformLocalModel,
+    OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiKeyGeneration, OpenAiPlatformModel,
     OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts, OpenAiProjectId, PlatformProjectPolicy,
     PlatformStoragePolicy,
 };
@@ -384,7 +384,9 @@ async fn missing_context_contract_rejects_before_openai_tls_or_key_resolution() 
         .into_iter()
         .map(|behavior| selected_with_behavior(&authority, behavior))
         .collect::<TestResult<Vec<_>>>()?;
-    let model = Arc::new(OpenAiPlatformLocalModel::new(authority, selected, client)?);
+    let model = Arc::new(OpenAiPlatformModel::local_fixture(
+        authority, selected, client,
+    )?);
     let plan = descriptor.validate_request(
         request(
             model.configuration().selected_identity(),

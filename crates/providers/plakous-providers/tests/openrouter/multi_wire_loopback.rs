@@ -31,7 +31,9 @@ use plakous_providers::openrouter::{
     OpenRouterChatLanguageModel, OpenRouterChatRoute, OpenRouterMessagesLanguageModel,
     OpenRouterOrigin, OpenRouterResponsesLanguageModel, StaticOpenRouterKeySource,
 };
-use plakous_providers::transport::{Client, FaultPlan, Limits, TlsConfigIdentity};
+#[cfg(feature = "fault-injection")]
+use plakous_providers::transport::FaultPlan;
+use plakous_providers::transport::{Client, Limits, TlsConfigIdentity};
 use plakous_tools::{ToolRegistryBuilder, ToolRuntimeErrorKind, WorkspacePolicy};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -2245,32 +2247,15 @@ async fn a_pre_stream_gateway_refusal_is_definite_and_keeps_the_session() -> Tes
 }
 
 /// The first turn's model error kind and the requests the loopback peer saw.
-///
-/// `settle` waits for the peer to serve every reply and close its listener
-/// before the turn, so a request past the replies meets a refused connection.
+#[cfg(feature = "fault-injection")]
 async fn first_turn_error(
     replies: Vec<(&'static str, &'static str, String, &'static str)>,
     faults: Option<&str>,
-    body_timeout: Option<Duration>,
-    settle: bool,
 ) -> TestResult<(ModelErrorKind, usize)> {
     let (client, origin, peer) =
         loopback_with_status(b"openrouter-fault-injection-v1", replies).await?;
-    let mut client = client.with_faults(faults.map(FaultPlan::parse).transpose()?);
-    if let Some(body_timeout) = body_timeout {
-        let mut limits = client.limits().clone();
-        limits.response_body_timeout = body_timeout;
-        client = client.with_limits(limits)?;
-    }
+    let client = client.with_faults(faults.map(FaultPlan::parse).transpose()?);
     let chat = discovered_chat_model(client, origin).await?;
-    let mut peer = Some(peer);
-    let mut requests = 0;
-    if settle {
-        // A liveness bound only: generous, so load never trips it.
-        requests = timeout(Duration::from_secs(30), peer.take().ok_or("peer")?)
-            .await???
-            .len();
-    }
     let workspace_dir = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
     let agent = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
@@ -2293,9 +2278,7 @@ async fn first_turn_error(
         .ok_or("model error")?
         .kind();
     agent.shutdown().await?;
-    if let Some(peer) = peer {
-        requests = timeout(Duration::from_secs(30), peer).await???.len();
-    }
+    let requests = timeout(Duration::from_secs(30), peer).await???.len();
     Ok((kind, requests))
 }
 
@@ -2306,12 +2289,14 @@ fn status_replies() -> Vec<(&'static str, &'static str, String, &'static str)> {
         .collect()
 }
 
+#[cfg(feature = "fault-injection")]
 fn chat_fault(fault: &str) -> String {
     format!("path={OPENROUTER_CHAT_COMPLETIONS_PATH},{fault}")
 }
 
 /// An injected status never reaches the gateway, and the turn fails exactly as
 /// it does when the gateway itself answers with that status and body.
+#[cfg(feature = "fault-injection")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injected_statuses_classify_like_the_gateway_answering_them() -> TestResult {
     for (status, line, error_type, expected) in [
@@ -2342,12 +2327,10 @@ async fn injected_statuses_classify_like_the_gateway_answering_them() -> TestRes
         for _ in 0..sends {
             replies.push((line, "application/json", body.clone(), "retry-after: 0\r\n"));
         }
-        let (real, real_requests) = first_turn_error(replies, None, None, false).await?;
+        let (real, real_requests) = first_turn_error(replies, None).await?;
         let (injected, requests) = first_turn_error(
             status_replies(),
             Some(&chat_fault(&format!("fault={status},retry-after=0"))),
-            None,
-            false,
         )
         .await?;
         assert_eq!(injected, real, "HTTP {status}");
@@ -2365,6 +2348,7 @@ async fn injected_statuses_classify_like_the_gateway_answering_them() -> TestRes
 
 /// A refused connection sent nothing, so a turn retries it after the
 /// policy's backoff and completes on the next request.
+#[cfg(feature = "fault-injection")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_connection_is_retried_and_the_turn_completes() -> TestResult {
     let mut replies = status_replies();
@@ -2404,6 +2388,7 @@ async fn a_refused_connection_is_retried_and_the_turn_completes() -> TestResult 
 /// Stream faults cut or pause a real accepted stream after its first event,
 /// before any tool call. The cost-only turn replays it, and the turn
 /// completes with the replay's output alone.
+#[cfg(feature = "fault-injection")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injected_stream_faults_are_replayed_and_the_turn_completes() -> TestResult {
     for (fault, body_timeout) in [
@@ -2581,6 +2566,7 @@ async fn chat_terminal_retry_advice_and_quota_on_success_heads_suppress_stream_r
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 struct WorkflowKeySource {
     inner: StaticOpenRouterKeySource,
     physical_keys: std::sync::atomic::AtomicUsize,
@@ -2968,6 +2954,7 @@ async fn generation_rotation_before_revalidation_refuses_every_wire_before_beare
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 impl
     plakous_providers::auth::api_key::ApiKeySource<
         plakous_providers::openrouter::OpenRouterCredentialRequest<'_>,
@@ -3020,6 +3007,7 @@ impl
     }
 }
 
+#[cfg(feature = "fault-injection")]
 async fn execute_workflow_with_retry_revocation(
     configured: &plakous_model::ConfiguredLanguageModel,
     source: &WorkflowKeySource,
@@ -3059,6 +3047,7 @@ async fn execute_workflow_with_retry_revocation(
     Ok(events)
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn workflow_unsent_retry_revalidates_authorization_on_every_wire() -> TestResult {
     for family in [

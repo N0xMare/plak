@@ -1,169 +1,112 @@
 use super::common_error::{map_credential_status, map_optional_credential_status};
 use super::login::{PendingCompatibilityConsent, complete_pending_with_consent};
-use super::online::{LocalLogin, auth_client, refresh_status};
-use super::vertical::{NativeFuture, NativeVertical, NativeVerticalEntry};
+use super::online::{Dialect, Gate, LocalLogin, manager_operations};
+use super::vertical::{NativeFuture, NativeVertical, NativeVerticalEntry, compatibility_notice};
 use super::{
-    Arc, CompatibilityNotice, CompiledProviderConfiguration, LoadedAcceptance, NativeAuthStatus,
+    Arc, CompatibilityNotice, CompiledProviderConfiguration, NativeAuthStatus,
     NativeLoginCompletion, NativeLoginInstructions, NativeLoginMode, NativeModelResolutionError,
     NativeModelSelector, NativeModelSummary, NativeModelVisibility, NativeProvider,
-    NativeSubscriptionError, NativeSubscriptions, NativeToolMode, PendingNativeLogin,
-    ResolvedNativeModel, RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage,
-    SubscriptionRequestClass, SubscriptionRequestGate, SubscriptionResolutionEvidence,
-    SubscriptionUsageRead, Timestamp, credential_refresh_observer, run_blocking,
+    NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, ResolvedNativeModel,
+    RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage, SubscriptionRequestClass,
+    SubscriptionRequestGate, SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp,
+    credential_refresh_observer, run_blocking,
 };
 use plakous_model::ResolvedProviderAuthorityBinding;
+use plakous_providers::anthropic::{
+    ClaudeNativeAuthError as AuthError, ClaudeNativeAuthManager as Manager,
+};
+use plakous_providers::auth::{
+    PrivateStoreError as StoreError,
+    custody::{CredentialCustodian, CustodySlot},
+};
+use plakous_providers::transport::Client;
 
-pub(super) struct ClaudeOnline {
-    pub(super) manager: Arc<plakous_providers::anthropic::ClaudeNativeAuthManager>,
-    /// The local consent receipt; `None` under gateway custody.
-    pub(super) acceptance: Option<LoadedAcceptance>,
-}
+impl Dialect for Manager {
+    const PROVIDER: NativeProvider = NativeProvider::Claude;
+    type Acceptance = plakous_providers::anthropic::ClaudeCompatibilityAcceptance;
 
-impl NativeSubscriptions {
-    pub(super) async fn claude_online(&self) -> Result<ClaudeOnline, NativeSubscriptionError> {
-        self.claude_online_with_gate(None, true).await
-    }
-
-    pub(super) async fn claude_online_for_login(
-        &self,
-    ) -> Result<ClaudeOnline, NativeSubscriptionError> {
-        self.claude_online_with_gate(None, false).await
-    }
-
-    pub(super) async fn claude_online_with_gate(
-        &self,
-        request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
-        enforce_login_recovery: bool,
-    ) -> Result<ClaudeOnline, NativeSubscriptionError> {
-        match &self.gateway {
-            Some(gateway) => self.claude_custodied(gateway, request_gate).await,
-            None => {
-                self.claude_online_local(request_gate, enforce_login_recovery)
-                    .await
-            }
-        }
-    }
-
-    /// The Claude surface of a login a credential gateway holds: consent is
-    /// the gateway's, the manager answers from its facts and its client
-    /// relays through it.
-    async fn claude_custodied(
-        &self,
-        gateway: &super::custody::SubscriptionGateway,
-        request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
-    ) -> Result<ClaudeOnline, NativeSubscriptionError> {
-        let provider = NativeProvider::Claude;
-        let (notice, timestamp) = self.gateway_login_consent(gateway, provider).await?;
-        let acceptance = plakous_providers::anthropic::ClaudeCompatibilityAcceptance::accept_exact(
+    fn accept(
+        notice: CompatibilityNotice,
+        at: Timestamp,
+    ) -> Result<Self::Acceptance, NativeSubscriptionError> {
+        Self::Acceptance::accept_exact(
             notice.profile_id,
             notice.source_revision,
             notice.notice_revision,
             notice.kill_switch_revision,
-            timestamp,
+            at,
         )
-        .map_err(map_claude_error)?;
-        let client = gateway.transport.client(auth_client()?);
-        let mut manager = plakous_providers::anthropic::ClaudeNativeAuthManager::custodied(
-            Arc::clone(&gateway.custodian),
-            self.custody_slot(provider)?,
+        .map_err(map_claude_error)
+    }
+
+    fn local(
+        subscriptions: &NativeSubscriptions,
+        login: &LocalLogin,
+        client: Client,
+        acceptance: Self::Acceptance,
+    ) -> Result<Self, NativeSubscriptionError> {
+        Self::open_selected_slot(
+            &login.path,
+            login.slot.clone(),
             client,
             acceptance,
+            subscriptions.state.claude_client_device_id()?,
         )
-        .await
-        .map_err(map_claude_error)?;
-        if let Some(scope) = self.state.source_scope() {
-            manager = manager.with_credential_source_scope(scope);
-        }
-        if let Some(gate) = request_gate {
-            manager = manager.with_subscription_request_gate(gate);
-        }
-        if let Some(observer) = credential_refresh_observer(provider, self.state.source_scope()) {
-            manager = manager.with_credential_refresh_observer(observer);
-        }
-        Ok(ClaudeOnline {
-            manager: Arc::new(manager),
-            acceptance: None,
-        })
+        .map_err(map_claude_error)
     }
 
-    /// The token and usage client of a local login.
-    #[cfg_attr(
-        not(test),
-        allow(clippy::unused_self, reason = "only tests read the fixture transport")
-    )]
-    fn claude_auth_client(
-        &self,
-    ) -> Result<plakous_providers::transport::Client, NativeSubscriptionError> {
-        let client = auth_client()?;
-        #[cfg(test)]
-        let client = self.claude_test_transport.clone().unwrap_or(client);
-        Ok(client)
+    async fn gateway(
+        custodian: Arc<dyn CredentialCustodian>,
+        slot: CustodySlot,
+        client: Client,
+        acceptance: Self::Acceptance,
+    ) -> Result<Self, NativeSubscriptionError> {
+        Self::custodied(custodian, slot, client, acceptance)
+            .await
+            .map_err(map_claude_error)
     }
 
-    async fn claude_online_local(
-        &self,
-        request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
-        enforce_login_recovery: bool,
-    ) -> Result<ClaudeOnline, NativeSubscriptionError> {
-        let LocalLogin {
-            notice,
-            acceptance: loaded_acceptance,
-            path,
-            slot,
-        } = self
-            .prepare_local_login(NativeProvider::Claude, enforce_login_recovery)
-            .await?;
-        let accepted_at = loaded_acceptance.accepted_at;
-        let identity_paths = self.state.clone();
-        let client = self.claude_auth_client()?;
-        run_blocking(move || {
-            let timestamp =
-                Timestamp::new(accepted_at, 0).map_err(|_| NativeSubscriptionError::Internal)?;
-            let provider_acceptance =
-                plakous_providers::anthropic::ClaudeCompatibilityAcceptance::accept_exact(
-                    notice.profile_id,
-                    notice.source_revision,
-                    notice.notice_revision,
-                    notice.kill_switch_revision,
-                    timestamp,
-                )
-                .map_err(map_claude_error)?;
-            let mut manager =
-                plakous_providers::anthropic::ClaudeNativeAuthManager::open_selected_slot(
-                    path,
-                    slot,
-                    client,
-                    provider_acceptance,
-                    identity_paths.claude_client_device_id()?,
-                )
-                .map_err(map_claude_error)?;
-            if let Some(scope) = identity_paths.source_scope() {
-                manager = manager.with_credential_source_scope(scope);
-            }
-            if let Some(gate) = request_gate {
-                manager = manager.with_subscription_request_gate(gate);
-            }
-            if let Some(observer) =
-                credential_refresh_observer(NativeProvider::Claude, identity_paths.source_scope())
-            {
-                manager = manager.with_credential_refresh_observer(observer);
-            }
-            Ok(ClaudeOnline {
-                manager: Arc::new(manager),
-                acceptance: Some(loaded_acceptance),
-            })
-        })
-        .await?
+    fn bind(
+        mut self,
+        subscriptions: &NativeSubscriptions,
+        gate: Gate,
+    ) -> Result<Self, NativeSubscriptionError> {
+        if let Some(scope) = subscriptions.state.source_scope() {
+            self = self.with_credential_source_scope(scope);
+        }
+        if let Some(gate) = gate {
+            self = self.with_subscription_request_gate(gate);
+        }
+        if let Some(observer) =
+            credential_refresh_observer(Self::PROVIDER, subscriptions.state.source_scope())
+        {
+            self = self.with_credential_refresh_observer(observer);
+        }
+        Ok(self)
     }
 
+    fn begin(
+        self: Arc<Self>,
+        _: NativeLoginMode,
+    ) -> impl Future<Output = Result<Box<dyn super::login::NativePendingLogin>, NativeSubscriptionError>>
+    {
+        std::future::ready(
+            self.begin_login()
+                .map(|login| {
+                    Box::new(PendingLogin(login)) as Box<dyn super::login::NativePendingLogin>
+                })
+                .map_err(map_claude_error),
+        )
+    }
+}
+
+impl NativeSubscriptions {
     /// The enrolled Claude OAuth models, behind one catalog permit.
     pub(super) async fn claude_catalog_models(
         &self,
         gate: Arc<dyn SubscriptionRequestGate>,
     ) -> Result<Vec<NativeModelSummary>, NativeSubscriptionError> {
-        let online = self
-            .claude_online_with_gate(Some(gate.clone()), true)
-            .await?;
+        let online = self.online::<Manager>(Some(gate.clone())).await?;
         let mut permit = gate
             .acquire(SubscriptionRequestClass::Catalog)
             .map_err(|_| NativeSubscriptionError::Internal)?;
@@ -207,73 +150,43 @@ pub(super) fn map_claude_error(
     error: plakous_providers::anthropic::ClaudeNativeAuthError,
 ) -> NativeSubscriptionError {
     let mapped = match &error {
-        plakous_providers::anthropic::ClaudeNativeAuthError::CompatibilityDrift(reason) => {
-            NativeSubscriptionError::CompatibilityDrift {
-                provider: NativeProvider::Claude,
-                reason: reason.clone(),
-            }
-        }
-        plakous_providers::anthropic::ClaudeNativeAuthError::CompatibilityNotAccepted => {
-            NativeSubscriptionError::AcceptanceRequired
-        }
-        plakous_providers::anthropic::ClaudeNativeAuthError::CompatibilityInactive => {
-            NativeSubscriptionError::ProfileInactive
-        }
-        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
-            plakous_providers::auth::PrivateStoreError::ForeignProfile,
-        )
-        | plakous_providers::anthropic::ClaudeNativeAuthError::StoredCredentialFormatRetired => {
+        AuthError::CompatibilityDrift(reason) => NativeSubscriptionError::CompatibilityDrift {
+            provider: NativeProvider::Claude,
+            reason: reason.clone(),
+        },
+        AuthError::CompatibilityNotAccepted => NativeSubscriptionError::AcceptanceRequired,
+        AuthError::CompatibilityInactive => NativeSubscriptionError::ProfileInactive,
+        AuthError::Store(StoreError::ForeignProfile) | AuthError::StoredCredentialFormatRetired => {
             NativeSubscriptionError::CredentialProfileChanged
         }
-        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
-            plakous_providers::auth::PrivateStoreError::WrittenByNewerBuild,
-        )
-        | plakous_providers::anthropic::ClaudeNativeAuthError::StoredCredentialWrittenByNewerBuild => {
+        AuthError::Store(StoreError::WrittenByNewerBuild)
+        | AuthError::StoredCredentialWrittenByNewerBuild => {
             NativeSubscriptionError::CredentialWrittenByNewerBuild
         }
-        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
-            plakous_providers::auth::PrivateStoreError::AccountReplacementRefused,
-        ) => NativeSubscriptionError::AccountReplacementRefused,
-        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
-            plakous_providers::auth::PrivateStoreError::StoreBusy,
-        ) => NativeSubscriptionError::AccountBusy,
-        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
-            plakous_providers::auth::PrivateStoreError::ForeignAccount,
-        ) => NativeSubscriptionError::AuthenticationAccountChanged,
-        plakous_providers::anthropic::ClaudeNativeAuthError::Store(_) => {
-            NativeSubscriptionError::UnsafeStorage
+        AuthError::Store(StoreError::AccountReplacementRefused) => {
+            NativeSubscriptionError::AccountReplacementRefused
         }
-        plakous_providers::anthropic::ClaudeNativeAuthError::NotLoggedIn
-        | plakous_providers::anthropic::ClaudeNativeAuthError::NotReady
-        | plakous_providers::anthropic::ClaudeNativeAuthError::RefreshQuarantined => {
+        AuthError::Store(StoreError::StoreBusy) => NativeSubscriptionError::AccountBusy,
+        AuthError::Store(StoreError::ForeignAccount) => {
+            NativeSubscriptionError::AuthenticationAccountChanged
+        }
+        AuthError::Store(_) => NativeSubscriptionError::UnsafeStorage,
+        AuthError::NotLoggedIn | AuthError::NotReady | AuthError::RefreshQuarantined => {
             NativeSubscriptionError::CredentialUnavailable
         }
-        plakous_providers::anthropic::ClaudeNativeAuthError::Transport(cause) => {
-            NativeSubscriptionError::Transport(*cause)
-        }
-        plakous_providers::anthropic::ClaudeNativeAuthError::HttpRequest(_) => {
-            NativeSubscriptionError::Transport(None)
-        }
-        plakous_providers::anthropic::ClaudeNativeAuthError::LoginTokenExchange => {
-            NativeSubscriptionError::LoginTokenExchange
-        }
-        plakous_providers::anthropic::ClaudeNativeAuthError::LoginAccountVerification => {
-            NativeSubscriptionError::LoginAccountVerification
-        }
-        plakous_providers::anthropic::ClaudeNativeAuthError::LoginPersistence => {
-            NativeSubscriptionError::LoginPersistence
-        }
-        plakous_providers::anthropic::ClaudeNativeAuthError::InvalidCallback
-        | plakous_providers::anthropic::ClaudeNativeAuthError::LoginExpired => {
+        AuthError::Transport(cause) => NativeSubscriptionError::Transport(*cause),
+        AuthError::HttpRequest(_) => NativeSubscriptionError::Transport(None),
+        AuthError::LoginTokenExchange => NativeSubscriptionError::LoginTokenExchange,
+        AuthError::LoginAccountVerification => NativeSubscriptionError::LoginAccountVerification,
+        AuthError::LoginPersistence => NativeSubscriptionError::LoginPersistence,
+        AuthError::InvalidCallback | AuthError::LoginExpired => {
             NativeSubscriptionError::InvalidCallback
         }
-        plakous_providers::anthropic::ClaudeNativeAuthError::AccountIdentityUnavailable
-        | plakous_providers::anthropic::ClaudeNativeAuthError::InvalidTokenResponse
-        | plakous_providers::anthropic::ClaudeNativeAuthError::InvalidStoredCredential
-        | plakous_providers::anthropic::ClaudeNativeAuthError::Binding(_)
-        | plakous_providers::anthropic::ClaudeNativeAuthError::CredentialValue(_) => {
-            NativeSubscriptionError::Authentication
-        }
+        AuthError::AccountIdentityUnavailable
+        | AuthError::InvalidTokenResponse
+        | AuthError::InvalidStoredCredential
+        | AuthError::Binding(_)
+        | AuthError::CredentialValue(_) => NativeSubscriptionError::Authentication,
         _ => NativeSubscriptionError::Internal,
     };
     drop(error);
@@ -338,24 +251,23 @@ impl super::login::NativePendingLogin for PendingLogin {
     }
 }
 impl NativeVertical for Vertical {
-    fn route_ids(
-        &self,
-    ) -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    ) {
-        (
-            plakous_providers::anthropic::CLAUDE_OAUTH_PROTOCOL_ID,
-            plakous_providers::anthropic::CLAUDE_OAUTH_ROUTE_ID,
-            plakous_providers::anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-            plakous_providers::anthropic::CLAUDE_OAUTH_ADAPTER_REVISION,
-            plakous_providers::anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-            plakous_providers::anthropic::CLAUDE_OAUTH_SOURCE_REVISION,
-        )
+    manager_operations!(
+        Manager,
+        map_claude_error,
+        refresh_after_rejection,
+        |manager| manager
+            .status()
+            .map(|status| map_optional_credential_status(status.map(|value| value.status())))
+    );
+
+    fn route_ids(&self) -> super::provider::RoutePins {
+        use plakous_providers::anthropic;
+        super::provider::RoutePins {
+            protocol: anthropic::CLAUDE_OAUTH_PROTOCOL_ID,
+            route: anthropic::CLAUDE_OAUTH_ROUTE_ID,
+            adapter_revision: anthropic::CLAUDE_OAUTH_ADAPTER_REVISION,
+            source_revision: anthropic::CLAUDE_OAUTH_SOURCE_REVISION,
+        }
     }
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
         plakous_providers::anthropic::CLAUDE_OAUTH_HOSTED_RETRIEVAL
@@ -365,127 +277,20 @@ impl NativeVertical for Vertical {
             model,
         ))
     }
-    fn notice(&self) -> CompatibilityNotice {
-        let provider = NativeProvider::Claude;
-        {
-            let profile = plakous_providers::anthropic::ClaudeSubscriptionIntegrationProfile;
-            CompatibilityNotice {
-                provider,
-                profile_id: profile.id(),
-                source_revision: profile.source_revision(),
-                secondary_source_revision: None,
-                notice_revision: profile.notice_revision(),
-                provenance: "pinned_compatibility",
-                reviewed_at: profile.reviewed_at(),
-                review_due_at: profile.review_due_at(),
-                kill_switch_revision: profile.kill_switch_revision(),
-                killed: profile.is_killed(),
-            }
-        }
-    }
-    fn upstream_account_fingerprint<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<Option<plakous_model::Digest>, NativeSubscriptionError>> {
-        let state = subscriptions.state.clone();
-        Box::pin(async move {
-            run_blocking(move || {
-                plakous_providers::anthropic::ClaudeOfflineSelectedSlot::open_explicit(
-                    state.provider_record(NativeProvider::Claude),
-                    state.slot_id()?,
-                )
-                .map_err(map_claude_error)?
-                .upstream_account_fingerprint()
-                .map_err(map_claude_error)
-            })
-            .await?
-        })
-    }
-
-    fn offline_status<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let provider = NativeProvider::Claude;
-            Ok({
-                let path = subscriptions.state.provider_record(provider);
-                let slot = subscriptions.state.slot_id()?;
-                run_blocking(move || {
-                    let admin =
-                        plakous_providers::anthropic::ClaudeOfflineSelectedSlot::open_explicit(
-                            path, slot,
-                        )
-                        .map_err(map_claude_error)?;
-                    admin
-                        .status()
-                        .map(map_claude_offline_status)
-                        .map_err(map_claude_error)
-                })
-                .await??
-            })
-        })
-    }
-    fn access_expires_at<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<u64, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let manager = subscriptions.claude_online().await?.manager;
-            run_blocking(move || manager.access_expires_at().map_err(map_claude_error)).await?
-        })
-    }
-    fn refresh<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-        force: bool,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
-        Box::pin(async move {
-            refresh_status(
-                subscriptions.claude_online().await?.manager,
-                force,
-                |manager| async move { manager.refresh_after_rejection().await },
-                |manager| async move { manager.refresh_if_needed().await },
-                |manager| {
-                    manager.status().map(|status| {
-                        map_optional_credential_status(status.map(|value| value.status()))
-                    })
-                },
-                map_claude_error,
-            )
-            .await
-        })
-    }
+    compatibility_notice!(plakous_providers::anthropic::ClaudeSubscriptionIntegrationProfile);
+    super::online::offline_operations!(
+        plakous_providers::anthropic::ClaudeOfflineSelectedSlot,
+        map_claude_error,
+        map_claude_offline_status
+    );
     fn revoke<'a>(
         &self,
         subscriptions: &'a NativeSubscriptions,
     ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
         Box::pin(async move {
-            let manager = subscriptions.claude_online().await?.manager;
+            let manager = subscriptions.online::<Manager>(None).await?.manager;
             run_blocking(move || manager.revoke().map_err(map_claude_error)).await??;
             Ok(NativeAuthStatus::Revoked)
-        })
-    }
-    fn logout<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<NativeAuthStatus, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let provider = NativeProvider::Claude;
-            {
-                let path = subscriptions.state.provider_record(provider);
-                let slot = subscriptions.state.slot_id()?;
-                run_blocking(move || {
-                    plakous_providers::anthropic::ClaudeOfflineSelectedSlot::open_explicit(
-                        path, slot,
-                    )
-                    .map_err(map_claude_error)?
-                    .logout_local()
-                    .map(map_claude_offline_status)
-                    .map_err(map_claude_error)
-                })
-                .await?
-            }
         })
     }
     fn catalog<'a>(
@@ -515,12 +320,12 @@ impl NativeVertical for Vertical {
                 };
                 let selected_model = selected_model.clone();
                 let online = subscriptions
-                    .claude_online_with_gate(Some(Arc::clone(&gate)), true)
+                    .online::<Manager>(Some(Arc::clone(&gate)))
                     .await
                     .map_err(|error| {
                         NativeModelResolutionError::after_selection(selected_model.clone(), error)
                     })?;
-                let client = plakous_providers::transport::Client::new_http1(
+                let client = Client::new_http1(
                     plakous_providers::transport::Limits::for_streaming_inference(),
                 )
                 .map_err(|_| {
@@ -602,11 +407,6 @@ impl NativeVertical for Vertical {
                     ));
                 }
                 let evidence = SubscriptionResolutionEvidence {
-                    account_fingerprint: authority.account_binding().to_string(),
-                    credential_authority_binding: authority
-                        .credential_authority_binding()
-                        .to_string(),
-                    credential_generation: authority.credential_generation(),
                     credential_selection_epoch: subscriptions
                         .state
                         .slot_id()
@@ -620,21 +420,10 @@ impl NativeVertical for Vertical {
                         .to_owned(),
                     route_fingerprint: plakous_providers::anthropic::CLAUDE_OAUTH_ROUTE_ID
                         .to_owned(),
-                    descriptor_digest: descriptor.binding_digest().map_or_else(
-                        |_| "claude-oauth-descriptor".to_owned(),
-                        |digest| digest.to_string(),
-                    ),
-                    dialect: descriptor.protocol().as_str().to_owned(),
                     adapter_revision: plakous_providers::anthropic::CLAUDE_OAUTH_ADAPTER_REVISION
                         .to_owned(),
-                    catalog_observed_at: authority.observed_at(),
                     catalog_expires_at,
-                    runtime_admission_witness: None,
-                    profile_revision:
-                        plakous_providers::anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID
-                            .to_owned(),
                     exact: None,
-                    exact_provider: None,
                 };
                 let resolved = ResolvedNativeModel {
                     service_tiers: Vec::new(),
@@ -649,37 +438,6 @@ impl NativeVertical for Vertical {
                 };
                 let compile_authority = attach.then_some(authority);
                 Ok((resolved, compile_authority))
-            }
-        })
-    }
-    fn begin_login<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-        _mode: NativeLoginMode,
-        replaced_unusable: bool,
-    ) -> NativeFuture<'a, Result<PendingNativeLogin, NativeSubscriptionError>> {
-        Box::pin(async move {
-            let provider = NativeProvider::Claude;
-            {
-                let online = subscriptions.claude_online_for_login().await?;
-                let acceptance = online
-                    .acceptance
-                    .as_ref()
-                    .ok_or(NativeSubscriptionError::GatewayCustody)?;
-                let consent = PendingCompatibilityConsent {
-                    effects: crate::subscriptions::NativeLoginEffects(Arc::default()),
-                    state: subscriptions.state.clone(),
-                    notice: NativeSubscriptions::notice(provider)?,
-                    exact_receipt: acceptance.exact_bytes.clone(),
-                    generation: acceptance.generation.clone(),
-                };
-                Ok(PendingNativeLogin {
-                    inner: Box::new(PendingLogin(
-                        online.manager.begin_login().map_err(map_claude_error)?,
-                    )),
-                    consent,
-                    replaced_unusable,
-                })
             }
         })
     }
@@ -724,34 +482,6 @@ impl NativeVertical for Vertical {
         })?;
 
         Ok(configuration)
-    }
-    fn tool_mode(&self, _resolved: &ResolvedNativeModel) -> Option<NativeToolMode> {
-        None
-    }
-    fn login_custody<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<'a, Result<Arc<dyn super::custody::LoginCustody>, NativeSubscriptionError>>
-    {
-        Box::pin(async move {
-            let manager: Arc<dyn super::custody::LoginCustody> =
-                subscriptions.claude_online().await?.manager;
-            Ok(manager)
-        })
-    }
-    fn usage_reader<'a>(
-        &self,
-        subscriptions: &'a NativeSubscriptions,
-    ) -> NativeFuture<
-        'a,
-        Result<NativeFuture<'static, SubscriptionUsageRead>, NativeSubscriptionError>,
-    > {
-        Box::pin(async move {
-            let manager = subscriptions.claude_online().await?.manager;
-            let read: NativeFuture<'static, SubscriptionUsageRead> =
-                Box::pin(async move { manager.subscription_usage().await });
-            Ok(read)
-        })
     }
 }
 

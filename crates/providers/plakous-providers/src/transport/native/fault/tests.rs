@@ -112,7 +112,7 @@ async fn hang_times_out_without_opening_a_socket() -> Result<(), Box<dyn std::er
 async fn hang_cancellation_and_deadline_end_the_wait() -> Result<(), Box<dyn std::error::Error>> {
     let control = ExchangeControl::new(std::time::Instant::now() + Duration::from_secs(60));
     let mut wait = Box::pin(injected_hang(Duration::from_secs(60), &control));
-    assert!(futures_util::poll!(&mut wait).is_pending());
+    assert!(futures_util::FutureExt::now_or_never(&mut wait).is_none());
     control.cancellation().cancel();
     let failure = tokio::time::timeout(Duration::from_secs(1), wait).await?;
     assert_eq!(failure.kind(), ErrorKind::Cancelled);

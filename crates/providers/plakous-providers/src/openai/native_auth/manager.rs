@@ -390,29 +390,16 @@ impl CodexSubscriptionCredentialManager {
             let Ok(_lifecycle) = self.lifecycle.try_lock() else {
                 return unavailable(SubscriptionUsageUnavailable::Busy);
             };
-            let fence = match self.try_load_fence().await {
-                Ok(fence) => fence,
-                Err(NativeCodexAuthError::Unavailable) => {
-                    return unavailable(SubscriptionUsageUnavailable::NotConnected);
-                }
-                Err(NativeCodexAuthError::StoreBusy) => {
-                    return unavailable(SubscriptionUsageUnavailable::Busy);
-                }
-                Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
+            let Ok(store) = self.store().cloned() else {
+                return unavailable(SubscriptionUsageUnavailable::LocalState);
             };
-            if fence.status() == CredentialStatus::RefreshOutcomeUnknown {
-                match self.refresh_outcome_settled(fence.clone()).await {
-                    Ok(true) => {}
-                    Ok(false) => return unavailable(SubscriptionUsageUnavailable::Busy),
-                    Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
-                }
-            }
-            if let Some(reason) = usage_credential_refusal(fence.status()) {
-                return unavailable(reason);
-            }
-            let lease = match self.try_acquire_ready_lease(fence.clone()).await {
-                Ok(Some(lease)) => lease,
-                Ok(None) => return unavailable(SubscriptionUsageUnavailable::Busy),
+            let (fence, lease) = match tokio::task::spawn_blocking(move || {
+                crate::auth::native_auth::usage_lease(&store)
+            })
+            .await
+            {
+                Ok(Ok(ready)) => ready,
+                Ok(Err(reason)) => return unavailable(reason),
                 Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
             };
             let credential = match parse_stored(lease.payload()) {
@@ -439,11 +426,6 @@ impl CodexSubscriptionCredentialManager {
             {
                 return unavailable(SubscriptionUsageUnavailable::AccountChanged);
             }
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                HeaderName::from_static("accept"),
-                HeaderValue::from_static("application/json"),
-            );
             let bearer = CredentialField::bearer(credential.access_token.as_bytes());
             let Ok(authorization) = sensitive_header_value(bearer.into_header_bytes()) else {
                 return unavailable(SubscriptionUsageUnavailable::InvalidResponse);
@@ -452,51 +434,11 @@ impl CodexSubscriptionCredentialManager {
             let Ok(account) = sensitive_header_value(account.into_header_bytes()) else {
                 return unavailable(SubscriptionUsageUnavailable::AccountChanged);
             };
-            headers.insert(HeaderName::from_static("authorization"), authorization);
-            headers.insert(HeaderName::from_static("chatgpt-account-id"), account);
-            headers.insert(
-                HeaderName::from_static("user-agent"),
-                HeaderValue::from_static(user_agent()),
-            );
-            let reply = match execute_bounded(
-                &self.client,
-                &self.endpoints.chatgpt_origin,
-                Method::GET,
-                crate::openai::subscription_usage::CODEX_SUBSCRIPTION_USAGE_PATH,
-                headers,
-                Vec::new(),
-                deadline,
-            )
+            self.usage_exchange(authorization, account, deadline, || {
+                lease.fence() == fence
+                    && self.selected_account().as_ref() == Ok(fence.account_binding())
+            })
             .await
-            {
-                Ok(reply) => reply,
-                Err(NativeCodexAuthError::Transport(cause)) => {
-                    return unavailable(SubscriptionUsageUnavailable::Transport(cause));
-                }
-                Err(_) => return unavailable(SubscriptionUsageUnavailable::Transport(None)),
-            };
-            let observed_at = Timestamp::new(self.clock.now().seconds(), 0)
-                .unwrap_or_else(|_| unreachable!("system epoch is a valid timestamp"));
-            if let Some(reason) = usage_reply_refusal(&reply) {
-                return SubscriptionUsageRead::Unavailable {
-                    observed_at,
-                    reason,
-                };
-            }
-            // The lease retains the exact Ready record and its cross-process
-            // shared lock through this observation. Reopening the credential file
-            // here would recursively contend on that same inode; the lifecycle
-            // guard and selected-account check cover this manager while the lease
-            // fences replacement, refresh, logout, and revoke elsewhere.
-            if lease.fence() != fence
-                || self.selected_account().as_ref() != Ok(fence.account_binding())
-            {
-                return SubscriptionUsageRead::Unavailable {
-                    observed_at,
-                    reason: SubscriptionUsageUnavailable::AccountChanged,
-                };
-            }
-            decoded_usage(&reply.body, observed_at)
         }
     }
 
@@ -549,6 +491,22 @@ impl CodexSubscriptionCredentialManager {
         let Ok((authorization, account)) = login.fields(&ready.expected).await else {
             return unavailable(SubscriptionUsageUnavailable::AccountChanged);
         };
+        self.usage_exchange(authorization, account, deadline, || true)
+            .await
+    }
+
+    async fn usage_exchange(
+        &self,
+        authorization: HeaderValue,
+        account: HeaderValue,
+        deadline: Instant,
+        held: impl FnOnce() -> bool,
+    ) -> SubscriptionUsageRead {
+        let unavailable = |reason| SubscriptionUsageRead::Unavailable {
+            observed_at: Timestamp::new(self.clock.now().seconds(), 0)
+                .unwrap_or_else(|_| unreachable!("system epoch is a valid timestamp")),
+            reason,
+        };
         let mut headers = HeaderMap::new();
         headers.insert(
             HeaderName::from_static("accept"),
@@ -579,13 +537,21 @@ impl CodexSubscriptionCredentialManager {
         };
         let observed_at = Timestamp::new(self.clock.now().seconds(), 0)
             .unwrap_or_else(|_| unreachable!("system epoch is a valid timestamp"));
-        if let Some(reason) = usage_reply_refusal(&reply) {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason,
-            };
-        }
-        decoded_usage(&reply.body, observed_at)
+        crate::auth::native_auth::usage_reply(
+            observed_at,
+            reply.status.as_u16(),
+            require_json_media_type(&reply).is_ok(),
+            held,
+            || {
+                let snapshot =
+                    crate::openai::decode_codex_subscription_usage(&reply.body, observed_at)
+                        .map_err(|_| SubscriptionUsageUnavailable::InvalidResponse)?;
+                if snapshot.contains_ended_window() {
+                    return Err(SubscriptionUsageUnavailable::Stale);
+                }
+                Ok(snapshot)
+            },
+        )
     }
 
     pub(in crate::openai) fn validate_profile_admission(&self) -> Result<(), NativeCodexAuthError> {
@@ -698,36 +664,6 @@ impl CodexSubscriptionCredentialManager {
             expires_at,
             responses_lite,
         ))
-    }
-}
-
-/// Why a usage reply carries no snapshot: its status or media type.
-fn usage_reply_refusal(reply: &super::http::HttpReply) -> Option<SubscriptionUsageUnavailable> {
-    let reason = match reply.status.as_u16() {
-        401 | 403 => Some(SubscriptionUsageUnavailable::Unauthorized),
-        429 => Some(SubscriptionUsageUnavailable::RateLimited),
-        200 => None,
-        _ => Some(SubscriptionUsageUnavailable::ProviderUnavailable),
-    };
-    if reason.is_some() {
-        return reason;
-    }
-    require_json_media_type(reply)
-        .is_err()
-        .then_some(SubscriptionUsageUnavailable::InvalidResponse)
-}
-
-fn decoded_usage(body: &[u8], observed_at: Timestamp) -> SubscriptionUsageRead {
-    match crate::openai::decode_codex_subscription_usage(body, observed_at) {
-        Ok(snapshot) if snapshot.contains_ended_window() => SubscriptionUsageRead::Unavailable {
-            observed_at,
-            reason: SubscriptionUsageUnavailable::Stale,
-        },
-        Ok(snapshot) => SubscriptionUsageRead::Snapshot(snapshot),
-        Err(_) => SubscriptionUsageRead::Unavailable {
-            observed_at,
-            reason: SubscriptionUsageUnavailable::InvalidResponse,
-        },
     }
 }
 

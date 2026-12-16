@@ -67,7 +67,7 @@ mod model_host;
         )
     )
 ))]
-pub(crate) use model_host::journal::recover_responses_round;
+pub(crate) use model_host::journal::{recover_responses_round, responses_recovery};
 mod request;
 mod response;
 mod retrieval;
@@ -134,6 +134,8 @@ pub use request::{
     is_unprojected_string_custom_tool_definition, lower_responses_request,
     validate_supported_family_policy,
 };
+pub(in crate::families::responses) use response::output_item_status;
+pub(crate) use response::parse_unique_json_value;
 pub use response::{
     MAX_URL_CITATION_TITLE_BYTES, ResponsesAnnotation, ResponsesContentPart,
     ResponsesHostDecodeError, ResponsesIncompleteDetails, ResponsesOutputItem,
@@ -142,7 +144,6 @@ pub use response::{
     ResponsesResponseLimits, ResponsesResponseStatus, ResponsesUsage, ResponsesUsagePolicy,
     parse_provider_error_with_policy,
 };
-pub(in crate::families::responses) use response::{output_item_status, parse_unique_json_value};
 pub use retrieval::{
     RESPONSES_RETRIEVAL_MAX_OUTPUT_TOKENS, ResponsesCredentialRefresh,
     ResponsesRetrievalAuthorization, ResponsesRetrievalDispatch, ResponsesRetrievalError,

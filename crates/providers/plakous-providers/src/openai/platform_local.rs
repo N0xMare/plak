@@ -495,27 +495,11 @@ impl OpenAiPlatformModel {
 
 impl LanguageModel for OpenAiPlatformModel {
     #[cfg(feature = "gateway-client")]
-    fn recover_round(
-        self: Arc<Self>,
-        prepared: plakous_model::PreparedCallRecord,
-        locator: plakous_model::ModelJournalLocator,
-        cancellation: plakous_model::CancellationToken,
-    ) -> plakous_model::ModelJournalRecoveryOperation {
-        Box::pin(async move {
-            Box::pin(crate::families::responses::recover_responses_round(
-                &self.client,
-                &self.attempt_data,
-                &self.descriptor,
-                &crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(
-                    &self.clock,
-                )),
-                prepared,
-                locator,
-                cancellation,
-            ))
-            .await
-        })
-    }
+    crate::families::responses::responses_recovery!(
+        self,
+        self.client,
+        crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(&self.clock))
+    );
     #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         Some(self.probe.clone())
@@ -640,15 +624,10 @@ impl LanguageModel for OpenAiPlatformModel {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// Explicit sealed HTTPS loopback fixture using the production Platform executor.
-#[doc(hidden)]
-pub struct OpenAiPlatformLocalModel {
-    inner: Arc<OpenAiPlatformModel>,
-}
-#[cfg(not(target_arch = "wasm32"))]
-impl OpenAiPlatformLocalModel {
-    /// Constructs an injected-client fixture without granting production-origin authority.
-    pub fn new(
+impl OpenAiPlatformModel {
+    /// Injects a client only for a sealed loopback authority.
+    #[doc(hidden)]
+    pub fn local_fixture(
         authority: OpenAiPlatformConfigurationAuthority,
         selected: SelectedProviderConfiguration,
         client: Client,
@@ -656,37 +635,7 @@ impl OpenAiPlatformLocalModel {
         if !authority.is_local_fixture() {
             return Err(OpenAiPlatformBuildError::NonLocalAuthority);
         }
-        Ok(Self {
-            inner: Arc::new(OpenAiPlatformModel::assemble(
-                authority, selected, client, None,
-            )?),
-        })
-    }
-    /// Returns the exact configured behavior.
-    #[must_use]
-    pub fn configuration(&self) -> &CompiledProviderConfiguration {
-        self.inner.configuration()
-    }
-}
-#[cfg(not(target_arch = "wasm32"))]
-impl LanguageModel for OpenAiPlatformLocalModel {
-    #[cfg(not(target_arch = "wasm32"))]
-    fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
-        self.inner.reachability_probe()
-    }
-
-    fn revalidate_runtime_authority(
-        self: Arc<Self>,
-        checked_at: Timestamp,
-    ) -> RuntimeModelAuthorityOperation {
-        self.inner.clone().revalidate_runtime_authority(checked_at)
-    }
-    fn prepare_call(
-        self: Arc<Self>,
-        plan: ValidatedRequestPlan,
-        context: ModelPreparationContext,
-    ) -> Result<PreparedModelCall, ModelPreparationError> {
-        self.inner.clone().prepare_call(plan, context)
+        Self::assemble(authority, selected, client, None)
     }
 }
 

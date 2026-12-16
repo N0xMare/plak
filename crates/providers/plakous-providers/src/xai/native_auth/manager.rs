@@ -17,13 +17,12 @@ use super::{
     CredentialRefreshObserver, CredentialSlotId, CredentialStatus, DeviceResponse, Duration,
     HEADER_AUTHORIZATION, HEADER_X_USER_ID, HeaderValue, Instant, JwksCache, JwksResolvePolicy,
     LOGIN_TIMEOUT, MAX_AUTH_BODY_BYTES, MAX_DEVICE_INTERVAL_SECONDS, MAX_JWKS_KEYS, Method, Origin,
-    PathBuf, PkceS256, PrivateCredentialStore, PrivateStoreError, Request, SecretString,
-    StoredTokens, SubscriptionUsageCredentialState, SubscriptionUsageRead,
-    SubscriptionUsageUnavailable, Timestamp, XAI_LOOPBACK_REDIRECT, XAI_OAUTH, XAI_OAUTH_SCOPE,
-    XAI_PUBLIC_CLIENT_ID, XaiBrowserLogin, XaiDeviceLogin, XaiRemoteBrowserLogin, auth_profile_id,
-    authorization_url, bearer_header, bind_loopback_listener, decode_json, network_failure,
-    refuse_retired_payload, sensitive_header_value, until_deadline, urlencoded_form,
-    usage_credential_refusal,
+    PathBuf, PkceS256, PrivateCredentialStore, Request, SecretString, StoredTokens,
+    SubscriptionUsageCredentialState, SubscriptionUsageRead, SubscriptionUsageUnavailable,
+    Timestamp, XAI_LOOPBACK_REDIRECT, XAI_OAUTH, XAI_OAUTH_SCOPE, XAI_PUBLIC_CLIENT_ID,
+    XaiBrowserLogin, XaiDeviceLogin, XaiRemoteBrowserLogin, auth_profile_id, authorization_url,
+    bearer_header, bind_loopback_listener, decode_json, network_failure, refuse_retired_payload,
+    sensitive_header_value, until_deadline, urlencoded_form, usage_credential_refusal,
 };
 #[cfg(test)]
 use super::{COMPATIBILITY_REVIEWED_UNIX, refuse_pinned_test_loopback};
@@ -318,30 +317,9 @@ impl XaiNativeAuthManager {
         let Some(_lifecycle) = self.core.refresh_flight.try_lock() else {
             return unavailable(SubscriptionUsageUnavailable::Busy);
         };
-        let fence = match store.try_load() {
-            Ok(Some(fence)) => fence,
-            Ok(None) => return unavailable(SubscriptionUsageUnavailable::NotConnected),
-            Err(PrivateStoreError::StoreBusy) => {
-                return unavailable(SubscriptionUsageUnavailable::Busy);
-            }
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
-        };
-        // A durable Unknown record whose claim another process still holds is
-        // a refresh in flight, not a settled quarantine.
-        if fence.status() == CredentialStatus::RefreshOutcomeUnknown {
-            match store.refresh_outcome_settled(&fence) {
-                Ok(true) => {}
-                Ok(false) => return unavailable(SubscriptionUsageUnavailable::Busy),
-                Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
-            }
-        }
-        if let Some(reason) = usage_credential_refusal(fence.status()) {
-            return unavailable(reason);
-        }
-        let lease = match store.try_acquire_ready(&fence) {
-            Ok(Some(lease)) => lease,
-            Ok(None) => return unavailable(SubscriptionUsageUnavailable::Busy),
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
+        let (fence, lease) = match crate::auth::native_auth::usage_lease(store) {
+            Ok(ready) => ready,
+            Err(reason) => return unavailable(reason),
         };
         let stored: StoredTokens = match serde_json::from_slice(lease.payload().expose_secret()) {
             Ok(stored) => stored,
@@ -501,37 +479,10 @@ impl XaiNativeAuthManager {
         };
         let observed_at = Timestamp::new(system_unix_seconds().unwrap_or(now), 0)
             .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp"));
-        let reason = match status.as_u16() {
-            200 => None,
-            401 | 403 => Some(SubscriptionUsageUnavailable::Unauthorized),
-            429 => Some(SubscriptionUsageUnavailable::RateLimited),
-            _ => Some(SubscriptionUsageUnavailable::ProviderUnavailable),
-        };
-        if let Some(reason) = reason {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason,
-            };
-        }
-        if !is_json {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason: SubscriptionUsageUnavailable::InvalidResponse,
-            };
-        }
-        if !held() {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason: SubscriptionUsageUnavailable::AccountChanged,
-            };
-        }
-        match crate::xai::decode_grok_subscription_usage(&body, observed_at) {
-            Ok(snapshot) => SubscriptionUsageRead::Snapshot(snapshot),
-            Err(_) => SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason: SubscriptionUsageUnavailable::InvalidResponse,
-            },
-        }
+        crate::auth::native_auth::usage_reply(observed_at, status.as_u16(), is_json, held, || {
+            crate::xai::decode_grok_subscription_usage(&body, observed_at)
+                .map_err(|_| SubscriptionUsageUnavailable::InvalidResponse)
+        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -16,6 +16,7 @@ mod stream;
 mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::transport::{Client, Response, ResponseBody};
+#[cfg(feature = "responses")]
 pub(crate) use http::{HttpGeneration, HttpService, PreflightFailure, preflight};
 #[cfg(target_arch = "wasm32")]
 pub use local_http::{Client, Response, ResponseBody};

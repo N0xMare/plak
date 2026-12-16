@@ -262,19 +262,9 @@ impl Drop for MockPeer {
 }
 
 impl MockPeer {
-    async fn shutdown(mut self) -> TestResult {
+    async fn shutdown(self) -> TestResult {
         let exchanges = self.responses.wait().await;
-        let Some(task) = self.task.take() else {
-            return exchanges;
-        };
-        task.abort();
-        // A liveness bound only: generous, so load never trips it.
-        let joined = tokio::time::timeout(Duration::from_secs(30), task).await?;
-        if let Err(error) = joined
-            && !error.is_cancelled()
-        {
-            return Err(error.into());
-        }
+        self.abort_join().await?;
         exchanges
     }
 
@@ -295,7 +285,7 @@ impl MockPeer {
 }
 
 async fn mock_peer() -> TestResult<MockPeer> {
-    let endpoint = crate::native_auth_fixture::test_endpoint().await?;
+    let endpoint = crate::test_http::test_endpoint().await?;
     let listener = endpoint.listener;
     let origin = endpoint.origin.as_str().trim_end_matches('/').to_owned();
     let acceptor = endpoint.acceptor;
@@ -317,10 +307,10 @@ async fn mock_peer() -> TestResult<MockPeer> {
                 let (mut tls, request) = loop {
                     let (tcp, _) = listener.accept().await.map_err(|error| error.to_string())?;
                     let mut tls = acceptor.accept(tcp).await.map_err(|error| error.to_string())?;
-                    let request = read_http_request(&mut tls).await.map_err(|error| error.to_string())?;
+                    let request = crate::test_http::read_request(&mut tls).await.map_err(|error| error.to_string())?;
                     if request.starts_with(b"GET /.well-known/openid-configuration ") {
                         let body = drift::oidc_document().to_string();
-                        let reply = crate::native_auth_fixture::response("200 OK", "application/json", body.as_bytes(), "");
+                        let reply = crate::test_http::http_response("200 OK", body.as_bytes());
                         tls.write_all(&reply).await.map_err(|error| error.to_string())?;
                         tls.shutdown().await.map_err(|error| error.to_string())?;
                     } else {
@@ -378,42 +368,6 @@ async fn mock_peer() -> TestResult<MockPeer> {
         requests,
         task: Some(task),
     })
-}
-
-async fn read_http_request<S>(stream: &mut S) -> Result<Vec<u8>, std::io::Error>
-where
-    S: tokio::io::AsyncRead + Unpin,
-{
-    let mut request = Vec::new();
-    let mut buffer = [0u8; 2048];
-    let mut expected = None;
-    loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        request.extend_from_slice(&buffer[..read]);
-        if expected.is_none()
-            && let Some(head_end) = request.windows(4).position(|window| window == b"\r\n\r\n")
-        {
-            let head = String::from_utf8_lossy(&request[..head_end + 4]);
-            let content_length = head
-                .lines()
-                .find_map(|line| {
-                    line.split_once(':').and_then(|(name, value)| {
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().ok())
-                            .flatten()
-                    })
-                })
-                .unwrap_or(0);
-            expected = Some(head_end + 4 + content_length);
-        }
-        if expected.is_some_and(|length| request.len() >= length) {
-            break;
-        }
-    }
-    Ok(request)
 }
 
 fn response(body: &serde_json::Value) -> MockResponse {
@@ -923,24 +877,10 @@ async fn subscription_usage_expired_access_reports_refresh_required_and_never_cl
         "opaque-usage-refresh",
         system_unix_seconds()?,
     )?;
-    let before = manager
-        .core
-        .local_store()
-        .load()?
-        .ok_or("missing Ready fence")?;
-    let _ = tokio::time::timeout(Duration::ZERO, manager.subscription_usage()).await;
-    // A liveness bound only: generous, so load never trips it.
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(30), manager.subscription_usage()).await?,
-        SubscriptionUsageRead::Unavailable {
-            reason: SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::RefreshRequired
-            ),
-            ..
-        }
-    ));
-    assert_eq!(manager.core.local_store().load()?, Some(before.clone()));
-    assert_eq!(before.status(), CredentialStatus::Ready);
+    crate::native_auth_fixture::expired_access(manager.core.local_store(), || {
+        manager.subscription_usage()
+    })
+    .await?;
     assert!(peer.requests.lock().await.is_empty());
     peer.abort_join().await?;
     Ok(())
@@ -965,29 +905,12 @@ async fn subscription_usage_reports_peer_refresh_claim_as_busy_not_quarantined()
         auth_profile_id()?,
         CredentialSlotId::new("test-selected")?,
     )?;
-    let fence = required(peer_store.load()?, "peer fence")?;
-    let claim = peer_store.begin_refresh(&fence)?.start();
-    assert_eq!(
-        required(manager.status()?, "peer claim")?.status(),
-        CredentialStatus::RefreshOutcomeUnknown
-    );
-    assert!(matches!(
-        manager.subscription_usage().await,
-        SubscriptionUsageRead::Unavailable {
-            reason: SubscriptionUsageUnavailable::Busy,
-            ..
-        }
-    ));
-    drop(claim);
-    assert!(matches!(
-        manager.subscription_usage().await,
-        SubscriptionUsageRead::Unavailable {
-            reason: SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::Quarantined
-            ),
-            ..
-        }
-    ));
+    crate::native_auth_fixture::peer_refresh_claim(
+        &peer_store,
+        async || Ok(required(manager.status()?, "peer claim")?.status()),
+        || manager.subscription_usage(),
+    )
+    .await?;
     assert!(peer.requests.lock().await.is_empty());
     peer.abort_join().await?;
     Ok(())
@@ -5182,6 +5105,7 @@ async fn native_subscription_uses_direct_responses_and_retains_grant_to_head() -
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn supergrok_not_started_refunds_inference_permit_and_input() -> TestResult {
     let (_serial, _temp, auth, manager) = managed_peer().await?;

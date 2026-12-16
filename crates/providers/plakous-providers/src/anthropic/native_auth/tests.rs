@@ -55,22 +55,11 @@ async fn usage_expired_access_reports_refresh_required_without_claiming_refresh(
             &credential_record(fence.generation().next().unwrap(), &stored).unwrap(),
         )
         .unwrap();
-    let before = manager.core.store().unwrap().load().unwrap().unwrap();
-    // Dropped after its first poll, as the hosted usage timeout drops a
-    // slow read; then read to completion.
-    let _ = tokio::time::timeout(Duration::ZERO, manager.subscription_usage()).await;
-    assert!(matches!(
-        manager.subscription_usage().await,
-        SubscriptionUsageRead::Unavailable {
-            reason: SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::RefreshRequired
-            ),
-            ..
-        }
-    ));
-    let after = manager.core.store().unwrap().load().unwrap().unwrap();
-    assert_eq!(after, before);
-    assert_eq!(after.status(), CredentialStatus::Ready);
+    crate::native_auth_fixture::expired_access(manager.core.store().unwrap(), || {
+        manager.subscription_usage()
+    })
+    .await
+    .unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(100), listener.accept())
             .await
@@ -100,36 +89,20 @@ async fn usage_reports_peer_refresh_claim_as_busy_not_quarantined() {
         CredentialSlotId::new("primary").unwrap(),
     )
     .unwrap();
-    let fence = peer.load().unwrap().unwrap();
-    let claim = peer.begin_refresh(&fence).unwrap().start();
-    assert_eq!(
-        manager
-            .core
-            .store()
-            .unwrap()
-            .load()
-            .unwrap()
-            .unwrap()
-            .status(),
-        CredentialStatus::RefreshOutcomeUnknown
-    );
-    assert!(matches!(
-        manager.subscription_usage().await,
-        SubscriptionUsageRead::Unavailable {
-            reason: SubscriptionUsageUnavailable::Busy,
-            ..
-        }
-    ));
-    drop(claim);
-    assert!(matches!(
-        manager.subscription_usage().await,
-        SubscriptionUsageRead::Unavailable {
-            reason: SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::Quarantined
-            ),
-            ..
-        }
-    ));
+    crate::native_auth_fixture::peer_refresh_claim(
+        &peer,
+        async || {
+            Ok(manager
+                .core
+                .store()?
+                .load()?
+                .ok_or("missing fence")?
+                .status())
+        },
+        || manager.subscription_usage(),
+    )
+    .await
+    .unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(100), listener.accept())
             .await

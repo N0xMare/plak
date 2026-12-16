@@ -1,49 +1,20 @@
+use super::super::test_support::{RecordingObserver, fixture_store, spawn_loopback_response};
 use super::*;
-use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
-use std::sync::Mutex;
+use crate::test_http::{TestResult, test_endpoint};
 use std::time::{Duration, Instant};
 
 use crate::transport::{Client as HttpClient, ExchangeControl, Limits, Method, Origin, Request};
-use tempfile::TempDir;
 
 use crate::auth::oauth_orchestrator::hooks::{
-    BuildRequestFailure, ClaimedRefreshHooks, CredentialRefreshDetail, CredentialRefreshEvent,
+    BuildRequestFailure, ClaimedRefreshHooks, CredentialRefreshDetail,
     CredentialRefreshFailureClass, CredentialRefreshFailureReason, CredentialRefreshObserver,
     CredentialRefreshPhase,
 };
 use crate::auth::{
     AccountBinding, ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialGeneration,
-    CredentialRecord, CredentialSlotId, CredentialStatus, PrivateCredentialStore,
-    PrivateStoreError, RefreshClaim, SecretBytes, SubscriptionIntegrationProfileId,
+    CredentialRecord, CredentialStatus, PrivateCredentialStore, PrivateStoreError, RefreshClaim,
+    SecretBytes, SubscriptionIntegrationProfileId,
 };
-
-struct RecordingObserver {
-    events: Mutex<Vec<CredentialRefreshEvent>>,
-}
-
-impl RecordingObserver {
-    fn new() -> Self {
-        Self {
-            events: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn phases(&self) -> Vec<CredentialRefreshPhase> {
-        self.events
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|event| event.phase)
-            .collect()
-    }
-}
-
-impl CredentialRefreshObserver for RecordingObserver {
-    fn observe(&self, event: CredentialRefreshEvent) {
-        self.events.lock().unwrap().push(event);
-    }
-}
 
 struct ScriptedHooks<'a> {
     observer: &'a RecordingObserver,
@@ -171,7 +142,7 @@ impl ClaimedRefreshHooks for ScriptedHooks<'_> {
     }
 }
 
-fn dummy_request() -> Result<Request, Box<dyn std::error::Error>> {
+fn dummy_request() -> TestResult<Request> {
     let origin = Origin::parse("https://127.0.0.1:1")?;
     Ok(Request::new(
         origin,
@@ -183,37 +154,15 @@ fn dummy_request() -> Result<Request, Box<dyn std::error::Error>> {
     )?)
 }
 
-fn fixture_store()
--> Result<(TempDir, PrivateCredentialStore, CredentialFence), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
-    let path = directory.path().join("credential.json");
-    let profile = SubscriptionIntegrationProfileId::new("profile")?;
-    let account = AccountBinding::new("opaque-account")?;
-    let slot = CredentialSlotId::new("primary")?;
-    let store = PrivateCredentialStore::open_slot(&path, profile.clone(), slot)?;
-    let record = CredentialRecord::new(
-        profile,
-        account,
-        CredentialGeneration::new(1)?,
-        CredentialStatus::Ready,
-        SecretBytes::new(b"payload".to_vec()),
-    )?;
-    store.initialize_selected(&record)?;
-    let fence = store.load()?.ok_or("missing record")?;
-    Ok((directory, store, fence))
-}
-
-fn client() -> Result<HttpClient, Box<dyn std::error::Error>> {
+fn client() -> TestResult<HttpClient> {
     Ok(HttpClient::new_http1(Limits::default())?)
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_ready_lease_does_not_block_the_refresh_executor()
--> Result<(), Box<dyn std::error::Error>> {
+async fn a_ready_lease_does_not_block_the_refresh_executor() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
     let lease = store.acquire_ready(&fence)?;
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
@@ -256,12 +205,11 @@ async fn a_ready_lease_does_not_block_the_refresh_executor()
 }
 
 #[tokio::test]
-async fn moved_claim_fence_rechecks_whether_refresh_is_needed()
--> Result<(), Box<dyn std::error::Error>> {
+async fn moved_claim_fence_rechecks_whether_refresh_is_needed() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
     let replacement = replacement_record(2)?;
     store.replace(fence.generation(), &replacement)?;
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
@@ -278,9 +226,9 @@ async fn moved_claim_fence_rechecks_whether_refresh_is_needed()
 }
 
 #[tokio::test]
-async fn no_refresh_needed_emits_nothing() -> Result<(), Box<dyn std::error::Error>> {
+async fn no_refresh_needed_emits_nothing() -> TestResult {
     let (_dir, store, _fence) = fixture_store()?;
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: None,
@@ -296,10 +244,9 @@ async fn no_refresh_needed_emits_nothing() -> Result<(), Box<dyn std::error::Err
 }
 
 #[tokio::test]
-async fn leave_quarantined_emits_began_then_quarantined() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn leave_quarantined_emits_began_then_quarantined() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
@@ -336,9 +283,9 @@ async fn leave_quarantined_emits_began_then_quarantined() -> Result<(), Box<dyn 
 }
 
 #[tokio::test]
-async fn restore_build_emits_began_then_restored() -> Result<(), Box<dyn std::error::Error>> {
+async fn restore_build_emits_began_then_restored() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
@@ -364,9 +311,9 @@ async fn restore_build_emits_began_then_restored() -> Result<(), Box<dyn std::er
 }
 
 #[tokio::test]
-async fn authorize_dispatch_failure_emits_restored() -> Result<(), Box<dyn std::error::Error>> {
+async fn authorize_dispatch_failure_emits_restored() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
@@ -397,9 +344,9 @@ async fn authorize_dispatch_failure_emits_restored() -> Result<(), Box<dyn std::
 }
 
 #[tokio::test]
-async fn unstarted_transport_emits_restored() -> Result<(), Box<dyn std::error::Error>> {
+async fn unstarted_transport_emits_restored() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
@@ -435,18 +382,18 @@ async fn unstarted_transport_emits_restored() -> Result<(), Box<dyn std::error::
 }
 
 #[tokio::test]
-async fn completed_refresh_emits_began_then_completed() -> Result<(), Box<dyn std::error::Error>> {
+async fn completed_refresh_emits_began_then_completed() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
-    let endpoint = loopback_endpoint().await?;
+    let endpoint = test_endpoint().await?;
     let server = spawn_loopback_ok(endpoint.listener, endpoint.acceptor);
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
         build: BuildMode::Request,
         authorize: Ok(()),
         validate: ValidateMode::Complete,
-        request: Some(loopback_request(endpoint.origin)?),
+        request: Some(loopback_request(Origin::parse(&endpoint.origin)?)?),
         control: Duration::from_secs(30),
     };
     run_claimed_refresh(&store, &endpoint.client, &mut hooks).await?;
@@ -462,23 +409,22 @@ async fn completed_refresh_emits_began_then_completed() -> Result<(), Box<dyn st
 }
 
 #[tokio::test]
-async fn credential_refresh_body_failure_keeps_transport_phase()
--> Result<(), Box<dyn std::error::Error>> {
+async fn credential_refresh_body_failure_keeps_transport_phase() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
-    let endpoint = loopback_endpoint().await?;
+    let endpoint = test_endpoint().await?;
     let server = spawn_loopback_response(
         endpoint.listener,
         endpoint.acceptor,
         b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nx",
     );
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
         build: BuildMode::Request,
         authorize: Ok(()),
         validate: ValidateMode::Complete,
-        request: Some(loopback_request(endpoint.origin)?),
+        request: Some(loopback_request(Origin::parse(&endpoint.origin)?)?),
         control: Duration::from_secs(30),
     };
     assert_eq!(
@@ -500,18 +446,18 @@ async fn credential_refresh_body_failure_keeps_transport_phase()
 }
 
 #[tokio::test]
-async fn validate_failure_emits_quarantined() -> Result<(), Box<dyn std::error::Error>> {
+async fn validate_failure_emits_quarantined() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
-    let endpoint = loopback_endpoint().await?;
+    let endpoint = test_endpoint().await?;
     let server = spawn_loopback_ok(endpoint.listener, endpoint.acceptor);
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
         build: BuildMode::Request,
         authorize: Ok(()),
         validate: ValidateMode::Fail,
-        request: Some(loopback_request(endpoint.origin)?),
+        request: Some(loopback_request(Origin::parse(&endpoint.origin)?)?),
         control: Duration::from_secs(30),
     };
     let error = run_claimed_refresh(&store, &endpoint.client, &mut hooks)
@@ -546,18 +492,18 @@ async fn validate_failure_emits_quarantined() -> Result<(), Box<dyn std::error::
 }
 
 #[tokio::test]
-async fn complete_store_fail_emits_outcome_unknown() -> Result<(), Box<dyn std::error::Error>> {
+async fn complete_store_fail_emits_outcome_unknown() -> TestResult {
     let (_dir, store, fence) = fixture_store()?;
-    let endpoint = loopback_endpoint().await?;
+    let endpoint = test_endpoint().await?;
     let server = spawn_loopback_ok(endpoint.listener, endpoint.acceptor);
-    let observer = RecordingObserver::new();
+    let observer = RecordingObserver::default();
     let mut hooks = ScriptedHooks {
         observer: &observer,
         fence: Some(fence),
         build: BuildMode::Request,
         authorize: Ok(()),
         validate: ValidateMode::BadGeneration,
-        request: Some(loopback_request(endpoint.origin)?),
+        request: Some(loopback_request(Origin::parse(&endpoint.origin)?)?),
         control: Duration::from_secs(30),
     };
     let error = run_claimed_refresh(&store, &endpoint.client, &mut hooks)
@@ -581,7 +527,7 @@ async fn complete_store_fail_emits_outcome_unknown() -> Result<(), Box<dyn std::
     Ok(())
 }
 
-fn replacement_record(generation: u64) -> Result<CredentialRecord, Box<dyn std::error::Error>> {
+fn replacement_record(generation: u64) -> TestResult<CredentialRecord> {
     Ok(CredentialRecord::new(
         SubscriptionIntegrationProfileId::new("profile")?,
         AccountBinding::new("opaque-account")?,
@@ -591,47 +537,7 @@ fn replacement_record(generation: u64) -> Result<CredentialRecord, Box<dyn std::
     )?)
 }
 
-struct LoopbackEndpoint {
-    listener: tokio::net::TcpListener,
-    acceptor: tokio_rustls::TlsAcceptor,
-    client: HttpClient,
-    origin: Origin,
-}
-
-async fn loopback_endpoint() -> Result<LoopbackEndpoint, Box<dyn std::error::Error>> {
-    use rcgen::generate_simple_self_signed;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    use rustls::{ClientConfig, RootCertStore, ServerConfig};
-    use std::sync::Arc;
-
-    let certified = generate_simple_self_signed(vec!["127.0.0.1".to_owned()])?;
-    let certificate = certified.cert.der().clone();
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-        certified.signing_key.serialize_der(),
-    ));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut server_config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)?;
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(certificate.to_vec()))?;
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    Ok(LoopbackEndpoint {
-        listener,
-        acceptor: tokio_rustls::TlsAcceptor::from(Arc::new(server_config)),
-        client: HttpClient::with_tls_config(Limits::default(), client_config)?,
-        origin: Origin::parse(&format!("https://{address}"))?,
-    })
-}
-
-fn loopback_request(origin: Origin) -> Result<Request, Box<dyn std::error::Error>> {
+fn loopback_request(origin: Origin) -> TestResult<Request> {
     Ok(Request::new(
         origin,
         Method::POST,
@@ -645,45 +551,10 @@ fn loopback_request(origin: Origin) -> Result<Request, Box<dyn std::error::Error
 fn spawn_loopback_ok(
     listener: tokio::net::TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
-) -> tokio::task::JoinHandle<Result<(), String>> {
+) -> tokio::task::JoinHandle<TestResult> {
     spawn_loopback_response(
         listener,
         acceptor,
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
     )
-}
-
-fn spawn_loopback_response(
-    listener: tokio::net::TcpListener,
-    acceptor: tokio_rustls::TlsAcceptor,
-    response: &'static [u8],
-) -> tokio::task::JoinHandle<Result<(), String>> {
-    tokio::spawn(async move {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let (stream, _) = listener.accept().await.map_err(|error| error.to_string())?;
-        let mut stream = acceptor
-            .accept(stream)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut buffer = [0_u8; 1024];
-        loop {
-            let read = stream
-                .read(&mut buffer)
-                .await
-                .map_err(|error| error.to_string())?;
-            if read == 0
-                || buffer[..read]
-                    .windows(4)
-                    .any(|window| window == b"\r\n\r\n")
-            {
-                break;
-            }
-        }
-        stream
-            .write_all(response)
-            .await
-            .map_err(|error| error.to_string())?;
-        stream.shutdown().await.map_err(|error| error.to_string())?;
-        Ok(())
-    })
 }

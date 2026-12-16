@@ -8,6 +8,13 @@ use super::{
 
 pub use crate::native_provider::NativeProvider;
 
+pub(super) struct RoutePins {
+    pub(super) protocol: &'static str,
+    pub(super) route: &'static str,
+    pub(super) adapter_revision: &'static str,
+    pub(super) source_revision: &'static str,
+}
+
 impl NativeProvider {
     /// Release-owned hosted retrieval facts for this compiled native route.
     #[must_use]
@@ -44,14 +51,19 @@ pub fn native_provider_route_selection(
     provider: NativeProvider,
     requested_model: ModelId,
 ) -> Result<ProviderRouteSelection, NativeSubscriptionError> {
-    let ids = super::vertical::require_vertical(provider)?.route_ids();
+    let vertical = super::vertical::require_vertical(provider)?;
+    let pins = vertical.route_ids();
+    let profile = ModelAdapterProfileId::new(vertical.notice().profile_id)
+        .map_err(|_| NativeSubscriptionError::Internal)?;
     Ok(ProviderRouteSelection::new(
-        ProtocolId::new(ids.0).map_err(|_| NativeSubscriptionError::Internal)?,
-        RouteId::new(ids.1).map_err(|_| NativeSubscriptionError::Internal)?,
-        ModelAdapterProfileId::new(ids.2).map_err(|_| NativeSubscriptionError::Internal)?,
-        ProviderProfileRevisionId::new(ids.3).map_err(|_| NativeSubscriptionError::Internal)?,
-        ModelAdapterProfileId::new(ids.4).map_err(|_| NativeSubscriptionError::Internal)?,
-        ProviderProfileRevisionId::new(ids.5).map_err(|_| NativeSubscriptionError::Internal)?,
+        ProtocolId::new(pins.protocol).map_err(|_| NativeSubscriptionError::Internal)?,
+        RouteId::new(pins.route).map_err(|_| NativeSubscriptionError::Internal)?,
+        profile.clone(),
+        ProviderProfileRevisionId::new(pins.adapter_revision)
+            .map_err(|_| NativeSubscriptionError::Internal)?,
+        profile,
+        ProviderProfileRevisionId::new(pins.source_revision)
+            .map_err(|_| NativeSubscriptionError::Internal)?,
         ProviderAuthorityClassId::new("oauth-subscription")
             .map_err(|_| NativeSubscriptionError::Internal)?,
         CredentialSelectionId::new(PRIMARY_SLOT).map_err(|_| NativeSubscriptionError::Internal)?,

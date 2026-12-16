@@ -8,22 +8,17 @@ mod carry_replay;
 mod manual_fold;
 
 use super::*;
-use crate::transport::TlsConfigIdentity;
+use crate::test_http::{TestEndpoint, read_request, test_endpoint};
 use futures_util::StreamExt as _;
 use plakous_agent::{AgentBuilder, AgentRequestPolicy};
 use plakous_model::*;
 use plakous_tools::{ToolRegistryBuilder, WorkspacePolicy};
-use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use std::{error::Error, io, num::NonZeroU32, time::Duration};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::{TcpListener, TcpStream},
     task::JoinHandle,
     time::timeout,
 };
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const SUCCESS_SSE: &str = concat!(
     "event: message_start\n",
@@ -39,44 +34,6 @@ const SUCCESS_SSE: &str = concat!(
     "event: message_stop\n",
     "data: {\"type\":\"message_stop\"}\n\n",
 );
-async fn read_wire_request(stream: &mut TlsStream<TcpStream>) -> io::Result<Vec<u8>> {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 1024];
-    let header_end = loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request head EOF",
-            ));
-        }
-        request.extend_from_slice(&buffer[..read]);
-        if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
-            break end + 4;
-        }
-    };
-    let head = String::from_utf8_lossy(&request[..header_end]);
-    let content_length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    while request.len() < header_end + content_length {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "request body EOF",
-            ));
-        }
-        request.extend_from_slice(&buffer[..read]);
-    }
-    Ok(request)
-}
 
 async fn tls_exchange(
     responses: Vec<Option<Vec<u8>>>,
@@ -92,36 +49,21 @@ async fn tls_exchange_holding_first(
     stall_after_response: bool,
     hold: Duration,
 ) -> TestResult<(Client, Origin, JoinHandle<io::Result<Vec<Vec<u8>>>>)> {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])?;
-    let certificate = cert.der().clone();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let mut server = ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)?;
-    server.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(certificate.to_vec()))?;
-    let client_config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let client = Client::with_tls_config_and_identity(
-        Limits::default(),
-        client_config,
-        TlsConfigIdentity::from_parts(1, &[b"anthropic-local-tls-v1", certificate.as_ref()])?,
-    )?;
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin = Origin::parse(&format!("https://{}", listener.local_addr()?))?;
-    let acceptor = TlsAcceptor::from(Arc::new(server));
+    let TestEndpoint {
+        client,
+        listener,
+        acceptor,
+        origin,
+    } = test_endpoint()
+        .await
+        .map_err(|error| error as Box<dyn Error>)?;
+    let origin = Origin::parse(&origin)?;
     let peer = tokio::spawn(async move {
         let mut requests = Vec::new();
         for (index, response) in responses.into_iter().enumerate() {
             let (stream, _) = listener.accept().await?;
             let mut stream = acceptor.accept(stream).await?;
-            let request = read_wire_request(&mut stream).await?;
+            let request = read_request(&mut stream).await.map_err(io::Error::other)?;
             if let Some(response) = response {
                 let delivery = async {
                     let chunks = response.chunks(7).count();
@@ -1806,10 +1748,12 @@ fn production_api_local_transport_refuses_nonloopback_before_key_read() -> TestR
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 struct WorkflowKey {
     key: std::sync::Mutex<&'static str>,
     reads: std::sync::atomic::AtomicUsize,
 }
+#[cfg(feature = "fault-injection")]
 impl crate::auth::api_key::ApiKeySource<crate::anthropic::AnthropicApiKeyRequest> for WorkflowKey {
     fn authority(&self) -> &() {
         &()
@@ -1840,6 +1784,7 @@ impl crate::auth::api_key::ApiKeySource<crate::anthropic::AnthropicApiKeyRequest
     }
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn production_api_workflow_connect_retry_revalidates_the_sealed_key() -> TestResult {
     for rotate in [false, true] {

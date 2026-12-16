@@ -314,6 +314,7 @@ pub(crate) struct HttpGeneration<P, A> {
 impl<P> HttpService<P> {
     // Do not allow a cancellation point between final authorization and the
     // first transport poll. Only transport proof can settle the spent lease.
+    #[cfg(feature = "responses")]
     pub(crate) async fn send_guarded<G, E>(
         &self,
         transport: GenerationTransport,
@@ -357,6 +358,7 @@ impl<P> HttpService<P> {
 
 type CanonicalGeneration<W, H> = HttpGeneration<CanonicalHttp<W, H>, FamilyAttempt<W>>;
 
+#[cfg(feature = "responses")]
 pub(crate) enum PreflightFailure<E> {
     Rejected(E),
     Cancelled,
@@ -365,6 +367,7 @@ pub(crate) enum PreflightFailure<E> {
 
 /// Even constructing the preflight future may start work, so check both
 /// bounds before asking a dialect for a fresh credential or lease.
+#[cfg(feature = "responses")]
 pub(crate) async fn preflight<T, E, F: Future<Output = Result<T, E>>>(
     cancellation: &plakous_model::CancellationToken,
     deadline: Instant,

@@ -2,17 +2,13 @@
 
 use crate::exchange::{family::Client, time::Instant};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
-use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::transport::{
-    HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes, StatusCode,
-    sensitive_header_value,
-};
+use crate::exchange::catalog;
+use crate::transport::{HeaderValue, Origin, StatusCode, sensitive_header_value};
 use plakous_model::{Digest, DigestDomain, ModelId, Timestamp};
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -256,20 +252,9 @@ async fn get_json(
     deadline: crate::exchange::lookup::LookupBudget,
     maximum_body_bytes: usize,
 ) -> Result<Vec<u8>, OpenRouterChatDiscoveryError> {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("accept"),
-        HeaderValue::from_static("application/json"),
-    );
-    headers.insert(HeaderName::from_static("authorization"), authorization);
-    let request = Request::new(
-        origin,
-        Method::GET,
-        path,
-        headers,
-        SensitiveBytes::new(Vec::new()).into_bytes(),
-        client.limits(),
-    )?;
+    let mut headers = catalog::json_headers();
+    headers.insert("authorization", authorization);
+    let request = catalog::page_request(client, origin, path, headers)?;
     let reply = crate::exchange::lookup::get_json(client, request, deadline, maximum_body_bytes)
         .await
         .map_err(|error| match error {
@@ -294,96 +279,9 @@ async fn get_json(
 }
 
 fn parse_unique_json(bytes: &[u8]) -> Result<Value, OpenRouterChatDiscoveryError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let value = UniqueJson::deserialize(&mut deserializer)
-        .map_err(|_| OpenRouterChatDiscoveryError::InvalidJson)?
-        .0;
-    deserializer
-        .end()
-        .map_err(|_| OpenRouterChatDiscoveryError::InvalidJson)?;
-    Ok(value)
-}
-
-struct UniqueJson(Value);
-
-impl<'de> Deserialize<'de> for UniqueJson {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(UniqueJsonVisitor)
-    }
-}
-
-struct UniqueJsonVisitor;
-
-impl<'de> Visitor<'de> for UniqueJsonVisitor {
-    type Value = UniqueJson;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("bounded JSON without duplicate object members")
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
-        Ok(UniqueJson(Value::Bool(value)))
-    }
-    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(UniqueJson(Value::Number(value.into())))
-    }
-    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(UniqueJson(Value::Number(value.into())))
-    }
-    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        serde_json::Number::from_f64(value)
-            .map(Value::Number)
-            .map(UniqueJson)
-            .ok_or_else(|| E::custom("non-finite JSON number"))
-    }
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(UniqueJson(Value::String(value.to_owned())))
-    }
-    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
-        Ok(UniqueJson(Value::String(value)))
-    }
-    fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(UniqueJson(Value::Null))
-    }
-    fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(UniqueJson(Value::Null))
-    }
-    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        UniqueJson::deserialize(deserializer)
-    }
-    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        let mut values = Vec::with_capacity(sequence.size_hint().unwrap_or(0));
-        while let Some(value) = sequence.next_element::<UniqueJson>()? {
-            values.push(value.0);
-        }
-        Ok(UniqueJson(Value::Array(values)))
-    }
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let mut values = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if values.contains_key(&key) {
-                return Err(de::Error::custom("duplicate JSON object member"));
-            }
-            let value = map.next_value::<UniqueJson>()?;
-            values.insert(key, value.0);
-        }
-        Ok(UniqueJson(Value::Object(values)))
-    }
+    let text = std::str::from_utf8(bytes).map_err(|_| OpenRouterChatDiscoveryError::InvalidJson)?;
+    crate::families::responses::parse_unique_json_value(text)
+        .map_err(|_| OpenRouterChatDiscoveryError::InvalidJson)
 }
 
 struct ModelFacts {

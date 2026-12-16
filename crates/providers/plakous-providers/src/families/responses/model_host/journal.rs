@@ -15,6 +15,33 @@ use crate::exchange::{
 };
 use crate::families::responses::{ResponsesAttemptDialectData, attempt::decode_journal};
 
+// The model owns the client and ID source for the lifetime of recovery. The
+// journal decoder must always use that same model's attempt and descriptor.
+macro_rules! responses_recovery {
+    ($model:ident, $client:expr, $ids:expr) => {
+        fn recover_round(
+            $model: std::sync::Arc<Self>,
+            prepared: plakous_model::PreparedCallRecord,
+            locator: plakous_model::ModelJournalLocator,
+            cancellation: plakous_model::CancellationToken,
+        ) -> plakous_model::ModelJournalRecoveryOperation {
+            Box::pin(async move {
+                Box::pin($crate::families::responses::recover_responses_round(
+                    &$client,
+                    &$model.attempt_data,
+                    &$model.descriptor,
+                    &$ids,
+                    prepared,
+                    locator,
+                    cancellation,
+                ))
+                .await
+            })
+        }
+    };
+}
+pub(crate) use responses_recovery;
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::families::responses) struct Decoder {

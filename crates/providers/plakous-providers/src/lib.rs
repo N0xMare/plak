@@ -19,6 +19,7 @@ pub mod gateway;
 pub mod hosted_retrieval;
 #[cfg(all(
     test,
+    not(target_arch = "wasm32"),
     any(
         feature = "anthropic-native-auth",
         feature = "openai-native-auth",
@@ -38,6 +39,12 @@ pub mod openai_compat;
     feature = "openrouter"
 ))]
 pub mod openrouter;
+#[cfg(all(
+    test,
+    not(target_arch = "wasm32"),
+    any(feature = "responses", feature = "anthropic", feature = "auth-refresh")
+))]
+mod test_http;
 #[cfg(feature = "transport")]
 pub mod transport;
 #[cfg(all(

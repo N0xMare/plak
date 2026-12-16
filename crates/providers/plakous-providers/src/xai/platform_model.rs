@@ -453,27 +453,13 @@ impl XaiPlatformModel {
 
 impl LanguageModel for XaiPlatformModel {
     #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-    fn recover_round(
-        self: Arc<Self>,
-        prepared: plakous_model::PreparedCallRecord,
-        locator: plakous_model::ModelJournalLocator,
-        cancellation: plakous_model::CancellationToken,
-    ) -> plakous_model::ModelJournalRecoveryOperation {
-        Box::pin(async move {
-            Box::pin(crate::families::responses::recover_responses_round(
-                &self.execution.client,
-                &self.attempt_data,
-                &self.descriptor,
-                &crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(
-                    &self.execution.clock,
-                )),
-                prepared,
-                locator,
-                cancellation,
-            ))
-            .await
-        })
-    }
+    crate::families::responses::responses_recovery!(
+        self,
+        self.execution.client,
+        crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(
+            &self.execution.clock
+        ))
+    );
     #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = self.execution.origin.clone();

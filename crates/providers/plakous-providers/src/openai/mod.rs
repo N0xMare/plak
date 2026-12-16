@@ -114,8 +114,6 @@ pub use native_auth::{
     CodexModelResolutionEvidence, CodexModelResolver, CodexSubscriptionCredentialManager,
     CodexSubscriptionIntegrationProfile, NativeCodexAuthError,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use platform_local::OpenAiPlatformLocalModel;
 pub use platform_local::{OpenAiPlatformBuildError, OpenAiPlatformModel};
 pub use retrieval::OpenAiRetrieval;
 pub use subscription_usage::decode_codex_subscription_usage;

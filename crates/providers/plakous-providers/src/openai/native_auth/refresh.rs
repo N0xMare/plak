@@ -817,38 +817,6 @@ impl CodexSubscriptionCredentialManager {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) async fn try_load_fence(&self) -> Result<CredentialFence, NativeCodexAuthError> {
-        let store = Arc::clone(self.store()?);
-        run_blocking(move || {
-            store
-                .try_load()
-                .map_err(|error| match error {
-                    PrivateStoreError::StoreBusy => NativeCodexAuthError::StoreBusy,
-                    _ => NativeCodexAuthError::Store,
-                })?
-                .ok_or(NativeCodexAuthError::Unavailable)
-        })
-        .await
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    /// Whether a durable Unknown `fence` is a settled outcome rather than a
-    /// refresh still in flight in this or another process; see
-    /// [`PrivateCredentialStore::refresh_outcome_settled`].
-    pub(super) async fn refresh_outcome_settled(
-        &self,
-        fence: CredentialFence,
-    ) -> Result<bool, NativeCodexAuthError> {
-        let store = Arc::clone(self.store()?);
-        run_blocking(move || {
-            store
-                .refresh_outcome_settled(&fence)
-                .map_err(|_| NativeCodexAuthError::Store)
-        })
-        .await
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn acquire_ready_lease(
         &self,
         fence: CredentialFence,
@@ -857,22 +825,6 @@ impl CodexSubscriptionCredentialManager {
         run_blocking(move || {
             store
                 .acquire_ready(&fence)
-                .map_err(|_| NativeCodexAuthError::Store)
-        })
-        .await
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    /// Attempts a shared Ready lease without waiting. `Ok(None)` means another
-    /// holder currently has the store lease; it is contention, not a fault.
-    pub(super) async fn try_acquire_ready_lease(
-        &self,
-        fence: CredentialFence,
-    ) -> Result<Option<ReadyCredentialLease>, NativeCodexAuthError> {
-        let store = Arc::clone(self.store()?);
-        run_blocking(move || {
-            store
-                .try_acquire_ready(&fence)
                 .map_err(|_| NativeCodexAuthError::Store)
         })
         .await

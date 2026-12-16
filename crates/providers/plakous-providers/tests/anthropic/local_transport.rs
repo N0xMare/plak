@@ -50,7 +50,9 @@ use plakous_providers::anthropic::{
     start_anthropic_messages_model_call,
 };
 use plakous_providers::families::messages::{MessagesAttempt, MessagesAttemptError};
-use plakous_providers::transport::{Client, FaultPlan, Limits, Origin, TlsConfigIdentity};
+#[cfg(feature = "fault-injection")]
+use plakous_providers::transport::FaultPlan;
+use plakous_providers::transport::{Client, Limits, Origin, TlsConfigIdentity};
 use plakous_tools::{ToolRegistryBuilder, WorkspacePolicy};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -935,6 +937,7 @@ fn sse_response(body: &str) -> Vec<u8> {
 /// A stream reset after text streamed, before any tool call, is replayed for
 /// the turn: the partial text is discarded, the replay's output alone is kept,
 /// and the session takes the next prompt.
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn a_reset_after_streamed_text_is_replayed_and_the_session_continues() -> TestResult {
     let (client, origin, peer) = tls_exchange_sequence(vec![
@@ -1834,6 +1837,7 @@ async fn refusals_before_acceptance_retry_with_a_notice_until_accepted() -> Test
 
 /// A connection reset while the request is still being written cannot have
 /// reached Anthropic whole, so it is retried before acceptance like a refusal.
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn a_reset_during_the_request_write_is_retried_before_acceptance() -> TestResult {
     let (client, origin, peer) = tls_exchange_sequence(vec![accepted_response()]).await?;
@@ -2359,6 +2363,7 @@ async fn a_context_window_stop_on_a_cost_only_request_is_one_attempt() -> TestRe
 
 /// An injected `529` never reaches Anthropic and reads exactly as Anthropic's
 /// own overloaded refusal: same status, acceptance, attempts and error class.
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn an_injected_529_reads_as_anthropics_own_overload() -> TestResult {
     let body = r#"{"type":"error","error":{"type":"overloaded_error","code":529,"message":"injected by PLAK_TEST_FAULTS"}}"#;
@@ -2538,6 +2543,7 @@ async fn terminal_retry_advice_and_billing_bodies_never_replay() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn a_session_workflow_retries_only_a_provably_unsent_request() -> TestResult {
     for fault in ["connect", "write-reset", "record-rejected"] {
@@ -2707,6 +2713,7 @@ async fn terminal_retry_advice_and_billing_on_success_heads_suppress_stream_repl
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn an_unsent_request_without_retry_revalidation_is_not_resent() -> TestResult {
     let (client, origin, mut peer) = tls_exchange_sequence(vec![accepted_response()]).await?;
@@ -2742,6 +2749,7 @@ async fn an_unsent_request_without_retry_revalidation_is_not_resent() -> TestRes
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test(start_paused = true)]
 async fn messages_unsent_ride_out_includes_incomplete_requests() -> TestResult {
     for workflow in [false, true] {

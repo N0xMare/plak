@@ -21,7 +21,7 @@ async fn capture_codex_authenticated_catalog() -> Result<(), Box<dyn Error>> {
     let status = subscriptions.status_unlocked(NativeProvider::Codex).await?;
     let mut captured = None;
     run_classified_model_catalog(NativeProvider::Codex, status, |gate| async {
-        let online = subscriptions.codex_online_with_gate(Some(gate), true).await?;
+        let online = subscriptions.online::<plakous_providers::openai::CodexSubscriptionCredentialManager>(Some(gate)).await?;
         let resolver = plakous_providers::openai::CodexModelResolver::new(
             online.manager,
             online.client,
@@ -2345,20 +2345,11 @@ async fn turn_scoped_prepare_without_root_does_not_start_inference() -> Result<(
             descriptor: descriptor.clone(),
             model: unwrapped,
             evidence: SubscriptionResolutionEvidence {
-                account_fingerprint: "fixture-account".to_owned(),
-                credential_authority_binding: "fixture-credential".to_owned(),
-                credential_generation: 1,
                 credential_selection_epoch: "fixture-epoch".to_owned(),
                 route_fingerprint: "fixture-route".to_owned(),
-                descriptor_digest: "fixture-descriptor".to_owned(),
-                dialect: "test.protocol".to_owned(),
                 adapter_revision: "fixture-adapter".to_owned(),
-                catalog_observed_at: observed,
                 catalog_expires_at: observed,
-                runtime_admission_witness: None,
-                profile_revision: "fixture-profile".to_owned(),
                 exact: None,
-                exact_provider: None,
             },
             retrieval: None,
             image_gen: None,

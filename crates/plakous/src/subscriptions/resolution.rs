@@ -143,43 +143,94 @@ impl ResolvedNativeModel {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct SubscriptionResolutionEvidence {
-    pub(super) account_fingerprint: String,
-    pub(super) credential_authority_binding: String,
-    pub(super) credential_generation: u64,
     pub(super) credential_selection_epoch: String,
     pub(super) route_fingerprint: String,
-    pub(super) descriptor_digest: String,
-    pub(super) dialect: String,
     pub(super) adapter_revision: String,
-    pub(super) catalog_observed_at: Timestamp,
     pub(super) catalog_expires_at: Timestamp,
-    pub(super) runtime_admission_witness: Option<RuntimeAdmissionWitness>,
-    pub(super) profile_revision: String,
-    pub(super) exact: Option<Arc<dyn ExactNativeEvidence>>,
-    pub(super) exact_provider: Option<super::NativeProvider>,
+    pub(super) exact: Option<ExactNativeEvidence>,
 }
 
-pub(super) trait ExactNativeEvidence: std::any::Any + std::fmt::Debug + Send + Sync {
-    fn as_any(&self) -> &dyn std::any::Any;
-    fn equivalent(&self, other: &dyn ExactNativeEvidence) -> bool;
+pub(super) enum ExactNativeEvidence {
+    #[cfg(feature = "codex")]
+    Codex(Box<plakous_providers::openai::CodexModelResolutionEvidence>),
+    #[cfg(feature = "grok")]
+    Xai(Box<plakous_providers::xai::XaiModelResolutionEvidence>),
 }
 
-impl<T: std::any::Any + std::fmt::Debug + Eq + Send + Sync> ExactNativeEvidence for T {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+// Both Responses dialects expose the same authenticated facts, but Codex
+// gives us digests where xAI gives us strings. Keep the original receipt for
+// compilation and project only the fields used by re-resolution.
+#[cfg(any(feature = "codex", feature = "grok"))]
+macro_rules! resolve_receipt {
+    ($variant:ident, $receipt:ident, $model:ident, $attach:ident) => {{
+        let refuse = |error| NativeModelResolutionError::after_selection($model.clone(), error);
+        let descriptor = $receipt
+            .validated_descriptor()
+            .map_err(|_| refuse(NativeSubscriptionError::ResolutionEvidenceRejected))?
+            .clone();
+        let authority = if $attach {
+            Some(
+                RuntimeModelAuthority::new(
+                    &descriptor,
+                    $receipt.account_fingerprint(),
+                    $receipt.credential_authority_binding(),
+                    $receipt.selected_credential_generation(),
+                    $receipt.catalog_observed_at(),
+                    Some($receipt.catalog_expires_at()),
+                )
+                .map_err(|_| {
+                    refuse(NativeSubscriptionError::ProviderAuthorityRevalidationRejected)
+                })?,
+            )
+        } else {
+            None
+        };
+        let evidence = SubscriptionResolutionEvidence {
+            credential_selection_epoch: $receipt.credential_selection_epoch().to_string(),
+            route_fingerprint: $receipt.route_fingerprint().to_string(),
+            adapter_revision: $receipt.adapter_revision().to_owned(),
+            catalog_expires_at: $receipt.catalog_expires_at(),
+            exact: Some(ExactNativeEvidence::$variant(Box::new($receipt))),
+        };
+        (descriptor, evidence, authority)
+    }};
+}
+#[cfg(any(feature = "codex", feature = "grok"))]
+pub(super) use resolve_receipt;
+
+impl SubscriptionResolutionEvidence {
+    pub(super) fn admission_witness(&self) -> Option<&RuntimeAdmissionWitness> {
+        #[cfg(feature = "grok")]
+        if let Some(ExactNativeEvidence::Xai(receipt)) = &self.exact {
+            return Some(receipt.runtime_admission_witness());
+        }
+        None
     }
 
-    fn equivalent(&self, other: &dyn ExactNativeEvidence) -> bool {
-        other.as_any().downcast_ref::<Self>() == Some(self)
+    pub(super) fn tool_mode(&self) -> Option<NativeToolMode> {
+        #[cfg(feature = "codex")]
+        if let Some(ExactNativeEvidence::Codex(receipt)) = &self.exact {
+            return super::codex::facade_native_tool_mode(receipt.tool_mode());
+        }
+        None
+    }
+
+    pub(super) fn window_provider(&self) -> Option<std::mem::Discriminant<ExactNativeEvidence>> {
+        self.exact.as_ref().map(std::mem::discriminant)
     }
 }
 
-impl PartialEq for dyn ExactNativeEvidence {
-    fn eq(&self, other: &Self) -> bool {
-        self.equivalent(other)
+#[cfg(any(feature = "codex", feature = "grok"))]
+pub(super) fn responses_configuration_error(
+    error: plakous_providers::families::responses::ResponsesProviderConfigurationError,
+) -> super::NativeSubscriptionError {
+    use super::NativeSubscriptionError as Refusal;
+    use plakous_providers::families::responses::ResponsesProviderConfigurationError as Error;
+    match error {
+        Error::PolicyMismatch(field) => Refusal::ProviderConfigurationPolicyMismatch(field),
+        Error::Identity => Refusal::ProviderConfigurationIdentityRejected,
+        Error::ProviderConfiguration(error) => Refusal::ProviderConfigurationCompileRejected(error),
+        _ => Refusal::ProviderConfigurationRejected,
     }
 }
-
-impl Eq for dyn ExactNativeEvidence {}

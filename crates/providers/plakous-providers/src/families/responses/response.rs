@@ -34,9 +34,7 @@ pub const MAX_URL_CITATION_TITLE_BYTES: usize = 4 * 1024;
 /// # Errors
 ///
 /// Returns the JSON decoder error for malformed JSON or any duplicate object member.
-pub(in crate::families::responses) fn parse_unique_json_value(
-    input: &str,
-) -> Result<Value, serde_json::Error> {
+pub(crate) fn parse_unique_json_value(input: &str) -> Result<Value, serde_json::Error> {
     struct Unique(Value);
     struct UniqueVisitor;
 

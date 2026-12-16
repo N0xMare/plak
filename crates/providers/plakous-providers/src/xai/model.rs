@@ -922,25 +922,11 @@ mod shared_host_model {
 
     impl LanguageModel for XaiLanguageModel {
         #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-        fn recover_round(
-            self: Arc<Self>,
-            prepared: PreparedCallRecord,
-            locator: plakous_model::ModelJournalLocator,
-            cancellation: plakous_model::CancellationToken,
-        ) -> plakous_model::ModelJournalRecoveryOperation {
-            Box::pin(async move {
-                Box::pin(crate::families::responses::recover_responses_round(
-                    &self.client,
-                    &self.attempt_data,
-                    &self.descriptor,
-                    &CanonicalIdSources::with_clock(Arc::clone(&self.clock)),
-                    prepared,
-                    locator,
-                    cancellation,
-                ))
-                .await
-            })
-        }
+        crate::families::responses::responses_recovery!(
+            self,
+            self.client,
+            CanonicalIdSources::with_clock(Arc::clone(&self.clock))
+        );
         fn reference_compaction_trigger(&self) -> Option<u64> {
             self.current_target().ok().and_then(|target| {
                 let descriptor = target.resolved.descriptor();

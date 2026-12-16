@@ -9,6 +9,7 @@ use plakous_model::ModelRetryDeclineReason as Decline;
 use plakous_model::{
     Clock, IdGenerator, ModelEvent, ModelProviderRequestId, ModelRetryCause, ModelTransportFault,
 };
+#[cfg(feature = "fault-injection")]
 use tokio::time::Instant;
 
 use std::error::Error;
@@ -740,6 +741,7 @@ async fn optional_429_body_faults_and_passive_capture_still_allow_retry() -> Tes
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test]
 async fn record_rejected_resends_immediately_on_a_fresh_connection() -> TestResult {
     let operation = fixture_operation(b"record-rejected")?;
@@ -783,6 +785,7 @@ async fn record_rejected_resends_immediately_on_a_fresh_connection() -> TestResu
     Ok(())
 }
 
+#[cfg(feature = "fault-injection")]
 #[tokio::test(start_paused = true)]
 async fn chat_unsent_ride_out_includes_incomplete_requests() -> TestResult {
     for (fault, expected) in [

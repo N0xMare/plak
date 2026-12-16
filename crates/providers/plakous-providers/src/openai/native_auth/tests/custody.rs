@@ -2,7 +2,7 @@
 //! binding, fields under the Ready lease, and the single writer's refresh.
 
 use crate::auth::custody::local;
-use crate::auth::custody::{CustodySlot, CustodyStatus, ExpectedFence, IdentityDigest};
+use crate::auth::custody::{CustodySlot, CustodyStatus, IdentityDigest};
 
 use super::*;
 
@@ -132,6 +132,7 @@ async fn custody_facts_carry_the_exact_route_binding() -> TestResult {
     Ok(())
 }
 
+#[cfg(all(feature = "auth-gateway", feature = "gateway-server"))]
 mod relayed {
     //! The race end to end: a relay prepared against a generation a refresh
     //! replaces between the custodian's two reads is prepared again exactly
@@ -142,7 +143,7 @@ mod relayed {
 
     use super::*;
     use crate::auth::custody::gateway::gateway_refusal;
-    use crate::auth::custody::{CredentialField, IdentityDigest};
+    use crate::auth::custody::{CredentialField, ExpectedFence, IdentityDigest};
     use crate::gateway::protocol::envelope::RelayEnvelope;
     use crate::gateway::protocol::refusal::GatewayRefusal;
     use crate::gateway::protocol::{Endpoint, UuidText};

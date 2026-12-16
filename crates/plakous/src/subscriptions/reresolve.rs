@@ -33,8 +33,7 @@ impl NativeSubscriptions {
         lineage: SessionLineage,
         gate: Arc<TurnScopedSubscriptionRequestGate>,
     ) -> ResolvedProvider {
-        let evidence = &resolved.model.evidence;
-        if evidence.exact_provider.is_some() {
+        if resolved.model.evidence.exact.is_some() {
             resolved.reresolution = Some(Arc::new(Reresolution {
                 subscriptions: self.clone(),
                 selected,
@@ -113,7 +112,7 @@ impl ResolvedProvider {
                 == fresh_authority.credential_authority_binding()
             && previous_authority.credential_generation() <= fresh_authority.credential_generation()
             && previous_evidence.route_fingerprint == fresh_evidence.route_fingerprint
-            && previous_evidence.exact_provider == fresh_evidence.exact_provider
+            && previous_evidence.window_provider() == fresh_evidence.window_provider()
             && self.native_tool_mode == fresh.native_tool_mode
             && self.model().content_filter_retry_instruction()
                 == fresh.model().content_filter_retry_instruction()
