@@ -13,7 +13,7 @@ package(=plakd-wire-types)
 (package(=plakd-gateway) & kind(lib) & test(/^(secret_line|holder|service|tests)::/))
 package(=plakous-offline-crash-harness)
 package(=plakous-mcp-fake-server)
-(package(=plakous) & kind(lib) & test(/^coding::tests::(coding_tools|process_projection_evidence)::/))
+(package(=plakous) & kind(lib) & test(/^coding::tests::/))
 (package(=plakous-providers) & test(/^anthropic::oauth_model::/))
 (package(=plakous) & kind(lib) & test(/^(subscriptions|application)::/))
 

@@ -221,7 +221,13 @@ class TouchedPackagesTests(unittest.TestCase):
         dirs = CHANGED.package_dirs()
         self.assertEqual(dirs["bin/plak-gateway"], "plak-gateway")
         for directory, name in dirs.items():
-            self.assertEqual(self.touched_in(dirs, f"{directory}/Cargo.toml"), [name])
+            manifest = f"{directory}/Cargo.toml"
+            expected = (
+                [CHANGED.WORKSPACE]
+                if any(manifest.startswith(prefix) for prefix in CHANGED.WORKSPACE_PREFIXES)
+                else [name]
+            )
+            self.assertEqual(self.touched_in(dirs, manifest), expected)
 
     @staticmethod
     def touched_in(dirs, path):

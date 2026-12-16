@@ -10,7 +10,7 @@
     },
     {
       "slug": "gpt-6.1-sol",
-      "context_window": 272000
+      "context_window": 500000
     },
     {
       "slug": "gpt-6-sol",
