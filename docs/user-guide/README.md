@@ -1,7 +1,7 @@
 # Plak user guide
 
-Plak is a hosted agent product built on the Plakous library. It ships four
-parts:
+Plak is a durable coding-agent system built on the Plakous library. It ships
+four parts:
 
 - **The Plak host**: the `Home`, `Tree` and `Line` Durable Objects in
   [`deploy/cloudflare/host`](../../deploy/cloudflare/host/README.md). The same
@@ -12,7 +12,8 @@ parts:
 - **`plak-runner`**: the runner machine. Hosted lines run their `bash` and
   file tools there, in a workspace you consent to.
 - **`plak`**: the command line. It runs prompts, waits for answers and reads
-  transcripts on a host, for you, your scripts or an agent.
+  transcripts on a host, for you, your scripts or an agent; `plak mcp`
+  serves the same sessions to another agent as MCP tools.
 
 `plak` is the only client that ships; there is no terminal or web UI.
 Clients speak wire protocol 14 over the host's authenticated `/wire`
@@ -20,8 +21,12 @@ WebSocket.
 
 Start here:
 
-- **[Getting started](getting-started.md)**: install the gateway and runner,
-  run the local host, wire the gateway, push settings and sign in.
+- **[Architecture](architecture.md)**: the crate map, the three trust zones,
+  how a turn travels, Direct and Code Mode tools, and which customization to
+  reach for first.
+- **[Getting started](getting-started.md)**: install `plak`, the gateway and
+  the runner, run the local host, wire the gateway, push settings and
+  connect the CLI.
 - **[Credential gateway](gateway.md)**: `plak-gateway` verbs, listeners,
   caller keys, the kill switch, `gateway.toml` and the private Workers VPC
   binding.

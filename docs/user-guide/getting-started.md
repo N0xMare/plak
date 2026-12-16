@@ -2,8 +2,8 @@
 
 This page sets up a self-hosted Plak host on one machine: install `plak`,
 `plak-gateway` and `plak-runner`, start the gateway, sign in to an account,
-run the local host against the gateway and push a settings document. For a
-Cloudflare deployment, follow the
+run the local host against the gateway, push a settings document and connect
+the `plak` command line. For a Cloudflare deployment, follow the
 [host README](../../deploy/cloudflare/host/README.md#deploying) and then
 [Runners](runners.md) to pair a runner.
 
@@ -17,14 +17,15 @@ Cloudflare deployment, follow the
 `install.sh` installs the `plak` command line (see [The `plak` command
 line](cli.md)), `plak-gateway` and `plak-runner` from GitHub Releases for
 `aarch64-apple-darwin` and `x86_64-unknown-linux-musl`. It refuses every other
-platform. Use the script from the release tag you install. Set `PLAK_VERSION`
-to that release (for example `PLAK_VERSION=1.2.3`) and run:
+platform. Use the script from the release tag you install, with
+`PLAK_VERSION` set to that release:
 
 ```sh
-curl -fsSL "https://raw.githubusercontent.com/N0xMare/plak/v$PLAK_VERSION/install.sh" | PLAK_VERSION="$PLAK_VERSION" sh
+curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.7/install.sh | PLAK_VERSION=0.0.7 sh
 ```
 
-Without `PLAK_VERSION` the script resolves the latest release. It downloads
+For another release, change both version numbers. Without `PLAK_VERSION`
+the script resolves the latest release. It downloads
 the release tarball and `SHA256SUMS`, refuses a checksum mismatch, and verifies
 the GitHub build attestation when `gh` is installed and signed in
 (`PLAK_SKIP_ATTESTATION=1` skips that check). A release that still ships
@@ -114,9 +115,12 @@ credential state. See [Providers and accounts](providers-and-accounts.md).
 ## Run the local host
 
 The local host serves the same Worker bundle under the pinned `workerd`, with
-no Cloudflare account. It runs on macOS and glibc Linux. From a checkout,
-install the pinned tools (they go into the checkout's `.dev-tools/bin`) and
-put them on `PATH`:
+no Cloudflare account. It runs on macOS and glibc Linux. Building the bundle
+needs Rust 1.100.0, `just` and a Clang that targets
+`wasm32-unknown-unknown`; Apple's Clang lacks that target, so on macOS
+install LLVM Clang and name it in `CC_wasm32_unknown_unknown`. From a
+checkout, install the pinned tools (they go into the checkout's
+`.dev-tools/bin`) and put them on `PATH`:
 
 ```sh
 just dev-tools install
@@ -239,9 +243,28 @@ host's caller key may relay, or `503` with `unconfigured`, `unreachable`,
 `refused` or `incompatible`. The owner can read the same view before any
 settings exist at `GET /admin/gateway/status` with the owner token.
 
+## Connect the `plak` command line
+
+Add the local host to `plak` with its browser token and make it the
+default:
+
+```sh
+plak host add local http://127.0.0.1:8788 \
+    --bearer-file ~/.local/state/plak-local/browser-token --default
+plak status
+```
+
+`plak status` prints the host's protocol and build, gateway readiness and
+machine presence, and `plak profiles` the profiles and templates a session
+could use. Running a prompt, with `plak run` or the `plak_run` tool of
+`plak mcp`, needs a host with a paired runner; see
+[The `plak` command line](cli.md).
+
 ## Next
 
-- Connect a client: [Integrating](integrating.md).
+- Drive sessions from a shell or an agent: [The `plak` command line](cli.md).
+- Understand the moving parts: [Architecture](architecture.md).
+- Write your own client: [Integrating](integrating.md).
 - Deploy on Cloudflare: the [host README](../../deploy/cloudflare/host/README.md#deploying).
 - Pair a runner with a Cloudflare host: [Runners](runners.md).
 - Configure templates and spawning: [Agents and orchestration](agents-and-orchestration.md).

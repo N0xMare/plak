@@ -1,12 +1,12 @@
 # Embedding Plakous in your own Rust program
 
 Plakous is an embeddable single-agent library. The Plak host, `plak-gateway` and
-`plak-runner` are built on it. Depend on `plakous` from crates.io, or on a source checkout by path.
-The `codemode` engines, djs and micro-monty, are Git pins in this release, so
-until crates.io publication resumes a program that enables `codemode` (or
-`full`) depends on `plakous` by path or Git.
+`plak-runner` are built on it. crates.io publication is paused while the
+`codemode` engines, djs and micro-monty, are Git pins, so depend on
+`plakous` by Git at a release tag or on a source checkout by path.
 Use Rust **1.100.0** or later and edition **2024**. Supported platforms are Linux
-x86_64 musl and Apple Silicon macOS.
+x86_64 musl and Apple Silicon macOS. For how the library fits under the
+product, see [Architecture](architecture.md).
 
 ## Three explicit choices
 
@@ -29,7 +29,9 @@ need `store`, which includes the SQLite engine on native targets.
 
 | Feature | Adds |
 | --- | --- |
+| `coding-tools` | The six-tool coding core in `plakous::tools`: the files pack (`read`, `edit`, `write`), the process pack (`bash`, `process_wait`, `process_stop`) and the standard coding menus |
 | `codemode` | `plakous::codemode`: the in-process djs (JavaScript/TypeScript) and micro-monty (Python) engines with bounded memory, fuel and recursion and durable suspend/resume; pure Rust, also builds for `wasm32-unknown-unknown` |
+| `image-decode` | `plakous::tools::ToolImageDecoder`: bounded PNG, JPEG, GIF and WebP decoding and downscaling for tool-result images |
 | `store` | `plakous::sessions` with `SessionBackend::memory` (`:memory:` SQLite) and `SessionBackend::sqlite` |
 | `sessions-sqlite` | Alias of `store` |
 | `sessions-wasm-sql` | wasm32 only: `SessionBackend::open_wasm_sql` over a Durable Object's SQL storage; implies `store` |
@@ -37,9 +39,12 @@ need `store`, which includes the SQLite engine on native targets.
 | `openai`, `xai` | Provider integration exports; the native `OpenAiLanguageModel`/`XaiLanguageModel` additionally require `codex`/`grok`, respectively |
 | `auth` | Credential store, OAuth, pins and account binding; API exports remain explicit |
 | `codex`, `grok`, `claude` | Independent native subscription admission/authentication; API re-export selection remains explicit |
+| `openai-compat` | Direct Chat Completions to an operator-configured OpenAI-compatible endpoint |
 | `mcp` | MCP client integration |
 | `web-fetch` | Local page fetching |
-| `full` | All of these features, including the engines and subscription dependencies |
+| `external-agents` | `plakous::external_agents`: the Amp Threads client and the `external_agent_*` tool pack |
+| `wasm-runtime` | wasm32 only: `plakous::runtime::WasmRuntime` over the JavaScript host's timers and clocks |
+| `full` | Every supported feature above except the wasm32-only ones, plus the unsupported internal `gateway` and `runner` integrations |
 
 The always-on `application::run_once_until_signal` takes your cancellation
 future. It does not install Ctrl-C handling, open browsers or read terminal
@@ -58,7 +63,7 @@ edition = "2024"
 rust-version = "1.100.0"
 
 [dependencies]
-plakous = { version = "0.0.7", features = ["sessions-sqlite"] }
+plakous = { git = "https://github.com/N0xMare/plak", tag = "v0.0.7", features = ["sessions-sqlite"] }
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde_json = "1.0"
 uuid = { version = "1.18", features = ["v4"] }
@@ -66,8 +71,8 @@ futures-util = "0.3"
 tempfile = "3.23"
 ```
 
-To build from a matching source checkout, replace `version = "0.0.7"` with
-`path = "../plak/crates/plakous"` and keep the same features.
+To build from a matching source checkout, replace the `git` and `tag` keys
+with `path = "../plak/crates/plakous"` and keep the same features.
 
 Select `openrouter` as well for `provider_direct`. These utility dependencies
 belong to the examples, not the facade's API. Keep a downstream `Cargo.lock`,
@@ -112,9 +117,17 @@ with `tool_mode: ToolPresentationMode::Direct`; registering an executor alone
 does not expose it. `direct_custom_tool` shows this, together with streamed
 turn events and a reopen from a persisted locator string.
 
-The agent has no programmatic-composition mode. Sessions an earlier release
-recorded with a local-composition tool mode or cell still read, but reopening
-one returns an incompatible-session error; nothing is dispatched or migrated.
+With `coding-tools`, `standard_coding_packs` gives the same six-tool coding
+core the Plak host presents: `read`, `edit`, `write`, `bash`,
+`process_wait` and `process_stop`. With `codemode`,
+`codemode::code_mode_registrations` wraps your nested tools in two tools,
+`exec` and `wait`, that you present directly; the model then writes cells
+that call the nested tools.
+
+The agent has no separate programmatic-composition mode. Sessions an
+earlier release recorded with a local-composition tool mode or cell still
+read, but reopening one returns an incompatible-session error; nothing is
+dispatched or migrated.
 
 ## Run code cells yourself
 
