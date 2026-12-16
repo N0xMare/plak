@@ -90,6 +90,7 @@ class ResponsibilityReportTests(unittest.TestCase):
                 ("plakous", "src/test_model.rs"),
                 ("plakous-providers", "src/native_auth_fixture.rs"),
                 ("plakous-providers", "src/native_auth_fixture/custody.rs"),
+                ("plakous-providers", "src/test_http.rs"),
             },
         )
         facade = self.package("plakous")
@@ -100,6 +101,9 @@ class ResponsibilityReportTests(unittest.TestCase):
         provider_root = (ROOT / providers.relative("src/lib.rs")).read_text(encoding="utf-8")
         self.assertRegex(
             provider_root, r"(?s)#\[cfg\(all\(\s*test,.*?\)\)\]\s*mod native_auth_fixture;"
+        )
+        self.assertRegex(
+            provider_root, r"(?s)#\[cfg\(all\(\s*test,.*?\)\)\]\s*mod test_http;"
         )
         for name, relative in LOC.TEST_ONLY_EXTERNAL_SOURCES:
             self.assertTrue((ROOT / self.package(name).relative(relative)).is_file(), relative)

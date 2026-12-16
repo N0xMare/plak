@@ -588,21 +588,31 @@ class InstallScriptTests(unittest.TestCase):
 class PinInstallerTests(unittest.TestCase):
     def test_updates_both_commands_and_refuses_a_partial_edit(self) -> None:
         sample = f"curl -fsSL {pin_installer.BASE}/v0.0.4/install.sh | PLAK_VERSION=0.0.4 sh\n"
+        cargo = f'plakous = {{ git = "{pin_installer.REPO}", tag = "v0.0.4", features = ["sessions-sqlite"] }}\n'
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             first, second = [root / name for name in pin_installer.GUIDES]
+            embed = root / "docs/user-guide/embedding.md"
             second.parent.mkdir(parents=True)
-            first.write_text(sample)
+            first.write_text(sample + cargo)
             second.write_text(sample.replace("PLAK_VERSION=0.0.4", "PLAK_VERSION=wrong"))
+            embed.write_text(cargo)
             with self.assertRaisesRegex(ValueError, "exactly one tagged installer"):
                 pin_installer.update(root, "0.0.5")
-            self.assertEqual(first.read_text(), sample)
+            self.assertEqual(first.read_text(), sample + cargo)
             second.write_text(sample)
+            embed.write_text('plakous = { git = "https://github.com/N0xMare/plak" }\n')
+            with self.assertRaisesRegex(ValueError, "exactly one tagged plakous Cargo dependency"):
+                pin_installer.update(root, "0.0.5")
+            self.assertEqual(first.read_text(), sample + cargo)
+            self.assertEqual(second.read_text(), sample)
+            embed.write_text(cargo)
             with self.assertRaisesRegex(ValueError, "stable release"):
                 pin_installer.update(root, "0.0.5-rc.1")
             pin_installer.update(root, "0.0.5")
-            for path in (first, second):
-                self.assertEqual(path.read_text(), sample.replace("0.0.4", "0.0.5"))
+            self.assertEqual(first.read_text(), (sample + cargo).replace("0.0.4", "0.0.5"))
+            self.assertEqual(second.read_text(), sample.replace("0.0.4", "0.0.5"))
+            self.assertEqual(embed.read_text(), cargo.replace("0.0.4", "0.0.5"))
 
 
 class PackageReleaseTests(unittest.TestCase):

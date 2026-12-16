@@ -99,7 +99,7 @@ class PinnedCallbackPortTests(unittest.TestCase):
         facade = read("crates/plakous/src/subscriptions/codex.rs")
         self.assertRegex(
             facade,
-            r"#\[cfg\(test\)\]\s*\{\s*manager = manager\s*\.with_fixture_endpoints_for_tests\(fixture_transport\.map\(\|\(_, origin\)\| origin\)\);",
+            r"#\[cfg\(test\)\]\s+let manager = manager\s*\.with_fixture_endpoints_for_tests\(\s*subscriptions\s*\.codex_test_transport\s*\.as_ref\(\)\s*\.map\(\|\(_, origin\)\| origin\.clone\(\)\),\s*\);",
         )
         manager = read("crates/providers/plakous-providers/src/openai/native_auth/manager.rs")
         self.assertIn("self.endpoints.loopback_ports = &[0];", manager)

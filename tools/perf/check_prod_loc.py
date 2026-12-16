@@ -174,6 +174,7 @@ TEST_ONLY_EXTERNAL_SOURCES: frozenset[tuple[str, str]] = frozenset(
         ("plakous", "src/test_model.rs"),
         ("plakous-providers", "src/native_auth_fixture.rs"),
         ("plakous-providers", "src/native_auth_fixture/custody.rs"),
+        ("plakous-providers", "src/test_http.rs"),
     }
 )
 
