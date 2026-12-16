@@ -503,6 +503,7 @@ pub(super) fn clip_summary_input(
         return Ok(history.clone());
     };
     CanonicalHistory::new(rewrite_results(history, &[candidate])?)
+        .and_then(|clipped| clipped.without_invalidated_reasoning(history))
         .map_err(|_| invalid("clipped summary input is invalid"))
 }
 

@@ -116,7 +116,7 @@ pub(super) fn validate(
         || DurableCompactionIdentity::new(&request.operation_id, identity.source)?.workflow_id
             != identity.workflow_id
         || request.target_affinity_entropy != [0; 32]
-        || request.version != if request.replaced_results == 0 { 2 } else { 1 }
+        || request.version != 1
         || evidence.version != request.version
         || evidence.workflow_id != identity.workflow_id
         || evidence.source_checkpoint != source.id()

@@ -1249,52 +1249,56 @@ impl PreparedCheckpoint {
             checkpoint: Arc::clone(&authority.checkpoint),
             bundle: authority.bundle.clone(),
         };
-        let abandoned_turn = if let RecoveryVerdict::SettleWorkflow(closure) = verdict {
-            Box::pin(publish_workflow_closure(&mut owner, *closure, workflow)).await?;
-            None
-        } else {
-            let mut closure = verdict
-                .into_closure()?
-                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-            let check_scope = |checkpoint: &RuntimeCheckpoint| {
-                require_recoverable(checkpoint).map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Session,
-                        "checkpoint scope is not recoverable by this build",
-                    )
-                })
-            };
-            check_scope(&owner.checkpoint)?;
-            let command_id = closure.command_id().clone();
-            if Box::pin(recover_relay_round(
-                &mut owner,
-                &closure,
-                workflow.model,
-                workflow.clock,
-                barrier,
-                interrupt,
-            ))
-            .await?
-            {
-                closure = verdict_closure_at(&owner.checkpoint, barrier)?
+        let result: Result<Option<crate::runtime::AbandonedTurnReport>, AgentError> = async {
+            if let RecoveryVerdict::SettleWorkflow(closure) = verdict {
+                Box::pin(publish_workflow_closure(&mut owner, *closure, workflow)).await?;
+                Ok(None)
+            } else {
+                let mut closure = verdict
+                    .into_closure()?
                     .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+                let check_scope = |checkpoint: &RuntimeCheckpoint| {
+                    require_recoverable(checkpoint).map_err(|_| {
+                        AgentError::new(
+                            AgentErrorKind::Session,
+                            "checkpoint scope is not recoverable by this build",
+                        )
+                    })
+                };
+                check_scope(&owner.checkpoint)?;
+                let command_id = closure.command_id().clone();
+                if Box::pin(recover_relay_round(
+                    &mut owner,
+                    &closure,
+                    workflow.model,
+                    workflow.clock,
+                    barrier,
+                    interrupt,
+                ))
+                .await?
+                {
+                    closure = verdict_closure_at(&owner.checkpoint, barrier)?
+                        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+                }
+                let mut checkpoint_id = deterministic_checkpoint_id(owner.lease.owner(), 1)?;
+                if checkpoint_id == owner.checkpoint.id() {
+                    checkpoint_id = deterministic_checkpoint_id(owner.lease.owner(), 2)?;
+                }
+                recover_root_turn_publication(&mut owner, closure, checkpoint_id, Some(telemetry))
+                    .await?;
+                check_scope(&owner.checkpoint)?;
+                Ok(super::super::continuation::terminal_record_at_checkpoint(
+                    &owner.checkpoint,
+                    &command_id,
+                )?
+                .abandonment)
             }
-            let mut checkpoint_id = deterministic_checkpoint_id(owner.lease.owner(), 1)?;
-            if checkpoint_id == owner.checkpoint.id() {
-                checkpoint_id = deterministic_checkpoint_id(owner.lease.owner(), 2)?;
-            }
-            recover_root_turn_publication(&mut owner, closure, checkpoint_id, Some(telemetry))
-                .await?;
-            check_scope(&owner.checkpoint)?;
-            super::super::continuation::terminal_record_at_checkpoint(
-                &owner.checkpoint,
-                &command_id,
-            )?
-            .abandonment
-        };
+        }
+        .await;
         authority.checkpoint = owner.checkpoint;
         authority.bundle = owner.bundle;
         branch.head = owner.head;
+        let abandoned_turn = result?;
         Ok(Some(RootTurnRecovery { abandoned_turn }))
     }
 }

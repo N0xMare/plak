@@ -88,6 +88,9 @@ pub(super) fn turn_row(
         {
             Some(TurnRow::CompletedUnadded)
         }
+        (Kind::Effect, Action::EffectEvidenceRequired, State::ProvenNotDispatched(_)) => {
+            Some(TurnRow::EffectUnrun)
+        }
         (Kind::Effect, Action::EffectEvidenceRequired, _) => Some(TurnRow::EffectUncertain),
         (Kind::ProviderAttempt, Action::ProviderEvidenceRequired, _) => {
             Some(TurnRow::ProviderUncertain)

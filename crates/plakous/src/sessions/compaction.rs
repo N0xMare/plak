@@ -2,10 +2,9 @@ use super::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
     AgentSessionEndpointError, AgentSessions, AgentSessionsError, AgentSessionsErrorKind,
     CompactReason, CompactSessionOutcome, CompactSessionRequest, ContextQuery,
-    ContextStatusRequest, DurableCompactionReceipt, DurableCompactionRecoveryOutcome,
-    DurableSessionAddress, RecoveryRequiredReport, SessionBranchKey, SessionContextStatus,
-    SessionContextStatusKind, SessionLocator, SessionOperationId, SessionRuntimeBinding,
-    SessionWorkflowUnavailable, compaction_pending_user_input, runtime_error,
+    ContextStatusRequest, DurableCompactionReceipt, DurableSessionAddress, RecoveryRequiredReport,
+    SessionBranchKey, SessionContextStatus, SessionContextStatusKind, SessionLocator,
+    SessionOperationId, SessionWorkflowUnavailable, compaction_pending_user_input, runtime_error,
     validate_compaction_operation_id, validate_compaction_publication,
 };
 
@@ -120,10 +119,14 @@ impl AgentSessions {
                     feed_seq: None,
                 });
             }
-            Ok(DurableCompactionReceipt::Failed { .. }) => {
-                return self
-                    .finish_failed_compact(operation_id, locator, runtime)
-                    .await;
+            Ok(DurableCompactionReceipt::Failed { source, target }) => {
+                let (source, target) = validate_compaction_publication(locator, source, target)?;
+                return Ok(CompactSessionOutcome::Failed {
+                    operation_id,
+                    source,
+                    target,
+                    diagnostic: None,
+                });
             }
             Ok(DurableCompactionReceipt::Abandoned { source, target }) => {
                 let (source, target) = validate_compaction_publication(locator, source, target)?;
@@ -181,76 +184,6 @@ impl AgentSessions {
             .await;
         self.map_compact_outcome(operation_id, locator, outcome)
             .await
-    }
-
-    async fn finish_failed_compact(
-        &self,
-        operation_id: SessionOperationId,
-        locator: SessionLocator,
-        runtime: SessionRuntimeBinding,
-    ) -> Result<CompactSessionOutcome, AgentSessionsError> {
-        Ok(
-            match self
-                .continue_failed_compaction(&operation_id, locator, runtime)
-                .await?
-            {
-                DurableCompactionRecoveryOutcome::Compacted { source, target } => {
-                    let (source, target) =
-                        validate_compaction_publication(locator, source, target)?;
-                    CompactSessionOutcome::Compacted {
-                        operation_id,
-                        source,
-                        target,
-                        summary: None,
-                        feed_seq: None,
-                    }
-                }
-                DurableCompactionRecoveryOutcome::Failed { source, target } => {
-                    let (source, target) =
-                        validate_compaction_publication(locator, source, target)?;
-                    CompactSessionOutcome::Failed {
-                        operation_id,
-                        source,
-                        target,
-                        diagnostic: None,
-                    }
-                }
-                DurableCompactionRecoveryOutcome::RecoveryRequired(address) => {
-                    CompactSessionOutcome::RecoveryRequired {
-                        operation_id,
-                        recovery: self
-                            .load_recovery_required(SessionLocator::from_durable(address))
-                            .await?,
-                        diagnostic: None,
-                    }
-                }
-                _ => {
-                    return Err(AgentSessionsError::new(
-                        AgentSessionsErrorKind::Integrity,
-                        "unpaid continuation lost its finalized compaction receipt",
-                    ));
-                }
-            },
-        )
-    }
-
-    pub(super) async fn continue_failed_compaction(
-        &self,
-        operation_id: &SessionOperationId,
-        locator: SessionLocator,
-        runtime: SessionRuntimeBinding,
-    ) -> Result<DurableCompactionRecoveryOutcome, AgentSessionsError> {
-        let endpoint = self
-            .drivers
-            .endpoint(SessionBranchKey::new(locator.session_id, locator.branch_id));
-        Box::pin(self.runtime.continue_failed_compaction(
-            operation_id.as_str(),
-            locator.durable(),
-            runtime.builder,
-            endpoint,
-        ))
-        .await
-        .map_err(|error| runtime_error(&error))
     }
 
     pub(super) async fn map_compact_outcome(

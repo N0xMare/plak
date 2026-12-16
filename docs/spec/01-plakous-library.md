@@ -555,13 +555,13 @@ list/archive, flush and shutdown. SQL, connection and presentation/event state
 are not consumer authority. The memory, SQLite and Durable Object backends obey
 one law and run one conformance suite.
 
-**Each store has one writer by construction.** A hosted line's store belongs
-to its `Line` Durable Object, which runs one request at a time. A native SQLite
-store belongs to the one process that opened it: open takes an exclusive
-advisory lock on the database for the process lifetime, and a second process
-refuses with retryable typed `Busy` rather than competing. There are no leases,
-fences, heartbeats, revival or takeover. Within the process the driver is the
-only writer of its branch; other handles read immutable projections.
+**Each branch has one active writer by construction.** A hosted line's store
+belongs to its `Line` Durable Object, which runs one request at a time. A
+native SQLite store coordinates single-owner branch leases and process holder
+records so a live branch has one committing owner at a time, and an expired or
+crashed holder can be proven dead and taken over without waiting out a lease.
+Within the process the driver is the only writer of its branch; other handles
+read immutable projections.
 
 Every branch fixes one line and its head generation. New-line genesis,
 ordinary fork and new-line rebind start at generation one. A continuing rebind
@@ -664,21 +664,17 @@ Attached context reads and compact commands route to the registered driver,
 not a facade fallback. Projections and request vocabulary do not own
 execution or store I/O.
 
-Open verifies session, workspace, branch and runner, then rebinds the caller's
-current configuration to the stored history. Instructions, prompt templates,
-tool registry, exposure, presentations and context sources come from the
-caller and replace the stored ones without digest comparison; the change takes
-effect from the next request and may move the prompt-cache prefix once.
-Recorded calls to a tool that no longer exists stay in history as completed
-exchanges, and new calls to it fail validation. Open requires a compatible
-model and route: the same provider route, account and model family, so stored
-replay artifacts remain valid. Otherwise it refuses with the most specific
-`BindingChange` (`crates/core/agent/src/binding_change.rs`) and the caller
-uses explicit rebind (Section 5.7). Credentials, unavailable binding and
-storage failures have no binding change. Restore the completed context anchor
-only on a matching served binding; fork, rebind and compaction do not inherit
-it. OpenRouter compares wire admission projection, not catalog snapshot
-identity (Section 6.5).
+Open verifies session, workspace, branch and runner, adopts the persisted
+harness plan and tool semantics on a compatible builder, and requires a
+compatible model, route, projection and durable prefix. An explicit harness
+plan or tool presentation that disagrees with the persisted semantics refuses
+with `IncompatibleSession` or its named `BindingChange`
+(`crates/core/agent/src/binding_change.rs`), and the caller uses explicit
+rebind (Section 5.7). Credentials, unavailable binding and storage failures
+have no binding change. Restore the completed context anchor only on a
+matching served binding; fork, rebind and compaction do not inherit it.
+OpenRouter compares wire admission projection, not catalog snapshot identity
+(Section 6.5).
 
 `verify_open` runs the same admission and binding construction without
 writing, recovering or executing. Open exposes only the committed projection

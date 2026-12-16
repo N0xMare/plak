@@ -118,7 +118,7 @@ impl Repository {
         let control = self.executor.clone();
         blocking(move || {
             control.check()?;
-            match File::open(&path) {
+            match workspace::open_regular(&path) {
                 Ok(file) => hash(file, 16 * 1024 * 1024),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     Ok(sha256_hex(&[b"absent index"]))
@@ -240,7 +240,7 @@ fn canonical(path: &Path) -> Result<PathBuf, ChangesRefusal> {
 
 /// Reads a small Git metadata file; a missing one is `NotARepository`.
 fn read_small(path: &Path) -> Result<String, ChangesRefusal> {
-    let file = File::open(path).map_err(|error| {
+    let file = workspace::open_regular(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ChangesRefusal::NotARepository
         } else {

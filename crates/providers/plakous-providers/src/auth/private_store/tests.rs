@@ -292,3 +292,80 @@ fn a_same_account_login_refuses_another_account_before_writing()
     assert_eq!(replaced.account_binding().as_str(), "another-account");
     Ok(())
 }
+
+#[test]
+fn external_owner_lock_refuses_second_process_with_store_busy()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let lock_path = fixture.directory.path().join(".credentials.json.lock");
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600))?;
+    rustix::fs::flock(
+        &lock_file,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+
+    assert_eq!(
+        fixture.store().err(),
+        Some(PrivateStoreError::StoreBusy),
+        "another process holding the sibling owner lock must be refused with StoreBusy"
+    );
+
+    drop(lock_file);
+    assert!(fixture.store().is_ok());
+    Ok(())
+}
+
+#[cfg(feature = "auth-refresh")]
+#[test]
+fn dropped_claim_future_restores_unstarted_ready_record() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::future::Future;
+    use std::time::Duration;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(2)
+        .build()?
+        .block_on(async {
+            let fixture = Fixture::new()?;
+            let store = fixture.store()?;
+            let record = fixture.record(1, CredentialStatus::Ready, b"before")?;
+            store.initialize_selected(&record)?;
+
+            let fence = record.fence();
+            let mut claim_fut = Box::pin(store.try_begin_claim(&fence, false));
+            // Poll once so the blocking claim task is spawned, then drop the future
+            // before it can hand the claim back to the caller.
+            let pending = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(claim_fut.as_mut().poll(cx).is_pending())
+            })
+            .await;
+            drop(claim_fut);
+            assert!(pending, "claim write should be in flight on blocking pool");
+
+            let restored = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let fence = store
+                        .on_disk(PrivateCredentialStore::load)
+                        .await?
+                        .ok_or("missing record")?;
+                    if fence.status() == CredentialStatus::Ready {
+                        return Ok::<_, Box<dyn std::error::Error>>(fence);
+                    }
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await??;
+            assert_eq!(restored.status(), CredentialStatus::Ready);
+            assert_eq!(
+                store.acquire_ready(&restored)?.payload().expose_secret(),
+                b"before"
+            );
+            Ok(())
+        })
+}

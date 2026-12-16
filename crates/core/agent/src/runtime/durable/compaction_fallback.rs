@@ -3,21 +3,17 @@
 use super::compaction_recovery::{
     decode_compaction_failure_evidence, decode_paid_compaction_operations,
 };
-use super::{
-    DurableCompactionReceipt, DurableCompactionRecoveryOutcome, DurableSessionAddress,
-    DurableSessionRuntime,
-};
-use crate::runtime::AgentBuilder;
+use super::{DurableCompactionReceipt, DurableSessionAddress, DurableSessionRuntime};
 use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, store_call};
 use crate::runtime::compaction::{
     DurableCompactionIdentity, DurableCompactionRequestRecord, DurablePlaceholderRequestRecord,
 };
 use crate::{
-    AgentError, AgentErrorKind, AgentSessionEndpoint, DurableOperationKind, DurableOperationState,
+    AgentError, AgentErrorKind, DurableOperationKind, DurableOperationState,
     ReconstructiveComponent, RuntimeCheckpoint, SessionStoreError, StoredCheckpoint,
 };
 
-pub(in crate::runtime) fn failed_endpoint_request(
+fn failed_endpoint_request(
     checkpoint: &RuntimeCheckpoint,
     identity: DurableCompactionIdentity,
 ) -> Result<Option<DurableCompactionRequestRecord>, AgentError> {
@@ -119,26 +115,6 @@ impl DurableSessionRuntime {
             child_source,
         )?;
         Ok(DurableCompactionReceipt::Compacted { source, target })
-    }
-
-    #[doc(hidden)]
-    pub async fn continue_failed_compaction(
-        &self,
-        operation_id: &str,
-        source: DurableSessionAddress,
-        _builder: AgentBuilder,
-        _endpoint: Option<AgentSessionEndpoint>,
-    ) -> Result<DurableCompactionRecoveryOutcome, AgentError> {
-        let receipt = self.compaction_receipt(operation_id, source).await?;
-        match receipt {
-            DurableCompactionReceipt::Compacted { source, target } => {
-                Ok(DurableCompactionRecoveryOutcome::Compacted { source, target })
-            }
-            DurableCompactionReceipt::Failed { target, .. } => {
-                Ok(DurableCompactionRecoveryOutcome::Failed { source, target })
-            }
-            _ => Err(AgentError::from_store(SessionStoreError::IdentityConflict)),
-        }
     }
 }
 

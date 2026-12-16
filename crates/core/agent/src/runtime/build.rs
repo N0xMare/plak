@@ -1058,10 +1058,11 @@ fn adopt_persisted_tool_semantics(
             .manifest()
             .rehydrate_harness_plan()
             .map_err(runtime_manifest_error)?;
-        if builder.harness_plan.as_ref().is_some_and(|provided| {
-            provided.profile_id() != persisted_plan.profile_id()
-                || provided.tools() != persisted_plan.tools()
-        }) {
+        if builder
+            .harness_plan
+            .as_ref()
+            .is_some_and(|provided| provided != &persisted_plan)
+        {
             return Err(AgentError::new(
                 AgentErrorKind::IncompatibleSession,
                 "builder harness plan disagrees with durable semantics",

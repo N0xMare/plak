@@ -73,14 +73,30 @@ impl Driver {
             *no_eligible_detail = Some("no oversized consumed tool result");
             return Ok(AgentCompactSessionOutcome::NoEligibleRange);
         }
-        let (status, before, _) = self
+        let (status, before, _) = match self
             .measure_placeholder_successor_with_wire_digest(runtime, identity, 0, &source_history)
             .await
-            .map_err(|error| compact_runtime_endpoint_error(&error))?;
+        {
+            Ok(measured) => measured,
+            Err(error) if error.kind() == crate::AgentErrorKind::InvalidInput => {
+                *no_eligible_detail = Some("history cannot be lowered for overflow clipping");
+                return Ok(AgentCompactSessionOutcome::NoEligibleRange);
+            }
+            Err(error) => return Err(compact_runtime_endpoint_error(&error)),
+        };
         let occupancy_before = status.unanchored_occupancy_tokens();
-        let accepted = self
+        let accepted = match self
             .probe_placeholder_depth(runtime, identity, &source_history, &candidates, 1, pass)
-            .await?;
+            .await
+        {
+            Ok(accepted) => accepted,
+            Err(error) if error.kind() == crate::AgentErrorKind::InvalidInput => {
+                *no_eligible_detail =
+                    Some("overflow clip cannot merge into a native compaction item");
+                return Ok(AgentCompactSessionOutcome::NoEligibleRange);
+            }
+            Err(error) => return Err(compact_runtime_endpoint_error(&error)),
+        };
         let Some(accepted) = accepted.filter(|candidate| {
             u128::from(candidate.after.input_tokens()) * 100
                 < u128::from(before.input_tokens()) * 95
@@ -262,10 +278,8 @@ impl Driver {
         candidates: &[PlaceholderCandidate],
         count: usize,
         pass: PlaceholderPass,
-    ) -> Result<Option<AcceptedPlaceholders>, AgentSessionEndpointError> {
-        let successor = pass
-            .successor(history, candidates, count, identity.workflow_id)
-            .map_err(|error| compact_runtime_endpoint_error(&error))?;
+    ) -> Result<Option<AcceptedPlaceholders>, AgentError> {
+        let successor = pass.successor(history, candidates, count, identity.workflow_id)?;
         let (status, after, _) = self
             .measure_placeholder_successor_with_wire_digest(
                 runtime,
@@ -273,8 +287,7 @@ impl Driver {
                 count,
                 &successor.history,
             )
-            .await
-            .map_err(|error| compact_runtime_endpoint_error(&error))?;
+            .await?;
         if !matches!(status.kind(), ContextStatusKind::Fits { .. }) {
             return Ok(None);
         }

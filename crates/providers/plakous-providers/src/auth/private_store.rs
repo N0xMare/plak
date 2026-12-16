@@ -28,23 +28,33 @@ mod tests;
 const FORMAT_VERSION: u32 = 2;
 const MAX_RECORD_FILE_BYTES: u64 = 384 * 1024;
 
-#[derive(Default)]
 struct Slot {
     readers: usize,
     refreshing: bool,
+    _owner_lock: platform::OwnerLock,
 }
 
 type SharedSlot = Arc<Mutex<Slot>>;
 
-fn shared_slot(path: &Path) -> Result<SharedSlot, PrivateStoreError> {
-    static SLOTS: Mutex<BTreeMap<PathBuf, Weak<Mutex<Slot>>>> = Mutex::new(BTreeMap::new());
+fn shared_slot(
+    directory: &platform::DirectoryHandle,
+    record_name: &std::ffi::OsStr,
+) -> Result<SharedSlot, PrivateStoreError> {
+    static SLOTS: Mutex<BTreeMap<platform::SlotKey, Weak<Mutex<Slot>>>> =
+        Mutex::new(BTreeMap::new());
+    let key = platform::slot_key(directory, record_name)?;
     let mut slots = SLOTS.lock().map_err(|_| PrivateStoreError::LockFailed)?;
-    if let Some(slot) = slots.get(path).and_then(Weak::upgrade) {
+    if let Some(slot) = slots.get(&key).and_then(Weak::upgrade) {
         return Ok(slot);
     }
     slots.retain(|_, slot| slot.strong_count() != 0);
-    let slot = SharedSlot::default();
-    slots.insert(path.to_owned(), Arc::downgrade(&slot));
+    let owner_lock = platform::acquire_owner_lock(directory, record_name)?;
+    let slot = Arc::new(Mutex::new(Slot {
+        readers: 0,
+        refreshing: false,
+        _owner_lock: owner_lock,
+    }));
+    slots.insert(key, Arc::downgrade(&slot));
     Ok(slot)
 }
 
@@ -165,13 +175,16 @@ impl PrivateCredentialStore {
         {
             return Err(PrivateStoreError::InvalidPath);
         }
+        let directory = Arc::new(platform::open_private_directory(&path)?);
+        let record_name: OsString = name.into();
+        let slot = shared_slot(&directory, &record_name)?;
         Ok(Self {
-            directory: Arc::new(platform::open_private_directory(&path)?),
-            slot: shared_slot(&path)?,
-            record_name: name.into(),
             path,
+            directory,
+            record_name,
             profile_id,
             slot_id,
+            slot,
         })
     }
 

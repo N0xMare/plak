@@ -65,13 +65,13 @@ impl AgentSessions {
                     target,
                 });
             }
-            Ok(DurableCompactionReceipt::Failed { .. }) => {
-                let recovered = self
-                    .continue_failed_compaction(&operation_id, locator, runtime)
-                    .await?;
-                return self
-                    .present_compaction_recovery(operation_id, locator, recovered)
-                    .await;
+            Ok(DurableCompactionReceipt::Failed { source, target }) => {
+                let (source, target) = validate_compaction_publication(locator, source, target)?;
+                return Ok(RecoverSessionOutcome::Failed {
+                    operation_id,
+                    source,
+                    target,
+                });
             }
             Ok(DurableCompactionReceipt::Abandoned { source, target }) => {
                 let (source, target) = validate_compaction_publication(locator, source, target)?;

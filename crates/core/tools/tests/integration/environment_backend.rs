@@ -2853,3 +2853,33 @@ async fn cargo_package_in_a_discovery_ceiling_copy_lists_its_own_source() -> Res
     assert_eq!(fs::read(launch.path().join(".git/index"))?, before);
     Ok(())
 }
+
+#[tokio::test]
+async fn literal_prefix_glob_honours_root_gitignore_directory_rules()
+-> Result<(), Box<dyn std::error::Error>> {
+    let workspace = tempfile::tempdir()?;
+    fs::write(workspace.path().join(".gitignore"), "target/\n")?;
+    fs::create_dir_all(workspace.path().join("target/debug"))?;
+    fs::write(workspace.path().join("target/lib.rs"), b"needle\n")?;
+    fs::write(workspace.path().join("target/debug/nested.rs"), b"needle\n")?;
+    let environment = fake(workspace.path(), 2, ExecutionEnvironmentLimits::default())?;
+    for glob in ["target/*.rs", "target/debug/*.rs"] {
+        let queried = environment
+            .query_repository(
+                RepositoryQuery::new(
+                    ".",
+                    b"needle".to_vec(),
+                    RepositoryMatchCase::Sensitive,
+                    RepositoryQueryLimits::new(16, 32, 1024, 4096, 16, 128, 1024)?,
+                )?
+                .with_path_glob(glob)?,
+                control(),
+            )
+            .await?;
+        assert!(
+            queried.matches().is_empty(),
+            "ignored directory must not leak through literal-prefix glob {glob}"
+        );
+    }
+    Ok(())
+}

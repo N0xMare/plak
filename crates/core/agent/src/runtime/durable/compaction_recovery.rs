@@ -295,7 +295,13 @@ impl DurableSessionRuntime {
                         .await?;
                         return Ok(DurableCompactionRecoveryOutcome::Failed { source, target });
                     }
-                    WorkflowRow::PublishRecordedFailure(_) => return Ok(unavailable),
+                    WorkflowRow::PublishRecordedFailure(error) => {
+                        let target = recovery_fail_compaction(
+                            &mut owner, identity, compaction, provider, &request, None, &error,
+                        )
+                        .await?;
+                        return Ok(DurableCompactionRecoveryOutcome::Failed { source, target });
+                    }
                 }
             };
             // The recovered fold gets the note the live publication would

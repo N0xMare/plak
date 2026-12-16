@@ -264,7 +264,8 @@ pub(super) fn read_workspace_sync(
     }
     let mut reader = CancellationReader::new(&mut file, control);
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-    reader
+    (&mut reader)
+        .take(MAX_WORKSPACE_FILE_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| reader.error(io_error("workspace file read failed")))?;
     if FileObservation::of(&file)? != opened
@@ -505,7 +506,7 @@ fn verify_expected_file_state(
 struct CancellationReader<'a> {
     inner: &'a mut fs::File,
     control: &'a OperationContext,
-    cancelled: bool,
+    control_error: Option<ExecutionBackendError>,
 }
 
 impl<'a> CancellationReader<'a> {
@@ -513,27 +514,20 @@ impl<'a> CancellationReader<'a> {
         Self {
             inner,
             control,
-            cancelled: false,
+            control_error: None,
         }
     }
 
-    /// The error for a failed read: cancellation when that stopped it.
-    fn error(&self, otherwise: ExecutionBackendError) -> ExecutionBackendError {
-        if self.cancelled {
-            backend_error(
-                ExecutionBackendErrorKind::Cancelled,
-                "execution environment operation was cancelled",
-            )
-        } else {
-            otherwise
-        }
+    /// The error for a failed read: cancellation or timeout when that stopped it.
+    fn error(&mut self, otherwise: ExecutionBackendError) -> ExecutionBackendError {
+        self.control_error.take().unwrap_or(otherwise)
     }
 }
 
 impl Read for CancellationReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if check_workspace_control(self.control).is_err() {
-            self.cancelled = true;
+        if let Err(error) = check_workspace_control(self.control) {
+            self.control_error = Some(error);
             Err(std::io::Error::other("workspace operation cancelled"))
         } else {
             self.inner.read(buffer)

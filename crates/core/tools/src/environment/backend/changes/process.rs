@@ -141,6 +141,7 @@ fn command(program: &Path, cwd: &Path, path: &std::ffi::OsStr) -> Command {
         .env("GIT_CEILING_DIRECTORIES", cwd.parent().unwrap_or(cwd))
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("--no-pager")
         .arg("--no-optional-locks");

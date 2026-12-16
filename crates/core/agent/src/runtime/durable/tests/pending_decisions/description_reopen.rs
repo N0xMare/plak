@@ -91,8 +91,8 @@ async fn base_sealed_file_descriptors_refuse_new_descriptions_without_rewriting_
         .await;
     let error = result.err().ok_or("description drift silently reopened")?;
     assert_eq!(
-        error.binding_change(),
-        Some(&crate::BindingChange::ToolPresentation)
+        error.message(),
+        "builder harness plan disagrees with durable semantics"
     );
     assert_eq!(
         store.load_branch(address.session(), "test").await?.head(),

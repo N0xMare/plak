@@ -53,6 +53,34 @@ impl Drop for AbortQueued {
     }
 }
 
+/// Restores an unstarted refresh claim if the caller's future is dropped while
+/// the blocking-pool claim write is returning, so a never-sent credential does
+/// not stay durably quarantined as Unknown.
+struct UnstartedHandoff {
+    store: PrivateCredentialStore,
+    runtime: tokio::runtime::Handle,
+    claim: Option<RefreshClaim>,
+}
+
+impl UnstartedHandoff {
+    fn into_claim(mut self) -> RefreshClaim {
+        self.claim
+            .take()
+            .unwrap_or_else(|| unreachable!("unstarted claim already taken"))
+    }
+}
+
+impl Drop for UnstartedHandoff {
+    fn drop(&mut self) {
+        if let Some(claim) = self.claim.take() {
+            let store = self.store.clone();
+            drop(self.runtime.spawn_blocking(move || {
+                let _ = store.restore_refresh_definitely_not_started(claim);
+            }));
+        }
+    }
+}
+
 impl ClaimedHttpResponse {
     /// Returns the wire status without interpreting it.
     #[must_use]
@@ -147,8 +175,17 @@ impl PrivateCredentialStore {
         reclaim: bool,
     ) -> Result<RefreshClaim, PrivateStoreError> {
         let expected = expected.clone();
-        self.on_disk(move |store| store.claim(&expected, reclaim))
-            .await
+        let runtime = tokio::runtime::Handle::current();
+        self.on_disk(move |store| {
+            let claim = store.claim(&expected, reclaim)?;
+            Ok(UnstartedHandoff {
+                store: store.clone(),
+                runtime,
+                claim: Some(claim),
+            })
+        })
+        .await
+        .map(UnstartedHandoff::into_claim)
     }
 
     pub async fn execute_claimed_http(

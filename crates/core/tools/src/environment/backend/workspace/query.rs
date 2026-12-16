@@ -71,6 +71,18 @@ pub(super) fn query_repository(
     if query.list_depth.is_some() && is_ignored(&root_ignores, &walk_root, start.is_dir()) {
         return Ok(empty_repository_query_result(0));
     }
+    if pruned {
+        let mut cursor = query.root().to_path_buf();
+        let tail = walk_root.strip_prefix(query.root()).unwrap_or(&walk_root);
+        let components: Vec<_> = tail.components().collect();
+        for (index, component) in components.iter().enumerate() {
+            cursor.push(component);
+            let is_dir = index + 1 < components.len() || start.is_dir();
+            if is_ignored(&root_ignores, &cursor, is_dir) {
+                return Ok(empty_repository_query_result(0));
+            }
+        }
+    }
     let mut walk = Walk::default();
     if start.is_file() {
         walk.files.push(DiscoveredRepositoryFile {

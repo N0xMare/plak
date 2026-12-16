@@ -1904,9 +1904,11 @@ The coding matrix test (`crates/plakous/src/coding/tests.rs`) also holds
 the base instruction at or under 350 approximate tokens and the Direct
 coding core, the base plus the six coding tools' descriptions and schemas,
 at or under 1,600, on every protocol, composition and role.
-Reopen binds the caller's current tool descriptions without digest refusal
-(chapter 01 section 5.4). Chapter 05 section 2.5 owns how a gate applies
-these budgets. A wording change that would exceed a budget does not ship.
+Mutation descriptions are part of compiled tool identities; exact reopen
+adopts persisted tool semantics and refuses a mismatched projection or
+explicit harness plan (chapter 01 section 5.4). Chapter 05 section 2.5 owns
+how a gate applies these budgets. A wording change that would exceed a budget
+does not ship.
 
 ## 7. Usage
 

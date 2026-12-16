@@ -275,10 +275,6 @@ pub struct SessionViewState {
     /// Set by a behind-retention rebuild: the cursor proves nothing below
     /// this sequence.
     pub retained_from: Option<u64>,
-    /// Immutable semantic state covers the imported native cut through this sequence.
-    /// Its empty native window is not evidence that still-owed intents were pruned.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub imported_through: Option<u64>,
     /// A behind-retention history seed already contains prose through this
     /// feed sequence. Retained facts still derive usage, calls and counters.
     #[serde(skip_serializing_if = "Option::is_none")]

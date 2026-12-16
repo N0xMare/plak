@@ -1,7 +1,7 @@
 //! Descriptor-relative private files and atomic publication.
 
 use base64::Engine as _;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::MetadataExt as _;
@@ -13,11 +13,50 @@ use super::{
     MAX_RECORD_FILE_BYTES, PrivateCredentialStore, PrivateStoreError,
     record::{decode_record, encode_record},
 };
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
 
 use crate::auth::{CredentialRecord, CredentialStatus, RecordAge};
 
 pub(super) type DirectoryHandle = File;
+pub(super) type SlotKey = (u64, u64, OsString);
+pub(super) type OwnerLock = File;
+
+pub(super) fn slot_key(
+    directory: &DirectoryHandle,
+    record_name: &OsStr,
+) -> Result<SlotKey, PrivateStoreError> {
+    let metadata = directory
+        .metadata()
+        .map_err(|_| PrivateStoreError::UnsafeDirectory)?;
+    Ok((metadata.dev(), metadata.ino(), record_name.to_owned()))
+}
+
+/// Acquires one non-blocking exclusive process-lifetime lock on a sibling file
+/// so two processes cannot refresh the same rotating-token slot concurrently.
+pub(super) fn acquire_owner_lock(
+    directory: &DirectoryHandle,
+    record_name: &OsStr,
+) -> Result<OwnerLock, PrivateStoreError> {
+    let name = record_name.to_str().ok_or(PrivateStoreError::InvalidPath)?;
+    let lock_name = format!(".{name}.lock");
+    let descriptor = rustix::fs::openat(
+        directory,
+        &lock_name,
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(|_| PrivateStoreError::UnsafeDirectory)?;
+    let file = File::from(descriptor);
+    let metadata = file
+        .metadata()
+        .map_err(|_| PrivateStoreError::UnsafeRecord)?;
+    validate_file(&metadata)?;
+    match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(file),
+        Err(rustix::io::Errno::WOULDBLOCK) => Err(PrivateStoreError::StoreBusy),
+        Err(_) => Err(PrivateStoreError::LockFailed),
+    }
+}
 
 pub(super) fn open_private_directory(path: &Path) -> Result<DirectoryHandle, PrivateStoreError> {
     let parent = path.parent().ok_or(PrivateStoreError::InvalidPath)?;
@@ -198,7 +237,7 @@ fn validate_file(metadata: &Metadata) -> Result<(), PrivateStoreError> {
     Ok(())
 }
 
-fn temporary_name(record_name: &std::ffi::OsStr) -> Result<OsString, PrivateStoreError> {
+fn temporary_name(record_name: &OsStr) -> Result<OsString, PrivateStoreError> {
     let mut random = [0_u8; 18];
     getrandom::fill(&mut random).map_err(|_| PrivateStoreError::RandomnessUnavailable)?;
     let suffix = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random);
