@@ -1,6 +1,8 @@
+#[cfg(feature = "test-hooks")]
+use super::AtomicUsize;
 use super::{
-    AtomicBool, AtomicUsize, ContentBlock, ConversationItem, DurableOperationState,
-    FrozenToolRegistry, Ordering, TestResult, ToolRegistryBuilder, TurnResult,
+    AtomicBool, ContentBlock, ConversationItem, DurableOperationState, FrozenToolRegistry,
+    Ordering, TestResult, ToolRegistryBuilder, TurnResult,
 };
 
 pub(super) async fn wait_for_scheduler_fact(fact: &AtomicBool) {
@@ -9,6 +11,7 @@ pub(super) async fn wait_for_scheduler_fact(fact: &AtomicBool) {
     }
 }
 
+#[cfg(feature = "test-hooks")]
 pub(super) async fn wait_for_scheduler_count(count: &AtomicUsize, expected: usize) {
     while count.load(Ordering::Acquire) < expected {
         tokio::task::yield_now().await;

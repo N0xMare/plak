@@ -672,7 +672,9 @@ run_group() {
         echo "== clippy: $package alone =="
         targets=(--lib --bins)
         standalone_features=()
-        if [[ "$package" == plakd-core || " ${supported_packages[*]} " == *" $package "* ]]; then
+        if [[ "$package" == plak || "$package" == plak-gateway || "$package" == plak-runner ]]; then
+          targets=(--bins)
+        elif [[ "$package" == plakd-core || " ${supported_packages[*]} " == *" $package "* ]]; then
           targets=(--all-targets)
         fi
         if [[ "$package" == plakous-runner ]]; then standalone_features=(--features native); fi

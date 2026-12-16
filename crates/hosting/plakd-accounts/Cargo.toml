@@ -20,7 +20,7 @@ neutral = false
 # Account identity is portable (the hosted Worker parses it too); the home's
 # files are native only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 zeroize.workspace = true
 # `api-keys`: the API-key store's staging sweep and fingerprints; `usage`:
 # the model's allowance types. A runner machine needs neither.
