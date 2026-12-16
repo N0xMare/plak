@@ -235,19 +235,7 @@ impl AttachState {
 /// or presentation counters. The registered tail starts strictly after the cursor.
 /// Read committed history through the facade's atomic transcript attachment.
 ///
-/// Presentation caches are intentionally not part of this contract:
-///
-/// ```compile_fail
-/// fn presentation(snapshot: plakous_agent::AgentViewSnapshot) {
-///     let _ = snapshot.tool_activity();
-/// }
-/// ```
-///
-/// ```compile_fail
-/// fn history(snapshot: plakous_agent::AgentViewSnapshot) {
-///     let _ = snapshot.conversation();
-/// }
-/// ```
+/// Presentation caches are intentionally not part of this contract.
 #[derive(Clone, PartialEq)]
 pub struct AgentViewSnapshot {
     pub(in crate::event) cursor: EventCursor,

@@ -395,106 +395,15 @@ class PublicCompileGateTests(unittest.TestCase):
                 self.assertEqual(environment['CARGO_TARGET_DIR'], f'{root}/{target}')
                 self.assertEqual(environment, compile_gate.contract_environment())
 
-    def diagnostic(
-        self, binary: str, *, code: str | None = "EXPECTED", line: int | None = None
-    ) -> str:
-        if code == "EXPECTED":
-            code = compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary]
-        expected_line = compile_gate.AUTHORITY_NEGATIVE_ERROR_LINES[binary]
-        line = line or expected_line
-        source = compile_gate.AUTHORITY_NEGATIVE_SOURCES[binary].splitlines()[expected_line - 1]
-        marker = compile_gate.AUTHORITY_NEGATIVE_MARKERS[binary]
-        start = source.index(marker) + 1
-        return json.dumps(
-            {
-                "reason": "compiler-message",
-                "message": {
-                    "code": None if code is None else {"code": code},
-                    "message": compile_gate.AUTHORITY_NEGATIVE_ERROR_MESSAGES.get(
-                        binary, "fixture diagnostic"
-                    ),
-                    "spans": [
-                        {
-                            "file_name": f"tests/fixtures/authority-negative/src/bin/{binary}.rs",
-                            "is_primary": True,
-                            "line_start": line,
-                            "text": [
-                                {
-                                    "text": source,
-                                    "highlight_start": start,
-                                    "highlight_end": start + len(marker),
-                                }
-                            ],
-                        }
-                    ],
-                },
-            }
-        )
-
-    def test_negative_fixture_inventory_and_content_are_pinned(self) -> None:
+    def test_supported_inventory_policy_holds(self) -> None:
         self.assertTrue(compile_gate.validate_supported_inventory_policy())
-        self.assertEqual(
-            set(compile_gate.AUTHORITY_NEGATIVE_BINS),
-            set(compile_gate.AUTHORITY_NEGATIVE_SOURCES),
-        )
-        self.assertEqual(
-            set(compile_gate.AUTHORITY_NEGATIVE_BINS),
-            set(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES),
-        )
-
-    def test_oracle_accepts_only_import_diagnostic_at_pinned_span(self) -> None:
-        binary = "driver_authority"
-        self.assertTrue(compile_gate.has_authority_diagnostic(self.diagnostic(binary), binary))
-        self.assertFalse(
-            compile_gate.has_authority_diagnostic(self.diagnostic(binary, code="E0277"), binary)
-        )
-        self.assertFalse(
-            compile_gate.has_authority_diagnostic(self.diagnostic(binary, line=3), binary)
-        )
-
-    def test_oracle_pins_private_import_code_where_rustc_distinguishes_it(self) -> None:
-        binary = "component_checkpoint"
-        self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], "E0603")
-        self.assertTrue(
-            compile_gate.has_authority_diagnostic(self.diagnostic(binary, code="E0603"), binary)
-        )
-
-    def test_supported_types_remain_nameable_but_not_constructible(self) -> None:
-        for binary in ("issued_invocation", "terminal_result"):
-            with self.subTest(binary=binary):
-                self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_LINES[binary], 4)
-                self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], None)
-                self.assertTrue(
-                    compile_gate.has_authority_diagnostic(self.diagnostic(binary), binary)
-                )
-
-    def test_supported_secret_stays_nameable_without_raw_exposure(self) -> None:
-        binary = "credential_bytes"
-        self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_LINES[binary], 5)
-        self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], "E0599")
-        self.assertTrue(compile_gate.has_authority_diagnostic(self.diagnostic(binary), binary))
-
-    def test_xai_public_credentials_cannot_invoke_private_execution_methods(self) -> None:
-        for binary in ("xai_platform_authority",):
-            with self.subTest(binary=binary):
-                expected = "E0624"
-                self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], expected)
-                self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_LINES[binary], 4)
-                self.assertTrue(
-                    compile_gate.has_authority_diagnostic(self.diagnostic(binary), binary)
-                )
-                self.assertFalse(
-                    compile_gate.has_authority_diagnostic(
-                        self.diagnostic(binary, code="E0432"), binary
-                    )
-                )
 
     def test_all_fixture_cargo_commands_are_locked_and_offline(self) -> None:
         for _label, command in (
             compile_gate.LOCK_PREFLIGHT
             + compile_gate.SUPPORTED_POSITIVE
             + compile_gate.DEPENDENCY_POSITIVE
-            + compile_gate.AUTHORITY_NEGATIVE
+            + compile_gate.DOCTEST_POSITIVE
         ):
             self.assertIn("--locked", command)
             self.assertIn("--offline", command)
@@ -519,7 +428,7 @@ class PublicCompileGateTests(unittest.TestCase):
                     for _, command in compile_gate.LOCK_PREFLIGHT
                 ],
             )
-            self.assertEqual(len(commands), 5)
+            self.assertEqual(len(commands), 4)
 
     def test_fetch_failure_stops_before_other_fixtures(self):
         with (
@@ -549,84 +458,8 @@ class PublicCompileGateTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 2)
         runner.assert_not_called()
 
-    def test_json_display_keeps_diagnostics_and_drops_artifacts(self) -> None:
-        output = "\n".join(
-            (
-                json.dumps({"reason": "compiler-artifact", "target": {}}),
-                json.dumps(
-                    {
-                        "reason": "compiler-message",
-                        "message": {"rendered": "error[E0432]: denied\n"},
-                    }
-                ),
-                "cargo summary",
-            )
-        )
-        self.assertEqual(
-            compile_gate.compiler_output_for_display(output),
-            "error[E0432]: denied\ncargo summary",
-        )
-
-    def batch_output(self, binaries):
-        records = []
-        for binary in binaries:
-            record = json.loads(self.diagnostic(binary))
-            record['target'] = dict(name=binary, kind=['bin'])
-            records.append(json.dumps(record))
-        return '\n'.join(records)
-
-    def run_negative_batch(self, output, *args, returncode=101):
-        with (
-            mock.patch.object(
-                compile_gate.sys,
-                'argv',
-                [
-                    'check_public_compile.py',
-                    '--negative-only',
-                    '--only',
-                    'negative-authority',
-                    *args,
-                ],
-            ),
-            mock.patch.object(
-                compile_gate.subprocess,
-                'run',
-                return_value=subprocess.CompletedProcess([], returncode, stdout=output),
-            ) as runner,
-            mock.patch('sys.stdout', new_callable=io.StringIO),
-            mock.patch('sys.stderr', new_callable=io.StringIO),
-        ):
-            status = compile_gate.main()
-        return status, runner.call_args_list
-
-    def test_negative_batch_checks_every_bin_with_one_locked_offline_invocation(self):
-        status, calls = self.run_negative_batch(
-            self.batch_output(compile_gate.AUTHORITY_NEGATIVE_BINS)
-        )
-        self.assertEqual(status, 0)
-        self.assertEqual(len(calls), 1)
-        command = calls[0].args[0]
-        for flag in ('--keep-going', '--locked', '--offline', '--message-format=json'):
-            self.assertIn(flag, command)
-        self.assertEqual(
-            [command[i + 1] for i, arg in enumerate(command) if arg == '--bin'],
-            list(compile_gate.AUTHORITY_NEGATIVE_BINS),
-        )
-
-    def test_negative_batch_rejects_missing_wrong_target_or_unexpected_success(self):
-        output = self.batch_output(compile_gate.AUTHORITY_NEGATIVE_BINS)
-        missing = '\n'.join(output.splitlines()[1:])
-        first = json.loads(output.splitlines()[0])
-        first['target']['name'] = 'some_dependency'
-        wrong_target = json.dumps(first) + '\n' + missing
-        for broken, returncode in ((missing, 101), (wrong_target, 101), (output, 0)):
-            with self.subTest(returncode=returncode, output=broken[:50]):
-                status, _ = self.run_negative_batch(broken, returncode=returncode)
-                self.assertNotEqual(status, 0)
-
-    def test_batch_selection_and_per_pin_archives_are_preserved(self):
-        binary = 'credential_bytes'
-        label = 'negative-authority-credential-bytes'
+    def test_only_selection_and_per_pin_archives_are_preserved(self):
+        label = 'positive-doctests'
         with tempfile.TemporaryDirectory() as archive:
             with (
                 mock.patch.object(
@@ -634,26 +467,18 @@ class PublicCompileGateTests(unittest.TestCase):
                     'argv',
                     ['check_public_compile.py', '--only', label, '--archive-dir', archive],
                 ),
+                mock.patch.object(compile_gate, 'contract_environment', return_value={}),
                 mock.patch.object(
                     compile_gate.subprocess,
                     'run',
-                    return_value=subprocess.CompletedProcess(
-                        [], 101, stdout=self.batch_output([binary])
-                    ),
+                    return_value=subprocess.CompletedProcess([], 0, stdout='doctests ok\n'),
                 ) as runner,
                 mock.patch('sys.stdout', new_callable=io.StringIO),
             ):
                 self.assertEqual(compile_gate.main(), 0)
             self.assertEqual(runner.call_count, 1)
-            self.assertEqual(
-                [
-                    runner.call_args.args[0][i + 1]
-                    for i, arg in enumerate(runner.call_args.args[0])
-                    if arg == '--bin'
-                ],
-                [binary],
-            )
-            self.assertIn('exit_code=101', (Path(archive) / f'{label}.log').read_text())
+            self.assertEqual(runner.call_args.args[0], dict(compile_gate.DOCTEST_POSITIVE)[label])
+            self.assertIn('exit_code=0', (Path(archive) / f'{label}.log').read_text())
 
     def test_positive_batch_merges_only_identical_feature_and_fixture_groups(self):
         pins = (

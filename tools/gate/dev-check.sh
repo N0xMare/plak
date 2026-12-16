@@ -737,7 +737,7 @@ run_group() {
     contracts)
       echo "== crates.io cohort packaging rehearsal =="
       nice -n 5 python3 tools/release/crates_registry.py
-      echo "== positive/negative public compile contracts =="
+      echo "== public compile contracts =="
       nice -n 5 python3 tools/gate/check_public_compile.py ;;
     tooling)
       local tooling_status=0 binding_status=0

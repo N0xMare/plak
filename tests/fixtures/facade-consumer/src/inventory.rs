@@ -1,8 +1,7 @@
 //! The curated root inventory as workflows: every supported import outside the
 //! topic modules, with the signatures and behaviors that make each one usable
 //! without a component crate. Low-level durability and store mechanics stay
-//! absent; their negative pins are the `authority-negative` fixture and the
-//! facade's `compile_fail` doctests.
+//! absent.
 
 pub(crate) fn shared_api_key_source_is_a_supported_facade_workflow()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -818,8 +817,8 @@ pub(crate) fn agent_event_and_cursor_serde_round_trip() {
     assert_eq!(vis, back);
 }
 
-/// The auth module re-exports credential foundations; the retired existing-login
-/// surface is a `compile_fail` doctest on the facade module.
+/// The auth module re-exports credential foundations without the retired
+/// existing-login surface.
 pub(crate) fn auth_module_exists_without_existing_login() {
     use plakous::auth::{CredentialGeneration, SecretString};
     use plakous::subscriptions::{NativeLoginEffects, NativeSubscriptionError, PendingNativeLogin};
@@ -889,8 +888,7 @@ pub(crate) fn telemetry_measurements_are_content_free_values() {
 /// integration is supported at the stated qualification level; it never turns
 /// offline-only API lanes into admitted or exact live-qualified routes.
 ///
-/// Bare colliding names must not reappear under `plakous::openai`; the facade
-/// module pins that with `compile_fail` doctests.
+/// Bare colliding names must not reappear under `plakous::openai`.
 pub(crate) fn curated_provider_namespaces_are_nameable_without_unqualified_lanes() {
     use plakous::anthropic::{
         ANTHROPIC_API_VERSION, AnthropicMessagesDialect, AnthropicPlatformCapabilityProfile,

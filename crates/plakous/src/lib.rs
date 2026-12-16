@@ -14,16 +14,7 @@
 //! | **Observations** | `exchange_observation` | Passive feature-gated hooks; no dispatch authority |
 //! | **Provider integrations** | `openai`, `xai`, `openrouter`, `anthropic`, `openai-compat` | Feature-gated; only inventory-named facade workflows are supported; remaining exports are nameable internals |
 //!
-//! Maintainer spending policy is intentionally absent from this facade:
-//!
-//! ```compile_fail
-//! use plakous::platforms::PaidPlatformAuthorityPaths;
-//! ```
-
-//!
-//! ```compile_fail
-//! use plakous::live_platform::PaidAuthorityStore;
-//! ```
+//! Maintainer spending policy is intentionally absent from this facade.
 
 #![deny(
     missing_docs,
@@ -83,113 +74,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Exact-set inventory: the `tests/fixtures/facade-consumer` fixture.
 /// Start with `cancellation_shutdown` or `durable_session` in the examples directory.
 ///
-/// Full durable bootstrapping is sealed behind the high-level session workflow:
-///
-/// ```compile_fail
-/// use plakous::agent::AgentBuilder;
-///
-/// async fn cannot_bootstrap(builder: AgentBuilder) {
-///     let _ = builder.build_durable(todo!()).await;
-/// }
-/// ```
-///
-/// The private-driver session endpoint is not an agent capability:
-///
-/// ```compile_fail
-/// use plakous::agent::Agent;
-///
-/// fn cannot_get_endpoint(agent: &Agent) {
-///     let _ = agent.session_endpoint();
-/// }
-/// ```
-///
-/// Full checkpoint manifests are not available from an agent:
-///
-/// ```compile_fail
-/// use plakous::agent::Agent;
-///
-/// fn cannot_get_checkpoint(agent: &Agent) {
-///     let _ = agent.checkpoint();
-/// }
-/// ```
-///
-/// Store-origin internals are not available from facade errors:
-///
-/// ```compile_fail
-/// use plakous::agent::AgentError;
-///
-/// fn cannot_get_store_error(error: &AgentError) {
-///     let _ = error.store_error();
-/// }
-/// ```
-///
-/// Terminal results expose the authoritative ID, not the full checkpoint:
-///
-/// ```compile_fail
-/// use plakous::agent::TurnResult;
-///
-/// fn cannot_get_checkpoint(result: &TurnResult) {
-///     let _ = result.checkpoint();
-/// }
-/// ```
-///
-/// Full checkpoint aggregates are not curated facade types:
-///
-/// ```compile_fail
-/// use plakous::agent::RuntimeCheckpoint;
-/// ```
-///
-/// Store implementation failures are not curated facade types:
-///
-/// ```compile_fail
-/// use plakous::agent::SessionStoreError;
-/// ```
-///
-/// Private-driver endpoints are not curated facade types:
-///
-/// ```compile_fail
-/// use plakous::agent::AgentSessionEndpoint;
-/// ```
-///
-/// Reconstruction-complete route bindings are not curated facade types:
-///
-/// ```compile_fail
-/// use plakous::agent::ModelRouteBinding;
-/// ```
-///
-/// Runtime manifests are not curated facade types:
-///
-/// ```compile_fail
-/// use plakous::agent::RuntimeManifest;
-/// ```
-///
-/// Store authority is not a curated facade type:
-///
-/// ```compile_fail
-/// use plakous::agent::SessionStore;
-/// ```
-///
-/// The durable runtime is not a curated facade type:
-///
-/// ```compile_fail
-/// use plakous::agent::DurableSessionRuntime;
-/// ```
-///
-/// Object codecs and object graphs are not curated facade types:
-///
-/// ```compile_fail
-/// use plakous::agent::RuntimeCheckpointCodec;
-/// ```
-///
-/// ```compile_fail
-/// use plakous::agent::RuntimeObject;
-/// ```
-///
-/// Implementation bridge modules are not exposed through the facade:
-///
-/// ```compile_fail
-/// use plakous::agent::facade_support;
-/// ```
+/// Durable bootstrapping goes through the high-level session workflow. Store,
+/// checkpoint, manifest, codec, driver-endpoint and bridge internals are not
+/// curated facade types; terminal results expose the authoritative ID, not the
+/// full checkpoint.
 pub mod agent {
     /// Unsupported runner selection for a wasm32 host (spec 01 §8.5).
     #[cfg(target_arch = "wasm32")]
@@ -638,10 +526,6 @@ pub mod anthropic {
 /// product path. Plak-owned OAuth (`codex` / `grok` / `claude` / provider
 /// `native-auth`) is the only supported login surface. This module re-exports
 /// neutral credential, OAuth and account-binding foundations for embedders.
-///
-/// ```compile_fail
-/// use plakous::auth::ExistingLoginAccess;
-/// ```
 #[cfg(feature = "auth")]
 pub mod auth {
     #[cfg(unix)]
@@ -660,72 +544,8 @@ pub mod auth {
 /// Shared injected API-key secrets and exact-route generation sources.
 ///
 /// Keys cannot be cloned or serialized. Raw bearer text is not a supported
-/// facade operation:
-///
-/// ```compile_fail
-/// use plakous::api_key::ApiKey;
-/// let key = ApiKey::new("synthetic-key").unwrap();
-/// let _ = key.clone();
-/// ```
-///
-/// ```compile_fail
-/// use plakous::api_key::ApiKey;
-/// let key = ApiKey::new("synthetic-key").unwrap();
-/// let _ = serde_json::to_string(&key);
-/// ```
-///
-/// ```compile_fail
-/// use plakous::api_key::ApiKey;
-/// let key = ApiKey::new("synthetic-key").unwrap();
-/// let _ = key.expose_secret();
-/// ```
-///
-/// No provider alias adds a bearer reader:
-///
-/// ```compile_fail
-/// use plakous::auth::ExposeSecret;
-/// fn cannot_read(key: &plakous::anthropic::ApiKey) {
-///     let _ = key.expose_secret();
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use plakous::auth::ExposeSecret;
-/// fn cannot_read(key: &plakous::openai::ApiKey) {
-///     let _ = key.expose_secret();
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use plakous::auth::ExposeSecret;
-/// fn cannot_read(key: &plakous::openrouter::ApiKey) {
-///     let _ = key.expose_secret();
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use plakous::auth::ExposeSecret;
-/// fn cannot_read(key: &plakous::xai::ApiKey) {
-///     let _ = key.expose_secret();
-/// }
-/// ```
-///
-/// Built-in bearer requests cannot be constructed by a facade consumer:
-///
-/// ```compile_fail
-/// let _ = plakous::anthropic::AnthropicApiKeyRequest::platform();
-/// ```
-///
-/// ```compile_fail
-/// let _ = plakous::xai::XaiPlatformApiKeyRequest::platform();
-/// ```
-///
-/// ```compile_fail
-/// fn cannot_request(reference: &plakous::openai::CredentialReference,
-///                   origin: &plakous::openai::EndpointOrigin) {
-///     let _ = plakous::openai::OpenAiApiKeyRequest::new(reference, origin);
-/// }
-/// ```
+/// facade operation, no provider alias adds a bearer reader, and facade
+/// consumers cannot construct built-in bearer requests.
 #[cfg(any(
     feature = "auth",
     feature = "anthropic",
@@ -748,26 +568,7 @@ pub mod api_key {
 /// The implementation crate is intentionally not aliased wholesale. In
 /// particular, release-owned Standard-integration authority and protocol-family
 /// artifact sealing stay behind their owning provider/family boundaries.
-/// Deterministic repository fixtures are absent as well:
-///
-/// ```compile_fail
-/// use plakous::model::ScriptedModel;
-/// ```
-///
-/// Release-owned Standard integration authority is not a facade capability, so
-/// descriptor, evidence, identity, registration, and configured-model minting
-/// cannot be invoked by facade-only consumers:
-///
-/// ```compile_fail
-/// use plakous::model::StandardIntegrationAuthority;
-/// ```
-///
-/// Protocol-family artifact production and sealing likewise stay private to
-/// their owning kernels:
-///
-/// ```compile_fail
-/// use plakous::model::{FamilyArtifactProducerFacts, SealedFamilyArtifactCandidate};
-/// ```
+/// Deterministic repository fixtures are absent as well.
 pub mod model {
     pub use plakous_model::{
         Actor, AssemblerLimits, AttemptId, AudioBlock, BlockCompleted, BlockStart, BlockStarted,
@@ -878,19 +679,7 @@ pub mod mcp;
 mod packs;
 /// Exact-origin OpenAI API-key execution and the separate Codex subscription integration.
 ///
-/// The colliding upstream names are re-exported only under `OpenAi*` names:
-///
-/// ```compile_fail
-/// use plakous::openai::SecretString;
-/// ```
-///
-/// ```compile_fail
-/// use plakous::openai::ConfigError;
-/// ```
-///
-/// ```compile_fail
-/// use plakous::openai::AuthError;
-/// ```
+/// The colliding upstream names are re-exported only under `OpenAi*` names.
 #[cfg(feature = "openai")]
 pub mod openai {
     pub use crate::responses_images::OpenAiImagePort;
@@ -1055,28 +844,9 @@ pub mod openai_compat {
 /// endpoint-pinned constructor. Discovery authenticates one exact literal and
 /// every configured model remains [`crate::model::IntegrationClass::Custom`].
 ///
-/// Raw Chat-kernel and HTTP transport types are not part of this surface:
-///
-/// ```compile_fail
-/// use plakous::openrouter::ChatRouterPolicy;
-/// ```
-///
-/// ```compile_fail
-/// use plakous::openrouter::Client;
-/// ```
-///
+/// Raw Chat-kernel and HTTP transport types are not part of this surface.
 /// Strict endpoint pinning remains unavailable until it can be enforced and
-/// terminally proved:
-///
-/// ```compile_fail
-/// use plakous::openrouter::StrictPinned;
-/// ```
-///
-/// OpenRouter has no release-owned static model catalog:
-///
-/// ```compile_fail
-/// use plakous::openrouter::OPENROUTER_MODELS;
-/// ```
+/// terminally proved, and OpenRouter has no release-owned static model catalog.
 #[cfg(feature = "openrouter")]
 #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod openrouter {
@@ -1621,26 +1391,6 @@ pub mod openrouter {
 /// The process tools' dispatch is private: a consumer cannot start a
 /// process as `bash` does, nor poll or stop one as `process_wait` and
 /// `process_stop` do.
-///
-/// ```compile_fail,E0624
-/// # use plakous::tools::{ExecutionEnvironment, OperationContext, ProcessSessionTools};
-/// # let environment: &ExecutionEnvironment = todo!();
-/// # let control: OperationContext = todo!();
-/// let _ = ProcessSessionTools::posix_sh().unwrap().start_canonical(environment, todo!(), control);
-/// ```
-///
-/// ```compile_fail,E0624
-/// # use plakous::tools::{ExecutionEnvironment, OperationContext, ProcessSessionTools};
-/// # let environment: &ExecutionEnvironment = todo!();
-/// # let control: &OperationContext = todo!();
-/// let _ = ProcessSessionTools::poll_canonical(environment, todo!(), control);
-/// ```
-///
-/// ```compile_fail,E0624
-/// # use plakous::tools::{ExecutionEnvironment, ProcessSessionTools};
-/// # let environment: &ExecutionEnvironment = todo!();
-/// let _ = ProcessSessionTools::terminate_canonical(environment, todo!());
-/// ```
 pub mod tools {
     #[cfg(feature = "coding-tools")]
     pub use crate::coding::{

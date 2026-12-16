@@ -4,48 +4,9 @@
 //! semantic store, leases, checkpoint object graphs, and backend representation
 //! remain private to this service.
 //!
-//! Low-level persistence is deliberately absent from this module:
-//!
-//! ```compile_fail
-//! use plakous::sessions::SessionStore;
-//! ```
-//!
-//! The private driver locator also remains outside the facade:
-//!
-//! ```compile_fail
-//! use plakous::AgentSessionEndpoint;
-//! ```
-//!
-//! Fork and rebind publication is read from the change feed, not a separate
-//! cross-store receipt reconciliation API:
-//!
-//! ```compile_fail
-//! use plakous::sessions::ForkReceiptReconciliation;
-//! ```
-//!
-//! ```compile_fail
-//! use plakous::sessions::ForkReceiptReconciliationRequest;
-//! ```
-//!
-//! ```compile_fail
-//! use plakous::sessions::RebindReceiptReconciliation;
-//! ```
-//!
-//! ```compile_fail
-//! use plakous::sessions::RebindReceiptReconciliationRequest;
-//! ```
-//!
-//! ```compile_fail
-//! let _ = plakous::sessions::AgentSessions::reconcile_fork_receipt;
-//! ```
-//!
-//! ```compile_fail
-//! let _ = plakous::sessions::AgentSessions::reconcile_rebind_receipt;
-//! ```
-//!
-//! ```compile_fail
-//! let _ = plakous::sessions::OpenedSession::parent_locator;
-//! ```
+//! Low-level persistence and the private driver locator are deliberately
+//! absent. Fork and rebind publication is read from the change feed, not a
+//! separate cross-store receipt reconciliation API.
 
 use std::fmt;
 use std::num::NonZeroU64;

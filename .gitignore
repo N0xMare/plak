@@ -2,7 +2,6 @@ target/
 /target-predecessor/
 .public-contracts/
 /.dev-tools/
-tests/fixtures/authority-negative/target/
 __pycache__/
 *.py[cod]
 **/*.rs.bk

@@ -362,15 +362,6 @@ impl RuntimeModelAuthority {
         .map_err(|_| RuntimeModelAuthorityError::Invalid)
     }
 
-    /// Alias for the clock-independent exact execution-authority binding.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error only if the domain-separated identity cannot be built.
-    pub fn stable_identity(&self) -> Result<Digest, RuntimeModelAuthorityError> {
-        self.execution_authority_binding()
-    }
-
     /// Reports whether two fresh observations name the same exact selected
     /// descriptor, account, credential authority, and generation.
     #[must_use]

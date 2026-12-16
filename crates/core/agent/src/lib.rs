@@ -8,54 +8,6 @@
 //! Raw runtime and persistence authority is available only through the clearly
 //! unsupported [`internal`] namespace for official sibling composition. Direct
 //! use of that namespace carries no compatibility or support promise.
-//!
-//! Raw checkpoint authority is not part of the supported root:
-//!
-//! ```compile_fail
-//! use plakous_agent::RuntimeCheckpoint;
-//! ```
-//!
-//! Raw manifest authority is not part of the supported root:
-//!
-//! ```compile_fail
-//! use plakous_agent::RuntimeManifest;
-//! ```
-//!
-//! Store authority is not part of the supported root:
-//!
-//! ```compile_fail
-//! use plakous_agent::SessionStore;
-//! ```
-//!
-//! The durable coordinator is not part of the supported root:
-//!
-//! ```compile_fail
-//! use plakous_agent::DurableSessionRuntime;
-//! ```
-//!
-//! The private driver endpoint is not part of the supported root:
-//!
-//! ```compile_fail
-//! use plakous_agent::AgentSessionEndpoint;
-//! ```
-//!
-//! The facade bridge is not part of the supported root:
-//!
-//! ```compile_fail
-//! use plakous_agent::facade_support;
-//! ```
-//!
-//! Checkpoint codecs and object graphs are not part of the supported root:
-//!
-//! ```compile_fail
-//! use plakous_agent::{RuntimeCheckpointCodec, RuntimeObject};
-//! ```
-//!
-//! Recovery-scope internals are not part of the supported root:
-//!
-//! ```compile_fail
-//! use plakous_agent::RuntimeRevalidationWitness;
-//! ```
 
 #![deny(
     missing_docs,

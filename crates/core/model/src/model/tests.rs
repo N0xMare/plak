@@ -62,7 +62,10 @@ fn authority_identity_is_clock_independent_but_generation_exact()
         Timestamp::new(2, 0)?,
         Some(Timestamp::new(20, 0)?),
     )?;
-    assert_eq!(first.stable_identity()?, later.stable_identity()?);
+    assert_eq!(
+        first.execution_authority_binding()?,
+        later.execution_authority_binding()?
+    );
     assert_eq!(
         first.authority_class_binding()?,
         later.authority_class_binding()?
@@ -78,7 +81,10 @@ fn authority_identity_is_clock_independent_but_generation_exact()
         Timestamp::new(2, 0)?,
         Some(Timestamp::new(20, 0)?),
     )?;
-    assert_ne!(first.stable_identity()?, rotated.stable_identity()?);
+    assert_ne!(
+        first.execution_authority_binding()?,
+        rotated.execution_authority_binding()?
+    );
     assert_eq!(
         first.authority_class_binding()?,
         rotated.authority_class_binding()?
@@ -138,13 +144,19 @@ fn admission_witness_is_bounded_integrity_checked_and_execution_exact()
     )?
     .with_admission_witness(witness.clone());
     assert!(admitted.same_selected_authority(&refreshed));
-    assert_eq!(admitted.stable_identity()?, refreshed.stable_identity()?);
+    assert_eq!(
+        admitted.execution_authority_binding()?,
+        refreshed.execution_authority_binding()?
+    );
     assert_eq!(
         admitted.authority_class_binding()?,
         base.authority_class_binding()?,
         "provider receipt evidence must not create an authority-class cycle"
     );
-    assert_ne!(admitted.stable_identity()?, base.stable_identity()?);
+    assert_ne!(
+        admitted.execution_authority_binding()?,
+        base.execution_authority_binding()?
+    );
 
     let changed = RuntimeModelAuthority::new(
         &descriptor,
@@ -160,7 +172,10 @@ fn admission_witness_is_bounded_integrity_checked_and_execution_exact()
         br#"{"model":"test-model","context_length":4095}"#.to_vec(),
     )?);
     assert!(!admitted.same_selected_authority(&changed));
-    assert_ne!(admitted.stable_identity()?, changed.stable_identity()?);
+    assert_ne!(
+        admitted.execution_authority_binding()?,
+        changed.execution_authority_binding()?
+    );
 
     let encoded = serde_json::to_value(&witness)?;
     assert_eq!(
