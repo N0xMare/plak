@@ -339,23 +339,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 "topology caller line or attempt moved".to_owned(),
             );
         };
-        if matches!(call.tool, TopologyTool::SubmitResult(_))
-            && tree
-                .attempt(&caller.agent_id)
-                .is_some_and(|attempt| attempt.status == AttemptStatus::Submitted)
-        {
-            return refusal(
-                TopologyErrorCode::SubmitDuplicateConflict,
-                "a result was already submitted; end your turn",
-            );
-        }
+        // A second submission reaches `hosted_submit_result`, which owns
+        // the duplicate refusal.
+        let submitting = matches!(call.tool, TopologyTool::SubmitResult(_));
         if matches!(
             caller.status,
             NodeStatus::Closed | NodeStatus::RecoveryRequired
-        ) || tree
-            .attempt(&caller.agent_id)
-            .is_some_and(|attempt| attempt.status != AttemptStatus::Running)
-        {
+        ) || tree.attempt(&caller.agent_id).is_some_and(|attempt| {
+            attempt.status != AttemptStatus::Running
+                && !(submitting && attempt.status == AttemptStatus::Submitted)
+        }) {
             return refusal(
                 TopologyErrorCode::RecipientAttemptTerminal,
                 "caller cannot issue topology calls",

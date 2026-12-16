@@ -2043,6 +2043,39 @@ fn a_freeform_child_settles_on_its_final_text_without_submit_result() {
     );
 }
 
+/// A freeform result that JSON escaping would expand past the output bound
+/// keeps the longest prefix whose encoding fits it.
+#[test]
+fn a_freeform_result_fits_the_output_bound_after_escaping() {
+    use crate::orchestration::protocol::{MAX_OUTPUT_JSON_BYTES, NodeStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let freeform =
+        SpawnAgentRequest::test_named("review", Tier::ReadOnly, "read", "read it").freeform();
+    let (child, start) = running(&tree, dir, 110, TopologyTool::SpawnAgent(freeform));
+    // Each control byte escapes to six (`\u0001`).
+    let text = format!("a{}", "\u{1}".repeat(200_000));
+    send(
+        &tree,
+        &child,
+        2,
+        says_and_ends("c1", 2, &start.command.command_id, turn(1), &text),
+        121,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Completed);
+    let output = output_json(&tree, "c1");
+    assert!(output.len() <= MAX_OUTPUT_JSON_BYTES, "{}", output.len());
+    // Quotes, `a`, then as many six-byte escapes as fit.
+    let escapes = (MAX_OUTPUT_JSON_BYTES - 3) / 6;
+    assert_eq!(output.len(), 3 + escapes * 6);
+    let kept: String = serde_json::from_str(&output).unwrap();
+    assert_eq!(kept.len(), 1 + escapes);
+}
+
 #[test]
 fn a_schema_child_submits_its_object_without_a_token_once() {
     use crate::orchestration::protocol::{NodeStatus, SubmitResultRequest};

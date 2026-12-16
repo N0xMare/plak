@@ -21,9 +21,27 @@ use super::{
 
 type Result<T> = std::result::Result<T, TopologyError>;
 
-/// Most bytes of a freeform child's final text kept as its result: the
-/// JSON string encoding stays within `MAX_OUTPUT_JSON_BYTES`.
-const MAX_OUTPUT_TEXT_BYTES: usize = crate::orchestration::protocol::MAX_OUTPUT_JSON_BYTES / 2;
+/// A freeform child's final `text` as its result: the JSON string of its
+/// longest prefix whose encoding, escapes and quotes included, fits
+/// `MAX_OUTPUT_JSON_BYTES`. An escape takes up to six bytes per byte.
+fn freeform_output(text: &str) -> String {
+    let budget = crate::orchestration::protocol::MAX_OUTPUT_JSON_BYTES - 2;
+    let mut used = 0;
+    let mut end = text.len();
+    for (at, ch) in text.char_indices() {
+        let escaped = match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        if used + escaped > budget {
+            end = at;
+            break;
+        }
+        used += escaped;
+    }
+    serde_json::Value::String(text[..end].to_owned()).to_string()
+}
 
 /// The runners a hosted tree names: the session's runner by name, and the
 /// paired runners by name with each one's stable runner id. `paired` is
@@ -1172,8 +1190,7 @@ impl ProductAgentTree {
                 // A freeform child's non-empty final assistant text is its
                 // result; an empty or whitespace-only turn falls through to
                 // `CompletedWithoutSubmission` instead of succeeding empty.
-                let text = super::bounded_text(trimmed, MAX_OUTPUT_TEXT_BYTES);
-                let output = serde_json::Value::String(text).to_string();
+                let output = freeform_output(trimmed);
                 attempt.output_json = Some(output.clone());
                 settled_text = Some((attempt.attempt_id.clone(), output));
                 (row.status, attempt.status) = (NodeStatus::Completed, AttemptStatus::Completed);
