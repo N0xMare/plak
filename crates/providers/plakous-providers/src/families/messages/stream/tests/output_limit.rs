@@ -163,39 +163,6 @@ fn context_window_stop_fails_closed_as_context_overflow() {
     }
 }
 
-#[test]
-fn context_window_after_hosted_effect_requires_reconciliation() {
-    let server = sse(
-        "content_block_start",
-        &serde_json::json!({"type": "content_block_start", "index": 0,
-            "content_block": {"type": "server_tool_use", "id": "srv_1", "name": "code_execution", "input": {}}}),
-    ) + &sse(
-        "content_block_stop",
-        &serde_json::json!({"type": "content_block_stop", "index": 0}),
-    );
-    let stream = tool_stream(TRUNCATED_INPUT, "model_context_window_exceeded", None)
-        .replace("\"index\":1", "\"index\":2")
-        .replace("\"index\":0", "\"index\":1")
-        .replacen(
-            "event: content_block_start\n",
-            &format!("{server}event: content_block_start\n"),
-            1,
-        );
-    let mut projector = projector_with_hosted(true);
-    let error = projector
-        .push(stream.as_bytes())
-        .expect_err("hosted context window needs reconciliation");
-    assert_eq!(error.kind(), MessagesStreamErrorKind::UnsupportedSemantic);
-    assert!(!error.context_overflow());
-    assert!(
-        error
-            .to_string()
-            .contains("context window after possible hosted effects")
-    );
-    assert!(projector.hosted_effects_possible());
-    assert!(projector.into_terminal_projection().is_err());
-}
-
 /// Without client tool input an output-limit stop keeps its visible output,
 /// so the existing truncated-answer path is unchanged.
 #[test]
@@ -225,12 +192,12 @@ fn other_terminals_keep_strict_client_tool_validation() {
                 .push(stream.as_bytes())
                 .expect_err("client input under a non-tool terminal");
             let message = error.to_string();
-            if input == COMPLETE_INPUT {
+            if reason == "pause_turn" {
+                assert_eq!(error.kind(), MessagesStreamErrorKind::UnsupportedSemantic);
+            } else if input == COMPLETE_INPUT {
                 assert_eq!(error.kind(), MessagesStreamErrorKind::InvalidResponse);
                 assert!(
-                    message.contains(&format!(
-                        "stop_reason={reason} client_proposals=1 provider_proposals=0"
-                    )),
+                    message.contains(&format!("stop_reason={reason} client_proposals=1")),
                     "{message}"
                 );
             } else {
@@ -248,7 +215,7 @@ fn other_terminals_keep_strict_client_tool_validation() {
             if call.raw_arguments() == COMPLETE_INPUT
     ));
     for (reason, message) in [
-        ("tool_use", "client_proposals=0 provider_proposals=0"),
+        ("tool_use", "client_proposals=0"),
         ("max_tokens", "refusal stop_reason did not match"),
     ] {
         let stream = refusal_stream(
@@ -286,195 +253,4 @@ fn closed_client_tool_use_keeps_malformed_input_as_a_refusable_proposal() {
         [ContentBlock::Text(_), ContentBlock::ToolCall(call)]
             if call.raw_arguments() == TRUNCATED_INPUT && call.arguments().is_none()
     ));
-}
-
-#[test]
-fn output_limit_cannot_revoke_possible_hosted_effects() {
-    let server = sse(
-        "content_block_start",
-        &serde_json::json!({"type": "content_block_start", "index": 0,
-            "content_block": {"type": "server_tool_use", "id": "srv_1", "name": "code_execution", "input": {}}}),
-    ) + &sse(
-        "content_block_stop",
-        &serde_json::json!({"type": "content_block_stop", "index": 0}),
-    );
-    let stream = tool_stream(TRUNCATED_INPUT, "max_tokens", None)
-        .replace("\"index\":1", "\"index\":2")
-        .replace("\"index\":0", "\"index\":1")
-        .replacen(
-            "event: content_block_start\n",
-            &format!("{server}event: content_block_start\n"),
-            1,
-        );
-    let mut projector = projector_with_hosted(true);
-    let error = projector
-        .push(stream.as_bytes())
-        .expect_err("hosted output limit needs reconciliation");
-    assert_eq!(error.kind(), MessagesStreamErrorKind::UnsupportedSemantic);
-    assert!(
-        error
-            .to_string()
-            .contains("output limit after possible hosted effects")
-    );
-    assert!(projector.hosted_effects_possible());
-    assert!(projector.into_terminal_projection().is_err());
-}
-
-fn programmatic_stream(input: &str, reason: &str, container: bool) -> String {
-    let caller = r#"{"type":"code_execution","tool_id":"srv_prior"}"#;
-    let container = if container {
-        r#""container":{"id":"container_1","expires_at":"2026-08-23T12:00:00Z"},"#
-    } else {
-        ""
-    };
-    format!(
-        concat!(
-            "event: message_start\n",
-            "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_prog\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"usage\":{{\"input_tokens\":1,\"output_tokens\":0}}}}}}\n\n",
-            "event: content_block_start\n",
-            "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"tool_prog\",\"name\":\"weather\",\"input\":{{}},\"caller\":{caller}}}}}\n\n",
-            "event: content_block_delta\n",
-            "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":{input}}}}}\n\n",
-            "event: content_block_stop\n",
-            "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
-            "event: message_delta\n",
-            "data: {{\"type\":\"message_delta\",\"delta\":{{{container}\"stop_reason\":\"{reason}\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":8}}}}\n\n",
-            "event: message_stop\n",
-            "data: {{\"type\":\"message_stop\"}}\n\n",
-        ),
-        caller = caller,
-        input = serde_json::to_string(input).expect("json string"),
-        container = container,
-        reason = reason,
-    )
-}
-
-/// A programmatic caller is a hosted effect at block start. `max_tokens`
-/// revokes the deferred call, complete or cut, as the reconciliation terminal.
-#[test]
-fn max_tokens_cuts_a_deferred_programmatic_tool_as_reconciliation() {
-    for input in [COMPLETE_INPUT, TRUNCATED_INPUT] {
-        let mut projector = programmatic_projector();
-        let error = projector
-            .push(programmatic_stream(input, "max_tokens", false).as_bytes())
-            .expect_err("cut programmatic call");
-        assert!(!error.context_overflow());
-        assert_eq!(error.kind(), MessagesStreamErrorKind::UnsupportedSemantic);
-        assert!(
-            error
-                .to_string()
-                .contains("output limit after possible hosted effects"),
-            "{error}"
-        );
-        assert!(projector.hosted_effects_possible());
-        assert!(projector.into_terminal_projection().is_err());
-    }
-}
-
-#[test]
-fn other_stops_still_reject_cut_programmatic_json() {
-    let mut projector = programmatic_projector();
-    let error = projector
-        .push(programmatic_stream(TRUNCATED_INPUT, "end_turn", true).as_bytes())
-        .expect_err("cut json under end_turn");
-    assert_eq!(error.kind(), MessagesStreamErrorKind::InvalidEvent);
-    assert!(
-        error.to_string().contains("not complete valid JSON"),
-        "{error}"
-    );
-}
-
-#[test]
-fn context_window_drops_a_deferred_programmatic_tool() {
-    let mut projector = programmatic_projector();
-    let error = projector
-        .push(
-            programmatic_stream(TRUNCATED_INPUT, "model_context_window_exceeded", false).as_bytes(),
-        )
-        .expect_err("context window after a programmatic caller");
-    assert_eq!(error.kind(), MessagesStreamErrorKind::UnsupportedSemantic);
-    assert!(!error.context_overflow(), "{error}");
-    assert!(
-        error
-            .to_string()
-            .contains("context window after possible hosted effects"),
-        "{error}"
-    );
-    assert!(projector.hosted_effects_possible());
-}
-
-#[test]
-fn max_tokens_after_a_hosted_effect_does_not_type_the_programmatic_cut() {
-    let server = sse(
-        "content_block_start",
-        &serde_json::json!({"type": "content_block_start", "index": 0,
-            "content_block": {"type": "server_tool_use", "id": "srv_now", "name": "code_execution", "input": {}}}),
-    ) + &sse(
-        "content_block_stop",
-        &serde_json::json!({"type": "content_block_stop", "index": 0}),
-    );
-    let stream = programmatic_stream(TRUNCATED_INPUT, "max_tokens", false)
-        .replace("\"index\":0", "\"index\":1")
-        .replacen(
-            "event: content_block_start\n",
-            &format!("{server}event: content_block_start\n"),
-            1,
-        )
-        .replace("srv_prior", "srv_now");
-    let mut projector = programmatic_projector();
-    let error = projector
-        .push(stream.as_bytes())
-        .expect_err("hosted cut needs reconciliation");
-    assert_eq!(error.kind(), MessagesStreamErrorKind::UnsupportedSemantic);
-    assert!(
-        error
-            .to_string()
-            .contains("output limit after possible hosted effects")
-    );
-    assert!(projector.hosted_effects_possible());
-}
-
-#[test]
-fn a_complete_programmatic_call_still_flushes_under_tool_use() {
-    let mut projector = programmatic_projector();
-    let events = projector
-        .push(programmatic_stream(COMPLETE_INPUT, "tool_use", true).as_bytes())
-        .expect("complete programmatic call");
-    assert!(projector.hosted_effects_possible());
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ModelEvent::BlockStarted(started)
-            if matches!(started.block(), plakous_model::BlockStart::ToolCall { tool, .. } if tool.as_str() == "weather")
-    )));
-}
-
-/// The stop reason may arrive on a later `message_delta`. The first one, which
-/// carries usage and no reason, must not flush the deferred programmatic call.
-#[test]
-fn a_message_delta_without_a_stop_reason_does_not_flush_a_programmatic_call() {
-    let stream = programmatic_stream(COMPLETE_INPUT, "tool_use", true);
-    let (head, tail) = stream.split_once("event: message_delta\n").expect("delta");
-    let mut projector = programmatic_projector();
-    let prelude = format!(
-        "{head}event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{}},\"usage\":{{\"output_tokens\":1}}}}\n\n"
-    );
-    let events = projector
-        .push(prelude.as_bytes())
-        .expect("usage delta without a stop reason");
-    assert!(
-        events.iter().all(|event| !matches!(
-            event,
-            ModelEvent::BlockStarted(started)
-                if matches!(started.block(), plakous_model::BlockStart::ToolCall { .. })
-        )),
-        "a stop-less delta must not flush the deferred call"
-    );
-    let events = projector
-        .push(format!("event: message_delta\n{tail}").as_bytes())
-        .expect("the later delta carries the stop reason");
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ModelEvent::BlockStarted(started)
-            if matches!(started.block(), plakous_model::BlockStart::ToolCall { tool, .. } if tool.as_str() == "weather")
-    )));
 }

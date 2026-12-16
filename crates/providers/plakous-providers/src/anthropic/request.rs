@@ -9,7 +9,7 @@ use crate::families::messages::{
 };
 use plakous_model::{
     ActiveFamilyArtifact, Digest, ModelId, ReasoningPolicy, SessionId, ToolChoice,
-    ToolExecutionOwner, ValidatedRequestPlan,
+    ValidatedRequestPlan,
 };
 
 use crate::anthropic::{
@@ -69,7 +69,7 @@ pub struct PreparedMessagesRequest {
     lowered: LoweredMessagesRequest,
     binding: AnthropicMessagesOperationBinding,
     request_policy: MessagesRequestPolicy,
-    plan: ValidatedRequestPlan,
+    turn_rooted: bool,
     oauth_session_id: Option<SessionId>,
 }
 
@@ -88,11 +88,8 @@ impl PreparedMessagesRequest {
         self.oauth_session_id
     }
 
-    pub(in crate::anthropic) fn turn_rooted(&self) -> bool {
-        matches!(
-            self.plan.request().metadata().root(),
-            plakous_model::ModelOperationRoot::Turn(_)
-        )
+    pub(in crate::anthropic) const fn turn_rooted(&self) -> bool {
+        self.turn_rooted
     }
 
     /// Returns deterministic request JSON bytes.
@@ -164,32 +161,19 @@ impl PreparedMessagesRequest {
         self.lowered.replay_safety()
     }
 
-    pub(in crate::anthropic) fn stream_binding(
-        &self,
-    ) -> Result<PreparedMessagesStreamBinding, AnthropicError> {
-        let dialect = MessagesStreamDialectHooks::new(
-            crate::anthropic::dialect::ANTHROPIC_CODE_EXECUTION_CALLER,
-            plakous_model::NamespaceId::new("anthropic.programmatic_tool").map_err(|error| {
-                AnthropicError::new(
-                    AnthropicErrorKind::InvalidConfiguration,
-                    AnthropicErrorPhase::Prepare,
-                    error.to_string(),
-                )
-            })?,
-        );
+    pub(in crate::anthropic) fn stream_binding(&self) -> PreparedMessagesStreamBinding {
+        let dialect = MessagesStreamDialectHooks::client_tools_only();
         let dialect = if self.dialect().is_claude_oauth() {
             dialect.with_extensions(MessagesStreamExtensions::ClaudeOauthV1)
         } else {
             dialect
         };
-        let binding = PreparedMessagesStreamBinding::new(
+        PreparedMessagesStreamBinding::new(
             self.request_policy.clone(),
             self.plan_digest(),
             self.tool_ownership().clone(),
             dialect,
         )
-        .with_artifact_production(self.plan.clone(), self.operation_digest());
-        Ok(self.lowered.bind_active_artifact_to_stream(binding))
     }
 }
 
@@ -292,7 +276,7 @@ impl MessagesRequestTranslator {
         self.translate_with_provenance(plan, ownership, None, None)
     }
 
-    /// Validates and consumes one active Messages artifact during exact lowering.
+    /// Applies replay provenance and rejects unsupported family continuations.
     pub fn translate_with_provenance(
         &self,
         plan: &ValidatedRequestPlan,
@@ -331,7 +315,10 @@ impl MessagesRequestTranslator {
             lowered,
             binding,
             request_policy: policy,
-            plan: plan.clone(),
+            turn_rooted: matches!(
+                plan.request().metadata().root(),
+                plakous_model::ModelOperationRoot::Turn(_)
+            ),
             oauth_session_id: self
                 .resolved
                 .dialect()
@@ -490,33 +477,6 @@ fn policy_for(
                 ToolChoice::None
             ));
     }
-    if plan
-        .request()
-        .hosted_tools()
-        .contains(&plakous_model::HostedTool::ProgrammaticComposition)
-    {
-        if target.profile().as_str() != crate::anthropic::CLAUDE_SONNET_5_HOSTED_PTC_PROFILE_ID {
-            return Err(AnthropicError::new(
-                AnthropicErrorKind::InvalidRequest,
-                AnthropicErrorPhase::Prepare,
-                "Anthropic hosted programmatic tools require the exact Sonnet 5 hosted profile",
-            ));
-        }
-        policy = policy.with_programmatic_tool_calling(
-            vec![
-                crate::anthropic::dialect::ANTHROPIC_CODE_EXECUTION_CALLER.to_owned(),
-                crate::anthropic::dialect::ANTHROPIC_CODE_EXECUTION_CALLER_20260521.to_owned(),
-            ],
-            crate::anthropic::dialect::ANTHROPIC_CODE_EXECUTION_TOOL,
-            plakous_model::NamespaceId::new("anthropic.programmatic_tool").map_err(|error| {
-                AnthropicError::new(
-                    AnthropicErrorKind::InvalidConfiguration,
-                    AnthropicErrorPhase::Prepare,
-                    error.to_string(),
-                )
-            })?,
-        );
-    }
     Ok(policy)
 }
 
@@ -527,12 +487,4 @@ fn map_request_error(error: MessagesRequestError) -> AnthropicError {
         MessagesRequestErrorKind::ProtectedHistory => AnthropicErrorKind::ProtectedHistory,
     };
     AnthropicError::new(kind, AnthropicErrorPhase::Prepare, error.message())
-}
-
-#[allow(
-    dead_code,
-    reason = "type assertion keeps the family ownership value neutral"
-)]
-fn _ownership_is_neutral(owner: ToolExecutionOwner) -> ToolExecutionOwner {
-    owner
 }

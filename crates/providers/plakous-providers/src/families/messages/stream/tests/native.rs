@@ -1,7 +1,5 @@
 use super::*;
-use crate::families::messages::request::{
-    AssistantReplayState, MessageBlock, translate_assistant_bound,
-};
+use crate::families::messages::request::{MessageBlock, translate_assistant};
 use plakous_model::{ModelResponse, ModelResponseAssembler};
 
 const INITIAL: &str =
@@ -39,21 +37,9 @@ fn project(
 }
 
 fn replay(response: &ModelResponse, policy: &MessagesRequestPolicy) -> Vec<MessageBlock> {
-    translate_assistant_bound(
-        response.output()[0].blocks(),
-        policy,
-        &ToolOwnership::default(),
-        false,
-        true,
-        AssistantReplayState {
-            container: &mut None,
-            server_lineage:
-                &mut crate::families::messages::artifact::MessagesArtifactLineage::default(),
-            diagnostics: &mut Vec::new(),
-        },
-    )
-    .expect("exact replay")
-    .0
+    translate_assistant(response.output()[0].blocks(), policy)
+        .expect("exact replay")
+        .0
 }
 
 fn assert_checkpoint_replay(response: &ModelResponse) {
@@ -207,7 +193,7 @@ fn unknown_blocks_obey_byte_limits_and_protected_tool_lineage() {
                 .push(stream.as_bytes())
                 .expect_err("protected fixture refuses")
                 .message()
-                .contains("hosted tool lineage")
+                .contains("unsupported Messages tool block")
         );
     }
     let stream = UNKNOWN.replace(
@@ -215,17 +201,15 @@ fn unknown_blocks_obey_byte_limits_and_protected_tool_lineage() {
         r#"{"type":"signature_delta","signature":"synthetic-signature"}"#,
     );
     assert!(projector().push(stream.as_bytes()).is_err());
-    let mut hosted = projector_with_hosted(true);
     assert!(
-        hosted
+        projector()
             .push(include_bytes!(
                 "../../../../../tests/messages/fixtures/stream_unknown_hosted.sse"
             ))
             .expect_err("protected fixture refuses")
             .message()
-            .contains("hosted tool lineage")
+            .contains("unsupported Messages tool block")
     );
-    assert!(hosted.hosted_effects_possible());
 }
 
 #[test]
@@ -359,22 +343,7 @@ fn native_citation_replay_refuses_target_text_and_binding_mutations() {
     );
     let mut duplicate = blocks.to_vec();
     duplicate.push(ContentBlock::Opaque(opaque.clone()));
-    assert!(
-        translate_assistant_bound(
-            &duplicate,
-            &policy,
-            &ToolOwnership::default(),
-            false,
-            true,
-            AssistantReplayState {
-                container: &mut None,
-                server_lineage:
-                    &mut crate::families::messages::artifact::MessagesArtifactLineage::default(),
-                diagnostics: &mut Vec::new()
-            }
-        )
-        .is_err()
-    );
+    assert!(translate_assistant(&duplicate, &policy).is_err());
     let original = opaque.replay();
     let foreign = plakous_model::ReplayEnvelope::new(
         ProtocolId::new("foreign.messages").expect("sanitized fixture"),

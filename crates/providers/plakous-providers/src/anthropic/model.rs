@@ -637,8 +637,7 @@ impl LanguageModel for AnthropicLanguageModel {
         let route = self.resolved.route().clone();
         let ids = Arc::new(SystemIdGenerator);
         #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-        let decoder = super::journal::decoder(&self.client, &prepared)
-            .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
+        let decoder = super::journal::decoder(&self.client, &prepared);
         #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
         let deferred = decoder.is_some();
         let prepared = PreparedModelCall::new(record, move |call_context: ModelCallContext| {

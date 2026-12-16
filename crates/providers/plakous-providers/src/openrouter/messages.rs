@@ -484,7 +484,6 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
             MessagesStreamDialectHooks::client_tools_only()
                 .with_extensions(MessagesStreamExtensions::OpenRouterV1),
         );
-        let stream = lowered.bind_active_artifact_to_stream(stream);
         let operation = WireProjection::prepare_http::<crate::families::messages::MessagesWire>(
             self.target.target_identity(),
             &plan,

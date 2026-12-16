@@ -1,12 +1,11 @@
-use plakous_model::{ContentBlock, FinishDetails, FinishReason, ToolExecutionOwner};
+use plakous_model::{ContentBlock, FinishDetails, FinishReason};
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
 use super::{
     MessageDeltaEvent, MessageStartEvent, MessagesStopDetails, MessagesStopDetailsKind,
-    MessagesStopOutcome, MessagesStopReason, MessagesStreamDialectHooks, MessagesStreamError,
-    MessagesStreamErrorKind, MessagesStreamErrorPhase, MessagesStreamExtensions, ThinkingDeltaWire,
-    invalid_response,
+    MessagesStopOutcome, MessagesStopReason, MessagesStreamError, MessagesStreamErrorKind,
+    MessagesStreamErrorPhase, MessagesStreamExtensions, ThinkingDeltaWire, invalid_response,
 };
 
 pub(super) fn parse_event<T: for<'de> Deserialize<'de>>(
@@ -395,93 +394,6 @@ fn validate_openrouter_cost_details(
     Ok(())
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum ToolCaller {
-    AbsentDirect,
-    ExplicitDirect,
-    Programmatic { tool_id: String },
-}
-
-pub(super) fn parse_tool_caller(
-    caller: Option<&RawValue>,
-    dialect: &MessagesStreamDialectHooks,
-) -> Result<ToolCaller, MessagesStreamError> {
-    let Some(caller) = caller else {
-        return Ok(ToolCaller::AbsentDirect);
-    };
-    let value: serde_json::Value = serde_json::from_str(caller.get())
-        .map_err(|error| invalid_response(format!("invalid Messages tool caller: {error}")))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| invalid_response("Messages tool caller must be a typed JSON object"))?;
-    let kind = object
-        .get("type")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| invalid_response("Messages tool caller requires a string type"))?;
-    match kind {
-        "direct" if object.len() == 1 => Ok(ToolCaller::ExplicitDirect),
-        "direct" => Err(invalid_response(
-            "Messages direct tool caller contained unsupported lineage fields",
-        )),
-        kind if dialect.programmatic_tool_caller() == Some(kind) => {
-            if object.len() != 2 {
-                return Err(invalid_response(
-                    "Messages programmatic tool caller contained unsupported fields",
-                ));
-            }
-            let tool_id = object
-                .get("tool_id")
-                .and_then(serde_json::Value::as_str)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    invalid_response(
-                        "Messages programmatic tool caller requires a nonempty tool_id",
-                    )
-                })?;
-            Ok(ToolCaller::Programmatic {
-                tool_id: tool_id.to_owned(),
-            })
-        }
-        _ => Err(MessagesStreamError::new(
-            MessagesStreamErrorKind::UnsupportedSemantic,
-            MessagesStreamErrorPhase::Stream,
-            "unsupported Messages tool caller type",
-        )),
-    }
-}
-
-pub(super) fn raw_block_start_has_hosted_effect(data: &str) -> bool {
-    let Ok(serde_json::Value::Object(event)) = serde_json::from_str(data) else {
-        return false;
-    };
-    if event.get("type").and_then(serde_json::Value::as_str) != Some("content_block_start") {
-        return false;
-    }
-    let Some(serde_json::Value::Object(block)) = event.get("content_block") else {
-        return false;
-    };
-    if block
-        .get("container_id")
-        .is_some_and(|value| !value.is_null())
-    {
-        return true;
-    }
-    if let Some(caller) = block.get("caller").filter(|caller| !caller.is_null()) {
-        let proven_direct = matches!(caller,
-            serde_json::Value::Object(caller)
-                if caller.len() == 1
-                    && caller.get("type").and_then(serde_json::Value::as_str) == Some("direct")
-        );
-        if !proven_direct {
-            return true;
-        }
-    }
-    block
-        .get("type")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|kind| kind.starts_with("server_tool") || kind == "web_search_tool_result")
-}
-
 pub(super) fn validate_opaque_string(
     value: &RawValue,
     field: &str,
@@ -530,26 +442,10 @@ pub(super) fn parse_stop_details(
 pub(super) fn validate_stop_blocks(
     reason: MessagesStopReason,
     blocks: &[ContentBlock],
-    hosted_effect_capable: bool,
-    container_id: Option<&str>,
 ) -> Result<(), MessagesStreamError> {
     let client_proposals = blocks
         .iter()
-        .filter(|block| {
-            matches!(
-                block, ContentBlock::ToolCall(call)
-                    if !matches!(call.owner(), ToolExecutionOwner::ProviderHosted { .. })
-            )
-        })
-        .count();
-    let provider_proposals = blocks
-        .iter()
-        .filter(|block| {
-            matches!(
-                block, ContentBlock::ToolCall(call)
-                    if matches!(call.owner(), ToolExecutionOwner::ProviderHosted { .. })
-            )
-        })
+        .filter(|block| matches!(block, ContentBlock::ToolCall(_)))
         .count();
     let has_client_tool = client_proposals != 0;
     let has_refusal = blocks
@@ -559,16 +455,9 @@ pub(super) fn validate_stop_blocks(
         && matches!(reason, MessagesStopReason::ToolUse) != has_client_tool
     {
         return Err(invalid_response(format!(
-            "Messages terminal tool proposal mismatch: stop_reason={} client_proposals={client_proposals} provider_proposals={provider_proposals}; tool_use requires a client proposal and other non-refusal stop reasons cannot complete client proposals",
+            "Messages terminal tool proposal mismatch: stop_reason={} client_proposals={client_proposals}; tool_use requires a client proposal and other non-refusal stop reasons cannot complete client proposals",
             reason.wire_name(),
         )));
-    }
-    if matches!(reason, MessagesStopReason::PauseTurn)
-        && (!hosted_effect_capable || container_id.is_none() || has_client_tool)
-    {
-        return Err(invalid_response(
-            "Messages pause_turn requires an admitted hosted request, an exact container, and no client tool calls",
-        ));
     }
     if has_refusal && !matches!(reason, MessagesStopReason::Refusal) {
         return Err(invalid_response(
@@ -625,7 +514,6 @@ pub(super) fn map_finish(
             unreachable!("message_stop rejects a context-window stop before finish mapping")
         }
         MessagesStopReason::EndTurn | MessagesStopReason::StopSequence => FinishReason::Stop,
-        MessagesStopReason::PauseTurn => FinishReason::ProviderContinuation,
         MessagesStopReason::Refusal => FinishReason::Refusal,
         MessagesStopReason::Fallback => {
             unreachable!("unsupported Messages stop reasons returned before canonical mapping")

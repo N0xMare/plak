@@ -783,34 +783,6 @@ fn optional_gateway_router_is_exact_and_identity_bearing() -> TestResult {
         routed.operation_digest()
     );
     assert_ne!(direct.operation_digest(), routed.operation_digest());
-    let without_privacy = policy
-        .clone()
-        .with_router_policy(MessagesRouterPolicy::gateway_managed(None, None)?);
-    let with_privacy = policy
-        .clone()
-        .with_router_policy(MessagesRouterPolicy::gateway_managed(
-            Some("deny".to_owned()),
-            Some(true),
-        )?);
-    let with_privacy_false =
-        policy
-            .clone()
-            .with_router_policy(MessagesRouterPolicy::gateway_managed(
-                Some("deny".to_owned()),
-                Some(false),
-            )?);
-    assert_ne!(
-        messages_artifact_configuration_identity(&policy, plan.digest())?,
-        messages_artifact_configuration_identity(&without_privacy, plan.digest())?
-    );
-    assert_ne!(
-        messages_artifact_configuration_identity(&without_privacy, plan.digest())?,
-        messages_artifact_configuration_identity(&with_privacy, plan.digest())?
-    );
-    assert_ne!(
-        messages_artifact_configuration_identity(&with_privacy, plan.digest())?,
-        messages_artifact_configuration_identity(&with_privacy_false, plan.digest())?
-    );
     assert!(MessagesRouterPolicy::gateway_managed(Some("DENY".to_owned()), None).is_err());
     Ok(())
 }
@@ -839,21 +811,16 @@ fn disabled_reasoning_omits_thinking_blocks_and_tool_choice_none() -> TestResult
             raw("\"sig\"")?,
         )?),
     )?;
-    let (blocks, pending) = translate_assistant_bound(
+    let (blocks, pending) = translate_assistant_with_history(
         &[
             ContentBlock::Reasoning(thinking),
             ContentBlock::Text(plakous_model::TextBlock::new("bravo", None)?),
         ],
         &policy,
-        &ToolOwnership::default(),
         false,
         false,
-        AssistantReplayState {
-            container: &mut None,
-            server_lineage:
-                &mut crate::families::messages::artifact::MessagesArtifactLineage::default(),
-            diagnostics: &mut Vec::new(),
-        },
+        &mut Vec::new(),
+        &mut HistoricalProjections::default(),
     )?;
     assert!(pending.is_empty());
     assert!(blocks.iter().all(|block| !matches!(
@@ -1085,14 +1052,7 @@ fn unsigned_completed_history_has_one_stable_projection_and_unchanged_wire() -> 
             .with_strict_thinking_replay(true)
             .with_completed_history_prefix(Some(history.semantic_prefix_identity(count as usize)?));
         let mut live = Vec::new();
-        let (messages, _, projections) = translate_history(
-            &history,
-            &policy,
-            &ToolOwnership::default(),
-            false,
-            true,
-            &mut live,
-        )?;
+        let (messages, projections) = translate_history(&history, &policy, true, &mut live)?;
         assert_eq!(live, [] as [String; 0]);
         assert_eq!(projections.len(), 1);
         assert!(
@@ -1101,11 +1061,9 @@ fn unsigned_completed_history_has_one_stable_projection_and_unchanged_wire() -> 
                 .as_str()
                 .starts_with("Completed historical thinking without replay was omitted;")
         );
-        let (without_proof, _, _) = translate_history(
+        let (without_proof, _) = translate_history(
             &history,
             &policy.clone().with_completed_history_prefix(None),
-            &ToolOwnership::default(),
-            false,
             true,
             &mut Vec::new(),
         )?;
@@ -1245,24 +1203,10 @@ fn disabled_thinking_omits_unsigned_and_signed_historical_projection_diagnostics
             .clone()
             .with_completed_history_prefix(Some(history.semantic_prefix_identity(1)?));
         let mut live = Vec::new();
-        let (enabled, _, projections) = translate_history(
-            &history,
-            &policy,
-            &ToolOwnership::default(),
-            false,
-            true,
-            &mut live,
-        )?;
+        let (enabled, projections) = translate_history(&history, &policy, true, &mut live)?;
         assert_eq!(projections.len(), 1);
         assert_eq!(live, [] as [String; 0]);
-        let (disabled, _, projections) = translate_history(
-            &history,
-            &policy,
-            &ToolOwnership::default(),
-            false,
-            false,
-            &mut live,
-        )?;
+        let (disabled, projections) = translate_history(&history, &policy, false, &mut live)?;
         assert_eq!(projections.len(), 0);
         assert_eq!(live, [] as [String; 0]);
         assert_eq!(
@@ -1271,15 +1215,7 @@ fn disabled_thinking_omits_unsigned_and_signed_historical_projection_diagnostics
         );
         if signed {
             assert!(
-                translate_history(
-                    &history,
-                    &target,
-                    &ToolOwnership::default(),
-                    false,
-                    false,
-                    &mut live,
-                )
-                .is_err(),
+                translate_history(&history, &target, false, &mut live,).is_err(),
                 "disabled thinking cannot authorize unproven incompatible replay"
             );
             assert_eq!(live, [] as [String; 0]);
@@ -1310,14 +1246,7 @@ fn unsigned_current_reasoning_stays_live_and_lenient_projection_stays_portable()
                         .transpose()?,
                 );
             let mut live = Vec::new();
-            let (messages, _, projections) = translate_history(
-                &history,
-                &policy,
-                &ToolOwnership::default(),
-                false,
-                true,
-                &mut live,
-            )?;
+            let (messages, projections) = translate_history(&history, &policy, true, &mut live)?;
             assert_eq!(projections.len(), usize::from(strict && completed));
             assert_eq!(live.len(), usize::from(strict && !completed));
             if strict {
@@ -1345,13 +1274,11 @@ fn unsigned_current_reasoning_stays_live_and_lenient_projection_stays_portable()
         )?,
     ])?;
     let mut live = Vec::new();
-    let (messages, _, projections) = translate_history(
+    let (messages, projections) = translate_history(
         &mixed,
         &policy()?
             .with_strict_thinking_replay(true)
             .with_completed_history_prefix(Some(mixed.semantic_prefix_identity(1)?)),
-        &ToolOwnership::default(),
-        false,
         true,
         &mut live,
     )?;
@@ -1431,13 +1358,11 @@ fn completed_thinking_projects_changed_bindings_but_active_turn_stays_exact() ->
                 user.clone(),
             ])?;
             let mut diagnostics = Vec::new();
-            let (messages, _, projections) = translate_history(
+            let (messages, projections) = translate_history(
                 &history,
                 &target
                     .clone()
                     .with_completed_history_prefix(Some(history.semantic_prefix_identity(2)?)),
-                &ToolOwnership::default(),
-                false,
                 true,
                 &mut diagnostics,
             )?;
@@ -1477,8 +1402,6 @@ fn completed_thinking_projects_changed_bindings_but_active_turn_stays_exact() ->
                         &target.clone().with_completed_history_prefix(Some(
                             quiescent.semantic_prefix_identity(2)?
                         )),
-                        &ToolOwnership::default(),
-                        false,
                         true,
                         &mut Vec::new(),
                     )
@@ -1487,33 +1410,13 @@ fn completed_thinking_projects_changed_bindings_but_active_turn_stays_exact() ->
                 // Identical actor shapes can be an assistant continuation
                 // or a live steering boundary. Neither proves a closed turn.
                 for unproven in [&quiescent, &history] {
-                    assert!(
-                        translate_history(
-                            unproven,
-                            target,
-                            &ToolOwnership::default(),
-                            false,
-                            true,
-                            &mut Vec::new(),
-                        )
-                        .is_err()
-                    );
+                    assert!(translate_history(unproven, target, true, &mut Vec::new(),).is_err());
                 }
                 // A proof for another exact projection is never reusable.
                 let foreign = target
                     .clone()
                     .with_completed_history_prefix(Some(history.semantic_prefix_identity(3)?));
-                assert!(
-                    translate_history(
-                        &quiescent,
-                        &foreign,
-                        &ToolOwnership::default(),
-                        false,
-                        true,
-                        &mut Vec::new(),
-                    )
-                    .is_err()
-                );
+                assert!(translate_history(&quiescent, &foreign, true, &mut Vec::new(),).is_err());
                 let tool_call = ToolCallBlock::new(
                     CallId::try_from(TestUuid::from_u128(103))?,
                     ToolName::new("process_session_start")?,
@@ -1536,17 +1439,7 @@ fn completed_thinking_projects_changed_bindings_but_active_turn_stays_exact() ->
                 )?;
                 let active =
                     ConversationView::from_items(vec![user.clone(), active_assistant.clone()])?;
-                assert!(
-                    translate_history(
-                        &active,
-                        target,
-                        &ToolOwnership::default(),
-                        false,
-                        true,
-                        &mut Vec::new(),
-                    )
-                    .is_err()
-                );
+                assert!(translate_history(&active, target, true, &mut Vec::new(),).is_err());
                 let cancelled_result = ConversationItem::new(
                     TestEntryId::try_from(TestUuid::from_u128(105))?,
                     Actor::Tool,
@@ -1572,14 +1465,8 @@ fn completed_thinking_projects_changed_bindings_but_active_turn_stays_exact() ->
                 let closed = target
                     .clone()
                     .with_completed_history_prefix(Some(cancelled.semantic_prefix_identity(3)?));
-                let (messages, _, repeated_projections) = translate_history(
-                    &cancelled,
-                    &closed,
-                    &ToolOwnership::default(),
-                    false,
-                    true,
-                    &mut Vec::new(),
-                )?;
+                let (messages, repeated_projections) =
+                    translate_history(&cancelled, &closed, true, &mut Vec::new())?;
                 assert_eq!(messages.len(), 3);
                 assert_eq!(projections, repeated_projections);
                 assert!(!messages[1].content.iter().any(|block| matches!(
@@ -1638,14 +1525,9 @@ fn historical_projection_still_rejects_malformed_and_unfinished_history() -> Tes
             .with_completed_history_prefix(Some(history.semantic_prefix_identity(1)?));
         for include_native_thinking in [false, true] {
             let mut diagnostics = Vec::new();
-            let Err(error) = translate_history(
-                &history,
-                &closed,
-                &ToolOwnership::default(),
-                false,
-                include_native_thinking,
-                &mut diagnostics,
-            ) else {
+            let Err(error) =
+                translate_history(&history, &closed, include_native_thinking, &mut diagnostics)
+            else {
                 return Err("malformed or unfinished history was accepted".into());
             };
             assert_eq!(error.kind(), MessagesRequestErrorKind::InvalidRequest);
@@ -2199,7 +2081,7 @@ fn local_programmatic_lineage_is_rejected_at_provider_wire_boundary() -> TestRes
     let Err(error) = translate_assistant(&[ContentBlock::ToolCall(call)], &policy()?) else {
         return Err("local lineage translated to provider wire".into());
     };
-    assert!(error.to_string().contains("local programmatic caller"));
+    assert!(error.to_string().contains("direct tool callers"));
     Ok(())
 }
 
@@ -2651,12 +2533,10 @@ fn lower(items: Vec<ConversationItem>) -> Result<Vec<MessageParam>, MessagesRequ
     translate_history(
         &ConversationView::from_items(items).map_err(|_| invalid("test conversation"))?,
         &policy,
-        &ToolOwnership::default(),
-        false,
         true,
         &mut Vec::new(),
     )
-    .map(|(messages, _, _)| messages)
+    .map(|(messages, _)| messages)
 }
 
 #[test]
@@ -2673,7 +2553,6 @@ fn tool_lookahead_visits_each_history_segment_once() -> TestResult {
         )?)
     };
     let policy = policy()?;
-    let ownership = ToolOwnership::default();
     for groups in [32_usize, 256] {
         let mut segments = Vec::new();
         for group in 0..groups as u128 {
@@ -2707,11 +2586,9 @@ fn tool_lookahead_visits_each_history_segment_once() -> TestResult {
             .chain(view.working().segments())
             .inspect(|_| visits.set(visits.get() + 1))
             .flat_map(HistorySegment::items);
-        let (messages, _, _) =
-            translate_history_items(items, 0, &policy, &ownership, false, true, &mut Vec::new())?;
+        let (messages, _) = translate_history_items(items, 0, &policy, true, &mut Vec::new())?;
         assert_eq!(visits.get(), 2 * groups + 1);
-        let (actual, _, _) =
-            translate_history(&view, &policy, &ownership, false, true, &mut Vec::new())?;
+        let (actual, _) = translate_history(&view, &policy, true, &mut Vec::new())?;
         assert_eq!(serde_json::to_vec(&messages)?, serde_json::to_vec(&actual)?);
         assert_eq!(messages.len(), 2 * groups + 1);
         let last = serde_json::to_value(messages.last())?;

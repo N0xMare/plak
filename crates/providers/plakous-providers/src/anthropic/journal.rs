@@ -5,18 +5,15 @@ use plakous_model::{
     PreparedCallRecord, ResolvedModelDescriptor, SystemClock, SystemIdGenerator,
 };
 
-use super::{AnthropicError, request::PreparedMessagesRequest};
+use super::request::PreparedMessagesRequest;
 use crate::families::messages::{MessagesStreamProjector, PreparedMessagesStreamBinding};
 use crate::transport::{Client, StatusCode, relay::RelayBodyFrame};
 
-pub(super) fn decoder(
-    client: &Client,
-    prepared: &PreparedMessagesRequest,
-) -> Result<Option<String>, AnthropicError> {
+pub(super) fn decoder(client: &Client, prepared: &PreparedMessagesRequest) -> Option<String> {
     if !client.journals_relay() {
-        return Ok(None);
+        return None;
     }
-    Ok(prepared.stream_binding()?.journal_config().ok())
+    prepared.stream_binding().journal_config().ok()
 }
 
 pub(super) fn bind_fence(

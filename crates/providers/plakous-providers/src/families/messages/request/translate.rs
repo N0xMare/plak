@@ -5,29 +5,25 @@ use plakous_model::{
     Actor, CallId, CapabilityRequirement, ContentBlock, ConversationItem, DataClassification,
     Digest, DigestDomain, EffectiveProviderConfigurationId, ModelDiagnostic, ModelId,
     OpaqueFallback, ReasoningEffort, ReasoningPolicy, ReasoningVisibility, ReplayEnvelope,
-    ReplayScope, SelectedProviderConfigurationId, SemanticJsonV1, ToolCallBlock,
-    ToolCallerDisposition, ToolCallerLineage, ToolChoice, ToolExecutionOwner, ToolResultKind,
-    ToolResultPart, ToolResultUpdateBlock,
+    ReplayScope, SelectedProviderConfigurationId, SemanticJsonV1, ToolCallBlock, ToolCallerLineage,
+    ToolChoice, ToolExecutionOwner, ToolResultKind, ToolResultPart, ToolResultUpdateBlock,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 
 use super::{
-    CODE_EXECUTION_RESULT_REPLAY_KIND, CacheControlParam, MESSAGES_REPLAY_SCHEMA_REVISION,
-    MessageBlock, MessageParam, MessageRole, MessagesRequestError, MessagesRequestPolicy,
-    MessagesThinkingDisplay, NATIVE_REPLAY_KIND, OutputConfigParam, PendingTool,
-    REDACTED_REPLAY_KIND, SIGNATURE_REPLAY_KIND, SKIPPED_BLOCKS_REPLAY_KIND, ThinkingParam,
-    ToolCallerParam, ToolChoiceParam, ToolOwnership, ToolResultContent, image_source, invalid,
-    native_compaction_refusal, unsupported,
+    CacheControlParam, MESSAGES_REPLAY_SCHEMA_REVISION, MessageBlock, MessageParam, MessageRole,
+    MessagesRequestError, MessagesRequestPolicy, MessagesThinkingDisplay, NATIVE_REPLAY_KIND,
+    OutputConfigParam, PendingTool, REDACTED_REPLAY_KIND, SIGNATURE_REPLAY_KIND,
+    SKIPPED_BLOCKS_REPLAY_KIND, ThinkingParam, ToolChoiceParam, ToolResultContent, image_source,
+    invalid, native_compaction_refusal, unsupported,
 };
 
-type TranslatedHistory = (Vec<MessageParam>, Option<String>, Vec<ModelDiagnostic>);
+type TranslatedHistory = (Vec<MessageParam>, Vec<ModelDiagnostic>);
 
 pub(super) fn translate_history(
     input: &plakous_model::ConversationView,
     policy: &MessagesRequestPolicy,
-    ownership: &ToolOwnership,
-    programmatic: bool,
     include_native_thinking: bool,
     replay_diagnostics: &mut Vec<String>,
 ) -> Result<TranslatedHistory, MessagesRequestError> {
@@ -48,8 +44,6 @@ pub(super) fn translate_history(
         input.items().iter(),
         completed_items,
         policy,
-        ownership,
-        programmatic,
         include_native_thinking,
         replay_diagnostics,
     )
@@ -59,8 +53,6 @@ fn translate_history_items<'a>(
     items: impl Iterator<Item = &'a ConversationItem>,
     completed_items: usize,
     policy: &MessagesRequestPolicy,
-    ownership: &ToolOwnership,
-    programmatic: bool,
     include_native_thinking: bool,
     replay_diagnostics: &mut Vec<String>,
 ) -> Result<TranslatedHistory, MessagesRequestError> {
@@ -68,9 +60,6 @@ fn translate_history_items<'a>(
     let mut projections = HistoricalProjections::default();
     let mut items = items.enumerate().peekable();
     let mut pending = Vec::<PendingTool>::new();
-    let mut container = None;
-    let mut server_lineage =
-        crate::families::messages::artifact::MessagesArtifactLineage::default();
     while let Some((index, item)) = items.next() {
         match item.actor() {
             Actor::Assistant => {
@@ -78,17 +67,9 @@ fn translate_history_items<'a>(
                 let (blocks, calls) = translate_assistant_with_history(
                     item.blocks(),
                     policy,
-                    ownership,
-                    AssistantProjection {
-                        programmatic,
-                        include_native_thinking,
-                        completed_turn: index < completed_items,
-                    },
-                    AssistantReplayState {
-                        container: &mut container,
-                        server_lineage: &mut server_lineage,
-                        diagnostics: replay_diagnostics,
-                    },
+                    include_native_thinking,
+                    index < completed_items,
+                    replay_diagnostics,
                     &mut projections,
                 )?;
                 if extending {
@@ -96,7 +77,7 @@ fn translate_history_items<'a>(
                     // assistant item, with the results after all of them.
                     // Only further `tool_use` blocks fold into the open
                     // assistant message: thinking must lead that message, and
-                    // text or server-tool output in front of unfinished
+                    // text in front of unfinished
                     // results is not a batch.
                     let only_tool_use = blocks
                         .iter()
@@ -153,7 +134,7 @@ fn translate_history_items<'a>(
     if !pending.is_empty() {
         return Err(invalid("history ends before required tool results"));
     }
-    Ok((messages, container, projections.diagnostics))
+    Ok((messages, projections.diagnostics))
 }
 
 fn translate_tool_messages<'a>(
@@ -212,14 +193,6 @@ fn translate_tool_messages<'a>(
         ));
     }
     if let Some((_, item)) = items.next_if(|(_, item)| item.actor() == Actor::User) {
-        if pending
-            .iter()
-            .any(|tool| !matches!(tool.correlation.caller_lineage(), ToolCallerLineage::Direct))
-        {
-            return Err(invalid(
-                "programmatic continuation user message must contain only tool results",
-            ));
-        }
         result_blocks.extend(translate_user(item.blocks())?);
     }
     pending.clear();
@@ -403,60 +376,14 @@ fn translate_reasoning_block(
     }
 }
 
-pub(in crate::families::messages) struct AssistantReplayState<'a> {
-    pub(in crate::families::messages) container: &'a mut Option<String>,
-    pub(in crate::families::messages) server_lineage:
-        &'a mut crate::families::messages::artifact::MessagesArtifactLineage,
-    pub(in crate::families::messages) diagnostics: &'a mut Vec<String>,
-}
-
-pub(in crate::families::messages) fn translate_assistant_bound(
-    blocks: &[ContentBlock],
-    policy: &MessagesRequestPolicy,
-    ownership: &ToolOwnership,
-    programmatic: bool,
-    include_native_thinking: bool,
-    replay: AssistantReplayState<'_>,
-) -> Result<(Vec<MessageBlock>, Vec<PendingTool>), MessagesRequestError> {
-    translate_assistant_with_history(
-        blocks,
-        policy,
-        ownership,
-        AssistantProjection {
-            programmatic,
-            include_native_thinking,
-            completed_turn: false,
-        },
-        replay,
-        &mut HistoricalProjections::default(),
-    )
-}
-
-#[derive(Clone, Copy)]
-struct AssistantProjection {
-    programmatic: bool,
-    include_native_thinking: bool,
-    completed_turn: bool,
-}
-
 fn translate_assistant_with_history(
     blocks: &[ContentBlock],
     policy: &MessagesRequestPolicy,
-    ownership: &ToolOwnership,
-    projection: AssistantProjection,
-    replay: AssistantReplayState<'_>,
+    include_native_thinking: bool,
+    completed_turn: bool,
+    replay_diagnostics: &mut Vec<String>,
     projections: &mut HistoricalProjections,
 ) -> Result<(Vec<MessageBlock>, Vec<PendingTool>), MessagesRequestError> {
-    let AssistantProjection {
-        programmatic,
-        include_native_thinking,
-        completed_turn,
-    } = projection;
-    let AssistantReplayState {
-        container,
-        server_lineage,
-        diagnostics: replay_diagnostics,
-    } = replay;
     let mut output = Vec::with_capacity(blocks.len());
     let mut pending = Vec::new();
     let mut remote_ids = BTreeSet::new();
@@ -486,28 +413,15 @@ fn translate_assistant_with_history(
                 }
             }
             ContentBlock::ToolCall(call) => {
-                let (block, tool) = translate_assistant_tool_call(
-                    call,
-                    policy,
-                    ownership,
-                    programmatic,
-                    container,
-                    server_lineage,
-                    &mut remote_ids,
-                )?;
+                let (block, tool) = translate_assistant_tool_call(call, &mut remote_ids)?;
                 output.push(block);
-                pending.extend(tool);
+                pending.push(tool);
             }
             ContentBlock::Opaque(opaque)
                 if opaque.replay().protocol() == &policy.protocol
-                    && opaque.replay().kind().as_str() == CODE_EXECUTION_RESULT_REPLAY_KIND =>
+                    && opaque.replay().kind().as_str() == "messages.code_execution_tool_result" =>
             {
-                output.push(translate_hosted_result(
-                    opaque,
-                    policy,
-                    programmatic,
-                    server_lineage,
-                )?);
+                return Err(unsupported("hosted result replay is not admitted"));
             }
             ContentBlock::Opaque(opaque) => match opaque.fallback() {
                 OpaqueFallback::SemanticSummary(summary) => {
@@ -536,40 +450,6 @@ fn translate_assistant_with_history(
         }
     }
     Ok((output, pending))
-}
-
-fn translate_hosted_result(
-    opaque: &plakous_model::OpaqueBlock,
-    policy: &MessagesRequestPolicy,
-    programmatic: bool,
-    server_lineage: &mut crate::families::messages::artifact::MessagesArtifactLineage,
-) -> Result<MessageBlock, MessagesRequestError> {
-    if !programmatic {
-        return Err(invalid("hosted result replay is not admitted"));
-    }
-    let raw = replay_payload(opaque.replay(), policy, CODE_EXECUTION_RESULT_REPLAY_KIND)?;
-    let value: Value =
-        serde_json::from_str(raw.get()).map_err(|_| invalid("invalid hosted result replay"))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| invalid("hosted result replay must be an object"))?;
-    let tool_use_id = object
-        .get("tool_use_id")
-        .and_then(Value::as_str)
-        .filter(|id| server_lineage.is_unresolved(id))
-        .ok_or_else(|| invalid("hosted result does not match a server tool"))?;
-    let content = object
-        .get("content")
-        .cloned()
-        .ok_or_else(|| invalid("hosted result requires content"))?;
-    let block = MessageBlock::CodeExecutionToolResult {
-        tool_use_id: tool_use_id.into(),
-        content,
-    };
-    server_lineage
-        .complete_next(tool_use_id)
-        .map_err(|_| invalid("hosted results did not follow exact server-tool order"))?;
-    Ok(block)
 }
 
 fn project_completed_thinking(
@@ -611,13 +491,8 @@ fn project_completed_thinking(
 
 fn translate_assistant_tool_call(
     call: &ToolCallBlock,
-    policy: &MessagesRequestPolicy,
-    ownership: &ToolOwnership,
-    programmatic: bool,
-    container: &mut Option<String>,
-    server_lineage: &mut crate::families::messages::artifact::MessagesArtifactLineage,
     remote_ids: &mut BTreeSet<String>,
-) -> Result<(MessageBlock, Option<PendingTool>), MessagesRequestError> {
+) -> Result<(MessageBlock, PendingTool), MessagesRequestError> {
     // Messages `tool_use.input` is always an object. A structured call is one
     // already. A UTF-8 cell (Codex Code Mode `exec`) is canonical as a JSON
     // string literal, and a call whose text never parsed as JSON has no
@@ -625,10 +500,7 @@ fn translate_assistant_tool_call(
     // rebind onto Messages re-projects the prefix instead of
     // refusing it.
     let input = match call.arguments() {
-        Some(Value::Object(_)) => call
-            .arguments()
-            .cloned()
-            .unwrap_or_else(|| unreachable!("matched a parsed object")),
+        Some(input @ Value::Object(_)) => input.clone(),
         Some(other) => serde_json::json!({ "input": other }),
         None => serde_json::json!({ "input": call.raw_arguments() }),
     };
@@ -640,134 +512,44 @@ fn translate_assistant_tool_call(
     if !remote_ids.insert(remote_id.clone()) {
         return Err(invalid("duplicate provider tool-use ID"));
     }
-    if matches!(call.owner(), ToolExecutionOwner::ProviderHosted { .. }) {
-        if !programmatic
-            || call.exposed_name().as_str() != "code_execution"
-            || !matches!(
-                call.correlation().caller_lineage(),
-                ToolCallerLineage::Direct
-            )
-            || call.correlation().container_id().is_some()
-        {
-            return Err(invalid("incompatible provider-hosted Messages tool call"));
-        }
-        server_lineage
-            .push_server(&remote_id)
-            .map_err(|_| invalid("duplicate provider server-tool ID"))?;
-        return Ok((
-            MessageBlock::ServerToolUse {
-                id: remote_id,
-                name: "code_execution".into(),
-                input,
-            },
-            None,
-        ));
+    if matches!(call.owner(), ToolExecutionOwner::ProviderHosted { .. })
+        || call.correlation().container_id().is_some()
+    {
+        return Err(invalid("incompatible provider-hosted Messages tool call"));
     }
-    let caller = translate_tool_caller(
-        call,
-        policy,
-        ownership,
-        programmatic,
-        container,
-        server_lineage,
-    )?;
+    if !matches!(
+        call.correlation().caller_lineage(),
+        ToolCallerLineage::Direct
+    ) {
+        return Err(invalid("Messages only supports direct tool callers"));
+    }
     Ok((
         MessageBlock::ToolUse {
             id: remote_id.clone(),
             name: call.exposed_name().as_str().to_owned(),
             input,
-            caller,
         },
-        Some(PendingTool {
+        PendingTool {
             call_id: call.call_id(),
             remote_id,
             owner: call.owner().clone(),
             correlation: call.correlation().clone(),
-        }),
+        },
     ))
 }
 
-fn translate_tool_caller(
-    call: &ToolCallBlock,
-    policy: &MessagesRequestPolicy,
-    ownership: &ToolOwnership,
-    programmatic: bool,
-    container: &mut Option<String>,
-    server_lineage: &crate::families::messages::artifact::MessagesArtifactLineage,
-) -> Result<Option<ToolCallerParam>, MessagesRequestError> {
-    Ok(match call.correlation().caller_lineage() {
-        ToolCallerLineage::Direct => {
-            if call.correlation().container_id().is_some() {
-                return Err(invalid("direct tool replay cannot invent a container"));
-            }
-            None
-        }
-        ToolCallerLineage::ProviderProgrammatic { kind, execution_id } => {
-            let Some(caller_policy) = policy.programmatic_tool_caller.as_ref() else {
-                return Err(invalid(
-                    "programmatic caller is not admitted by this policy",
-                ));
-            };
-            if !programmatic
-                || kind != &caller_policy.namespace
-                || !server_lineage.is_unresolved(execution_id)
-            {
-                return Err(invalid(
-                    "programmatic caller does not match a preceding server tool",
-                ));
-            }
-            if !matches!(
-                ownership.caller(call.exposed_name()),
-                Some(
-                    ToolCallerDisposition::ProviderProgrammaticOnly
-                        | ToolCallerDisposition::DirectAndProviderProgrammatic
-                )
-            ) {
-                return Err(invalid("tool is not eligible for programmatic callers"));
-            }
-            let call_container = call
-                .correlation()
-                .container_id()
-                .ok_or_else(|| invalid("programmatic tool call requires a container"))?;
-            match container {
-                Some(existing) if existing != call_container => {
-                    return Err(invalid(
-                        "programmatic tool calls used mismatched containers",
-                    ));
-                }
-                Some(_) => {}
-                None => *container = Some(call_container.to_owned()),
-            }
-            Some(ToolCallerParam {
-                kind: caller_policy.response_caller.clone(),
-                tool_id: Some(execution_id.clone()),
-            })
-        }
-        ToolCallerLineage::LocalProgrammatic { .. } => {
-            return Err(invalid(
-                "local programmatic caller cannot be translated to the Messages provider wire format",
-            ));
-        }
-    })
-}
-
 #[cfg(test)]
-fn translate_assistant(
+pub(in crate::families::messages) fn translate_assistant(
     blocks: &[ContentBlock],
     policy: &MessagesRequestPolicy,
 ) -> Result<(Vec<MessageBlock>, Vec<PendingTool>), MessagesRequestError> {
-    translate_assistant_bound(
+    translate_assistant_with_history(
         blocks,
         policy,
-        &ToolOwnership::default(),
-        false,
         true,
-        AssistantReplayState {
-            container: &mut None,
-            server_lineage:
-                &mut crate::families::messages::artifact::MessagesArtifactLineage::default(),
-            diagnostics: &mut Vec::new(),
-        },
+        false,
+        &mut Vec::new(),
+        &mut HistoricalProjections::default(),
     )
 }
 
@@ -829,28 +611,14 @@ fn translate_tool_result(
             .iter()
             .map(|part| match part {
                 ToolResultPart::Text(text) => Ok(tool_result_text(text.text().to_owned())),
-                ToolResultPart::Image(image)
-                    if matches!(
-                        expected.correlation.caller_lineage(),
-                        ToolCallerLineage::Direct
-                    ) =>
-                {
-                    Ok(ToolResultContent::Image {
-                        source: image_source(image)?,
-                        cache_control: None,
-                    })
-                }
-                ToolResultPart::Audio(audio)
-                    if matches!(
-                        expected.correlation.caller_lineage(),
-                        ToolCallerLineage::Direct
-                    ) =>
-                {
-                    Ok(tool_result_text(format!(
-                        "[audio result: {}]",
-                        audio.media_type()
-                    )))
-                }
+                ToolResultPart::Image(image) => Ok(ToolResultContent::Image {
+                    source: image_source(image)?,
+                    cache_control: None,
+                }),
+                ToolResultPart::Audio(audio) => Ok(tool_result_text(format!(
+                    "[audio result: {}]",
+                    audio.media_type()
+                ))),
                 _ => Err(unsupported("tool result is outside the Messages profile")),
             })
             .collect::<Result<Vec<_>, _>>()?,
@@ -1146,7 +914,6 @@ pub fn bind_replay_payload(
         kind,
         SIGNATURE_REPLAY_KIND
             | REDACTED_REPLAY_KIND
-            | CODE_EXECUTION_RESULT_REPLAY_KIND
             | NATIVE_REPLAY_KIND
             | SKIPPED_BLOCKS_REPLAY_KIND
     ) || policy
@@ -1163,7 +930,7 @@ pub fn bind_replay_payload(
             .map_err(|_| invalid("opaque replay payload was not an exact JSON string"))?;
     } else if !serde_json::from_str::<Value>(payload.get()).is_ok_and(|value| value.is_object()) {
         return Err(invalid(
-            "hosted replay payload was not an exact JSON object",
+            "native replay payload was not an exact JSON object",
         ));
     }
     // HistorySegment freeze JCS-canonicalizes nested replay JSON. Hash the

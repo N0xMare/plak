@@ -173,21 +173,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_wire_bytes_are_unwrapped_once_but_artifact_tag_is_distinct() {
+    fn native_wire_bytes_are_unwrapped_once() {
         let raw = r#"{ "type":"text", "text":"Synthetic cited answer.","citations":[{"type":"web_search_result_location","encrypted_index":"synthetic\u002dindex"}]}"#;
         let block = MessageBlock::Native {
             block: RawValue::from_string(raw.to_owned()).expect("sanitized fixture"),
         };
-        let artifact = serde_json::to_string(&block).expect("sanitized fixture");
-        assert_eq!(artifact, format!(r#"{{"type":"native","block":{raw}}}"#));
-        let decoded: MessageBlock = serde_json::from_str(&artifact).expect("sanitized fixture");
-        assert_eq!(
-            serde_json::to_string(&decoded).expect("sanitized fixture"),
-            artifact
-        );
         let message = MessageParam {
             role: MessageRole::Assistant,
-            content: vec![decoded],
+            content: vec![block],
         };
         let wire = serde_json::to_string(&message).expect("sanitized fixture");
         assert_eq!(wire, format!(r#"{{"role":"assistant","content":[{raw}]}}"#));

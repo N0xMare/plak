@@ -1,25 +1,21 @@
 //! Content block start, delta and stop transitions of the stream projector.
 
 use plakous_model::{
-    BlockCompleted, BlockStart, BlockStarted, CallId, ContentBlock, ModelEvent, OpaqueBlock,
-    OpaqueFallback, OutputLocation, ReasoningBlock, ReasoningDelta, ReasoningReplayBound,
-    ReasoningVisibility, ReasoningVisibilityBound, RefusalBlock, TextBlock, TextDelta,
-    ToolCallBlock, ToolCallState, ToolCallerDisposition, ToolCallerLineage, ToolCorrelation,
-    ToolExecutionOwner, ToolInputDelta, ToolName,
+    BlockCompleted, BlockStart, BlockStarted, CallId, ContentBlock, ModelEvent, OutputLocation,
+    ReasoningBlock, ReasoningDelta, ReasoningReplayBound, ReasoningVisibility,
+    ReasoningVisibilityBound, RefusalBlock, TextBlock, TextDelta, ToolCallBlock, ToolCallState,
+    ToolCallerLineage, ToolCorrelation, ToolExecutionOwner, ToolInputDelta, ToolName,
 };
 use serde_json::value::RawValue;
 
-use crate::families::messages::request::{
-    CODE_EXECUTION_RESULT_REPLAY_KIND, REDACTED_REPLAY_KIND, SIGNATURE_REPLAY_KIND,
-};
+use crate::families::messages::request::{REDACTED_REPLAY_KIND, SIGNATURE_REPLAY_KIND};
 
 use super::{
     ContentBlockDeltaEvent, ContentBlockStartEvent, ContentBlockStopEvent, EventEnvelope,
     InputJsonDeltaWire, MessagesStreamError, MessagesStreamExtensions, MessagesStreamProjector,
     OpenBlock, RedactedStart, RefusalDeltaWire, RefusalStart, SignatureDeltaWire, TextDeltaWire,
-    TextStart, ThinkingStart, ToolCaller, ToolUseInput, ToolUseStart, invalid_response,
-    nonempty_opaque_signature, parse_event, parse_thinking_delta, parse_tool_caller,
-    raw_block_start_has_hosted_effect, validate_opaque_string,
+    TextStart, ThinkingStart, ToolUseInput, ToolUseStart, invalid_response,
+    nonempty_opaque_signature, parse_event, parse_thinking_delta, validate_opaque_string,
 };
 
 impl MessagesStreamProjector {
@@ -28,9 +24,6 @@ impl MessagesStreamProjector {
         data: &str,
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), MessagesStreamError> {
-        if self.prepared.hosted_effect_capable() && raw_block_start_has_hosted_effect(data) {
-            self.hosted_effects_possible = true;
-        }
         self.require_open()?;
         if self.stop_reason.is_some() || self.stop_sequence.is_some() || self.stop_details.is_some()
         {
@@ -61,13 +54,7 @@ impl MessagesStreamProjector {
         }
         if !matches!(
             kind.kind.as_str(),
-            "text"
-                | "thinking"
-                | "redacted_thinking"
-                | "server_tool_use"
-                | "code_execution_tool_result"
-                | "tool_use"
-                | "refusal"
+            "text" | "thinking" | "redacted_thinking" | "tool_use" | "refusal"
         ) {
             return self.open_unknown_block(event.index, event.content_block);
         }
@@ -149,131 +136,6 @@ impl MessagesStreamProjector {
                 validate_opaque_string(&value.data, "redacted thinking data")?;
                 OpenBlock::Redacted { data: value.data }
             }
-            "server_tool_use" => {
-                if !self.prepared.hosted_effect_capable() {
-                    return Err(self.fail(
-                        "Messages code execution server tool is not admitted by the prepared request",
-                    ));
-                }
-                let value: ToolUseStart = serde_json::from_str(event.content_block.get())
-                    .map_err(|error| invalid_response(error.to_string()))?;
-                if value.name != "code_execution"
-                    || value.caller.is_some()
-                    || value.container_id.is_some()
-                    || !self.server_tool_ids.insert(value.id.clone())
-                {
-                    return Err(self.fail("invalid or duplicate Messages server_tool_use"));
-                }
-                self.server_lineage
-                    .push_server(&value.id)
-                    .map_err(|error| self.fail(error.to_string()))?;
-                self.hosted_effects_possible = true;
-                let provider_kind = self
-                    .prepared
-                    .dialect
-                    .programmatic_tool_namespace()
-                    .ok_or_else(|| {
-                        self.fail("Messages stream policy omitted hosted-tool identity")
-                    })?;
-                let name = ToolName::new(value.name)
-                    .map_err(|error| invalid_response(error.to_string()))?;
-                let call_id = CallId::generate(self.clock.as_ref(), self.ids.as_ref())
-                    .map_err(|error| invalid_response(error.to_string()))?;
-                let correlation =
-                    ToolCorrelation::new(Some(value.id.clone()), None, ToolCallerLineage::Direct)
-                        .map_err(|error| invalid_response(error.to_string()))?;
-                output.push(ModelEvent::BlockStarted(BlockStarted::new(
-                    item_id,
-                    location,
-                    BlockStart::ToolCall {
-                        call_id,
-                        tool: name.clone(),
-                        owner: ToolExecutionOwner::ProviderHosted {
-                            provider_kind: provider_kind.clone(),
-                        },
-                        state: ToolCallState::Pending,
-                        correlation: correlation.clone(),
-                    },
-                )));
-                let mut json = String::new();
-                if value.input.get() != "{}" {
-                    json.push_str(value.input.get());
-                    output.push(ModelEvent::ToolInputDelta(ToolInputDelta::new(
-                        location,
-                        value.input.get().as_bytes(),
-                    )));
-                }
-                OpenBlock::ToolUse(ToolUseInput {
-                    call_id,
-                    remote_id: value.id,
-                    name,
-                    owner: ToolExecutionOwner::ProviderHosted { provider_kind },
-                    state: ToolCallState::Pending,
-                    correlation,
-                    json,
-                })
-            }
-            "code_execution_tool_result" => {
-                if !self.prepared.hosted_effect_capable() {
-                    return Err(self.fail(
-                        "Messages code execution result is not admitted by the prepared request",
-                    ));
-                }
-                let value: serde_json::Value = serde_json::from_str(event.content_block.get())
-                    .map_err(|error| invalid_response(error.to_string()))?;
-                let object = value
-                    .as_object()
-                    .ok_or_else(|| self.fail("code execution result must be an object"))?;
-                let tool_use_id = object
-                    .get("tool_use_id")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|id| self.server_tool_ids.contains(*id))
-                    .ok_or_else(|| {
-                        self.fail("code execution result did not match a preceding server tool")
-                    })?;
-                if !self
-                    .code_execution_result_ids
-                    .insert(tool_use_id.to_owned())
-                {
-                    return Err(self.fail(
-                        "code execution result repeated a terminal result for one server tool",
-                    ));
-                }
-                self.server_lineage
-                    .complete_next(tool_use_id)
-                    .map_err(|_| {
-                        self.fail("code execution results did not follow exact server-tool order")
-                    })?;
-                if object.get("content").is_none()
-                    || object.get("type").and_then(serde_json::Value::as_str)
-                        != Some("code_execution_tool_result")
-                {
-                    return Err(self.fail("code execution result had an incompatible shape"));
-                }
-                self.hosted_effects_possible = true;
-                let raw = RawValue::from_string(value.to_string())
-                    .map_err(|error| invalid_response(error.to_string()))?;
-                let reported_model = self
-                    .reported_model
-                    .clone()
-                    .ok_or_else(|| self.fail("provider-reported model was not initialized"))?;
-                let replay = self.prepared.bind_replay(
-                    reported_model,
-                    CODE_EXECUTION_RESULT_REPLAY_KIND,
-                    raw,
-                )?;
-                let block = ContentBlock::Opaque(
-                    OpaqueBlock::new(replay, OpaqueFallback::CompatibleReplay)
-                        .map_err(|error| invalid_response(error.to_string()))?,
-                );
-                output.push(ModelEvent::BlockStarted(BlockStarted::new(
-                    item_id,
-                    location,
-                    BlockStart::Complete(block.clone()),
-                )));
-                let _ = tool_use_id;
-                OpenBlock::Complete(block)
-            }
             "tool_use" => {
                 let value: ToolUseStart = serde_json::from_str(event.content_block.get())
                     .map_err(|error| invalid_response(error.to_string()))?;
@@ -283,51 +145,25 @@ impl MessagesStreamProjector {
                 let name = ToolName::new(value.name).map_err(|error| {
                     invalid_response(format!("invalid Messages tool name: {error}"))
                 })?;
-                let caller = parse_tool_caller(value.caller.as_deref(), &self.prepared.dialect)?;
+                if value.container_id.is_some()
+                    || value.caller.is_some_and(|raw| {
+                        !serde_json::from_str::<super::DirectCaller>(raw.get())
+                            .is_ok_and(|caller| caller.kind == "direct")
+                    })
+                {
+                    return Err(self.fail("Messages supports only direct client tool calls"));
+                }
                 let owner = self.prepared.tool_ownership().owner(&name);
+                if !matches!(
+                    owner,
+                    ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }
+                ) {
+                    return Err(self.fail("Messages requires a client tool owner"));
+                }
                 let call_id =
                     CallId::generate(self.clock.as_ref(), self.ids.as_ref()).map_err(|error| {
                         invalid_response(format!("failed to generate tool call ID: {error}"))
                     })?;
-                if let ToolCaller::Programmatic { tool_id } = &caller {
-                    if !self.prepared.hosted_effect_capable() {
-                        return Err(self.fail(
-                            "Messages programmatic caller is not admitted by the prepared request",
-                        ));
-                    }
-                    // A non-direct caller is a hosted effect from this block, even
-                    // while its input stays deferred until the stop reason.
-                    self.hosted_effects_possible = true;
-                    if !self.server_lineage.is_unresolved(tool_id)
-                        || !matches!(
-                            self.prepared.tool_ownership().caller(&name),
-                            Some(
-                                ToolCallerDisposition::ProviderProgrammaticOnly
-                                    | ToolCallerDisposition::DirectAndProviderProgrammatic
-                            )
-                        )
-                    {
-                        return Err(self.fail("programmatic caller did not match an eligible tool and preceding server tool"));
-                    }
-                    let mut json = String::new();
-                    if value.input.get() != "{}" {
-                        json.push_str(value.input.get());
-                    }
-                    return self.open_deferred_programmatic_block(
-                        event.index,
-                        OpenBlock::DeferredProgrammaticToolUse {
-                            call_id,
-                            remote_id: value.id,
-                            name,
-                            owner,
-                            execution_id: tool_id.clone(),
-                            json,
-                        },
-                    );
-                }
-                if matches!(caller, ToolCaller::ExplicitDirect) {
-                    self.explicit_direct_tool_ids.insert(value.id.clone());
-                }
                 // Unadvertised direct names stay Local Requested so admit_tool can
                 // return a typed failure listing the presented catalog.
                 let correlation =
@@ -357,7 +193,6 @@ impl MessagesStreamProjector {
                     remote_id: value.id,
                     name,
                     owner,
-                    state: ToolCallState::Requested,
                     correlation,
                     json,
                 })
@@ -391,23 +226,6 @@ impl MessagesStreamProjector {
             OpenBlock::Thinking { .. } | OpenBlock::Redacted { .. }
         );
         if self.open_blocks.insert(event.index, block).is_some() {
-            return Err(self.fail("Messages repeated an open content block index"));
-        }
-        self.next_block_index = self.next_block_index.saturating_add(1);
-        Ok(())
-    }
-
-    fn open_deferred_programmatic_block(
-        &mut self,
-        index: u32,
-        block: OpenBlock,
-    ) -> Result<(), MessagesStreamError> {
-        if block.retained_bytes() > self.limits.max_block_bytes() {
-            return Err(self.fail("Messages content block exceeded the byte limit"));
-        }
-        self.visible_output = true;
-        self.answer_output = true;
-        if self.open_blocks.insert(index, block).is_some() {
             return Err(self.fail("Messages repeated an open content block index"));
         }
         self.next_block_index = self.next_block_index.saturating_add(1);
@@ -535,11 +353,6 @@ impl MessagesStreamProjector {
                     )));
                 }
             }
-            ("input_json_delta", OpenBlock::DeferredProgrammaticToolUse { json, .. }) => {
-                let delta: InputJsonDeltaWire = serde_json::from_str(event.delta.get())
-                    .map_err(|error| invalid_response(error.to_string()))?;
-                json.push_str(&delta.partial_json);
-            }
             ("refusal_delta", OpenBlock::Refusal { text }) => {
                 let delta: RefusalDeltaWire = serde_json::from_str(event.delta.get())
                     .map_err(|error| invalid_response(error.to_string()))?;
@@ -548,9 +361,6 @@ impl MessagesStreamProjector {
                     location,
                     delta.refusal.into_bytes(),
                 )));
-            }
-            (_, OpenBlock::Complete(_)) => {
-                return Err(self.fail("complete hosted result received a delta"));
             }
             ("citations_delta", OpenBlock::Text { citations, .. }) => {
                 #[derive(serde::Deserialize)]
@@ -681,44 +491,14 @@ impl MessagesStreamProjector {
                 ContentBlock::Reasoning(reasoning)
             }
             OpenBlock::ToolUse(input) => {
-                if matches!(
-                    input.owner,
-                    ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }
-                ) {
-                    // A closed wire block may still contain truncated JSON when a
-                    // classifier revokes it. Only the terminal can authorize parsing.
-                    self.closed_client_blocks.push((index, input));
-                    return Ok(());
-                }
-                self.complete_tool_input(input, location, output)?
-            }
-            OpenBlock::DeferredProgrammaticToolUse {
-                call_id,
-                remote_id,
-                name,
-                owner,
-                execution_id,
-                json,
-            } => {
-                // The terminal reason is not known yet. A cut input is judged
-                // at message_delta, not rejected as malformed JSON here.
-                self.deferred_programmatic_blocks.push((
-                    index,
-                    OpenBlock::DeferredProgrammaticToolUse {
-                        call_id,
-                        remote_id,
-                        name,
-                        owner,
-                        execution_id,
-                        json,
-                    },
-                ));
+                // A closed wire block may still contain truncated JSON when a
+                // classifier revokes it. Only the terminal can authorize parsing.
+                self.closed_client_blocks.push((index, input));
                 return Ok(());
             }
             OpenBlock::Refusal { text } => ContentBlock::Refusal(
                 RefusalBlock::new(text).map_err(|error| invalid_response(error.to_string()))?,
             ),
-            OpenBlock::Complete(block) => block,
         };
         let needs_completion_event = !matches!(
             &canonical,
@@ -745,7 +525,6 @@ impl MessagesStreamProjector {
             remote_id,
             name,
             owner,
-            state,
             correlation,
             mut json,
         } = input;
@@ -760,12 +539,7 @@ impl MessagesStreamProjector {
             Ok(_) => return Err(self.fail("terminal Messages tool input must be a JSON object")),
             Err(error)
                 if (error.is_syntax() || error.is_eof())
-                    && self.stop_reason == Some(super::MessagesStopReason::ToolUse)
-                    && !self.hosted_effects_possible
-                    && matches!(
-                        owner,
-                        ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }
-                    ) =>
+                    && self.stop_reason == Some(super::MessagesStopReason::ToolUse) =>
             {
                 // The complete tool-use terminal authorizes an inert proposal,
                 // not execution; strict tool input validation returns InvalidArguments.
@@ -778,8 +552,15 @@ impl MessagesStreamProjector {
             return Err(self.fail("Messages tool correlation changed during assembly"));
         }
         Ok(ContentBlock::ToolCall(
-            ToolCallBlock::new(call_id, name, owner, state, correlation, json)
-                .map_err(|error| invalid_response(error.to_string()))?,
+            ToolCallBlock::new(
+                call_id,
+                name,
+                owner,
+                ToolCallState::Requested,
+                correlation,
+                json,
+            )
+            .map_err(|error| invalid_response(error.to_string()))?,
         ))
     }
 }

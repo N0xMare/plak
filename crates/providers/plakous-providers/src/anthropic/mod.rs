@@ -92,7 +92,7 @@ pub use cch::{
 pub use config::{
     ANTHROPIC_API_ADAPTIVE_PROFILE_ID, AnthropicPlatformCapabilityProfile,
     AnthropicPlatformModelConfig, AnthropicPlatformModelResolver, CLAUDE_SONNET_4_6_MODEL_ID,
-    CLAUDE_SONNET_5_HOSTED_PTC_PROFILE_ID, CLAUDE_SONNET_5_MODEL_ID,
+    CLAUDE_SONNET_5_MODEL_ID,
 };
 pub use dialect::{ANTHROPIC_API_VERSION, AnthropicBetaFeature, AnthropicMessagesDialect};
 pub use error::{

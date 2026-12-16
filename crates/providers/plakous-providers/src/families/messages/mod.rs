@@ -10,7 +10,6 @@
     reason = "protocol vocabulary and closed family kernels"
 )]
 
-mod artifact;
 mod attempt;
 mod configuration;
 mod http;
@@ -23,7 +22,6 @@ pub use crate::exchange::attempt::{
     ExchangeBreak, FailureRisk, PhysicalRequestOutcome, ProviderAcceptance, ReplaySafety,
     RetryClass, TerminalFacts,
 };
-pub use artifact::{MessagesArtifactError, MessagesFamilyArtifact};
 pub use attempt::{
     MessagesAttempt, MessagesAttemptBinding, MessagesAttemptError, MessagesAttemptEventReceiver,
     MessagesAttemptProtocolError, MessagesAttemptResponse, MessagesOperationBinding,

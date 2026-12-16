@@ -5,15 +5,6 @@ use std::collections::BTreeSet;
 /// The stable Anthropic Messages API version implemented by this codec.
 pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
-/// Exact caller discriminator documented for the targeted programmatic
-/// code-execution wire shape. Other revisions require a dialect update.
-pub(in crate::anthropic) const ANTHROPIC_CODE_EXECUTION_CALLER: &str = "code_execution_20260120";
-/// Second admitted request-side hosted code caller version.
-pub(in crate::anthropic) const ANTHROPIC_CODE_EXECUTION_CALLER_20260521: &str =
-    "code_execution_20260521";
-/// Exact server-tool request version for the first hosted PTC slice.
-pub(in crate::anthropic) const ANTHROPIC_CODE_EXECUTION_TOOL: &str = "code_execution_20260120";
-
 /// Explicitly selectable Anthropic beta capabilities.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[non_exhaustive]

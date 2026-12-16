@@ -109,9 +109,8 @@ impl MessagesStreamProjector {
         let value: Value = serde_json::from_str(raw.get())
             .map_err(|_| invalid_response("invalid unknown Messages block"))?;
         let kind = value["type"].as_str().unwrap_or_default();
-        if protected_tool_block(kind, &value) || self.server_lineage.next_unresolved_id().is_some()
-        {
-            return Err(self.fail("unknown Messages block cannot preserve hosted tool lineage"));
+        if protected_tool_block(kind, &value) {
+            return Err(self.fail("unsupported Messages tool block"));
         }
         if raw.get().len()
             > self

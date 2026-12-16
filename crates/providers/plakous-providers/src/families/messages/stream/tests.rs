@@ -2,13 +2,12 @@ use std::sync::Arc;
 
 use plakous_model::{
     ContentBlock, Digest, DigestDomain, EffectiveProviderConfigurationId, FinishReason, ModelEvent,
-    ModelId, NamespaceId, ProtocolId, SelectedProviderConfigurationId, SystemClock,
-    SystemIdGenerator, ToolName,
+    ModelId, ProtocolId, SelectedProviderConfigurationId, SystemClock, SystemIdGenerator, ToolName,
 };
 
 use super::{
     MessagesStreamDialectHooks, MessagesStreamExtensions, MessagesStreamProjector,
-    PreparedMessagesStreamBinding, ToolCaller, parse_tool_caller,
+    PreparedMessagesStreamBinding,
 };
 use crate::families::messages::request::ToolOwnership;
 use crate::families::messages::{MessagesRequestPolicy, MessagesStreamErrorKind};
@@ -16,7 +15,7 @@ use crate::families::messages::{MessagesRequestPolicy, MessagesStreamErrorKind};
 mod native;
 mod output_limit;
 
-fn prepared_with_hosted(hosted: bool) -> PreparedMessagesStreamBinding {
+fn prepared() -> PreparedMessagesStreamBinding {
     let selected: SelectedProviderConfigurationId = serde_json::from_value(
         serde_json::to_value(
             Digest::sha256(
@@ -43,7 +42,7 @@ fn prepared_with_hosted(hosted: bool) -> PreparedMessagesStreamBinding {
     .expect("effective");
     let digest = Digest::sha256(DigestDomain::RequestPlan, 1, &[b"messages-projector-test"])
         .expect("digest");
-    let mut policy =
+    let policy =
         MessagesRequestPolicy::new(crate::families::messages::MessagesRequestPolicyInput {
             protocol: ProtocolId::new("anthropic.messages").expect("protocol"),
             requested_model: ModelId::new("claude-sonnet-5").expect("model"),
@@ -58,24 +57,11 @@ fn prepared_with_hosted(hosted: bool) -> PreparedMessagesStreamBinding {
             api_version: "2023-06-01".into(),
             beta_header: "oauth-2025-04-20,claude-code-20250219".into(),
         });
-    if hosted {
-        policy = policy.with_programmatic_tool_calling(
-            vec![
-                "code_execution_20260120".to_owned(),
-                "code_execution_20260521".to_owned(),
-            ],
-            "code_execution_20260120",
-            NamespaceId::new("anthropic.programmatic_tool").expect("namespace"),
-        );
-    }
     PreparedMessagesStreamBinding::new(
         policy,
         digest,
         ToolOwnership::default(),
-        MessagesStreamDialectHooks::new(
-            "code_execution",
-            NamespaceId::new("anthropic.programmatic_tool").expect("namespace"),
-        ),
+        MessagesStreamDialectHooks::client_tools_only(),
     )
 }
 
@@ -84,12 +70,8 @@ fn open_projector(prepared: PreparedMessagesStreamBinding) -> MessagesStreamProj
         .expect("projector")
 }
 
-fn projector_with_hosted(hosted: bool) -> MessagesStreamProjector {
-    open_projector(prepared_with_hosted(hosted))
-}
-
 fn projector() -> MessagesStreamProjector {
-    projector_with_hosted(false)
+    open_projector(prepared())
 }
 
 fn openrouter_projector() -> MessagesStreamProjector {
@@ -97,18 +79,6 @@ fn openrouter_projector() -> MessagesStreamProjector {
     projector.prepared.dialect = MessagesStreamDialectHooks::client_tools_only()
         .with_extensions(MessagesStreamExtensions::OpenRouterV1);
     projector
-}
-
-fn programmatic_projector() -> MessagesStreamProjector {
-    let mut lineage = crate::families::messages::artifact::MessagesArtifactLineage::default();
-    lineage.push_server("srv_prior").expect("prior server tool");
-    // The projector copies server lineage when it is built.
-    let mut prepared = prepared_with_hosted(true).with_active_artifact_lineage(None, Some(lineage));
-    prepared.tool_ownership = ToolOwnership::default().with_caller(
-        ToolName::new("weather").expect("tool"),
-        plakous_model::ToolCallerDisposition::DirectAndProviderProgrammatic,
-    );
-    open_projector(prepared)
 }
 
 fn claude_oauth_projector() -> MessagesStreamProjector {
@@ -347,22 +317,6 @@ fn refusal_details_are_optional_bounded_and_sanitized() {
 }
 
 #[test]
-fn refusal_cannot_discard_possible_hosted_effects() {
-    let stream = refusal_stream(
-        Some(r#"{"type":"server_tool_use","id":"server-1","name":"code_execution","input":{}}"#),
-        "refusal",
-        None,
-    );
-    let mut projector = projector_with_hosted(true);
-    let error = projector
-        .push(stream.as_bytes())
-        .expect_err("hosted refusal needs reconciliation");
-    assert_eq!(error.kind(), MessagesStreamErrorKind::UnsupportedSemantic);
-    assert!(projector.hosted_effects_possible());
-    assert!(projector.into_terminal_projection().is_err());
-}
-
-#[test]
 fn terminal_tool_mismatch_reports_only_fixed_shape() {
     for (block, reason, counts) in [
         (
@@ -370,9 +324,9 @@ fn terminal_tool_mismatch_reports_only_fixed_shape() {
                 r#"{"type":"tool_use","id":"private-id","name":"private-tool","input":{"secret":"private-argument"}}"#,
             ),
             "end_turn",
-            "client_proposals=1 provider_proposals=0",
+            "client_proposals=1",
         ),
-        (None, "tool_use", "client_proposals=0 provider_proposals=0"),
+        (None, "tool_use", "client_proposals=0"),
     ] {
         let error = projector()
             .push(refusal_stream(block, reason, None).as_bytes())
@@ -490,42 +444,14 @@ fn message_start_admits_the_container_receipt_without_widening_the_message_objec
             .expect("terminal projection");
     }
 
-    // A reported container is the hosted artifact identity, so it binds
-    // exactly like the `message_delta` container.
     let hosted_container =
         ",\"container\":{\"id\":\"container_1\",\"expires_at\":\"2026-09-08T00:00:00Z\"}";
-    let mut hosted = projector_with_hosted(true);
-    hosted
-        .push(message_start_stream(hosted_container).as_bytes())
-        .expect("hosted message_start container");
-    assert_eq!(hosted.container_id.as_deref(), Some("container_1"));
-
-    // Unadmitted or malformed containers still fail closed.
     assert_eq!(
         projector()
             .push(message_start_stream(hosted_container).as_bytes())
             .expect_err("client-only requests may not receive a container")
             .kind(),
         MessagesStreamErrorKind::InvalidEvent
-    );
-    assert_eq!(
-        projector_with_hosted(true)
-            .push(
-                message_start_stream(
-                    ",\"container\":{\"id\":\"\",\"expires_at\":\"2026-09-08T00:00:00Z\"}"
-                )
-                .as_bytes()
-            )
-            .expect_err("empty container ID")
-            .kind(),
-        MessagesStreamErrorKind::InvalidEvent
-    );
-    assert_eq!(
-        projector_with_hosted(true)
-            .push(message_start_stream(",\"container\":{\"id\":\"container_1\"}").as_bytes())
-            .expect_err("container missing its documented expiry")
-            .kind(),
-        MessagesStreamErrorKind::InvalidResponse
     );
 }
 
@@ -935,46 +861,6 @@ fn claude_opus_observed_thinking_stream_projects_to_terminal() {
 }
 
 #[test]
-fn parser_preserves_absent_and_explicit_direct_native_forms() {
-    let dialect = MessagesStreamDialectHooks::new(
-        "code_execution_20260120",
-        NamespaceId::new("anthropic.programmatic_tool").expect("namespace"),
-    );
-    assert_eq!(
-        parse_tool_caller(None, &dialect).expect("absent direct"),
-        ToolCaller::AbsentDirect
-    );
-    let explicit = serde_json::value::RawValue::from_string(r#"{"type":"direct"}"#.to_owned())
-        .expect("caller");
-    assert_eq!(
-        parse_tool_caller(Some(explicit.as_ref()), &dialect).expect("explicit direct"),
-        ToolCaller::ExplicitDirect
-    );
-}
-
-#[test]
-fn client_tools_only_hook_has_no_hosted_program_identity() {
-    let dialect = MessagesStreamDialectHooks::client_tools_only();
-    assert_eq!(
-        parse_tool_caller(None, &dialect).expect("absent direct"),
-        ToolCaller::AbsentDirect
-    );
-    let explicit = serde_json::value::RawValue::from_string(r#"{"type":"direct"}"#.to_owned())
-        .expect("caller");
-    assert_eq!(
-        parse_tool_caller(Some(explicit.as_ref()), &dialect).expect("explicit direct"),
-        ToolCaller::ExplicitDirect
-    );
-    let hosted = serde_json::value::RawValue::from_string(
-        r#"{"type":"code_execution_20260120","tool_id":"srv_1"}"#.to_owned(),
-    )
-    .expect("caller");
-    let error = parse_tool_caller(Some(hosted.as_ref()), &dialect)
-        .expect_err("client-only hook must reject hosted callers");
-    assert_eq!(error.kind(), MessagesStreamErrorKind::UnsupportedSemantic);
-}
-
-#[test]
 fn openrouter_v1_projects_real_shaped_lifecycle_and_derives_request_id() {
     let mut projector = openrouter_projector();
     let events = projector
@@ -1166,99 +1052,31 @@ fn push(sse: &str) -> Vec<ModelEvent> {
     projector.push(sse.as_bytes()).expect("stream projects")
 }
 
-fn pause_stream(container: bool, client_tool: bool) -> String {
-    let container = if container {
-        "\"container\":{\"id\":\"container_1\",\"expires_at\":\"2026-08-23T12:00:00Z\"},"
-    } else {
-        ""
+#[test]
+fn only_direct_client_calls_are_projected() {
+    let stream = |extra: &str| {
+        let block =
+            format!(r#"{{"type":"tool_use","id":"call","name":"lookup","input":{{}},{extra}}}"#);
+        refusal_stream(Some(&block), "tool_use", None)
     };
-    let client = if client_tool {
-        concat!(
-            "event: content_block_start\n",
-            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool_1\",\"name\":\"weather\",\"input\":{}}}\n\n",
-            "event: content_block_stop\n",
-            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
-        )
-    } else {
-        ""
-    };
-    format!(
-        concat!(
-            "event: message_start\n",
-            "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_pause\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"usage\":{{\"input_tokens\":1,\"output_tokens\":0}}}}}}\n\n",
-            "event: content_block_start\n",
-            "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"code_execution\",\"input\":{{}}}}}}\n\n",
-            "event: content_block_stop\n",
-            "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
-            "{}",
-            "event: message_delta\n",
-            "data: {{\"type\":\"message_delta\",\"delta\":{{{}\"stop_reason\":\"pause_turn\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":1}}}}\n\n",
-            "event: message_stop\n",
-            "data: {{\"type\":\"message_stop\"}}\n\n",
-        ),
-        client, container
-    )
-}
-
-#[test]
-fn hosted_pause_maps_to_provider_continuation() {
-    let mut projector = projector_with_hosted(true);
-    let events = projector
-        .push(pause_stream(true, false).as_bytes())
-        .expect("admitted hosted pause");
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ModelEvent::ResponseCompleted(response)
-            if response.finish().reason() == FinishReason::ProviderContinuation
-    )));
-}
-
-#[test]
-fn hosted_pause_rejects_missing_container_and_client_tool_contradictions() {
-    let mut missing_container = projector_with_hosted(true);
-    let error = missing_container
-        .push(pause_stream(false, false).as_bytes())
-        .expect_err("pause without container");
-    assert!(error.to_string().contains("pause_turn"));
-
-    let mut client_tool = projector_with_hosted(true);
-    let error = client_tool
-        .push(pause_stream(true, true).as_bytes())
-        .expect_err("pause with client tool");
-    assert!(
-        error
-            .to_string()
-            .contains("stop_reason=pause_turn client_proposals=1 provider_proposals=1")
-    );
-}
-
-#[test]
-fn hosted_container_binds_on_message_delta_only_and_rejects_drift() {
-    let mut wrong_start = projector_with_hosted(true);
-    let start_container = pause_stream(true, false).replacen(
-        "\"content\":[]",
-        "\"content\":[],\"container\":{\"id\":\"wrong\",\"expires_at\":\"2026-08-23T12:00:00Z\"}",
-        1,
-    );
-    assert!(wrong_start.push(start_container.as_bytes()).is_err());
-
-    let mut wrong_active = projector_with_hosted(true);
-    wrong_active.prepared.expected_container = Some("container_prior".to_owned());
-    let error = wrong_active
-        .push(pause_stream(true, false).as_bytes())
-        .expect_err("active container drift");
-    assert!(error.to_string().contains("active artifact lineage"));
-
-    let mut conflicting = projector_with_hosted(true);
-    let stream = concat!(
-        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_conflict\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
-        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"container\":{\"id\":\"container_1\",\"expires_at\":\"2026-08-23T12:00:00Z\"}},\"usage\":{\"output_tokens\":1}}\n\n",
-        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"container\":{\"id\":\"container_2\",\"expires_at\":\"2026-08-23T12:00:00Z\"},\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
-    );
-    let error = conflicting
-        .push(stream.as_bytes())
-        .expect_err("conflicting repeated container");
-    assert!(error.to_string().contains("conflicting container"));
+    for extra in [r#""caller":null"#, r#""caller":{"type":"direct"}"#] {
+        let events = push(&stream(extra));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ModelEvent::BlockStarted(_)))
+        );
+    }
+    for extra in [
+        r#""caller":{"type":"indirect"}"#,
+        r#""caller":{"type":"direct","tool_id":"other"}"#,
+        r#""container_id":"unsupported""#,
+    ] {
+        assert!(
+            projector().push(stream(extra).as_bytes()).is_err(),
+            "{extra}"
+        );
+    }
 }
 
 #[test]
@@ -1550,10 +1368,6 @@ fn in_band_api_error(
         .expect_err("the in-band error ends the stream")
 }
 
-/// The Messages wire names an `api_error` as replayable only before any
-/// non-thinking block; a server tool block is an answer block and a possible
-/// hosted effect, so it never qualifies. An `overloaded_error` is an overload
-/// wherever it arrives.
 #[test]
 fn in_band_api_error_replays_only_before_a_non_thinking_block() {
     use crate::exchange::family::{FamilyWire as _, InBandServerError};
@@ -1565,9 +1379,9 @@ fn in_band_api_error_replays_only_before_a_non_thinking_block() {
         "event: content_block_delta\n",
         "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n",
     );
-    let server_tool = concat!(
+    let tool = concat!(
         "event: content_block_start\n",
-        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"code_execution\",\"input\":{}}}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"srv_1\",\"name\":\"weather\",\"input\":{}}}\n\n",
     );
     let alone = in_band_api_error(projector(), "", "api_error");
     assert_eq!(
@@ -1579,11 +1393,9 @@ fn in_band_api_error_replays_only_before_a_non_thinking_block() {
         MessagesWire::in_band_server_error(&after_thinking),
         Some(InBandServerError::BeforeAnswer)
     );
-    let after_server_tool =
-        in_band_api_error(projector_with_hosted(true), server_tool, "api_error");
-    assert!(after_server_tool.hosted_effects_possible());
-    assert_eq!(MessagesWire::in_band_server_error(&after_server_tool), None);
-    let overload = in_band_api_error(projector_with_hosted(true), server_tool, "overloaded_error");
+    let after_tool = in_band_api_error(projector(), tool, "api_error");
+    assert_eq!(MessagesWire::in_band_server_error(&after_tool), None);
+    let overload = in_band_api_error(projector(), tool, "overloaded_error");
     assert_eq!(
         MessagesWire::in_band_server_error(&overload),
         Some(InBandServerError::Overloaded)

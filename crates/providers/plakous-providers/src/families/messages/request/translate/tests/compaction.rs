@@ -35,14 +35,7 @@ fn unchanged_tool_loop_keeps_complete_thinking_and_exact_correlations() -> TestR
         batch_item(2, Actor::Assistant, vec![thinking, batch_call(10)?])?,
         batch_item(3, Actor::Tool, vec![batch_result(10)?])?,
     ])?;
-    let (messages, _, _) = translate_history(
-        &source,
-        &policy,
-        &ToolOwnership::default(),
-        false,
-        true,
-        &mut Vec::new(),
-    )?;
+    let (messages, _) = translate_history(&source, &policy, true, &mut Vec::new())?;
     let wire = serde_json::to_value(messages)?;
     assert_eq!(
         wire[1]["content"][0]["signature"],
@@ -181,14 +174,7 @@ fn compaction_never_replays_thinking_bound_to_the_replaced_prefix() -> TestResul
                 WorkingProjection::default(),
             );
             let translate = |view: &ConversationView| -> TestResult<Value> {
-                let (messages, _, _) = translate_history(
-                    view,
-                    &policy,
-                    &ToolOwnership::default(),
-                    false,
-                    true,
-                    &mut Vec::new(),
-                )?;
+                let (messages, _) = translate_history(view, &policy, true, &mut Vec::new())?;
                 Ok(serde_json::to_value(messages)?)
             };
             let original = translate(&source)?;

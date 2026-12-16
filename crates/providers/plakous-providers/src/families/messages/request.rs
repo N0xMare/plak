@@ -6,12 +6,11 @@ use std::fmt;
 use crate::exchange::attempt::ReplaySafety;
 use plakous_model::{
     CallId, Digest, EffectiveProviderConfigurationId, ModelDiagnostic, ModelId, ProtocolId,
-    SelectedProviderConfigurationId, ToolCallerDisposition, ToolExecutionOwner, ToolName,
+    SelectedProviderConfigurationId, ToolExecutionOwner, ToolName,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 
-mod blocks;
 mod lower;
 mod native;
 mod translate;
@@ -21,17 +20,13 @@ pub(in crate::families::messages) use native::native_replay_block;
 pub(in crate::families::messages) use native::{
     NATIVE_REPLAY_KIND, NativeReplay, excluded_content_block, protected_tool_block,
 };
+#[cfg(test)]
+pub(in crate::families::messages) use translate::translate_assistant;
 pub(in crate::families::messages) const SKIPPED_BLOCKS_REPLAY_KIND: &str =
     "messages.skipped_blocks";
 
 pub use lower::{lower_request, lower_request_with_active_artifact};
-pub(in crate::families::messages) use lower::{
-    messages_artifact_binding, messages_artifact_configuration_identity, messages_tool_set_identity,
-};
 pub use translate::bind_replay_payload;
-pub(in crate::families::messages) use translate::{
-    AssistantReplayState, translate_assistant_bound,
-};
 use translate::{
     mark_last_message_cache_breakpoint, push_message, text_block, translate_history,
     translate_reasoning, translate_tool_choice,
@@ -41,8 +36,6 @@ use translate::{
 pub const SIGNATURE_REPLAY_KIND: &str = "messages.thinking_signature";
 /// Family-stable opaque replay kind for a redacted thinking block.
 pub const REDACTED_REPLAY_KIND: &str = "messages.redacted_thinking";
-/// Exact native replay kind for Anthropic hosted code execution results.
-pub const CODE_EXECUTION_RESULT_REPLAY_KIND: &str = "messages.code_execution_tool_result";
 /// Canonical schema revision for Messages item-level opaque replay.
 pub const MESSAGES_REPLAY_SCHEMA_REVISION: u32 = 4;
 const MAX_ROUTER_DATA_COLLECTION_BYTES: usize = 32;
@@ -133,7 +126,6 @@ pub struct MessagesRequestPolicy {
     strict_thinking_replay: bool,
     completed_history_prefix: Option<plakous_model::ConversationPrefixIdentity>,
     thinking_display: Option<MessagesThinkingDisplay>,
-    programmatic_tool_caller: Option<ProgrammaticToolCallerPolicy>,
     router: Option<MessagesRouterPolicy>,
     plugins: Option<&'static [MessagesRequestPlugin]>,
     session_id: Option<String>,
@@ -188,13 +180,6 @@ pub const OPENROUTER_DISABLE_CONTEXT_COMPRESSION_PLUGINS: &[MessagesRequestPlugi
         id: "context-compression",
         enabled: false,
     }];
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ProgrammaticToolCallerPolicy {
-    request_callers: Vec<String>,
-    response_caller: String,
-    namespace: plakous_model::NamespaceId,
-}
 
 /// Closed provider-neutral routing policy for a Messages gateway.
 ///
@@ -271,35 +256,21 @@ pub struct MessagesRequestPolicyInput {
     not(target_arch = "wasm32")
 ))]
 impl MessagesRequestPolicy {
-    pub(in crate::families::messages) fn journal_policy(
-        &self,
-    ) -> (
-        MessagesRequestPolicyInput,
-        Option<(Vec<String>, String, plakous_model::NamespaceId)>,
-    ) {
-        (
-            MessagesRequestPolicyInput {
-                protocol: self.protocol.clone(),
-                requested_model: self.requested_model.clone(),
-                expected_reported_model: self.expected_reported_model.clone(),
-                descriptor_binding: self.descriptor_binding,
-                semantic_descriptor_binding: self.semantic_descriptor_binding,
-                account_binding: self.account_binding,
-                selected_provider_configuration: self.selected_provider_configuration,
-                effective_provider_configuration: self.effective_provider_configuration,
-                maximum_output_tokens: self.maximum_output_tokens,
-                minimum_thinking_budget: self.minimum_thinking_budget,
-                api_version: self.api_version.clone(),
-                beta_header: self.beta_header.clone(),
-            },
-            self.programmatic_tool_caller.as_ref().map(|policy| {
-                (
-                    policy.request_callers.clone(),
-                    policy.response_caller.clone(),
-                    policy.namespace.clone(),
-                )
-            }),
-        )
+    pub(in crate::families::messages) fn journal_policy(&self) -> MessagesRequestPolicyInput {
+        MessagesRequestPolicyInput {
+            protocol: self.protocol.clone(),
+            requested_model: self.requested_model.clone(),
+            expected_reported_model: self.expected_reported_model.clone(),
+            descriptor_binding: self.descriptor_binding,
+            semantic_descriptor_binding: self.semantic_descriptor_binding,
+            account_binding: self.account_binding,
+            selected_provider_configuration: self.selected_provider_configuration,
+            effective_provider_configuration: self.effective_provider_configuration,
+            maximum_output_tokens: self.maximum_output_tokens,
+            minimum_thinking_budget: self.minimum_thinking_budget,
+            api_version: self.api_version.clone(),
+            beta_header: self.beta_header.clone(),
+        }
     }
 }
 
@@ -346,7 +317,6 @@ impl MessagesRequestPolicy {
             strict_thinking_replay: false,
             completed_history_prefix: None,
             thinking_display: None,
-            programmatic_tool_caller: None,
             router: None,
             plugins: None,
             session_id: None,
@@ -495,22 +465,6 @@ impl MessagesRequestPolicy {
         self
     }
 
-    /// Enables exact Messages hosted-program request callers and response discriminator.
-    #[must_use]
-    pub fn with_programmatic_tool_calling(
-        mut self,
-        request_callers: Vec<String>,
-        response_caller: impl Into<String>,
-        namespace: plakous_model::NamespaceId,
-    ) -> Self {
-        self.programmatic_tool_caller = Some(ProgrammaticToolCallerPolicy {
-            request_callers,
-            response_caller: response_caller.into(),
-            namespace,
-        });
-        self
-    }
-
     /// Enables the exact closed gateway-managed router block.
     #[must_use]
     pub fn with_router_policy(mut self, router: MessagesRouterPolicy) -> Self {
@@ -527,11 +481,6 @@ impl MessagesRequestPolicy {
     pub const fn expected_reported_model(&self) -> Option<&ModelId> {
         self.expected_reported_model.as_ref()
     }
-
-    /// Reports whether this exact request policy admits provider-hosted execution.
-    pub const fn hosted_effect_capable(&self) -> bool {
-        self.programmatic_tool_caller.is_some()
-    }
 }
 
 /// Explicit owner mapping for model-facing client tools.
@@ -539,17 +488,13 @@ impl MessagesRequestPolicy {
 #[cfg_attr(feature = "gateway-client", derive(serde::Deserialize))]
 pub struct ToolOwnership {
     owners: BTreeMap<ToolName, ToolExecutionOwner>,
-    callers: BTreeMap<ToolName, ToolCallerDisposition>,
 }
 
 impl ToolOwnership {
     /// Creates an exact mapping. An absent tool takes the owner its
     /// configured tool names: its MCP server, or local ownership.
     pub fn new(owners: BTreeMap<ToolName, ToolExecutionOwner>) -> Self {
-        Self {
-            owners,
-            callers: BTreeMap::new(),
-        }
+        Self { owners }
     }
     /// Returns the declared owner or local ownership.
     pub fn owner(&self, tool: &ToolName) -> ToolExecutionOwner {
@@ -562,22 +507,6 @@ impl ToolOwnership {
     pub fn contains(&self, tool: &ToolName) -> bool {
         self.owners.contains_key(tool)
     }
-    /// Returns the caller disposition frozen for an advertised customer tool.
-    pub fn caller(&self, tool: &ToolName) -> Option<ToolCallerDisposition> {
-        self.callers.get(tool).copied()
-    }
-
-    /// Records one advertised caller disposition. Stream tests use this to
-    /// admit a programmatic tool without lowering a full request.
-    #[cfg(test)]
-    pub(in crate::families::messages) fn with_caller(
-        mut self,
-        tool: ToolName,
-        caller: ToolCallerDisposition,
-    ) -> Self {
-        self.callers.insert(tool, caller);
-        self
-    }
 }
 
 /// Credential-free output of the neutral Messages request kernel.
@@ -588,8 +517,6 @@ pub struct LoweredMessagesRequest {
     max_tokens: u32,
     operation_digest: Digest,
     tool_ownership: ToolOwnership,
-    active_artifact_lineage: Option<crate::families::messages::artifact::MessagesArtifactLineage>,
-    active_artifact_container: Option<String>,
     replay_diagnostics: Vec<String>,
     historical_projection_diagnostics: Vec<ModelDiagnostic>,
     replay_safety: ReplaySafety,
@@ -625,16 +552,6 @@ impl LoweredMessagesRequest {
     pub fn historical_projection_diagnostics(&self) -> &[ModelDiagnostic] {
         &self.historical_projection_diagnostics
     }
-    /// Transfers the already validated active artifact lineage into stream parsing.
-    pub fn bind_active_artifact_to_stream(
-        &self,
-        binding: crate::families::messages::PreparedMessagesStreamBinding,
-    ) -> crate::families::messages::PreparedMessagesStreamBinding {
-        binding.with_active_artifact_lineage(
-            self.active_artifact_container.clone(),
-            self.active_artifact_lineage.clone(),
-        )
-    }
 }
 
 #[derive(Serialize)]
@@ -646,10 +563,8 @@ struct MessagesRequestBody<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     system: Vec<SystemBlock>,
     messages: Vec<MessageParam>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    container: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<ToolParam<'a>>,
+    tools: Vec<ToolDefinitionParam>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<ToolChoiceParam>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -742,20 +657,6 @@ struct ToolDefinitionParam {
     input_schema: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_control: Option<CacheControlParam>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    allowed_callers: Option<Vec<String>>,
-}
-#[derive(Serialize)]
-#[serde(untagged)]
-enum ToolParam<'a> {
-    Customer(ToolDefinitionParam),
-    Server(ServerToolParam<'a>),
-}
-#[derive(Serialize)]
-struct ServerToolParam<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
-    name: &'static str,
 }
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(in crate::families::messages) struct CacheControlParam {
@@ -798,8 +699,6 @@ struct MessageParam {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(in crate::families::messages) enum MessageBlock {
-    // Keep a distinct persisted tag: older artifact decoders must refuse this
-    // variant, not deserialize native cited text while discarding its citations.
     Native {
         block: Box<RawValue>,
     },
@@ -819,17 +718,6 @@ pub(in crate::families::messages) enum MessageBlock {
         id: String,
         name: String,
         input: Value,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        caller: Option<ToolCallerParam>,
-    },
-    ServerToolUse {
-        id: String,
-        name: String,
-        input: Value,
-    },
-    CodeExecutionToolResult {
-        tool_use_id: String,
-        content: Value,
     },
     ToolResult {
         tool_use_id: String,
@@ -847,14 +735,6 @@ impl PartialEq for MessageBlock {
     fn eq(&self, other: &Self) -> bool {
         serde_json::to_vec(self).ok() == serde_json::to_vec(other).ok()
     }
-}
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::families::messages) struct ToolCallerParam {
-    #[serde(rename = "type")]
-    pub(in crate::families::messages) kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(in crate::families::messages) tool_id: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

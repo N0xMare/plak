@@ -8,8 +8,8 @@ use crate::transport::SseError;
 use crate::transport::{SseDecoder, SseLimits, SseMessage};
 use plakous_model::{
     CallId, Clock, ContentBlock, Digest, EntryId, IdGenerator, ModelEvent, ModelId,
-    ModelProviderRequestId, ModelResponse, NamespaceId, ProviderEvent, ReasoningVisibility,
-    ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName, Usage, ValidatedRequestPlan,
+    ModelProviderRequestId, ModelResponse, ProviderEvent, ReasoningVisibility, ToolCorrelation,
+    ToolExecutionOwner, ToolName, Usage,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -28,9 +28,8 @@ mod message;
 mod parse;
 
 use parse::{
-    ToolCaller, map_finish, nonempty_opaque_signature, parse_event, parse_message_delta,
-    parse_message_start, parse_stop_details, parse_thinking_delta, parse_tool_caller,
-    raw_block_start_has_hosted_effect, validate_opaque_string, validate_stop_blocks,
+    map_finish, nonempty_opaque_signature, parse_event, parse_message_delta, parse_message_start,
+    parse_stop_details, parse_thinking_delta, validate_opaque_string, validate_stop_blocks,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,7 +69,6 @@ pub struct MessagesStreamError {
     provider_payload: Option<Vec<u8>>,
     visible_output: bool,
     answer_output: bool,
-    hosted_effects_possible: bool,
     context_overflow: bool,
 }
 impl MessagesStreamError {
@@ -86,7 +84,6 @@ impl MessagesStreamError {
             provider_payload: None,
             visible_output: false,
             answer_output: false,
-            hosted_effects_possible: false,
             context_overflow: false,
         }
     }
@@ -94,12 +91,7 @@ impl MessagesStreamError {
         self.context_overflow = true;
         self
     }
-    fn provider(
-        payload: &[u8],
-        visible_output: bool,
-        answer_output: bool,
-        hosted_effects_possible: bool,
-    ) -> Self {
+    fn provider(payload: &[u8], visible_output: bool, answer_output: bool) -> Self {
         Self {
             kind: MessagesStreamErrorKind::ProviderError,
             phase: MessagesStreamErrorPhase::Stream,
@@ -107,7 +99,6 @@ impl MessagesStreamError {
             provider_payload: Some(payload.to_vec()),
             visible_output,
             answer_output,
-            hosted_effects_possible,
             context_overflow: false,
         }
     }
@@ -143,10 +134,6 @@ impl MessagesStreamError {
     pub const fn answer_output(&self) -> bool {
         self.answer_output
     }
-    /// Reports whether provider-hosted effects may have occurred.
-    pub const fn hosted_effects_possible(&self) -> bool {
-        self.hosted_effects_possible
-    }
     /// The provider ended the turn because the input exceeded the window.
     pub const fn context_overflow(&self) -> bool {
         self.context_overflow
@@ -173,7 +160,6 @@ fn invalid_response(message: impl Into<String>) -> MessagesStreamError {
     derive(serde::Deserialize, serde::Serialize)
 )]
 pub struct MessagesStreamDialectHooks {
-    programmatic_tool: Option<ProgrammaticToolHooks>,
     extensions: MessagesStreamExtensions,
 }
 
@@ -192,31 +178,10 @@ pub enum MessagesStreamExtensions {
     /// Reviewed OpenRouter Messages additions and terminal `[DONE]` framing.
     OpenRouterV1,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    feature = "gateway-client",
-    derive(serde::Deserialize, serde::Serialize)
-)]
-struct ProgrammaticToolHooks {
-    caller: String,
-    namespace: NamespaceId,
-}
 impl MessagesStreamDialectHooks {
-    /// Creates exact programmatic-tool lineage values.
-    pub fn new(caller: impl Into<String>, namespace: NamespaceId) -> Self {
-        Self {
-            programmatic_tool: Some(ProgrammaticToolHooks {
-                caller: caller.into(),
-                namespace,
-            }),
-            extensions: MessagesStreamExtensions::Strict,
-        }
-    }
-
     /// Creates a stream policy admitting only ordinary client-tool calls.
     pub const fn client_tools_only() -> Self {
         Self {
-            programmatic_tool: None,
             extensions: MessagesStreamExtensions::Strict,
         }
     }
@@ -226,17 +191,6 @@ impl MessagesStreamDialectHooks {
     pub const fn with_extensions(mut self, extensions: MessagesStreamExtensions) -> Self {
         self.extensions = extensions;
         self
-    }
-
-    fn programmatic_tool_caller(&self) -> Option<&str> {
-        self.programmatic_tool
-            .as_ref()
-            .map(|hooks| hooks.caller.as_str())
-    }
-    fn programmatic_tool_namespace(&self) -> Option<NamespaceId> {
-        self.programmatic_tool
-            .as_ref()
-            .map(|hooks| hooks.namespace.clone())
     }
 
     const fn extensions(&self) -> MessagesStreamExtensions {
@@ -251,10 +205,6 @@ pub struct PreparedMessagesStreamBinding {
     plan_digest: Digest,
     tool_ownership: ToolOwnership,
     dialect: MessagesStreamDialectHooks,
-    artifact_plan: Option<ValidatedRequestPlan>,
-    operation_digest: Option<Digest>,
-    active_artifact_lineage: crate::families::messages::artifact::MessagesArtifactLineage,
-    expected_container: Option<String>,
 }
 impl PreparedMessagesStreamBinding {
     #[cfg(all(
@@ -263,12 +213,14 @@ impl PreparedMessagesStreamBinding {
         not(target_arch = "wasm32")
     ))]
     pub(crate) fn journal_config(&self) -> Result<String, serde_json::Error> {
+        // The gateway journal's reserved slots must remain null, [], null.
+        // This keeps in-flight direct calls readable and excludes hosted state.
         serde_json::to_string(&(
-            self.request_policy.journal_policy(),
+            (self.request_policy.journal_policy(), ()),
             &self.tool_ownership,
             &self.dialect,
-            &self.active_artifact_lineage,
-            &self.expected_container,
+            [(); 0],
+            (),
         ))
     }
 
@@ -282,18 +234,14 @@ impl PreparedMessagesStreamBinding {
         projection: &plakous_model::PreparedModelProjection,
         descriptor: &plakous_model::ResolvedModelDescriptor,
     ) -> Option<Self> {
-        type ToolCaller = (Vec<String>, String, NamespaceId);
         type JournalConfig = (
-            (
-                super::request::MessagesRequestPolicyInput,
-                Option<ToolCaller>,
-            ),
+            (super::request::MessagesRequestPolicyInput, ()),
             ToolOwnership,
             MessagesStreamDialectHooks,
-            super::artifact::MessagesArtifactLineage,
-            Option<String>,
+            [(); 0],
+            (),
         );
-        let ((input, caller), tools, dialect, lineage, container) =
+        let ((input, ()), tools, dialect, [], ()) =
             serde_json::from_str::<JournalConfig>(data).ok()?;
         if input.protocol != *descriptor.protocol()
             || input.descriptor_binding != projection.descriptor_binding()
@@ -301,14 +249,12 @@ impl PreparedMessagesStreamBinding {
         {
             return None;
         }
-        let mut policy = MessagesRequestPolicy::new(input);
-        if let Some((request, response, namespace)) = caller {
-            policy = policy.with_programmatic_tool_calling(request, response, namespace);
-        }
-        Some(
-            Self::new(policy, projection.plan(), tools, dialect)
-                .with_active_artifact_lineage(container, Some(lineage)),
-        )
+        Some(Self::new(
+            MessagesRequestPolicy::new(input),
+            projection.plan(),
+            tools,
+            dialect,
+        ))
     }
 
     /// Creates an exact neutral stream binding.
@@ -323,32 +269,7 @@ impl PreparedMessagesStreamBinding {
             plan_digest,
             tool_ownership,
             dialect,
-            artifact_plan: None,
-            operation_digest: None,
-            active_artifact_lineage:
-                crate::families::messages::artifact::MessagesArtifactLineage::default(),
-            expected_container: None,
         }
-    }
-    /// Enables exact hosted artifact production for one validated operation.
-    #[must_use]
-    pub fn with_artifact_production(
-        mut self,
-        plan: ValidatedRequestPlan,
-        operation_digest: Digest,
-    ) -> Self {
-        self.artifact_plan = Some(plan);
-        self.operation_digest = Some(operation_digest);
-        self
-    }
-    pub(in crate::families::messages) fn with_active_artifact_lineage(
-        mut self,
-        container: Option<String>,
-        lineage: Option<crate::families::messages::artifact::MessagesArtifactLineage>,
-    ) -> Self {
-        self.expected_container = container;
-        self.active_artifact_lineage = lineage.unwrap_or_default();
-        self
     }
     /// Returns the exact protocol identity.
     pub const fn protocol(&self) -> &plakous_model::ProtocolId {
@@ -365,10 +286,6 @@ impl PreparedMessagesStreamBinding {
     /// Returns exact tool ownership.
     pub const fn tool_ownership(&self) -> &ToolOwnership {
         &self.tool_ownership
-    }
-    /// Reports whether this prepared request admits provider-hosted execution.
-    pub const fn hosted_effect_capable(&self) -> bool {
-        self.request_policy.hosted_effect_capable()
     }
     fn bind_replay(
         &self,
@@ -422,8 +339,6 @@ pub enum MessagesStopReason {
     MaxTokens,
     /// The model's context window was exhausted.
     ModelContextWindowExceeded,
-    /// Provider-hosted work paused for continuation; excluded in A1.
-    PauseTurn,
     /// The model refused the request.
     Refusal,
     /// The provider requested model fallback; excluded in A1.
@@ -438,7 +353,6 @@ impl MessagesStopReason {
             "tool_use" => Ok(Self::ToolUse),
             "max_tokens" => Ok(Self::MaxTokens),
             "model_context_window_exceeded" => Ok(Self::ModelContextWindowExceeded),
-            "pause_turn" => Ok(Self::PauseTurn),
             "refusal" => Ok(Self::Refusal),
             "fallback" => Ok(Self::Fallback),
             _ => Err(MessagesStreamError::new(
@@ -456,7 +370,6 @@ impl MessagesStopReason {
             Self::ToolUse => "tool_use",
             Self::MaxTokens => "max_tokens",
             Self::ModelContextWindowExceeded => "model_context_window_exceeded",
-            Self::PauseTurn => "pause_turn",
             Self::Refusal => "refusal",
             Self::Fallback => "fallback",
         }
@@ -610,18 +523,9 @@ enum OpenBlock {
         data: Box<RawValue>,
     },
     ToolUse(ToolUseInput),
-    DeferredProgrammaticToolUse {
-        call_id: CallId,
-        remote_id: String,
-        name: ToolName,
-        owner: ToolExecutionOwner,
-        execution_id: String,
-        json: String,
-    },
     Refusal {
         text: String,
     },
-    Complete(ContentBlock),
 }
 
 #[derive(Debug)]
@@ -630,7 +534,6 @@ struct ToolUseInput {
     remote_id: String,
     name: ToolName,
     owner: ToolExecutionOwner,
-    state: ToolCallState,
     correlation: ToolCorrelation,
     json: String,
 }
@@ -661,35 +564,14 @@ impl OpenBlock {
                 .len()
                 .saturating_add(signature.as_ref().map_or(0, |value| value.get().len())),
             Self::Redacted { data } => data.get().len(),
-            Self::Complete(ContentBlock::Opaque(block)) => block.replay().payload().get().len(),
-            Self::Complete(_) => 0,
             Self::ToolUse(ToolUseInput {
                 remote_id,
                 name,
-                correlation,
                 json,
                 ..
             }) => remote_id
                 .len()
                 .saturating_add(name.as_str().len())
-                .saturating_add(correlation.container_id().map_or(0, str::len))
-                .saturating_add(
-                    correlation
-                        .caller_lineage()
-                        .provider_programmatic_execution_id()
-                        .map_or(0, str::len),
-                )
-                .saturating_add(json.len()),
-            Self::DeferredProgrammaticToolUse {
-                remote_id,
-                name,
-                execution_id,
-                json,
-                ..
-            } => remote_id
-                .len()
-                .saturating_add(name.as_str().len())
-                .saturating_add(execution_id.len())
                 .saturating_add(json.len()),
         }
     }
@@ -716,14 +598,8 @@ pub struct MessagesStreamProjector {
     cited_text: Vec<CitedText>,
     skipped_blocks: u32,
     remote_tool_ids: BTreeSet<String>,
-    explicit_direct_tool_ids: BTreeSet<String>,
-    server_tool_ids: BTreeSet<String>,
-    code_execution_result_ids: BTreeSet<String>,
-    server_lineage: crate::families::messages::artifact::MessagesArtifactLineage,
-    container_id: Option<String>,
     open_blocks: BTreeMap<u32, OpenBlock>,
     blocks: BTreeMap<u32, ContentBlock>,
-    deferred_programmatic_blocks: Vec<(u32, OpenBlock)>,
     closed_client_blocks: Vec<(u32, ToolUseInput)>,
     usage: Option<Usage>,
     provider_usage: Option<ProviderUsage>,
@@ -736,7 +612,6 @@ pub struct MessagesStreamProjector {
     wire_bytes_seen: usize,
     visible_output: bool,
     answer_output: bool,
-    hosted_effects_possible: bool,
     eof_sealed: bool,
     limits: MessagesStreamLimits,
 }
@@ -787,7 +662,7 @@ impl MessagesStreamProjector {
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdGenerator>,
     ) -> Result<Self, MessagesStreamError> {
-        Self::with_binding(prepared, clock, ids, MessagesStreamLimits::default())
+        Self::with_limits(prepared, clock, ids, MessagesStreamLimits::default())
     }
 
     /// Creates a decoder with injected identities and explicit resource limits.
@@ -802,30 +677,6 @@ impl MessagesStreamProjector {
         ids: Arc<dyn IdGenerator>,
         limits: MessagesStreamLimits,
     ) -> Result<Self, MessagesStreamError> {
-        Self::with_binding(prepared, clock, ids, limits)
-    }
-
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "constructor remains fail-closed as dialect hooks expand"
-    )]
-    fn with_binding(
-        prepared: PreparedMessagesStreamBinding,
-        clock: Arc<dyn Clock>,
-        ids: Arc<dyn IdGenerator>,
-        limits: MessagesStreamLimits,
-    ) -> Result<Self, MessagesStreamError> {
-        let server_tool_ids = prepared
-            .active_artifact_lineage
-            .server_ids()
-            .map(str::to_owned)
-            .collect();
-        let code_execution_result_ids = prepared
-            .active_artifact_lineage
-            .completed_result_ids()
-            .map(str::to_owned)
-            .collect();
-        let server_lineage = prepared.active_artifact_lineage.clone();
         Ok(Self {
             prepared,
             clock,
@@ -842,14 +693,8 @@ impl MessagesStreamProjector {
             cited_text: Vec::new(),
             skipped_blocks: 0,
             remote_tool_ids: BTreeSet::new(),
-            explicit_direct_tool_ids: BTreeSet::new(),
-            server_tool_ids,
-            code_execution_result_ids,
-            server_lineage,
-            container_id: None,
             open_blocks: BTreeMap::new(),
             blocks: BTreeMap::new(),
-            deferred_programmatic_blocks: Vec::new(),
             closed_client_blocks: Vec::new(),
             usage: None,
             provider_usage: None,
@@ -862,7 +707,6 @@ impl MessagesStreamProjector {
             wire_bytes_seen: 0,
             visible_output: false,
             answer_output: false,
-            hosted_effects_possible: false,
             eof_sealed: false,
             limits,
         })
@@ -936,12 +780,6 @@ impl MessagesStreamProjector {
         }
     }
 
-    /// Reports whether decoded wire evidence makes provider-hosted effects possible.
-    #[must_use]
-    pub const fn hosted_effects_possible(&self) -> bool {
-        self.hosted_effects_possible
-    }
-
     /// Returns the actual model identity reported in `message_start`.
     #[must_use]
     pub const fn reported_model(&self) -> Option<&ModelId> {
@@ -1009,11 +847,6 @@ impl MessagesStreamProjector {
                 self.process_gateway_done(&frame)?;
                 continue;
             }
-            if self.prepared.hosted_effect_capable()
-                && raw_block_start_has_hosted_effect(frame.data())
-            {
-                self.hosted_effects_possible = true;
-            }
             if matches!(self.state, StreamState::Stopped) {
                 return Err(self.fail("Messages SSE event arrived after message_stop"));
             }
@@ -1066,7 +899,6 @@ impl MessagesStreamProjector {
                 frame.data().as_bytes(),
                 self.visible_output,
                 self.answer_output,
-                self.hosted_effects_possible,
             )),
             MessagesEventKind::Citation => Err(MessagesStreamError::new(
                 MessagesStreamErrorKind::UnsupportedSemantic,
@@ -1118,15 +950,6 @@ impl MessagesStreamProjector {
         self.fail(message).with_context_overflow()
     }
 
-    fn unsupported_terminal(&mut self, message: impl Into<String>) -> MessagesStreamError {
-        self.poison();
-        MessagesStreamError::new(
-            MessagesStreamErrorKind::UnsupportedSemantic,
-            MessagesStreamErrorPhase::Complete,
-            message,
-        )
-    }
-
     fn invalid_accounting(&mut self, message: impl Into<String>) -> MessagesStreamError {
         self.poison();
         MessagesStreamError::new(
@@ -1165,10 +988,8 @@ struct MessageStart {
     role: String,
     model: String,
     content: Vec<Box<RawValue>>,
-    /// Code-execution container reused by this message (`null` on every
-    /// request that did not allocate one).
     #[serde(default)]
-    container: Option<MessageContainer>,
+    container: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     stop_reason: Option<Box<RawValue>>,
     #[serde(default)]
@@ -1176,13 +997,6 @@ struct MessageStart {
     #[serde(default)]
     stop_details: Option<Box<RawValue>>,
     usage: UsageWire,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MessageContainer {
-    id: String,
-    #[serde(rename = "expires_at")]
-    _expires_at: String,
 }
 
 /// Messages `usage` receipt.
@@ -1271,9 +1085,15 @@ struct ToolUseStart {
     #[serde(default)]
     caller: Option<Box<RawValue>>,
     #[serde(default)]
-    container_id: Option<String>,
+    container_id: Option<serde::de::IgnoredAny>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectCaller {
+    #[serde(rename = "type")]
+    kind: String,
+}
 #[derive(Deserialize)]
 struct RefusalStart {
     #[serde(rename = "type")]
@@ -1350,7 +1170,7 @@ struct MessageDeltaEvent {
 #[serde(deny_unknown_fields)]
 struct MessageDelta {
     #[serde(default)]
-    container: Option<MessageContainer>,
+    container: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     stop_reason: Option<String>,
     #[serde(default)]

@@ -208,7 +208,7 @@ impl AnthropicLocalHttpServiceFactory {
         let operation = PreparedMessagesHttpOperation::new(
             neutral_binding(&prepared),
             Arc::<[u8]>::from(prepared.body()),
-            prepared.stream_binding()?,
+            prepared.stream_binding(),
         );
         Ok(Self {
             client,

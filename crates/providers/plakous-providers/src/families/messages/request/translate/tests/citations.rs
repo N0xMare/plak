@@ -34,18 +34,13 @@ fn lower_native(
     target: &MessagesRequestPolicy,
     diagnostics: &mut Vec<String>,
 ) -> TestResult<Vec<MessageBlock>> {
-    Ok(translate_assistant_bound(
+    Ok(translate_assistant_with_history(
         blocks,
         target,
-        &ToolOwnership::default(),
-        false,
         true,
-        AssistantReplayState {
-            container: &mut None,
-            server_lineage:
-                &mut crate::families::messages::artifact::MessagesArtifactLineage::default(),
-            diagnostics,
-        },
+        false,
+        diagnostics,
+        &mut HistoricalProjections::default(),
     )?
     .0)
 }

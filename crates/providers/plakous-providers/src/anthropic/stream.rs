@@ -52,7 +52,7 @@ impl AnthropicMessagesStreamDecoder {
     ) -> Result<Self, AnthropicError> {
         Ok(Self {
             inner: MessagesStreamProjector::with_limits(
-                prepared.stream_binding()?,
+                prepared.stream_binding(),
                 clock,
                 ids,
                 limits,
@@ -106,11 +106,7 @@ pub(in crate::anthropic) fn map_stream_error(error: MessagesStreamError) -> Anth
             error.provider_payload().unwrap_or_default(),
             None,
             AnthropicErrorPhase::Stream,
-            RetrySafety::new(
-                true,
-                error.visible_output(),
-                error.hosted_effects_possible(),
-            ),
+            RetrySafety::new(true, error.visible_output(), false),
         );
     }
     let kind = match error.kind() {

@@ -54,15 +54,13 @@ fn cancellation_wakes_backpressured_observation_delivery() -> Result<(), Box<dyn
 {
     let cancellation = CancellationToken::new();
     let binding = operation(b"backpressure")?;
-    let plan = binding.plan();
-    let (mut attempt, _receiver) = MessagesAttempt::with_event_channel(
+    let (attempt, _receiver) = MessagesAttempt::with_event_channel(
         binding,
         context(1, cancellation.clone())?,
-        NonZeroUsize::new(1).ok_or("nonzero")?,
+        NonZeroUsize::MIN,
     );
-    let mut sink = attempt.events_mut().clone();
-    block_on(sink.send(started(plan)))?;
-    let mut blocked = Box::pin(sink.send(started(plan)));
+    let mut service = ObservationService::Backpressure;
+    let mut blocked = Box::pin(call_messages_operation(&mut service, attempt));
     let waker = futures::task::noop_waker();
     let mut task = Context::from_waker(&waker);
     assert!(blocked.as_mut().poll(&mut task).is_pending());
@@ -114,8 +112,11 @@ fn protocol_metadata_survives_attempt_error() -> Result<(), Box<dyn std::error::
 
 struct AmbiguousService;
 
-struct UnsealedTerminalService;
-impl Service<MessagesAttempt> for UnsealedTerminalService {
+enum ObservationService {
+    Backpressure,
+    UnsealedTerminal,
+}
+impl Service<MessagesAttempt> for ObservationService {
     type Response = MessagesAttemptResponse;
     type Error = MessagesAttemptError;
     type Future =
@@ -124,23 +125,27 @@ impl Service<MessagesAttempt> for UnsealedTerminalService {
         Poll::Ready(Ok(()))
     }
     fn call(&mut self, mut attempt: MessagesAttempt) -> Self::Future {
+        let backpressure = matches!(self, Self::Backpressure);
         Box::pin(async move {
             attempt.observe_physical_request_started()?;
+            let plan = attempt.binding().operation().plan();
+            if backpressure {
+                attempt.events_mut().send(started(plan)).await?;
+                attempt.events_mut().send(started(plan)).await?;
+                return Err(MessagesAttemptError::Unavailable);
+            }
             let response = ModelResponse::new(
                 Vec::new(),
                 plakous_model::FinishDetails::new(plakous_model::FinishReason::Stop, None),
                 None,
                 None,
-                attempt.binding().operation().plan(),
+                plan,
             );
-            match attempt
+            attempt
                 .events_mut()
                 .send(ModelEvent::ResponseCompleted(response))
-                .await
-            {
-                Err(error) => Err(error),
-                Ok(()) => Err(MessagesAttemptError::Unavailable),
-            }
+                .await?;
+            Err(MessagesAttemptError::Unavailable)
         })
     }
 }
@@ -154,7 +159,7 @@ fn an_unsealed_terminal_never_reaches_the_observation_receiver()
         NonZeroUsize::MIN,
     );
     let result = block_on(call_messages_operation(
-        &mut UnsealedTerminalService,
+        &mut ObservationService::UnsealedTerminal,
         attempt,
     ));
     assert!(matches!(

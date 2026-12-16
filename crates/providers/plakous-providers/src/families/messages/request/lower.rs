@@ -2,19 +2,19 @@ use std::collections::BTreeSet;
 
 use crate::exchange::attempt::ReplaySafety;
 use plakous_model::{
-    ActiveFamilyArtifact, Actor, CachePolicy, CapabilityRequirement, Digest, DigestDomain,
-    HostedTool, InstructionSource, OutputFormat, ReasoningPolicy, ToolCallerDisposition,
-    ToolChoice, ToolInputContract, ToolName, ToolOwnerProjectionError, ValidatedRequestPlan,
+    ActiveFamilyArtifact, CachePolicy, CapabilityRequirement, Digest, DigestDomain,
+    InstructionSource, OutputFormat, ReasoningPolicy, ToolChoice, ToolInputContract, ToolName,
+    ToolOwnerProjectionError, ValidatedRequestPlan,
 };
 use serde_json::Value;
 
 use super::{
     CLAUDE_OAUTH_CONTEXT_MANAGEMENT, DiagnosticsParam, LoweredMessagesRequest,
     MESSAGES_REPLAY_SCHEMA_REVISION, MessageRole, MessagesRequestBody, MessagesRequestError,
-    MessagesRequestPolicy, MetadataParam, RouterParam, SerializedBodyTransform, ServerToolParam,
-    SystemBlock, ThinkingParam, ToolDefinitionParam, ToolOwnership, ToolParam, invalid,
-    mark_last_message_cache_breakpoint, push_message, text_block, translate_assistant_bound,
-    translate_history, translate_reasoning, translate_tool_choice, unsupported,
+    MessagesRequestPolicy, MetadataParam, RouterParam, SerializedBodyTransform, SystemBlock,
+    ThinkingParam, ToolDefinitionParam, ToolOwnership, invalid, mark_last_message_cache_breakpoint,
+    push_message, text_block, translate_history, translate_reasoning, translate_tool_choice,
+    unsupported,
 };
 
 /// Lowers one already provider-validated canonical plan into Messages wire bytes.
@@ -26,7 +26,7 @@ pub fn lower_request(
     lower_request_with_active_artifact(plan, policy, ownership, None)
 }
 
-/// Lowers one request while validating and consuming the sole active Messages artifact.
+/// Refuses unsupported continuations before lowering a stateless request.
 pub fn lower_request_with_active_artifact(
     plan: &ValidatedRequestPlan,
     policy: &MessagesRequestPolicy,
@@ -98,30 +98,20 @@ pub fn lower_request_with_active_artifact(
             system[index].cache_control = Some(policy.cache_control_param());
         }
     }
-    let programmatic = request
-        .hosted_tools()
-        .contains(&HostedTool::ProgrammaticComposition);
-    if request
-        .hosted_tools()
-        .contains(&HostedTool::CodeInterpreter)
+    if active_artifact.is_some()
+        || !request.hosted_tools().is_empty()
+        || request
+            .tools()
+            .iter()
+            .any(|tool| tool.execution() != plakous_model::ToolExecutionDisposition::Local)
+        || ownership.owners.values().any(|owner| {
+            matches!(
+                owner,
+                plakous_model::ToolExecutionOwner::ProviderHosted { .. }
+            )
+        })
     {
-        return Err(unsupported(
-            "Messages does not admit code-interpreter hosted tools",
-        ));
-    }
-    let caller_policy = match (programmatic, policy.programmatic_tool_caller.as_ref()) {
-        (true, Some(policy)) => Some(policy),
-        (false, None) => None,
-        _ => {
-            return Err(invalid(
-                "Messages hosted-tool selection does not match the exact policy",
-            ));
-        }
-    };
-    if programmatic && request.tool_projection().is_some() {
-        return Err(unsupported(
-            "Messages hosted programmatic tools require exact configured tool names",
-        ));
+        return Err(unsupported("Messages supports only stateless client tools"));
     }
     let mut tools = if let Some(projection) = request.tool_projection() {
         projection
@@ -133,13 +123,12 @@ pub fn lower_request_with_active_artifact(
                         "Messages does not admit projected free-form local tools",
                     ));
                 };
-                Ok(ToolParam::Customer(ToolDefinitionParam {
+                Ok(ToolDefinitionParam {
                     name: entry.exposed_name().as_str().to_owned(),
                     description: entry.description().to_owned(),
                     input_schema: input_schema.wire_document(),
                     cache_control: None,
-                    allowed_callers: None,
-                }))
+                })
             })
             .collect::<Result<Vec<_>, _>>()?
     } else {
@@ -151,36 +140,17 @@ pub fn lower_request_with_active_artifact(
                 let ToolInputContract::Structured(schema) = definition.input() else {
                     return Err(unsupported("Messages does not admit free-form local tools"));
                 };
-                let allowed_callers = caller_policy.and_then(|policy| match tool.caller() {
-                    ToolCallerDisposition::DirectOnly => None,
-                    ToolCallerDisposition::ProviderProgrammaticOnly => {
-                        Some(policy.request_callers.clone())
-                    }
-                    ToolCallerDisposition::DirectAndProviderProgrammatic => {
-                        let mut callers = Vec::with_capacity(policy.request_callers.len() + 1);
-                        callers.push("direct".into());
-                        callers.extend(policy.request_callers.iter().cloned());
-                        Some(callers)
-                    }
-                });
-                Ok(ToolParam::Customer(ToolDefinitionParam {
+                Ok(ToolDefinitionParam {
                     name: definition.name().as_str().to_owned(),
                     description: definition.description().to_owned(),
                     input_schema: schema.wire_document(),
                     cache_control: None,
-                    allowed_callers,
-                }))
+                })
             })
             .collect::<Result<Vec<_>, _>>()?
     };
-    if prompt_cache && let Some(ToolParam::Customer(tool)) = tools.last_mut() {
+    if prompt_cache && let Some(tool) = tools.last_mut() {
         tool.cache_control = Some(policy.cache_control_param());
-    }
-    if let Some(policy) = caller_policy {
-        tools.push(ToolParam::Server(ServerToolParam {
-            kind: &policy.response_caller,
-            name: "code_execution",
-        }));
     }
     let advertised: BTreeSet<ToolName> = if let Some(projection) = request.tool_projection() {
         projection
@@ -209,15 +179,6 @@ pub fn lower_request_with_active_artifact(
             .owners
             .entry(name.clone())
             .or_insert_with(|| request.local_tool_owner(&name));
-        let caller = request
-            .tools()
-            .iter()
-            .find(|tool| tool.definition().name() == &name)
-            .map_or(
-                ToolCallerDisposition::DirectOnly,
-                plakous_model::ConfiguredTool::caller,
-            );
-        ownership.callers.insert(name, caller);
     }
     for tool in request.tools() {
         let owner = ownership.owner(tool.definition().name());
@@ -230,11 +191,9 @@ pub fn lower_request_with_active_artifact(
     // Semantic compact (and any other Disabled-reasoning request) must not
     // replay thinking blocks: Anthropic 400s when `thinking` is disabled.
     let include_native_thinking = !matches!(request.reasoning(), ReasoningPolicy::Disabled);
-    let (mut messages, mut container, historical_projection_diagnostics) = translate_history(
+    let (mut messages, historical_projection_diagnostics) = translate_history(
         request.input(),
         policy,
-        &ownership,
-        programmatic,
         include_native_thinking,
         &mut replay_diagnostics,
     )?;
@@ -259,75 +218,6 @@ pub fn lower_request_with_active_artifact(
     }
     if prompt_cache {
         mark_last_message_cache_breakpoint(&mut messages, policy.cache_control_param());
-    }
-    let tool_set = messages_tool_set_identity(request, policy, &ownership)?;
-    let configuration = messages_artifact_configuration_identity(policy, plan.digest())?;
-    let artifact_binding = messages_artifact_binding(policy, tool_set, configuration)?;
-    let mut active_artifact_lineage = None;
-    if let Some(active) = active_artifact {
-        if !programmatic {
-            return Err(invalid(
-                "active Messages artifact requires hosted programmatic composition",
-            ));
-        }
-        let artifact = crate::families::messages::artifact::MessagesFamilyArtifact::from_active(
-            active,
-            artifact_binding,
-        )
-        .map_err(|error| invalid(error.to_string()))?;
-        let covered_index = usize::try_from(artifact.covered_items)
-            .map_err(|_| invalid("Messages artifact covered-item count overflow"))?;
-        let assistant = covered_index
-            .checked_sub(1)
-            .and_then(|index| request.input().items().get(index))
-            .filter(|item| item.actor() == Actor::Assistant)
-            .ok_or_else(|| invalid("Messages artifact does not cover one assistant output"))?;
-        let mut replay_container = None;
-        let mut lineage = artifact.prior_lineage();
-        let (native, _) = translate_assistant_bound(
-            assistant.blocks(),
-            policy,
-            &ownership,
-            programmatic,
-            include_native_thinking,
-            crate::families::messages::request::AssistantReplayState {
-                container: &mut replay_container,
-                server_lineage: &mut lineage,
-                diagnostics: &mut replay_diagnostics,
-            },
-        )?;
-        artifact
-            .validate_reuse(
-                plan,
-                tool_set,
-                configuration,
-                &native,
-                replay_container
-                    .as_deref()
-                    .or(Some(artifact.container.as_str())),
-            )
-            .map_err(|error| invalid(error.to_string()))?;
-        let replay_message = messages
-            .iter_mut()
-            .rfind(|message| {
-                message.role == MessageRole::Assistant
-                    && crate::families::messages::artifact::native_blocks_match_canonical(
-                        artifact.native_blocks(),
-                        &message.content,
-                    )
-            })
-            .ok_or_else(|| invalid("Messages artifact assistant replay was not found"))?;
-        replay_message.content = artifact.native_blocks().to_vec();
-        if container
-            .as_deref()
-            .is_some_and(|value| value != artifact.container)
-        {
-            return Err(invalid(
-                "Messages artifact container drifted during complete lowering",
-            ));
-        }
-        container = Some(artifact.container.clone());
-        active_artifact_lineage = Some(artifact.active_lineage());
     }
     let configured_max_tokens = request
         .limits()
@@ -364,9 +254,6 @@ pub fn lower_request_with_active_artifact(
     if matches!(&thinking, Some(ThinkingParam::Enabled { .. })) {
         validate_manual_thinking_loop(&messages)?;
     }
-    let active_artifact_container = active_artifact_lineage
-        .as_ref()
-        .and_then(|_| container.clone());
     let has_tools = !tools.is_empty();
     let body = MessagesRequestBody {
         model: policy.requested_model.as_str(),
@@ -375,7 +262,6 @@ pub fn lower_request_with_active_artifact(
             .then(|| policy.cache_control_param()),
         system,
         messages,
-        container,
         tools,
         tool_choice: translate_tool_choice(request.tool_choice(), has_tools)?,
         thinking,
@@ -440,8 +326,6 @@ pub fn lower_request_with_active_artifact(
         max_tokens,
         operation_digest,
         tool_ownership: ownership,
-        active_artifact_lineage,
-        active_artifact_container,
         replay_diagnostics,
         historical_projection_diagnostics,
     })
@@ -513,7 +397,7 @@ const COST_ONLY_FIELDS: &[&str] = &[
 ];
 
 /// Classifies the exact serialized body by allowlist: only client tools
-/// (no `type`, or `custom`) without programmatic callers, disabled gateway
+/// (no `type`, or `custom`) without caller overrides, disabled gateway
 /// plugins, and the fields above are cost-only. A server tool, a container,
 /// an enabled plugin, or any field nobody classified is a server effect.
 fn classify_replay_safety(body: &[u8]) -> ReplaySafety {
@@ -545,60 +429,6 @@ fn classify_replay_safety(body: &[u8]) -> ReplaySafety {
     }
 }
 
-pub(in crate::families::messages) fn messages_tool_set_identity(
-    request: &plakous_model::ModelRequest,
-    policy: &MessagesRequestPolicy,
-    ownership: &ToolOwnership,
-) -> Result<Digest, MessagesRequestError> {
-    let tools = serde_json::to_vec(&(request.tools(), request.hosted_tools(), ownership))
-        .map_err(|_| invalid("Messages tool set could not be sealed"))?;
-    let caller_policy =
-        serde_json::to_vec(&policy.programmatic_tool_caller.as_ref().map(|caller| {
-            (
-                &caller.request_callers,
-                &caller.response_caller,
-                &caller.namespace,
-            )
-        }))
-        .map_err(|_| invalid("Messages caller policy could not be sealed"))?;
-    Digest::sha256(
-        DigestDomain::Blob,
-        1,
-        &[
-            b"plakous-messages/hosted-tool-set-v1",
-            &tools,
-            &caller_policy,
-        ],
-    )
-    .map_err(|_| invalid("Messages tool set identity failed"))
-}
-
-pub(in crate::families::messages) fn messages_artifact_configuration_identity(
-    policy: &MessagesRequestPolicy,
-    _plan: Digest,
-) -> Result<Digest, MessagesRequestError> {
-    let router_identity = messages_router_identity(policy)?;
-    Digest::sha256(
-        DigestDomain::Blob,
-        1,
-        &[
-            b"plakous-messages/hosted-configuration-v1",
-            &policy
-                .selected_provider_configuration
-                .digest()
-                .identity_bytes(),
-            &policy
-                .effective_provider_configuration
-                .digest()
-                .identity_bytes(),
-            policy.api_version.as_bytes(),
-            policy.beta_header.as_bytes(),
-            &router_identity,
-        ],
-    )
-    .map_err(|_| invalid("Messages configuration identity failed"))
-}
-
 fn messages_router_identity(
     policy: &MessagesRequestPolicy,
 ) -> Result<Vec<u8>, MessagesRequestError> {
@@ -609,24 +439,4 @@ fn messages_router_identity(
                 .map_err(|_| invalid("Messages router identity failed"))
         },
     )
-}
-
-pub(in crate::families::messages) fn messages_artifact_binding(
-    policy: &MessagesRequestPolicy,
-    tool_set: Digest,
-    configuration: Digest,
-) -> Result<Digest, MessagesRequestError> {
-    Digest::sha256(
-        DigestDomain::ModelBinding,
-        1,
-        &[
-            b"plakous-messages/hosted-artifact-binding-v1",
-            &policy.descriptor_binding.identity_bytes(),
-            &policy.account_binding.identity_bytes(),
-            &tool_set.identity_bytes(),
-            &configuration.identity_bytes(),
-            policy.requested_model.as_str().as_bytes(),
-        ],
-    )
-    .map_err(|_| invalid("Messages artifact binding identity failed"))
 }

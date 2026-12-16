@@ -463,8 +463,7 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
         let retry_model = Arc::clone(&self);
         let login_renewed = Arc::clone(&self.login_renewed);
         #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-        let decoder = journal::decoder(&client, &prepared)
-            .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
+        let decoder = journal::decoder(&client, &prepared);
         #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
         let deferred = decoder.is_some();
         #[cfg(any(not(feature = "gateway-client"), target_arch = "wasm32"))]

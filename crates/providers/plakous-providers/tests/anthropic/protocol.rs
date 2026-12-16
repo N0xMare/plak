@@ -3,23 +3,22 @@
 use std::collections::BTreeMap;
 
 use plakous_model::{
-    Actor, AttemptId, BlockStart, CachePolicy, Capability, CapabilityConstraints,
-    CapabilityRequirement, CapabilitySet, ConfiguredTool, ContentBlock, ConversationItem,
-    ConversationView, Digest, DigestDomain, EffectiveProviderConfigurationId, EntryId,
-    FactProvenance, FactSource, FeatureSupport, HostedTool, InstructionBlock, InstructionSource,
-    ModelAdapterProfileId, ModelEvent, ModelFamilyId, ModelId, ModelRequest, ProtocolId,
-    Provenance, ReasoningEffort, ReasoningPolicy, RequestMetadata, ResolvedModelDescriptor,
-    RouteId, RunId, SelectedProviderConfigurationId, Support, SystemClock, SystemIdGenerator,
-    TextBlock, Timestamp, ToolCallState, ToolCallerDisposition, ToolCallerLineage, ToolChoice,
-    ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutionDisposition, ToolExecutionOwner,
-    ToolInputContract, ToolName, ToolOutputContract, TurnId, ValidationMode,
+    Actor, AttemptId, CachePolicy, Capability, CapabilityConstraints, CapabilityRequirement,
+    CapabilitySet, ConfiguredTool, ContentBlock, ConversationItem, ConversationView, Digest,
+    DigestDomain, EffectiveProviderConfigurationId, EntryId, FactProvenance, FactSource,
+    FeatureSupport, InstructionBlock, InstructionSource, ModelAdapterProfileId, ModelFamilyId,
+    ModelId, ModelRequest, ProtocolId, Provenance, ReasoningEffort, ReasoningPolicy,
+    RequestMetadata, ResolvedModelDescriptor, RouteId, RunId, SelectedProviderConfigurationId,
+    Support, SystemClock, SystemIdGenerator, TextBlock, Timestamp, ToolCallerDisposition,
+    ToolChoice, ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutionDisposition,
+    ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract, TurnId, ValidationMode,
 };
 use plakous_providers::anthropic::{
     AnthropicAccountIdentity, AnthropicErrorKind, AnthropicMessagesDialect,
     AnthropicMessagesStreamDecoder, AnthropicModel, AnthropicPlatformRoute, ApiKey,
     CLAUDE_OAUTH_IDENTITY, CLAUDE_OAUTH_MESSAGES_USER_AGENT,
-    CLAUDE_OAUTH_STAINLESS_PACKAGE_VERSION, CLAUDE_SONNET_5_HOSTED_PTC_PROFILE_ID, ClaudeProfile,
-    MessagesRequestTranslator, ResolvedAnthropicMessages, ThinkingSupport, ToolOwnership,
+    CLAUDE_OAUTH_STAINLESS_PACKAGE_VERSION, ClaudeProfile, MessagesRequestTranslator,
+    ResolvedAnthropicMessages, ThinkingSupport, ToolOwnership,
 };
 use uuid::Uuid;
 
@@ -67,93 +66,61 @@ fn resolved() -> TestResult<ResolvedAnthropicMessages> {
     .map_err(Into::into)
 }
 
-fn hosted_resolved() -> TestResult<ResolvedAnthropicMessages> {
-    let provenance = FactProvenance::new(FactSource::TestFixture, Timestamp::new(1, 0)?, None);
-    let native = |label: &str| {
-        FeatureSupport::new(
-            Support::Native,
-            CapabilityConstraints::new(None, Some(label.to_owned())),
-            provenance,
-        )
-    };
-    let descriptor = ResolvedModelDescriptor::new(
-        &plakous_model::StandardIntegrationAuthority::release_owned(),
-        ProtocolId::new("anthropic.messages")?,
-        RouteId::new("anthropic.platform")?,
-        ModelId::new("claude-sonnet-5")?,
-        None,
-        Some(ModelFamilyId::new("claude-5-sonnet")?),
-        ModelAdapterProfileId::new(CLAUDE_SONNET_5_HOSTED_PTC_PROFILE_ID)?,
-        CapabilitySet::new(
-            BTreeMap::from([
-                (Capability::Streaming, native("streaming")),
-                (Capability::Tools, native("tools")),
-                (Capability::HostedProgrammaticToolCalling, native("ptc")),
-            ]),
-            BTreeMap::new(),
+fn config_ids(
+    seed: &[u8],
+) -> TestResult<(
+    SelectedProviderConfigurationId,
+    EffectiveProviderConfigurationId,
+)> {
+    let id = |domain| Digest::sha256(domain, 5, &[seed]);
+    Ok((
+        serde_json::from_value(serde_json::to_value(id(
+            DigestDomain::SelectedProviderConfiguration,
+        )?)?)?,
+        serde_json::from_value(serde_json::to_value(id(
+            DigestDomain::EffectiveProviderConfiguration,
+        )?)?)?,
+    ))
+}
+
+fn request_builder(seed: &[u8], text: &str) -> TestResult<plakous_model::ModelRequestBuilder> {
+    let (selected, effective) = config_ids(seed)?;
+    Ok(ModelRequest::builder(
+        selected,
+        effective,
+        ConversationView::from_items(vec![billing_prompt(1, text, Provenance::UserInput)?])?,
+        RequestMetadata::for_turn(
+            RunId::try_from(Uuid::from_u128(2))?,
+            TurnId::try_from(Uuid::from_u128(3))?,
+            AttemptId::try_from(Uuid::from_u128(4))?,
+            Timestamp::new(2, 0)?,
         ),
-    );
-    ResolvedAnthropicMessages::new(
-        AnthropicMessagesDialect::stable(),
-        AnthropicPlatformRoute::for_account(
-            ApiKey::new("sk-ant-hosted-offline")?,
-            AnthropicAccountIdentity::new("hosted-offline-account")?,
-        )?,
-        AnthropicModel::new(
-            ModelId::new("claude-sonnet-5")?,
-            ModelFamilyId::new("claude-5-sonnet")?,
-            8_192,
-            ThinkingSupport::Disabled,
-        )?,
-        ClaudeProfile::new(ModelAdapterProfileId::new(
-            CLAUDE_SONNET_5_HOSTED_PTC_PROFILE_ID,
-        )?),
-        descriptor,
-    )
-    .map_err(Into::into)
+    ))
 }
 
-fn hosted_prepared() -> TestResult<plakous_providers::anthropic::PreparedMessagesRequest> {
-    hosted_prepared_with_ownership(ToolOwnership::default())
-}
-
-fn hosted_prepared_with_ownership(
-    ownership: ToolOwnership,
-) -> TestResult<plakous_providers::anthropic::PreparedMessagesRequest> {
-    tool_prepared(
-        ToolCallerDisposition::DirectAndProviderProgrammatic,
-        true,
-        ownership,
-    )
+fn lookup_tool() -> TestResult<ConfiguredTool> {
+    Ok(ConfiguredTool::new(
+        ToolDefinition::new(
+            ToolName::new("lookup")?,
+            "1.0.0",
+            "Look up a value",
+            ToolInputContract::structured(serde_json::json!({
+                "$schema":"https://json-schema.org/draft/2020-12/schema",
+                "type":"object", "properties":{}, "required":[], "additionalProperties":false
+            }))?,
+            ToolOutputContract::portable_model_content(),
+            ToolConcurrency::Parallel,
+            ToolEffect::ReadOnly,
+        )?,
+        ToolExecutionDisposition::Local,
+        ToolCallerDisposition::DirectOnly,
+    ))
 }
 
 fn tool_prepared(
-    caller: ToolCallerDisposition,
-    programmatic: bool,
     ownership: ToolOwnership,
 ) -> TestResult<plakous_providers::anthropic::PreparedMessagesRequest> {
-    tool_prepared_with_owner(caller, programmatic, ownership, None)
-}
-
-fn tool_prepared_with_owner(
-    caller: ToolCallerDisposition,
-    programmatic: bool,
-    ownership: ToolOwnership,
-    mcp_owner: Option<plakous_model::McpServerId>,
-) -> TestResult<plakous_providers::anthropic::PreparedMessagesRequest> {
-    let resolved = hosted_resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"hosted-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"hosted-effective"],
-        )?)?)?;
+    let resolved = resolved()?;
     let schema = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false});
     let tool = ConfiguredTool::new(
         ToolDefinition::new(
@@ -166,39 +133,11 @@ fn tool_prepared_with_owner(
             ToolEffect::ReadOnly,
         )?,
         ToolExecutionDisposition::Local,
-        caller,
+        ToolCallerDisposition::DirectOnly,
     );
-    let tool = match mcp_owner {
-        Some(server) => tool.with_mcp_owner(server)?,
-        None => tool,
-    };
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(101))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new(
-                "Use Python to check Paris weather",
-                None,
-            )?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(102))?,
-            TurnId::try_from(Uuid::from_u128(103))?,
-            AttemptId::try_from(Uuid::from_u128(104))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .tools(vec![tool]);
-    let request = if programmatic {
-        request
-            .hosted_tools(vec![HostedTool::ProgrammaticComposition])
-            .build()?
-    } else {
-        request.build()?
-    };
+    let request = request_builder(b"weather", "Check Paris weather")?
+        .tools(vec![tool])
+        .build()?;
     let plan = resolved
         .descriptor()
         .validate_request(request, ValidationMode::Strict)?;
@@ -211,35 +150,7 @@ fn direct_prepared(
     resolved: ResolvedAnthropicMessages,
     seed: &'static [u8],
 ) -> TestResult<plakous_providers::anthropic::PreparedMessagesRequest> {
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[seed, b"selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[seed, b"effective"],
-        )?)?)?;
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(111))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("hello", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(112))?,
-            TurnId::try_from(Uuid::from_u128(113))?,
-            AttemptId::try_from(Uuid::from_u128(114))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .build()?;
+    let request = request_builder(seed, "hello")?.build()?;
     let plan = resolved
         .descriptor()
         .validate_request(request, ValidationMode::Strict)?;
@@ -291,62 +202,13 @@ fn assert_hosted_surfaces_rejected(
 }
 
 #[test]
-fn hosted_ptc_request_is_exact_and_customer_tool_allows_both_callers() -> TestResult {
-    let prepared = hosted_prepared()?;
-    let body: serde_json::Value = serde_json::from_slice(prepared.body())?;
-    assert_eq!(body["tools"][0]["name"], "weather");
-    assert_eq!(
-        body["tools"][0]["allowed_callers"],
-        serde_json::json!([
-            "direct",
-            "code_execution_20260120",
-            "code_execution_20260521"
-        ])
-    );
-    assert_eq!(
-        body["tools"][1],
-        serde_json::json!({"type":"code_execution_20260120","name":"code_execution"})
-    );
-    assert!(body.get("container").is_none());
-    Ok(())
-}
-
-#[test]
-fn hosted_ptc_retains_mcp_owner_and_programmatic_wire_shape() -> TestResult {
-    let mut owners = BTreeMap::new();
-    let mcp = ToolExecutionOwner::Mcp {
-        server: plakous_model::McpServerId::new("weather-mcp")?,
-    };
-    owners.insert(ToolName::new("weather")?, mcp.clone());
-    let prepared = hosted_prepared_with_ownership(ToolOwnership::new(owners))?;
-    assert_eq!(
-        prepared.tool_ownership().owner(&ToolName::new("weather")?),
-        mcp
-    );
-    let body: serde_json::Value = serde_json::from_slice(prepared.body())?;
-    assert_eq!(
-        body["tools"][0]["allowed_callers"],
-        serde_json::json!([
-            "direct",
-            "code_execution_20260120",
-            "code_execution_20260521"
-        ])
-    );
-    Ok(())
-}
-
-#[test]
 fn direct_mcp_batch_keeps_exact_owner_and_wire_shape() -> TestResult {
     let mut owners = BTreeMap::new();
     let mcp = ToolExecutionOwner::Mcp {
         server: plakous_model::McpServerId::new("weather-mcp")?,
     };
     owners.insert(ToolName::new("weather")?, mcp.clone());
-    let prepared = tool_prepared(
-        ToolCallerDisposition::DirectOnly,
-        false,
-        ToolOwnership::new(owners),
-    )?;
+    let prepared = tool_prepared(ToolOwnership::new(owners))?;
     assert_eq!(
         prepared.tool_ownership().owner(&ToolName::new("weather")?),
         mcp
@@ -355,217 +217,6 @@ fn direct_mcp_batch_keeps_exact_owner_and_wire_shape() -> TestResult {
     assert_eq!(body["tools"][0]["name"], "weather");
     assert!(body["tools"][0].get("allowed_callers").is_none());
     assert_eq!(body["tools"].as_array().map(Vec::len), Some(1));
-    Ok(())
-}
-
-#[test]
-fn programmatic_customer_call_retains_local_owner_and_lineage() -> TestResult {
-    let mut decoder = AnthropicMessagesStreamDecoder::new(
-        hosted_prepared()?,
-        std::sync::Arc::new(SystemClock),
-        std::sync::Arc::new(SystemIdGenerator),
-    )?;
-    let sse = concat!(
-        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_ptc\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"code_execution\",\"input\":{\"code\":\"weather(city='Paris')\"}}}\n\n",
-        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool_1\",\"name\":\"weather\",\"input\":{\"city\":\"Paris\"},\"caller\":{\"type\":\"code_execution_20260120\",\"tool_id\":\"srv_1\"}}}\n\n",
-        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
-        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"container\":{\"id\":\"container_1\",\"expires_at\":\"2026-08-23T12:00:00Z\"},\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":4}}\n\n",
-        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-    );
-    let events = decoder.push(sse.as_bytes())?;
-    let nested = events
-        .iter()
-        .find_map(|event| match event {
-            ModelEvent::BlockStarted(start) => match start.block() {
-                BlockStart::ToolCall {
-                    tool,
-                    owner,
-                    state,
-                    correlation,
-                    ..
-                } if tool.as_str() == "weather" => Some((owner, state, correlation)),
-                _ => None,
-            },
-            _ => None,
-        })
-        .ok_or("nested weather call")?;
-    assert_eq!(nested.0, &ToolExecutionOwner::Local);
-    assert_eq!(nested.1, &ToolCallState::Requested);
-    assert_eq!(nested.2.container_id(), Some("container_1"));
-    assert_eq!(
-        nested
-            .2
-            .caller_lineage()
-            .provider_programmatic_execution_id(),
-        Some("srv_1")
-    );
-    assert!(matches!(
-        nested.2.caller_lineage(),
-        ToolCallerLineage::ProviderProgrammatic { .. }
-    ));
-    let candidate = events
-        .iter()
-        .find_map(|event| match event {
-            ModelEvent::ResponseCompleted(response) => response.family_artifact_candidate(),
-            _ => None,
-        })
-        .ok_or("hosted Messages family artifact candidate")?;
-    assert_eq!(candidate.family(), "messages");
-    assert_eq!(candidate.schema_revision(), 1);
-    assert_eq!(candidate.codec_revision(), 1);
-    assert!(candidate.bytes().starts_with(b"PLAKMSG\0"));
-    assert!(
-        !candidate
-            .bytes()
-            .windows(10)
-            .any(|part| part == b"expires_at")
-    );
-    Ok(())
-}
-
-#[test]
-fn programmatic_customer_call_retains_mcp_owner_and_lineage() -> TestResult {
-    let mcp = ToolExecutionOwner::Mcp {
-        server: plakous_model::McpServerId::new("weather-mcp")?,
-    };
-    let mut decoder = AnthropicMessagesStreamDecoder::new(
-        hosted_prepared_with_ownership(ToolOwnership::new(BTreeMap::from([(
-            ToolName::new("weather")?,
-            mcp.clone(),
-        )])))?,
-        std::sync::Arc::new(SystemClock),
-        std::sync::Arc::new(SystemIdGenerator),
-    )?;
-    let events = decoder.push(concat!(
-        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_ptc_mcp\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_mcp\",\"name\":\"code_execution\",\"input\":{\"code\":\"weather(city='Paris')\"}}}\n\n",
-        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool_mcp\",\"name\":\"weather\",\"input\":{\"city\":\"Paris\"},\"caller\":{\"type\":\"code_execution_20260120\",\"tool_id\":\"srv_mcp\"}}}\n\n",
-        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
-        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"container\":{\"id\":\"container_mcp\",\"expires_at\":\"2026-08-23T12:00:00Z\"},\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":4}}\n\n",
-        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-    ).as_bytes())?;
-    let (owner, lineage) = events
-        .iter()
-        .find_map(|event| match event {
-            ModelEvent::BlockStarted(start) => match start.block() {
-                BlockStart::ToolCall {
-                    tool,
-                    owner,
-                    correlation,
-                    ..
-                } if tool.as_str() == "weather" => Some((owner, correlation.caller_lineage())),
-                _ => None,
-            },
-            _ => None,
-        })
-        .ok_or("nested MCP weather call")?;
-    assert_eq!(owner, &mcp);
-    assert_eq!(
-        lineage.provider_programmatic_execution_id(),
-        Some("srv_mcp")
-    );
-    Ok(())
-}
-
-#[test]
-fn a_configured_mcp_owner_reaches_the_parse_of_an_artifact_round() -> TestResult {
-    let server = plakous_model::McpServerId::new("weather")?;
-    let mcp = ToolExecutionOwner::Mcp {
-        server: server.clone(),
-    };
-    let prepared = tool_prepared_with_owner(
-        ToolCallerDisposition::DirectAndProviderProgrammatic,
-        true,
-        ToolOwnership::default(),
-        Some(server),
-    )?;
-    assert_eq!(
-        prepared.tool_ownership().owner(&ToolName::new("weather")?),
-        mcp
-    );
-    let local = hosted_prepared()?;
-    assert_eq!(
-        local.tool_ownership().owner(&ToolName::new("weather")?),
-        ToolExecutionOwner::Local
-    );
-    assert_ne!(local.operation_digest(), prepared.operation_digest());
-    let mut decoder = AnthropicMessagesStreamDecoder::new(
-        prepared,
-        std::sync::Arc::new(SystemClock),
-        std::sync::Arc::new(SystemIdGenerator),
-    )?;
-    let events = decoder.push(concat!(
-        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_cfg_mcp\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_cfg\",\"name\":\"code_execution\",\"input\":{\"code\":\"weather(city='Paris')\"}}}\n\n",
-        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool_cfg\",\"name\":\"weather\",\"input\":{\"city\":\"Paris\"},\"caller\":{\"type\":\"code_execution_20260120\",\"tool_id\":\"srv_cfg\"}}}\n\n",
-        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
-        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"container\":{\"id\":\"container_cfg\",\"expires_at\":\"2026-08-23T12:00:00Z\"},\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":4}}\n\n",
-        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-    ).as_bytes())?;
-    let owner = events
-        .iter()
-        .find_map(|event| match event {
-            ModelEvent::BlockStarted(start) => match start.block() {
-                BlockStart::ToolCall { tool, owner, .. } if tool.as_str() == "weather" => {
-                    Some(owner)
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .ok_or("configured MCP weather call")?;
-    assert_eq!(owner, &mcp);
-    let response = events
-        .iter()
-        .find_map(|event| match event {
-            ModelEvent::ResponseCompleted(response) => Some(response),
-            _ => None,
-        })
-        .ok_or("completed response")?;
-    assert!(response.family_artifact_candidate().is_some());
-    Ok(())
-}
-
-#[test]
-fn hosted_terminal_end_turn_seals_native_artifact_without_requesting_continuation() -> TestResult {
-    let mut decoder = AnthropicMessagesStreamDecoder::new(
-        hosted_prepared()?,
-        std::sync::Arc::new(SystemClock),
-        std::sync::Arc::new(SystemIdGenerator),
-    )?;
-    let sse = concat!(
-        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_done\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"code_execution\",\"input\":{\"code\":\"print('done')\"}}}\n\n",
-        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"code_execution_tool_result\",\"tool_use_id\":\"srv_1\",\"content\":{\"type\":\"code_execution_result\",\"stdout\":\"done\\n\",\"stderr\":\"\",\"return_code\":0,\"content\":[]}}}\n\n",
-        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"Done.\"}}\n\n",
-        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
-        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"container\":{\"id\":\"container_1\",\"expires_at\":\"2026-08-23T12:00:00Z\"},\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":4}}\n\n",
-        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-    );
-    let events = decoder.push(sse.as_bytes())?;
-    let response = events
-        .iter()
-        .find_map(|event| match event {
-            ModelEvent::ResponseCompleted(response) => Some(response),
-            _ => None,
-        })
-        .ok_or("terminal hosted response")?;
-    assert_eq!(
-        response.finish().reason(),
-        plakous_model::FinishReason::Stop
-    );
-    assert_eq!(
-        response
-            .family_artifact_candidate()
-            .map(plakous_model::SealedFamilyArtifactCandidate::family),
-        Some("messages")
-    );
     Ok(())
 }
 
@@ -584,38 +235,11 @@ fn hosted_surfaces_are_rejected_for_platform_direct_and_claude_oauth() -> TestRe
 #[test]
 fn api_key_cache_write_request_is_admitted_and_emitted() -> TestResult {
     let resolved = resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"cache-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"cache-effective"],
-        )?)?)?;
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(11))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("cache me", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(12))?,
-            TurnId::try_from(Uuid::from_u128(13))?,
-            AttemptId::try_from(Uuid::from_u128(14))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .cache(CachePolicy::Enabled {
-        requirement: CapabilityRequirement::Required,
-    })
-    .build()?;
+    let request = request_builder(b"cache", "cache me")?
+        .cache(CachePolicy::Enabled {
+            requirement: CapabilityRequirement::Required,
+        })
+        .build()?;
     let plan = resolved
         .descriptor()
         .validate_request(request, ValidationMode::Strict)?;
@@ -633,18 +257,7 @@ fn api_key_cache_write_request_is_admitted_and_emitted() -> TestResult {
 #[test]
 fn stable_hook_lowers_exact_messages_request_without_credentials() -> TestResult {
     let resolved = resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"effective"],
-        )?)?)?;
+    let (selected, effective) = config_ids(b"stable")?;
     let item = ConversationItem::new(
         EntryId::try_from(Uuid::from_u128(1))?,
         Actor::User,
@@ -765,266 +378,83 @@ fn assert_oauth_billing_attested(
 }
 
 #[test]
-fn claude_oauth_required_cache_is_admitted_and_emitted() -> TestResult {
-    let resolved = oauth_resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"oauth-cache-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"oauth-cache-effective"],
-        )?)?)?;
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(31))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("cache me", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(32))?,
-            TurnId::try_from(Uuid::from_u128(33))?,
-            AttemptId::try_from(Uuid::from_u128(34))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .instructions(vec![InstructionBlock::new(
-        InstructionSource::Profile,
-        "Stable cached instruction",
-    )?])
-    .cache(CachePolicy::Enabled {
-        requirement: CapabilityRequirement::Required,
-    })
-    .build()?;
-    let plan = resolved
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
-    let prepared = MessagesRequestTranslator::new(resolved)
-        .with_oauth_identity(fixture_oauth_identity()?)
-        .with_session_id(Some(plakous_model::SessionId::try_from(Uuid::from_u128(
-            99,
-        ))?))
-        .translate(&plan, ToolOwnership::default())?;
-    let body: serde_json::Value = serde_json::from_slice(prepared.body())?;
-    let system = body["system"].as_array().ok_or("system blocks")?;
-    assert_oauth_billing_attested(prepared.body(), &system[0])?;
-    assert!(system[0].get("cache_control").is_none());
-    assert_eq!(system[1]["text"], CLAUDE_OAUTH_IDENTITY);
-    assert!(system[1].get("cache_control").is_none());
-    assert_eq!(
-        system[2]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    assert!(body.get("cache_control").is_none());
-    let messages = body["messages"].as_array().ok_or("messages")?;
-    let last = messages.last().ok_or("last message")?;
-    assert_eq!(last["role"], "user");
-    let last_block = last["content"]
-        .as_array()
-        .and_then(|blocks| blocks.last())
-        .ok_or("last content")?;
-    assert_eq!(
-        last_block["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    Ok(())
-}
-
-#[test]
-fn claude_oauth_rolling_last_message_marks_only_the_latest_text_block() -> TestResult {
-    let resolved = oauth_resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"oauth-cache-rolling-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"oauth-cache-rolling-effective"],
-        )?)?)?;
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![
-            ConversationItem::new(
-                EntryId::try_from(Uuid::from_u128(41))?,
-                Actor::User,
-                vec![ContentBlock::Text(TextBlock::new("first", None)?)],
-                Provenance::UserInput,
-            )?,
-            ConversationItem::new(
-                EntryId::try_from(Uuid::from_u128(42))?,
-                Actor::User,
-                vec![ContentBlock::Text(TextBlock::new("second", None)?)],
-                Provenance::UserInput,
-            )?,
-        ])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(43))?,
-            TurnId::try_from(Uuid::from_u128(44))?,
-            AttemptId::try_from(Uuid::from_u128(45))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .instructions(vec![InstructionBlock::new(
-        InstructionSource::Profile,
-        "Stable cached instruction",
-    )?])
-    .cache(CachePolicy::Enabled {
-        requirement: CapabilityRequirement::Required,
-    })
-    .build()?;
-    let plan = resolved
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
-    let prepared = MessagesRequestTranslator::new(resolved)
-        .with_oauth_identity(fixture_oauth_identity()?)
-        .with_session_id(Some(plakous_model::SessionId::try_from(Uuid::from_u128(
-            99,
-        ))?))
-        .translate(&plan, ToolOwnership::default())?;
-    let body: serde_json::Value = serde_json::from_slice(prepared.body())?;
-    let system = body["system"].as_array().ok_or("system blocks")?;
-    assert_oauth_billing_attested(prepared.body(), &system[0])?;
-    assert!(system[0].get("cache_control").is_none());
-    assert_eq!(system[1]["text"], CLAUDE_OAUTH_IDENTITY);
-    assert!(system[1].get("cache_control").is_none());
-    assert_eq!(
-        system[2]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    let messages = body["messages"].as_array().ok_or("messages")?;
-    assert_eq!(messages.len(), 1);
-    let content = messages[0]["content"].as_array().ok_or("merged content")?;
-    assert_eq!(content.len(), 2);
-    assert_eq!(content[0]["text"], "first");
-    assert!(content[0].get("cache_control").is_none());
-    assert_eq!(content[1]["text"], "second");
-    assert_eq!(
-        content[1]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    Ok(())
-}
-
-#[test]
-fn claude_oauth_last_customer_tool_emits_one_hour_cache_control() -> TestResult {
-    let resolved = oauth_resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"oauth-cache-tool-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"oauth-cache-tool-effective"],
-        )?)?)?;
-    let tool = ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new("lookup")?,
-            "1.0.0",
-            "Look up one value",
-            ToolInputContract::structured(serde_json::json!({
-                "$schema":"https://json-schema.org/draft/2020-12/schema",
-                "type":"object",
-                "properties":{"q":{"type":"string"}},
-                "required":["q"],
-                "additionalProperties":false
-            }))?,
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Parallel,
-            ToolEffect::ReadOnly,
-        )?,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    );
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(51))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("use lookup", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(52))?,
-            TurnId::try_from(Uuid::from_u128(53))?,
-            AttemptId::try_from(Uuid::from_u128(54))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .tools(vec![tool])
-    .cache(CachePolicy::Enabled {
-        requirement: CapabilityRequirement::Required,
-    })
-    .build()?;
-    let plan = resolved
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
-    let prepared = MessagesRequestTranslator::new(resolved)
-        .with_oauth_identity(fixture_oauth_identity()?)
-        .with_session_id(Some(plakous_model::SessionId::try_from(Uuid::from_u128(
-            99,
-        ))?))
-        .translate(&plan, ToolOwnership::default())?;
-    let body: serde_json::Value = serde_json::from_slice(prepared.body())?;
-    assert_eq!(
-        body["tools"][0]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
+fn prompt_cache_marks_customer_system_tool_and_latest_merged_message() -> TestResult {
+    let marker = serde_json::json!({"type":"ephemeral","ttl":"1h"});
+    for (resolved, oauth) in [(resolved()?, false), (oauth_resolved()?, true)] {
+        let (selected, effective) = config_ids(b"cache-rolling")?;
+        let mut builder = ModelRequest::builder(
+            selected,
+            effective,
+            ConversationView::from_items(vec![
+                billing_prompt(41, "first", Provenance::UserInput)?,
+                billing_prompt(42, "second", Provenance::UserInput)?,
+            ])?,
+            RequestMetadata::for_turn(
+                RunId::try_from(Uuid::from_u128(43))?,
+                TurnId::try_from(Uuid::from_u128(44))?,
+                AttemptId::try_from(Uuid::from_u128(45))?,
+                Timestamp::new(2, 0)?,
+            ),
+        )
+        .instructions(vec![InstructionBlock::new(
+            InstructionSource::Profile,
+            "Stable cached instruction",
+        )?])
+        .tools(vec![lookup_tool()?]);
+        let mut translator = MessagesRequestTranslator::new(resolved.clone());
+        if oauth {
+            builder = builder.cache(CachePolicy::Enabled {
+                requirement: CapabilityRequirement::Required,
+            });
+            translator = translator
+                .with_oauth_identity(fixture_oauth_identity()?)
+                .with_session_id(Some(plakous_model::SessionId::try_from(Uuid::from_u128(
+                    99,
+                ))?));
+        }
+        let plan = resolved
+            .descriptor()
+            .validate_request(builder.build()?, ValidationMode::Strict)?;
+        let prepared = translator.translate(&plan, ToolOwnership::default())?;
+        let body: serde_json::Value = serde_json::from_slice(prepared.body())?;
+        let system = body["system"].as_array().ok_or("system blocks")?;
+        if oauth {
+            assert_oauth_billing_attested(prepared.body(), &system[0])?;
+            assert!(system[0].get("cache_control").is_none());
+            assert_eq!(system[1]["text"], CLAUDE_OAUTH_IDENTITY);
+            assert!(system[1].get("cache_control").is_none());
+        }
+        assert_eq!(system[if oauth { 2 } else { 0 }]["cache_control"], marker);
+        assert_eq!(body["tools"][0]["cache_control"], marker);
+        let messages = body["messages"].as_array().ok_or("messages")?;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "user");
+        let content = messages[0]["content"].as_array().ok_or("merged content")?;
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["text"], "first");
+        assert!(content[0].get("cache_control").is_none());
+        assert_eq!(content[1]["text"], "second");
+        assert_eq!(content[1]["cache_control"], marker);
+        assert!(body.get("cache_control").is_none());
+        assert_eq!(
+            serde_json::to_string(&body)?
+                .matches("cache_control")
+                .count(),
+            3
+        );
+    }
     Ok(())
 }
 
 #[test]
 fn claude_oauth_lowering_uses_gateway_prefix_then_projection() -> TestResult {
     let resolved = oauth_resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"oauth-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"oauth-effective"],
-        )?)?)?;
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(21))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("hello", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(22))?,
-            TurnId::try_from(Uuid::from_u128(23))?,
-            AttemptId::try_from(Uuid::from_u128(24))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .instructions(vec![InstructionBlock::new(
-        InstructionSource::Profile,
-        "Use Bash, Read, Edit, Write, and TaskStop.",
-    )?])
-    .build()?;
+    let request = request_builder(b"oauth", "hello")?
+        .instructions(vec![InstructionBlock::new(
+            InstructionSource::Profile,
+            "Use Bash, Read, Edit, Write, and TaskStop.",
+        )?])
+        .build()?;
     let plan = resolved
         .descriptor()
         .validate_request(request, ValidationMode::Strict)?;
@@ -1094,39 +524,12 @@ fn claude_oauth_lowering_uses_gateway_prefix_then_projection() -> TestResult {
 #[test]
 fn claude_oauth_effort_projects_adaptive_thinking_and_exact_output_config() -> TestResult {
     let resolved = oauth_resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"oauth-effort-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"oauth-effort-effective"],
-        )?)?)?;
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(31))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("reason", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(32))?,
-            TurnId::try_from(Uuid::from_u128(33))?,
-            AttemptId::try_from(Uuid::from_u128(34))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .reasoning(ReasoningPolicy::Enabled {
-        effort: Some(ReasoningEffort::XHigh),
-        requirement: CapabilityRequirement::Required,
-    })
-    .build()?;
+    let request = request_builder(b"effort", "reason")?
+        .reasoning(ReasoningPolicy::Enabled {
+            effort: Some(ReasoningEffort::XHigh),
+            requirement: CapabilityRequirement::Required,
+        })
+        .build()?;
     let plan = resolved
         .descriptor()
         .validate_request(request, ValidationMode::Strict)?;
@@ -1159,37 +562,12 @@ fn claude_oauth_effort_projects_adaptive_thinking_and_exact_output_config() -> T
 #[test]
 fn opus_5_5_keeps_adaptive_thinking_for_tool_free_compaction_and_rejects_disabled() -> TestResult {
     let resolved = oauth_resolved_model("claude-opus-5-5")?;
-    let selected = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::SelectedProviderConfiguration,
-        5,
-        &[b"opus-5-5-selected"],
-    )?)?)?;
-    let effective = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::EffectiveProviderConfiguration,
-        5,
-        &[b"opus-5-5-effective"],
-    )?)?)?;
     let build = |reasoning| -> TestResult<ModelRequest> {
-        ModelRequest::builder(
-            selected,
-            effective,
-            ConversationView::from_items(vec![ConversationItem::new(
-                EntryId::try_from(Uuid::from_u128(401))?,
-                Actor::User,
-                vec![ContentBlock::Text(TextBlock::new("summarize", None)?)],
-                Provenance::UserInput,
-            )?])?,
-            RequestMetadata::for_turn(
-                RunId::try_from(Uuid::from_u128(402))?,
-                TurnId::try_from(Uuid::from_u128(403))?,
-                AttemptId::try_from(Uuid::from_u128(404))?,
-                Timestamp::new(2, 0)?,
-            ),
-        )
-        .tool_choice(ToolChoice::None)
-        .reasoning(reasoning)
-        .build()
-        .map_err(Into::into)
+        request_builder(b"opus-5-5", "summarize")?
+            .tool_choice(ToolChoice::None)
+            .reasoning(reasoning)
+            .build()
+            .map_err(Into::into)
     };
     let adaptive = build(ReasoningPolicy::Enabled {
         effort: Some(ReasoningEffort::Low),
@@ -1225,53 +603,12 @@ fn opus_5_5_keeps_adaptive_thinking_for_tool_free_compaction_and_rejects_disable
 #[test]
 fn sonnet_5_5_admits_adaptive_auto_tools_but_rejects_disabled_and_forced_tools() -> TestResult {
     let resolved = oauth_resolved_model("claude-sonnet-5-5")?;
-    let selected = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::SelectedProviderConfiguration,
-        5,
-        &[b"sonnet-5-5-selected"],
-    )?)?)?;
-    let effective = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::EffectiveProviderConfiguration,
-        5,
-        &[b"sonnet-5-5-effective"],
-    )?)?)?;
-    let tool = ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new("lookup")?,
-            "1.0.0",
-            "Look up a value",
-            ToolInputContract::structured(serde_json::json!({
-                "$schema":"https://json-schema.org/draft/2020-12/schema",
-                "type":"object", "properties":{}, "required":[], "additionalProperties":false
-            }))?,
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Parallel,
-            ToolEffect::ReadOnly,
-        )?,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    );
     let build = |reasoning, choice| -> TestResult<ModelRequest> {
-        Ok(ModelRequest::builder(
-            selected,
-            effective,
-            ConversationView::from_items(vec![ConversationItem::new(
-                EntryId::try_from(Uuid::from_u128(411))?,
-                Actor::User,
-                vec![ContentBlock::Text(TextBlock::new("look up a value", None)?)],
-                Provenance::UserInput,
-            )?])?,
-            RequestMetadata::for_turn(
-                RunId::try_from(Uuid::from_u128(412))?,
-                TurnId::try_from(Uuid::from_u128(413))?,
-                AttemptId::try_from(Uuid::from_u128(414))?,
-                Timestamp::new(2, 0)?,
-            ),
-        )
-        .tools(vec![tool.clone()])
-        .tool_choice(choice)
-        .reasoning(reasoning)
-        .build()?)
+        Ok(request_builder(b"sonnet-5-5", "look up a value")?
+            .tools(vec![lookup_tool()?])
+            .tool_choice(choice)
+            .reasoning(reasoning)
+            .build()?)
     };
     let adaptive = ReasoningPolicy::Enabled {
         effort: Some(ReasoningEffort::Medium),
@@ -1336,50 +673,9 @@ fn costume_oauth_plan(
     plakous_model::ValidatedRequestPlan,
 )> {
     let resolved = oauth_resolved_model(model)?;
-    let selected = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::SelectedProviderConfiguration,
-        5,
-        &[salt],
-    )?)?)?;
-    let effective = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::EffectiveProviderConfiguration,
-        5,
-        &[salt],
-    )?)?)?;
-    let mut builder = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(421))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("hello", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(422))?,
-            TurnId::try_from(Uuid::from_u128(423))?,
-            AttemptId::try_from(Uuid::from_u128(424))?,
-            Timestamp::new(2, 0)?,
-        ),
-    );
+    let mut builder = request_builder(salt, "hello")?;
     if with_tool {
-        let tool = ConfiguredTool::new(
-            ToolDefinition::new(
-                ToolName::new("lookup")?,
-                "1.0.0",
-                "Look up a value",
-                ToolInputContract::structured(serde_json::json!({
-                    "$schema":"https://json-schema.org/draft/2020-12/schema",
-                    "type":"object", "properties":{}, "required":[], "additionalProperties":false
-                }))?,
-                ToolOutputContract::portable_model_content(),
-                ToolConcurrency::Parallel,
-                ToolEffect::ReadOnly,
-            )?,
-            ToolExecutionDisposition::Local,
-            ToolCallerDisposition::DirectOnly,
-        );
-        builder = builder.tools(vec![tool]);
+        builder = builder.tools(vec![lookup_tool()?]);
     }
     let request = builder.tool_choice(choice).reasoning(reasoning).build()?;
     let plan = resolved
@@ -1607,16 +903,7 @@ fn billing_prompt(id: u128, text: &str, provenance: Provenance) -> TestResult<Co
 #[test]
 fn oauth_billing_carries_truthful_prompt_and_previous_request_before_attestation() -> TestResult {
     let resolved = oauth_resolved()?;
-    let selected = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::SelectedProviderConfiguration,
-        5,
-        &[b"lineage-selected"],
-    )?)?)?;
-    let effective = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::EffectiveProviderConfiguration,
-        5,
-        &[b"lineage-effective"],
-    )?)?)?;
+    let (selected, effective) = config_ids(b"lineage")?;
     let first = billing_prompt(101, "hello", Provenance::UserInput)?;
     let metadata = RequestMetadata::for_turn(
         RunId::try_from(Uuid::from_u128(102))?,
@@ -1746,16 +1033,7 @@ fn oauth_billing_carries_truthful_prompt_and_previous_request_before_attestation
 #[test]
 fn oauth_wake_billing_omits_stale_human_prompt_identity() -> TestResult {
     let resolved = oauth_resolved()?;
-    let selected = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::SelectedProviderConfiguration,
-        5,
-        &[b"lineage-selected"],
-    )?)?)?;
-    let effective = serde_json::from_value(serde_json::to_value(Digest::sha256(
-        DigestDomain::EffectiveProviderConfiguration,
-        5,
-        &[b"lineage-effective"],
-    )?)?)?;
+    let (selected, effective) = config_ids(b"lineage")?;
     let first = billing_prompt(101, "hello", Provenance::UserInput)?;
     let metadata = RequestMetadata::for_turn(
         RunId::try_from(Uuid::from_u128(102))?,
@@ -2046,157 +1324,4 @@ fn with_betas_claude_oauth_dialect_keeps_the_baseline_header() {
         dialect.beta_header().as_deref(),
         Some(plakous_providers::anthropic::CLAUDE_OAUTH_BASELINE_BETAS)
     );
-}
-
-#[test]
-fn api_key_rolling_last_message_marks_only_the_latest_text_block() -> TestResult {
-    let resolved = resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"api-key-rolling-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"api-key-rolling-effective"],
-        )?)?)?;
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![
-            ConversationItem::new(
-                EntryId::try_from(Uuid::from_u128(41))?,
-                Actor::User,
-                vec![ContentBlock::Text(TextBlock::new("first", None)?)],
-                Provenance::UserInput,
-            )?,
-            ConversationItem::new(
-                EntryId::try_from(Uuid::from_u128(42))?,
-                Actor::User,
-                vec![ContentBlock::Text(TextBlock::new("second", None)?)],
-                Provenance::UserInput,
-            )?,
-        ])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(43))?,
-            TurnId::try_from(Uuid::from_u128(44))?,
-            AttemptId::try_from(Uuid::from_u128(45))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .instructions(vec![InstructionBlock::new(
-        InstructionSource::Profile,
-        "Stable cached instruction",
-    )?])
-    .build()?;
-    let plan = resolved
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
-    let prepared =
-        MessagesRequestTranslator::new(resolved).translate(&plan, ToolOwnership::default())?;
-    let body: serde_json::Value = serde_json::from_slice(prepared.body())?;
-    let system = body["system"].as_array().ok_or("system blocks")?;
-    assert_eq!(
-        system[0]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    let messages = body["messages"].as_array().ok_or("messages")?;
-    assert_eq!(messages.len(), 1);
-    let content = messages[0]["content"].as_array().ok_or("merged content")?;
-    assert_eq!(content.len(), 2);
-    assert_eq!(content[0]["text"], "first");
-    assert!(content[0].get("cache_control").is_none());
-    assert_eq!(content[1]["text"], "second");
-    assert_eq!(
-        content[1]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    Ok(())
-}
-
-#[test]
-fn api_key_last_customer_tool_emits_one_hour_cache_control() -> TestResult {
-    let resolved = resolved()?;
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"api-key-tool-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"api-key-tool-effective"],
-        )?)?)?;
-    let tool = ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new("lookup")?,
-            "1.0.0",
-            "Look up one value",
-            ToolInputContract::structured(serde_json::json!({
-                "$schema":"https://json-schema.org/draft/2020-12/schema",
-                "type":"object",
-                "properties":{"q":{"type":"string"}},
-                "required":["q"],
-                "additionalProperties":false
-            }))?,
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Parallel,
-            ToolEffect::ReadOnly,
-        )?,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    );
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(51))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("use lookup", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(52))?,
-            TurnId::try_from(Uuid::from_u128(53))?,
-            AttemptId::try_from(Uuid::from_u128(54))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .instructions(vec![InstructionBlock::new(
-        InstructionSource::Profile,
-        "Stable cached instruction",
-    )?])
-    .tools(vec![tool])
-    .build()?;
-    let plan = resolved
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
-    let prepared =
-        MessagesRequestTranslator::new(resolved).translate(&plan, ToolOwnership::default())?;
-    let body: serde_json::Value = serde_json::from_slice(prepared.body())?;
-    assert_eq!(
-        body["tools"][0]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    assert_eq!(
-        body["system"][0]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    assert_eq!(
-        body["messages"][0]["content"][0]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    assert!(body.get("cache_control").is_none());
-    assert_eq!(
-        serde_json::to_string(&body)?
-            .matches("cache_control")
-            .count(),
-        3
-    );
-    Ok(())
 }

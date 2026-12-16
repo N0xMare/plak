@@ -46,9 +46,6 @@ pub(in crate::anthropic) const CLAUDE_SONNET_5_FAMILY_ID: &str = "claude-5-sonne
 /// Conservative Sonnet 5 profile: streaming text/client tools with thinking disabled.
 pub(in crate::anthropic) const CLAUDE_SONNET_5_CLIENT_TOOLS_PROFILE_ID: &str =
     "anthropic.messages.sonnet-5-client-tools.v1";
-/// Sonnet 5 Platform profile for exact hosted programmatic tool calling.
-pub const CLAUDE_SONNET_5_HOSTED_PTC_PROFILE_ID: &str =
-    "anthropic.messages.sonnet-5-hosted-ptc-20260120.v1";
 /// Exact direct API-key auth profile.
 pub(in crate::anthropic) const ANTHROPIC_API_KEY_AUTH_PROFILE_ID: &str =
     "anthropic.platform.api-key";
@@ -88,7 +85,7 @@ struct AdmissionRecord {
 
 /// Exact admissions for the conservative profiles. The stable adaptive API
 /// profile is admitted by the reviewed family rule instead (`api_models`).
-const REVIEWED_ADMISSIONS: [AdmissionRecord; 4] = [
+const REVIEWED_ADMISSIONS: [AdmissionRecord; 3] = [
     AdmissionRecord {
         remote_id: CLAUDE_SONNET_4_6_MODEL_ID,
         family: CLAUDE_SONNET_4_FAMILY_ID,
@@ -108,13 +105,6 @@ const REVIEWED_ADMISSIONS: [AdmissionRecord; 4] = [
         family: CLAUDE_SONNET_5_FAMILY_ID,
         profile: CLAUDE_SONNET_5_CLIENT_TOOLS_PROFILE_ID,
         capabilities: AnthropicPlatformCapabilityProfile::TextAndClientTools,
-        maximum_output_tokens: CLAUDE_5_MAXIMUM_OUTPUT_TOKENS,
-    },
-    AdmissionRecord {
-        remote_id: CLAUDE_SONNET_5_MODEL_ID,
-        family: CLAUDE_SONNET_5_FAMILY_ID,
-        profile: CLAUDE_SONNET_5_HOSTED_PTC_PROFILE_ID,
-        capabilities: AnthropicPlatformCapabilityProfile::HostedProgrammaticTools,
         maximum_output_tokens: CLAUDE_5_MAXIMUM_OUTPUT_TOKENS,
     },
 ];
@@ -178,8 +168,6 @@ pub enum AnthropicPlatformCapabilityProfile {
     TextAndClientTools,
     /// Text/client tools plus manual thinking controls and signed replay.
     TextClientToolsAndThinking,
-    /// Client tools plus exact provider-hosted Python programmatic composition.
-    HostedProgrammaticTools,
     /// Stable adaptive thinking and local client tools.
     AdaptiveClientTools,
 }
@@ -191,7 +179,6 @@ impl AnthropicPlatformCapabilityProfile {
             Self::TextClientToolsAndThinking => ThinkingSupport::Manual {
                 minimum_budget_tokens: MANUAL_THINKING_MINIMUM_TOKENS,
             },
-            Self::HostedProgrammaticTools => ThinkingSupport::Disabled,
             Self::AdaptiveClientTools => ThinkingSupport::Adaptive,
         }
     }
@@ -394,12 +381,6 @@ fn derived_capabilities(
     features.insert(Capability::Caching, native(None, "prompt-caching-1h"));
     // Every current Claude model accepts base64 image blocks (Anthropic vision docs).
     features.insert(Capability::ImageInput, native(None, "image-input"));
-    if profile == AnthropicPlatformCapabilityProfile::HostedProgrammaticTools {
-        features.insert(
-            Capability::HostedProgrammaticToolCalling,
-            native(None, "hosted-programmatic-tools"),
-        );
-    }
     if matches!(
         profile,
         AnthropicPlatformCapabilityProfile::TextClientToolsAndThinking
