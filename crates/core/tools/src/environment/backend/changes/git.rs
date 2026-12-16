@@ -4,7 +4,7 @@ use plakous_model::CancellationToken;
 use tokio::time::Instant;
 
 use super::process::Executor;
-use super::repository::{Repository, blocking, content, text};
+use super::repository::{Repository, content, text};
 use super::types::{Request, object, relative};
 use super::{
     ChangesAnswer, ChangesContent, ChangesDiff, ChangesEntry, ChangesObservation, ChangesRefusal,
@@ -18,26 +18,15 @@ pub(super) async fn execute(
     request: ChangesRequest,
     deadline: Instant,
     cancellation: CancellationToken,
-    machine: super::ChangesEnvironment,
+    path: &std::ffi::OsStr,
 ) -> Result<ChangesAnswer, ChangesRefusal> {
-    let executor = Executor::new(deadline, cancellation, &machine.path);
+    let executor = Executor::new(deadline, cancellation, path);
     let known = match &request.0 {
         Request::Status { repository } => repository.clone(),
         Request::Diff { repository, .. } => Some(repository.toplevel.clone()),
     };
-    executor.resolve(workspace.root(), known.as_deref()).await?;
     supported(&executor, workspace.root()).await?;
-    let product = workspace.product_paths().clone();
-    let protected = blocking(move || {
-        super::repository::protected_roots_from(
-            machine.home.as_deref(),
-            machine.product_home.as_deref(),
-            machine.state_home.as_deref(),
-            &product,
-        )
-    })
-    .await?;
-    let repo = Repository::discover(workspace.clone(), known, executor, protected).await?;
+    let repo = Repository::discover(workspace.clone(), known, executor).await?;
     let answer = match request.0 {
         Request::Status { .. } => status(&workspace, &repo).await.map(ChangesAnswer::Status),
         Request::Diff {
@@ -58,111 +47,11 @@ pub(super) async fn execute(
 }
 
 pub(super) async fn supported(executor: &Executor, cwd: &Path) -> Result<(), ChangesRefusal> {
-    let version = executor.run(cwd, None, None, &["--version"], 256).await?;
+    let version = executor.run(cwd, None, &["--version"], 256).await?;
     if !version.success {
         return Err(ChangesRefusal::VcsUnavailable);
     }
-    supported_version(&text(version.bytes)?)?;
-    // A known fixture proves that the build actually honors attribute-source
-    // selection. No object, index or fixture is written into the user's repo.
-    let fixture = blocking(|| tempfile::tempdir().map_err(|_| ChangesRefusal::Io)).await?;
-    let init = executor
-        .run(
-            fixture.path(),
-            None,
-            None,
-            &["init", "--quiet", "--object-format=sha1"],
-            4096,
-        )
-        .await?;
-    if !init.success {
-        return Err(ChangesRefusal::VcsUnavailable);
-    }
-    let path = fixture.path().join(".gitattributes");
-    blocking(move || std::fs::write(path, "* changes-probe=set\n").map_err(|_| ChangesRefusal::Io))
-        .await?;
-    let empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-    let probe = executor
-        .run(
-            fixture.path(),
-            None,
-            Some(empty),
-            &["check-attr", "-z", "changes-probe", "--", "probe"],
-            1024,
-        )
-        .await?;
-    if !probe.success || probe.bytes != b"probe\0changes-probe\0unspecified\0" {
-        return Err(ChangesRefusal::VcsUnavailable);
-    }
-    probe_lazy_fetch(executor, fixture.path()).await?;
-    Ok(())
-}
-
-async fn probe_lazy_fetch(executor: &Executor, source: &Path) -> Result<(), ChangesRefusal> {
-    let receiver = source.join("receiver");
-    let root = source.to_path_buf();
-    let target = receiver.clone();
-    blocking(move || {
-        std::fs::write(root.join("probe-blob"), "capability probe\n")
-            .map_err(|_| ChangesRefusal::Io)?;
-        std::fs::create_dir(target).map_err(|_| ChangesRefusal::Io)
-    })
-    .await?;
-    let blob = executor
-        .run(
-            source,
-            None,
-            None,
-            &["hash-object", "-w", "probe-blob"],
-            128,
-        )
-        .await?;
-    let oid = text(blob.bytes)?;
-    if !blob.success || !object(&oid) {
-        return Err(ChangesRefusal::VcsUnavailable);
-    }
-    for (cwd, args) in [
-        (source, vec!["update-ref", "refs/tags/probe", &oid]),
-        (
-            receiver.as_path(),
-            vec!["init", "--quiet", "--object-format=sha1"],
-        ),
-    ] {
-        if !executor.run(cwd, None, None, &args, 1024).await?.success {
-            return Err(ChangesRefusal::VcsUnavailable);
-        }
-    }
-    let config = receiver.join(".git/config");
-    let url = source
-        .to_str()
-        .ok_or(ChangesRefusal::VcsUnavailable)?
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    blocking(move || {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(config)
-            .map_err(|_| ChangesRefusal::Io)?;
-        writeln!(
-            file,
-            "[remote \"origin\"]\nurl = \"{url}\"\npromisor = true"
-        )
-        .map_err(|_| ChangesRefusal::Io)
-    })
-    .await?;
-    if executor
-        .probe_lazy_fetch(&receiver, &oid, true)
-        .await?
-        .success
-        || !executor
-            .probe_lazy_fetch(&receiver, &oid, false)
-            .await?
-            .success
-    {
-        return Err(ChangesRefusal::VcsUnavailable);
-    }
-    Ok(())
+    supported_version(&text(version.bytes)?)
 }
 
 pub(super) fn supported_version(version: &str) -> Result<(), ChangesRefusal> {
@@ -430,7 +319,7 @@ async fn diff(
         }
     }
     matches_entry(workspace, repo, &observed, &entry).await?;
-    let base = observed.head.as_deref().unwrap_or(&repo.attributes);
+    let base = observed.head.as_deref().unwrap_or(&repo.empty_tree);
     let fixed = [
         "diff",
         "--no-ext-diff",

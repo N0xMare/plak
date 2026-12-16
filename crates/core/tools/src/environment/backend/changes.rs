@@ -20,14 +20,6 @@ mod tests;
 use super::{ExecutionBackendFuture, OperationContext};
 use crate::ExecutionEnvironment;
 
-#[cfg(unix)]
-pub(super) struct ChangesEnvironment {
-    pub path: std::ffi::OsString,
-    pub home: Option<std::ffi::OsString>,
-    pub product_home: Option<std::ffi::OsString>,
-    pub state_home: Option<std::ffi::OsString>,
-}
-
 /// Executes on the environment's frozen backend, never an equal local pathname.
 /// The caller supplies its compiled Git CLI gate, never a client-selected value.
 pub fn workspace_changes(
@@ -49,7 +41,7 @@ pub(super) fn execute(
     workspace: super::ExecutionWorkspace,
     request: ChangesRequest,
     control: OperationContext,
-    machine: ChangesEnvironment,
+    path: std::ffi::OsString,
 ) -> ExecutionBackendFuture<ChangesAnswer> {
     Box::pin(async move {
         let budget = std::time::Duration::from_secs(5);
@@ -61,7 +53,7 @@ pub(super) fn execute(
             biased;
             () = cancellation.cancelled() => Err(ChangesRefusal::Cancelled),
             () = tokio::time::sleep_until(deadline) => Err(ChangesRefusal::Deadline),
-            answer = git::execute(workspace, request, deadline, cancellation.clone(), machine) => answer,
+            answer = git::execute(workspace, request, deadline, cancellation.clone(), &path) => answer,
         };
         Ok(result.unwrap_or_else(ChangesAnswer::Refused))
     })

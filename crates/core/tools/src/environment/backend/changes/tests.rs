@@ -1,3 +1,4 @@
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::str::FromStr;
 
@@ -6,9 +7,7 @@ use plakous_model::{CancellationToken, RunId};
 use super::*;
 use crate::{ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope};
 
-mod hostile;
 mod process_stops;
-mod review;
 mod unsupported;
 mod wire;
 
@@ -358,4 +357,61 @@ fn wire_is_closed_and_validates_constructor_bounds() {
     );
     assert!(git::supported_version("git version 2.44.0").is_ok());
     assert!(git::supported_version("git version 2.45.GIT").is_ok());
+}
+
+#[tokio::test]
+async fn relative_search_entries_never_resolve_git() {
+    let root = checkout();
+    let marker = root.path().join("marker");
+    std::fs::create_dir(root.path().join("bin")).unwrap();
+    for file in [root.path().join("git"), root.path().join("bin/git")] {
+        std::fs::write(
+            &file,
+            format!("#!/bin/sh\ntouch '{}'\nexit 99\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for prefix in [":", "bin:", "./bin:"] {
+        let mut path = std::ffi::OsString::from(prefix);
+        path.push(std::env::var_os("PATH").unwrap());
+        let executor = process::Executor::new(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            CancellationToken::new(),
+            &path,
+        );
+        let result = executor
+            .run(root.path(), None, &["--version"], 256)
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(result.bytes.starts_with(b"git version "));
+        assert!(!marker.exists());
+    }
+}
+
+#[tokio::test]
+async fn staged_then_restored_worktree_never_refreshes_or_replaces_index() {
+    let root = checkout();
+    std::fs::write(root.path().join("file"), "staged\n").unwrap();
+    git(root.path(), &["add", "file"]);
+    std::fs::write(root.path().join("file"), "before\n").unwrap();
+    git(root.path(), &["config", "diff.autoRefreshIndex", "true"]);
+    let index = || {
+        let path = root.path().join(".git/index");
+        (
+            std::fs::metadata(&path).unwrap().ino(),
+            std::fs::read(path).unwrap(),
+        )
+    };
+    let before = index();
+    let environment = environment(root.path());
+    let observed = status(&environment).await;
+    assert_eq!(observed.entries[0].state, "MM");
+    assert!(matches!(
+        ask(&environment, diff_request(&observed, 0)).await,
+        ChangesAnswer::Diff(_)
+    ));
+    assert_eq!(index(), before);
+    assert!(!root.path().join(".git/index.lock").exists());
 }

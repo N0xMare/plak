@@ -1,12 +1,15 @@
 //! Repository query walk, glob retain, path list, and file scan.
+//!
+//! The walk lists each directory with `read_dir` and classifies every child
+//! by its own type, without following links: symbolic links are never
+//! walked, and sockets, fifos and devices are counted as skipped. A file is
+//! scanned only when the file opened is still the one the walk saw.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-
-use rustix::fs::Dir;
 
 use super::super::text_search::{
     PathGlob, RepositoryLiteralMatcher, repository_row_bytes, utf8_prefix_len,
@@ -14,24 +17,118 @@ use super::super::text_search::{
 use super::super::workspace_types::compile_query_regex;
 use super::super::{RepositoryQueryLimits, RepositoryQueryMatch, validate_path_bytes};
 use super::{
-    ExecutionBackendError, ExecutionWorkspace, FileObservation, IgnoreChain, OperationContext,
-    QueryFileRead, RepositoryQuery, RepositoryQueryEntry, RepositoryQueryResult,
-    RepositoryQueryStopReason, WorkspaceContentIdentity, check_workspace_control,
-    directory_ignores, is_ignored, open_directory_entry_for_query, open_query_entry_beneath,
-    query_entry_kind_is_walkable, read_unchanged_query_file,
+    ExecutionBackendError, ExecutionWorkspace, FileObservation, OperationContext, RepositoryQuery,
+    RepositoryQueryResult, RepositoryQueryStopReason, WorkspaceContentIdentity,
+    check_workspace_control, io_error, locate, open_regular, workspace_error,
+    workspace_path_not_found,
 };
 
-pub(super) struct DiscoveredRepositoryFile {
-    pub(super) path: PathBuf,
-    pub(super) is_directory: bool,
-    pub(super) size: u64,
-    pub(super) observation: FileObservation,
+struct DiscoveredRepositoryFile {
+    path: PathBuf,
+    is_directory: bool,
+    size: u64,
+    observation: FileObservation,
 }
 
-pub(super) struct RepositoryQueryWalk {
-    pub(super) files: Vec<DiscoveredRepositoryFile>,
-    pub(super) entries_skipped: usize,
-    pub(super) stop_reason: Option<RepositoryQueryStopReason>,
+#[derive(Default)]
+struct Walk {
+    files: Vec<DiscoveredRepositoryFile>,
+    entries_skipped: usize,
+    stop_reason: Option<RepositoryQueryStopReason>,
+}
+
+pub(super) fn query_repository(
+    workspace: &ExecutionWorkspace,
+    query: &RepositoryQuery,
+    control: &OperationContext,
+) -> Result<RepositoryQueryResult, ExecutionBackendError> {
+    check_workspace_control(control)?;
+    let limits = query.limits();
+    // A glob with a literal leading directory prefix can only match beneath
+    // that prefix, so the walk starts there instead of at the query root.
+    // Every path is still named relative to the workspace root.
+    let walk_root = match query
+        .path_glob
+        .as_deref()
+        .filter(|_| query.list_depth.is_none())
+        .and_then(glob_walk_prefix)
+    {
+        Some(prefix) => query.root().join(prefix),
+        None => query.root().to_path_buf(),
+    };
+    let pruned = walk_root != query.root();
+    let glob_matcher = query.path_glob.as_deref().map(PathGlob::new).transpose()?;
+    let start = match locate(workspace, &walk_root) {
+        Ok((_, Some(metadata))) => metadata,
+        // A glob prefix that names nothing traversable matches nothing.
+        Ok((_, None)) | Err(_) if pruned => return Ok(empty_repository_query_result(1)),
+        Ok((_, None)) => {
+            return Err(workspace_path_not_found(&walk_root).with_proven_no_effect(true));
+        }
+        Err(error) => return Err(error),
+    };
+    let root_ignores = ancestor_ignores(workspace, &walk_root);
+    if query.list_depth.is_some() && is_ignored(&root_ignores, &walk_root, start.is_dir()) {
+        return Ok(empty_repository_query_result(0));
+    }
+    let mut walk = Walk::default();
+    if start.is_file() {
+        walk.files.push(DiscoveredRepositoryFile {
+            path: walk_root,
+            is_directory: false,
+            size: start.len(),
+            observation: FileObservation::capture(&start),
+        });
+    } else if start.is_dir() {
+        walk_directories(
+            workspace,
+            control,
+            query,
+            glob_matcher.as_ref(),
+            walk_root,
+            root_ignores,
+            &mut walk,
+        )?;
+    } else if pruned {
+        return Ok(empty_repository_query_result(1));
+    } else {
+        return Err(workspace_error(
+            "repository query root is not a regular file or directory",
+        ));
+    }
+    let Walk {
+        mut files,
+        entries_skipped,
+        mut stop_reason,
+    } = walk;
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    if let Some(matcher) = glob_matcher.as_ref() {
+        files.retain(|entry| matches_query_glob(query, matcher, &entry.path));
+    }
+    let files_considered = files.len().min(limits.max_files);
+    if files.len() > files_considered {
+        stop_reason = Some(RepositoryQueryStopReason::Files);
+    }
+    if query.list_only {
+        return list_repository_query_paths(
+            control,
+            query,
+            files,
+            files_considered,
+            entries_skipped,
+            stop_reason,
+        );
+    }
+    scan_repository_query_files(
+        workspace,
+        query,
+        control,
+        limits,
+        files,
+        files_considered,
+        entries_skipped,
+        stop_reason,
+    )
 }
 
 fn matches_query_glob(query: &RepositoryQuery, matcher: &PathGlob, relative: &Path) -> bool {
@@ -45,125 +142,97 @@ fn matches_query_glob(query: &RepositoryQuery, matcher: &PathGlob, relative: &Pa
     matcher.matches(within)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "internal workspace query walk passes borrowed root/control state explicitly"
-)]
-pub(super) fn walk_repository_query_directories(
+fn walk_directories(
     workspace: &ExecutionWorkspace,
-    root: &fs::File,
     control: &OperationContext,
-    limits: RepositoryQueryLimits,
-    mut pending: BTreeMap<PathBuf, IgnoreChain>,
-    mut first_directory: Option<(PathBuf, fs::File)>,
-    mut files: Vec<DiscoveredRepositoryFile>,
     query: &RepositoryQuery,
     glob_matcher: Option<&PathGlob>,
-) -> Result<RepositoryQueryWalk, ExecutionBackendError> {
-    let mut entries_skipped = 0_usize;
-    let mut stop_reason = None;
+    start: PathBuf,
+    start_ignores: IgnoreChain,
+    walk: &mut Walk,
+) -> Result<(), ExecutionBackendError> {
+    let limits = query.limits();
+    let mut pending = BTreeMap::from([(start, start_ignores)]);
     let mut tree_entries = 0_usize;
     while let Some((directory_path, parent_ignores)) = pending.pop_first() {
         check_workspace_control(control)?;
-        let directory = if let Some((first_path, first_handle)) = first_directory.take() {
-            if first_path == directory_path {
-                first_handle
-            } else {
-                first_directory = Some((first_path, first_handle));
-                match open_query_entry_beneath(root, workspace, &directory_path, true) {
-                    RepositoryQueryEntry::Opened(dir) => dir,
-                    RepositoryQueryEntry::Vanished | RepositoryQueryEntry::Symlink => continue,
-                    RepositoryQueryEntry::Skipped => {
-                        entries_skipped = entries_skipped.saturating_add(1);
-                        continue;
-                    }
-                }
-            }
-        } else {
-            match open_query_entry_beneath(root, workspace, &directory_path, true) {
-                RepositoryQueryEntry::Opened(dir) => dir,
-                RepositoryQueryEntry::Vanished | RepositoryQueryEntry::Symlink => continue,
-                RepositoryQueryEntry::Skipped => {
-                    entries_skipped = entries_skipped.saturating_add(1);
-                    continue;
-                }
+        let directory = workspace.root().join(&directory_path);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                walk.entries_skipped += 1;
+                continue;
             }
         };
         let ignores = directory_ignores(&directory, &directory_path, &parent_ignores);
-        let remaining = limits.max_tree_entries.saturating_sub(tree_entries);
-        let mut children = Vec::with_capacity(remaining.min(256));
-        {
-            let Ok(mut entries) = Dir::read_from(&directory) else {
-                entries_skipped = entries_skipped.saturating_add(1);
+        let mut children = Vec::new();
+        for entry in entries {
+            check_workspace_control(control)?;
+            if tree_entries == limits.max_tree_entries {
+                walk.stop_reason = Some(RepositoryQueryStopReason::TreeEntries);
+                break;
+            }
+            tree_entries += 1;
+            let Ok(entry) = entry else {
+                walk.entries_skipped += 1;
                 continue;
             };
-            for entry in &mut entries {
-                check_workspace_control(control)?;
-                if tree_entries == limits.max_tree_entries {
-                    stop_reason = Some(RepositoryQueryStopReason::TreeEntries);
-                    break;
-                }
-                let Ok(entry) = entry else {
-                    tree_entries = tree_entries.saturating_add(1);
-                    entries_skipped = entries_skipped.saturating_add(1);
-                    continue;
-                };
-                let name = entry.file_name().to_bytes();
-                if matches!(name, b"." | b"..") {
-                    continue;
-                }
-                tree_entries = tree_entries.saturating_add(1);
-                // Version-control metadata is never repository content. Other
-                // dot entries (`.github`, `.cargo`) are walked unless ignored.
-                if name.eq_ignore_ascii_case(b".git") || name.eq_ignore_ascii_case(b".jj") {
-                    continue;
-                }
-                let file_type = entry.file_type();
-                if query_entry_kind_is_walkable(file_type) == Some(false) {
-                    entries_skipped = entries_skipped.saturating_add(1);
-                    continue;
-                }
-                let child_name = PathBuf::from(std::ffi::OsStr::from_bytes(name));
-                let is_directory = file_type == rustix::fs::FileType::Directory;
-                if is_ignored(&ignores, &directory_path.join(&child_name), is_directory) {
-                    continue;
-                }
-                children.push((child_name, file_type));
+            let name = entry.file_name();
+            // Version-control metadata is never repository content. Other
+            // dot entries (`.github`, `.cargo`) are walked unless ignored.
+            let bytes = name.as_encoded_bytes();
+            if bytes.eq_ignore_ascii_case(b".git") || bytes.eq_ignore_ascii_case(b".jj") {
+                continue;
             }
+            let Ok(file_type) = entry.file_type() else {
+                walk.entries_skipped += 1;
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if !file_type.is_dir() && !file_type.is_file() {
+                walk.entries_skipped += 1;
+                continue;
+            }
+            let relative = directory_path.join(&name);
+            if is_ignored(&ignores, &relative, file_type.is_dir()) {
+                continue;
+            }
+            children.push((relative, entry, file_type.is_dir()));
         }
-        if stop_reason.is_some() {
+        if walk.stop_reason.is_some() {
             break;
         }
         children.sort_by(|left, right| left.0.cmp(&right.0));
-        for (child_name, file_type) in children {
+        for (relative, entry, is_directory) in children {
             check_workspace_control(control)?;
-            let relative = directory_path.join(&child_name);
             if validate_path_bytes(&relative).is_err() {
-                entries_skipped = entries_skipped.saturating_add(1);
+                walk.entries_skipped += 1;
                 continue;
             }
-            if file_type == rustix::fs::FileType::Symlink {
-                continue;
-            }
-            // Skip opening regular files whose path cannot match the glob.
-            // Directories and unknown-type entries are still opened so nested
-            // matches are never missed.
-            if file_type == rustix::fs::FileType::RegularFile
+            // A file whose path cannot match the glob is never inspected.
+            if !is_directory
                 && glob_matcher
                     .is_some_and(|matcher| !matches_query_glob(query, matcher, &relative))
             {
                 continue;
             }
-            let Some(metadata) = inspect_query_child(&directory, &child_name, &mut entries_skipped)
-            else {
-                continue;
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    walk.entries_skipped += 1;
+                    continue;
+                }
             };
-            if metadata.is_dir() {
+            if is_directory {
                 if let Some(depth) = query.list_depth {
                     if glob_matcher
                         .is_none_or(|matcher| matches_query_glob(query, matcher, &relative))
                     {
-                        files.push(DiscoveredRepositoryFile {
+                        walk.files.push(DiscoveredRepositoryFile {
                             path: relative.clone(),
                             is_directory: true,
                             size: 0,
@@ -178,63 +247,231 @@ pub(super) fn walk_repository_query_directories(
                     }
                 }
                 pending.insert(relative, Arc::clone(&ignores));
-            } else if metadata.is_file() {
-                if glob_matcher.is_none_or(|matcher| matches_query_glob(query, matcher, &relative))
-                {
-                    files.push(DiscoveredRepositoryFile {
-                        path: relative,
-                        is_directory: false,
-                        size: metadata.len(),
-                        observation: FileObservation::capture(&metadata),
-                    });
-                }
-            } else {
-                // An unknown-kind entry that opened as a socket, fifo or
-                // device has no contents this walk can survey.
-                entries_skipped = entries_skipped.saturating_add(1);
+            } else if glob_matcher
+                .is_none_or(|matcher| matches_query_glob(query, matcher, &relative))
+            {
+                walk.files.push(DiscoveredRepositoryFile {
+                    path: relative,
+                    is_directory: false,
+                    size: metadata.len(),
+                    observation: FileObservation::capture(&metadata),
+                });
             }
         }
     }
-    Ok(RepositoryQueryWalk {
-        files,
-        entries_skipped,
-        stop_reason,
-    })
+    Ok(())
 }
 
-fn inspect_query_child(
-    directory: &fs::File,
-    name: &Path,
-    skipped: &mut usize,
-) -> Option<fs::Metadata> {
-    let child = match open_directory_entry_for_query(directory, name) {
-        RepositoryQueryEntry::Opened(child) => child,
-        RepositoryQueryEntry::Vanished | RepositoryQueryEntry::Symlink => return None,
-        RepositoryQueryEntry::Skipped => {
-            *skipped = skipped.saturating_add(1);
-            return None;
-        }
+/// One admitted repository-query file as read for scanning.
+#[derive(Debug, Eq, PartialEq)]
+enum QueryFileRead {
+    /// The file changed since the walk observed it, or while it was read.
+    Changed,
+    /// The file is over the per-file bound.
+    Oversize,
+    /// The whole file, up to one byte over the per-file bound.
+    Bytes(Vec<u8>),
+}
+
+/// Reads one admitted file unless it no longer matches its walk observation or
+/// changes while being read. A file that is being written to is skipped, not
+/// fatal to the query; mutation preflight keeps the hard conflict.
+fn read_unchanged_query_file(
+    file: &mut fs::File,
+    discovered: FileObservation,
+    max_file_bytes: u64,
+) -> Result<QueryFileRead, ExecutionBackendError> {
+    let observe = |file: &fs::File| {
+        file.metadata()
+            .map(|metadata| FileObservation::capture(&metadata))
+            .map_err(|_| io_error("repository query file metadata failed"))
     };
-    if let Ok(metadata) = child.metadata() {
-        Some(metadata)
-    } else {
-        *skipped = skipped.saturating_add(1);
-        None
+    let opened = observe(file)?;
+    if opened != discovered {
+        return Ok(QueryFileRead::Changed);
+    }
+    if opened.length > max_file_bytes {
+        return Ok(QueryFileRead::Oversize);
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(opened.length).unwrap_or(0));
+    Read::by_ref(file)
+        .take(max_file_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| io_error("repository query file read failed"))?;
+    if observe(file)? != opened {
+        return Ok(QueryFileRead::Changed);
+    }
+    Ok(QueryFileRead::Bytes(bytes))
+}
+
+/// Builds the result of a walk that surveyed nothing.
+fn empty_repository_query_result(entries_skipped: usize) -> RepositoryQueryResult {
+    RepositoryQueryResult {
+        matches: Arc::from([]),
+        files_considered: 0,
+        files_scanned: 0,
+        bytes_scanned: 0,
+        skipped_binary: 0,
+        skipped_oversize: 0,
+        skipped_changed: 0,
+        entries_skipped,
+        lossy_lines: 0,
+        stop_reason: None,
     }
 }
 
-pub(super) fn retain_repository_query_glob_matches(
-    query: &RepositoryQuery,
-    glob_matcher: Option<&PathGlob>,
-    files: &mut Vec<DiscoveredRepositoryFile>,
-) {
-    files.sort_by(|left, right| left.path.cmp(&right.path));
-    if let Some(matcher) = glob_matcher {
-        files.retain(|entry| matches_query_glob(query, matcher, &entry.path));
+/// Returns the literal leading directory prefix every path matching `pattern`
+/// must have, when the pattern has one.
+///
+/// A pattern with no `/` also matches a bare file name at any depth, so it
+/// never yields a prefix. Brace alternatives contribute only the prefix they
+/// all share.
+fn glob_walk_prefix(pattern: &str) -> Option<PathBuf> {
+    let mut expansions = expand_glob_braces(pattern).into_iter();
+    let mut prefix = literal_directory_prefix(&expansions.next()?);
+    for expansion in expansions {
+        prefix = shared_path_prefix(&prefix, &literal_directory_prefix(&expansion));
+    }
+    (!prefix.as_os_str().is_empty()).then_some(prefix)
+}
+
+/// Returns the longest leading run of components two paths share.
+fn shared_path_prefix(left: &Path, right: &Path) -> PathBuf {
+    left.components()
+        .zip(right.components())
+        .take_while(|(left, right)| left == right)
+        .map(|(component, _)| component)
+        .collect()
+}
+
+/// Returns the leading wildcard-free directory components of one glob.
+fn literal_directory_prefix(pattern: &str) -> PathBuf {
+    let mut prefix = PathBuf::new();
+    let mut components = pattern.split('/').peekable();
+    while let Some(component) = components.next() {
+        // The last component names files, never a directory to descend into.
+        if components.peek().is_none()
+            || component.is_empty()
+            || component == "."
+            || component == ".."
+            || component.starts_with('.')
+            || component.contains(['*', '?', '[', ']', '{', '}'])
+        {
+            break;
+        }
+        prefix.push(component);
+    }
+    prefix
+}
+
+fn expand_glob_braces(pattern: &str) -> Vec<String> {
+    let Some(start) = pattern.find('{') else {
+        return vec![pattern.to_owned()];
+    };
+    let Some(end_rel) = pattern[start + 1..].find('}') else {
+        return vec![pattern.to_owned()];
+    };
+    let end = start + 1 + end_rel;
+    let inner = &pattern[start + 1..end];
+    if inner.is_empty() || inner.contains('{') || inner.contains('/') {
+        return vec![pattern.to_owned()];
+    }
+    let prefix = &pattern[..start];
+    let suffix = &pattern[end + 1..];
+    inner
+        .split(',')
+        .map(|alt| format!("{prefix}{alt}{suffix}"))
+        .collect()
+}
+
+/// The `.gitignore`-style rules in force in one directory: every ancestor's
+/// rules, deepest last.
+type IgnoreChain = Arc<[Arc<ignore::gitignore::Gitignore>]>;
+
+/// Whether the deepest rule that speaks about `path` ignores it. A deeper
+/// `!pattern` re-includes what a shallower rule excluded.
+fn is_ignored(chain: &IgnoreChain, path: &Path, is_directory: bool) -> bool {
+    for rules in chain.iter().rev() {
+        match rules.matched(path, is_directory) {
+            ignore::Match::Ignore(_) => return true,
+            ignore::Match::Whitelist(_) => return false,
+            ignore::Match::None => {}
+        }
+    }
+    false
+}
+
+/// Builds one directory's rules from its `.gitignore` and `.ignore`.
+fn directory_ignores(directory: &Path, relative: &Path, parent: &IgnoreChain) -> IgnoreChain {
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(relative);
+    let mut any = false;
+    for name in [".gitignore", ".ignore"] {
+        any |= add_ignore_file(&mut builder, &directory.join(name));
+    }
+    extend_chain(parent, any.then(|| builder.build().ok()).flatten())
+}
+
+/// The rules of every directory from the workspace root down to `walk_root`,
+/// plus the repository's `.git/info/exclude`, so a search that starts in a
+/// subdirectory still honours the root `.gitignore`.
+fn ancestor_ignores(workspace: &ExecutionWorkspace, walk_root: &Path) -> IgnoreChain {
+    let mut chain: IgnoreChain = Arc::from([]);
+    if let Ok((exclude, Some(_))) = locate(workspace, Path::new(".git/info/exclude")) {
+        let mut builder = ignore::gitignore::GitignoreBuilder::new("");
+        if add_ignore_file(&mut builder, &exclude) {
+            chain = extend_chain(&chain, builder.build().ok());
+        }
+    }
+    let mut ancestor = PathBuf::new();
+    for component in walk_root.components() {
+        if let Component::Normal(name) = component {
+            chain = directory_ignores(&workspace.root().join(&ancestor), &ancestor, &chain);
+            ancestor.push(name);
+        }
+    }
+    chain
+}
+
+fn extend_chain(parent: &IgnoreChain, rules: Option<ignore::gitignore::Gitignore>) -> IgnoreChain {
+    match rules.filter(|rules| !rules.is_empty()) {
+        Some(rules) => parent
+            .iter()
+            .cloned()
+            .chain(std::iter::once(Arc::new(rules)))
+            .collect(),
+        None => Arc::clone(parent),
     }
 }
 
-pub(super) fn list_repository_query_paths(
+/// Adds one ignore file's lines; a missing, linked, unreadable or oversized
+/// file contributes nothing.
+fn add_ignore_file(builder: &mut ignore::gitignore::GitignoreBuilder, path: &Path) -> bool {
+    const MAX_IGNORE_FILE_BYTES: u64 = 1_048_576;
+    let Ok(file) = open_regular(path) else {
+        return false;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|metadata| metadata.len() <= MAX_IGNORE_FILE_BYTES)
+    {
+        return false;
+    }
+    let mut text = String::new();
+    if file
+        .take(MAX_IGNORE_FILE_BYTES)
+        .read_to_string(&mut text)
+        .is_err()
+    {
+        return false;
+    }
+    let mut added = false;
+    for line in text.lines() {
+        added |= builder.add_line(None, line).is_ok();
+    }
+    added
+}
+
+fn list_repository_query_paths(
     control: &OperationContext,
     query: &RepositoryQuery,
     files: Vec<DiscoveredRepositoryFile>,
@@ -295,13 +532,8 @@ pub(super) fn list_repository_query_paths(
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "internal workspace scan passes borrowed workspace/root state explicitly"
-)]
-pub(super) fn scan_repository_query_files(
+fn scan_repository_query_files(
     workspace: &ExecutionWorkspace,
-    root: &fs::File,
     query: &RepositoryQuery,
     control: &OperationContext,
     limits: RepositoryQueryLimits,
@@ -325,39 +557,40 @@ pub(super) fn scan_repository_query_files(
         .transpose()?;
     'files: for entry in files.into_iter().take(files_considered) {
         let relative = entry.path;
-        let reported_bytes = entry.size;
-        let discovered = entry.observation;
         check_workspace_control(control)?;
-        if reported_bytes > limits.max_file_bytes {
+        if entry.size > limits.max_file_bytes {
             skipped_oversize = skipped_oversize.saturating_add(1);
             continue;
         }
-        if reported_bytes > limits.max_total_bytes.saturating_sub(bytes_scanned) {
+        if entry.size > limits.max_total_bytes.saturating_sub(bytes_scanned) {
             stop_reason = Some(RepositoryQueryStopReason::ScannedBytes);
             break;
         }
-        let mut file = match open_query_entry_beneath(root, workspace, &relative, false) {
-            RepositoryQueryEntry::Opened(file) => file,
-            RepositoryQueryEntry::Vanished | RepositoryQueryEntry::Symlink => {
-                skipped_changed = skipped_changed.saturating_add(1);
-                continue;
-            }
-            RepositoryQueryEntry::Skipped => {
+        // Any open failure but a permission refusal means the entry changed
+        // since the walk saw it.
+        let mut file = match open_regular(&workspace.root().join(&relative)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 entries_skipped = entries_skipped.saturating_add(1);
                 continue;
             }
-        };
-        let bytes = match read_unchanged_query_file(&mut file, discovered, limits.max_file_bytes)? {
-            QueryFileRead::Changed => {
+            Err(_) => {
                 skipped_changed = skipped_changed.saturating_add(1);
                 continue;
             }
-            QueryFileRead::Oversize => {
-                skipped_oversize = skipped_oversize.saturating_add(1);
-                continue;
-            }
-            QueryFileRead::Bytes(bytes) => bytes,
         };
+        let bytes =
+            match read_unchanged_query_file(&mut file, entry.observation, limits.max_file_bytes)? {
+                QueryFileRead::Changed => {
+                    skipped_changed = skipped_changed.saturating_add(1);
+                    continue;
+                }
+                QueryFileRead::Oversize => {
+                    skipped_oversize = skipped_oversize.saturating_add(1);
+                    continue;
+                }
+                QueryFileRead::Bytes(bytes) => bytes,
+            };
         drop(file);
         let observed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if observed > limits.max_file_bytes {
@@ -383,60 +616,33 @@ pub(super) fn scan_repository_query_files(
                 .position(|byte| *byte == b'\n')
                 .map_or(bytes.len(), |offset| line_start.saturating_add(offset));
             let line = &bytes[line_start..line_end];
+            // A regular expression reports a line once, as grep does; a
+            // literal reports every non-overlapping occurrence.
+            let mut columns = Vec::new();
             if let Some(regex) = regex.as_ref() {
-                // A regular expression reports a line once, as grep does.
                 if let Some(found) = regex.find(line) {
-                    let column = found.start();
-                    let retained = utf8_prefix_len(line, line.len().min(limits.max_match_bytes));
-                    let truncated = retained < line.len();
-                    let row_bytes =
-                        repository_row_bytes(&relative, line_number, column, retained, truncated);
-                    if matches.len() == limits.max_matches
-                        || row_bytes > limits.max_result_bytes.saturating_sub(result_bytes)
-                    {
-                        stop_reason = Some(if matches.len() == limits.max_matches {
-                            RepositoryQueryStopReason::Matches
-                        } else {
-                            RepositoryQueryStopReason::ResultBytes
-                        });
-                        break 'files;
+                    columns.push(found.start());
+                }
+            } else {
+                let mut prefix_len = 0_usize;
+                for (index, byte) in line.iter().copied().enumerate() {
+                    if index.is_multiple_of(65_536) {
+                        check_workspace_control(control)?;
                     }
-                    matches.push(RepositoryQueryMatch {
-                        entry_size: 0,
-                        is_directory: false,
-                        path: relative.clone(),
-                        line: line_number,
-                        column: u64::try_from(column.saturating_add(1)).unwrap_or(u64::MAX),
-                        bytes: line[..retained].to_vec().into(),
-                        truncated,
-                        content,
-                    });
-                    result_bytes = result_bytes.saturating_add(row_bytes);
+                    while prefix_len > 0 && !pattern.matches(byte, prefix_len) {
+                        prefix_len = pattern.failure[prefix_len - 1];
+                    }
+                    if pattern.matches(byte, prefix_len) {
+                        prefix_len = prefix_len.saturating_add(1);
+                    }
+                    if prefix_len == pattern.needle.len() {
+                        columns.push(index.saturating_add(1).saturating_sub(pattern.needle.len()));
+                        prefix_len = 0;
+                    }
                 }
-                if line_end == bytes.len() {
-                    break;
-                }
-                line_start = line_end.saturating_add(1);
-                line_number = line_number.saturating_add(1);
-                continue;
             }
-            let mut prefix_len = 0_usize;
-            for (index, byte) in line.iter().copied().enumerate() {
-                if index.is_multiple_of(65_536) {
-                    check_workspace_control(control)?;
-                }
-                while prefix_len > 0 && !pattern.matches(byte, prefix_len) {
-                    prefix_len = pattern.failure[prefix_len - 1];
-                }
-                if pattern.matches(byte, prefix_len) {
-                    prefix_len = prefix_len.saturating_add(1);
-                }
-                if prefix_len != pattern.needle.len() {
-                    continue;
-                }
-                let column = index.saturating_add(1).saturating_sub(pattern.needle.len());
-                let retained_bound = line.len().min(limits.max_match_bytes);
-                let retained = utf8_prefix_len(line, retained_bound);
+            for column in columns {
+                let retained = utf8_prefix_len(line, line.len().min(limits.max_match_bytes));
                 let truncated = retained < line.len();
                 let row_bytes =
                     repository_row_bytes(&relative, line_number, column, retained, truncated);
@@ -461,7 +667,6 @@ pub(super) fn scan_repository_query_files(
                     content,
                 });
                 result_bytes = result_bytes.saturating_add(row_bytes);
-                prefix_len = 0;
             }
             if line_end == bytes.len() {
                 break;
@@ -482,4 +687,77 @@ pub(super) fn scan_repository_query_files(
         lossy_lines: 0,
         stop_reason,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "unit tests may assert with expect")]
+mod tests {
+    use super::{
+        FileObservation, PathBuf, QueryFileRead, glob_walk_prefix, literal_directory_prefix,
+        read_unchanged_query_file, shared_path_prefix,
+    };
+    use std::fs;
+    use std::io::Write as _;
+    use std::path::Path;
+
+    #[test]
+    fn a_glob_prefix_is_its_leading_wildcard_free_directories() {
+        assert_eq!(
+            glob_walk_prefix("docs/spec/*.md"),
+            Some(PathBuf::from("docs/spec"))
+        );
+        assert_eq!(glob_walk_prefix("docs/**"), Some(PathBuf::from("docs")));
+        assert_eq!(glob_walk_prefix("src/lib.rs"), Some(PathBuf::from("src")));
+        assert_eq!(
+            glob_walk_prefix("docs/{spec,guide}/*.md"),
+            Some(PathBuf::from("docs"))
+        );
+        // A pattern without `/` also matches a bare file name at any depth.
+        assert_eq!(glob_walk_prefix("*.md"), None);
+        assert_eq!(glob_walk_prefix("**/*.rs"), None);
+        assert_eq!(glob_walk_prefix("/etc/*.conf"), None);
+        assert_eq!(glob_walk_prefix("../outside/*.md"), None);
+        assert_eq!(glob_walk_prefix(".git/*"), None);
+        // Brace alternatives contribute only what they all share.
+        assert_eq!(glob_walk_prefix("{docs,src}/a/*.md"), None);
+        assert_eq!(
+            glob_walk_prefix("docs/spec/{a,b}/*.md"),
+            Some(PathBuf::from("docs/spec"))
+        );
+        assert_eq!(literal_directory_prefix("a.md"), PathBuf::new());
+        assert_eq!(
+            shared_path_prefix(Path::new("a/b/c"), Path::new("a/b/d")),
+            PathBuf::from("a/b")
+        );
+    }
+
+    #[test]
+    fn a_file_appended_after_the_walk_is_skipped_not_fatal() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("server.log");
+        fs::write(&path, b"started\n").expect("write log");
+        let mut file = fs::File::open(&path).expect("open log");
+        let discovered = FileObservation::capture(&file.metadata().expect("metadata"));
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut writer| writer.write_all(b"request served\n"))
+            .expect("append log");
+        assert_eq!(
+            read_unchanged_query_file(&mut file, discovered, 1024).expect("read"),
+            QueryFileRead::Changed
+        );
+
+        let mut file = fs::File::open(&path).expect("reopen log");
+        let discovered = FileObservation::capture(&file.metadata().expect("metadata"));
+        assert_eq!(
+            read_unchanged_query_file(&mut file, discovered, 1024).expect("read"),
+            QueryFileRead::Bytes(b"started\nrequest served\n".to_vec())
+        );
+        let mut file = fs::File::open(&path).expect("reopen log");
+        assert_eq!(
+            read_unchanged_query_file(&mut file, discovered, 4).expect("read"),
+            QueryFileRead::Oversize
+        );
+    }
 }

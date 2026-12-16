@@ -45,14 +45,6 @@ async fn only_a_successful_known_old_version_yields_version_evidence() {
             "old-git",
             "case \"$*\" in *--version*) printf 'git version 2.43.9\\n';; *) exit 99;; esac",
         ),
-        (
-            "ignored-feature",
-            "case \"$*\" in *check-attr*) printf 'probe\\000changes-probe\\000set\\000';; *) exec git \"$@\";; esac",
-        ),
-        (
-            "ignored-lazy-fetch",
-            "unset GIT_NO_LAZY_FETCH; exec git \"$@\"",
-        ),
         ("failed-probe", "printf 'git version 2.43.9\\n'; exit 1"),
     ] {
         let program = programs.path().join(name);

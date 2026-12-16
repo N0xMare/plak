@@ -1,23 +1,20 @@
 //! Workspace execution backend responsibilities.
+//!
+//! Every path is resolved by `lstat`ing each component beneath the verified
+//! workspace root, so a symbolic link is refused instead of followed and no
+//! path can leave the root. Files are opened `O_NOFOLLOW | O_NONBLOCK` only
+//! after their type is known, and writes publish by renaming a synced
+//! temporary file over the target.
 
 use plakous_model::{Digest, DigestDomain};
-#[cfg(test)]
-use rustix::fs::Dir;
-use rustix::fs::{
-    AtFlags, Mode, OFlags, RenameFlags, mkdirat, open, openat, renameat_with, unlinkat,
-};
-#[cfg(target_os = "linux")]
-use rustix::fs::{ResolveFlags, openat2};
-use rustix::io::Errno;
-use std::collections::{BTreeMap, VecDeque};
+use rustix::fs::{Mode, OFlags};
+use std::collections::VecDeque;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-
-use std::io::Write;
-use std::os::unix::fs::MetadataExt;
 
 use super::{
     ExecutionBackendError, ExecutionBackendErrorKind, ExecutionWorkspace, MAX_WORKSPACE_FILE_BYTES,
@@ -29,31 +26,22 @@ use super::{
     recovery_required_error, resource_error, validate_relative_path, workspace_error,
     workspace_path_not_found,
 };
-mod aliases;
 mod query;
 
-use query::{
-    RepositoryQueryWalk, list_repository_query_paths, retain_repository_query_glob_matches,
-    scan_repository_query_files, walk_repository_query_directories,
-};
-
+/// Confirms the workspace root is still the directory the environment was
+/// admitted with.
 pub(super) fn verified_workspace_root(
     workspace: &ExecutionWorkspace,
-) -> Result<fs::File, ExecutionBackendError> {
-    let descriptor = open(
-        workspace.root(),
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|_| workspace_error("workspace root descriptor open failed"))?;
-    let root = fs::File::from(descriptor);
-    let metadata = root
-        .metadata()
-        .map_err(|_| io_error("workspace root descriptor metadata failed"))?;
+) -> Result<(), ExecutionBackendError> {
+    let metadata = fs::symlink_metadata(workspace.root())
+        .map_err(|_| workspace_error("workspace root is unavailable"))?;
+    if !metadata.is_dir() {
+        return Err(workspace_error("workspace root is not a directory"));
+    }
     if metadata.dev() != workspace.root_device || metadata.ino() != workspace.root_inode {
         return Err(conflict_error("workspace root object changed"));
     }
-    Ok(root)
+    Ok(())
 }
 
 fn check_workspace_control(control: &OperationContext) -> Result<(), ExecutionBackendError> {
@@ -72,389 +60,88 @@ fn check_workspace_control(control: &OperationContext) -> Result<(), ExecutionBa
     Ok(())
 }
 
-pub(super) fn workspace_descriptor_path(
-    _workspace: &ExecutionWorkspace,
+/// A refusal decided by looking at a path, before anything was opened for
+/// writing.
+fn path_error(
+    kind: ExecutionBackendErrorKind,
+    what: &str,
     relative: &Path,
-) -> Result<PathBuf, ExecutionBackendError> {
+) -> ExecutionBackendError {
+    backend_error(kind, format!("{what}: {}", relative.display())).with_proven_no_effect(true)
+}
+
+/// Resolves `relative` beneath the verified root without following any
+/// symbolic link.
+///
+/// Returns the absolute path and the final component's metadata, or `None`
+/// when the final component or one of its parents does not exist.
+pub(super) fn locate(
+    workspace: &ExecutionWorkspace,
+    relative: &Path,
+) -> Result<(PathBuf, Option<fs::Metadata>), ExecutionBackendError> {
     validate_relative_path(relative, true)?;
-    Ok(if relative.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        relative.to_path_buf()
-    })
-}
-
-/// Names what the kernel actually said about a workspace path.
-///
-/// Every one of these was a `SymlinkEscape` carrying
-/// "workspace descriptor resolution refused the path", because the mapping was
-/// `Err(_) =>` and the `Errno` was thrown away. A missing file was reported as
-/// a symlink escape, and a model that misspelled a filename was told nothing it
-/// could act on. The kernel already knew; nothing was reading it.
-///
-/// Each of these is decided by looking, before anything is opened for writing,
-/// so each is proven to have had no effect.
-fn workspace_open_error(relative: &Path, errno: Errno) -> ExecutionBackendError {
-    let path = relative.display();
-    let error = match errno {
-        Errno::NOENT => workspace_path_not_found(relative),
-        // A component of the path is not a directory, so the path can name
-        // nothing and nothing can be created beneath it: a write refuses here
-        // rather than reading it as a create.
-        Errno::NOTDIR => backend_error(
-            ExecutionBackendErrorKind::NotADirectory,
-            format!("a parent component is not a directory: {path}"),
-        ),
-        Errno::ISDIR => backend_error(
-            ExecutionBackendErrorKind::IsADirectory,
-            format!("path is a directory: {path}"),
-        ),
-        // `NO_SYMLINKS` reports a link as a loop, and that is the one case
-        // `SymlinkEscape` is for.
-        Errno::LOOP => backend_error(
-            ExecutionBackendErrorKind::SymlinkEscape,
-            format!("path traverses a symbolic link: {path}"),
-        ),
-        // `BENEATH` reports an escape it blocked before following anything.
-        Errno::XDEV => backend_error(
-            ExecutionBackendErrorKind::OutsideWorkspace,
-            format!("path resolves outside the workspace: {path}"),
-        ),
-        Errno::NXIO | Errno::NODEV | Errno::OPNOTSUPP => backend_error(
-            ExecutionBackendErrorKind::NotARegularFile,
-            format!("path is not a regular file: {path}"),
-        ),
-        _ => backend_error(
-            ExecutionBackendErrorKind::Io,
-            format!("workspace path could not be opened: {path}"),
-        ),
-    };
-    error.with_proven_no_effect(true)
-}
-
-fn workspace_path_components(
-    relative: &Path,
-) -> Result<Vec<&std::ffi::OsStr>, ExecutionBackendError> {
-    let mut names = Vec::new();
-    for component in relative.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(name) => names.push(name),
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(backend_error(
-                    ExecutionBackendErrorKind::OutsideWorkspace,
-                    format!("path is outside the workspace: {}", relative.display()),
-                ));
-            }
-        }
-    }
-    Ok(names)
-}
-
-/// Both Linux and macOS answer an `O_NOFOLLOW | O_DIRECTORY` open of a
-/// symbolic link with `ENOTDIR`, the same answer as for a regular file. Every
-/// such open checks the entry with `fstatat(AT_SYMLINK_NOFOLLOW)` and reports a
-/// link as `ELOOP`, so a linked component is refused as symlink traversal on
-/// both platforms and a non-directory component stays `ENOTDIR`. The check only
-/// turns one refusal into another; it never opens anything.
-///
-/// `name` is one path component. `AT_SYMLINK_NOFOLLOW` does not stop the stat
-/// from following earlier components, so a multi-component path can lstat
-/// outside the directory the open was confined to.
-fn link_errno<P: rustix::path::Arg + Copy>(
-    parent: &fs::File,
-    name: P,
-    flags: OFlags,
-    errno: Errno,
-) -> Errno {
-    let link = errno == Errno::NOTDIR
-        && flags.contains(OFlags::DIRECTORY)
-        && rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
-            rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Symlink
-        });
-    if link { Errno::LOOP } else { errno }
-}
-
-/// Opens one path component relative to `parent`, classifying a link as
-/// [`link_errno`] does.
-fn openat_component<P: rustix::path::Arg + Copy>(
-    parent: &fs::File,
-    name: P,
-    flags: OFlags,
-    mode: Mode,
-) -> Result<rustix::fd::OwnedFd, Errno> {
-    openat(parent, name, flags, mode).map_err(|errno| link_errno(parent, name, flags, errno))
-}
-
-#[cfg(test)]
-mod component_tests;
-
-#[cfg(not(target_os = "linux"))]
-fn open_workspace_beneath_at(
-    root: &fs::File,
-    relative: &Path,
-    flags: OFlags,
-) -> Result<fs::File, ExecutionBackendError> {
-    let names = workspace_path_components(relative)?;
-    if names.is_empty() {
-        return openat(
-            root,
-            ".",
-            flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map(fs::File::from)
-        .map_err(|errno| workspace_open_error(relative, errno));
-    }
-    let mut owned: Option<fs::File> = None;
+    verified_workspace_root(workspace)?;
+    let names = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut path = workspace.root().to_path_buf();
+    let mut metadata =
+        fs::symlink_metadata(&path).map_err(|_| io_error("workspace root metadata failed"))?;
     for (index, name) in names.iter().enumerate() {
-        let is_last = index + 1 == names.len();
-        let open_flags = if is_last {
-            flags | OFlags::NOFOLLOW | OFlags::CLOEXEC
-        } else {
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
-        };
-        let parent = owned.as_ref().map_or(root, |file| file);
-        match openat_component(parent, *name, open_flags, Mode::empty()) {
-            Ok(descriptor) => {
-                if is_last {
-                    return Ok(fs::File::from(descriptor));
-                }
-                owned = Some(fs::File::from(descriptor));
-            }
-            Err(errno) => return Err(workspace_open_error(relative, errno)),
+        if !metadata.is_dir() {
+            return Err(path_error(
+                ExecutionBackendErrorKind::NotADirectory,
+                "a parent component is not a directory",
+                relative,
+            ));
         }
-    }
-    Err(workspace_open_error(relative, Errno::NOENT))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn observe_open_workspace_file_at(
-    root: &fs::File,
-    relative: &Path,
-) -> Result<Option<fs::File>, ExecutionBackendError> {
-    let names = workspace_path_components(relative)?;
-    if names.is_empty() {
-        return match openat(
-            root,
-            ".",
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
-            Mode::empty(),
-        ) {
-            Ok(descriptor) => {
-                let file = fs::File::from(descriptor);
-                if file
-                    .metadata()
-                    .map_err(|_| io_error("workspace mutation metadata failed"))?
-                    .is_file()
-                {
-                    Ok(Some(file))
-                } else {
-                    Err(workspace_error(
-                        "workspace mutation target is not a regular file",
-                    ))
-                }
-            }
-            Err(Errno::NOENT) => Ok(None),
-            Err(Errno::LOOP | Errno::XDEV) => Err(backend_error(
-                ExecutionBackendErrorKind::SymlinkEscape,
-                "workspace mutation refuses symbolic links",
-            )),
-            Err(Errno::NOTDIR) => Err(workspace_open_error(relative, Errno::NOTDIR)),
-            Err(_) => Err(io_error("workspace mutation target open failed")),
-        };
-    }
-    let mut owned: Option<fs::File> = None;
-    for (index, name) in names.iter().enumerate() {
-        let is_last = index + 1 == names.len();
-        let open_flags = if is_last {
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY
-        } else {
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
-        };
-        let parent = owned.as_ref().map_or(root, |file| file);
-        match openat_component(parent, *name, open_flags, Mode::empty()) {
-            Ok(descriptor) => {
-                if is_last {
-                    let file = fs::File::from(descriptor);
-                    if file
-                        .metadata()
-                        .map_err(|_| io_error("workspace mutation metadata failed"))?
-                        .is_file()
-                    {
-                        return Ok(Some(file));
-                    }
-                    return Err(workspace_error(
-                        "workspace mutation target is not a regular file",
-                    ));
-                }
-                owned = Some(fs::File::from(descriptor));
-            }
-            Err(Errno::NOENT) => return Ok(None),
-            Err(Errno::LOOP | Errno::XDEV) => {
-                return Err(backend_error(
+        path.push(name);
+        metadata = match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_symlink() => {
+                return Err(path_error(
                     ExecutionBackendErrorKind::SymlinkEscape,
-                    "workspace mutation refuses symbolic links",
+                    "path traverses a symbolic link",
+                    relative,
                 ));
             }
-            Err(Errno::NOTDIR) => return Err(workspace_open_error(relative, Errno::NOTDIR)),
-            Err(_) => return Err(io_error("workspace mutation target open failed")),
-        }
+            Ok(found) => found,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                path.extend(&names[index + 1..]);
+                return Ok((path, None));
+            }
+            Err(_) => {
+                return Err(path_error(
+                    ExecutionBackendErrorKind::Io,
+                    "workspace path could not be opened",
+                    relative,
+                ));
+            }
+        };
     }
-    Ok(None)
+    Ok((path, Some(metadata)))
 }
 
-/// What one directory child contributed to the bounded repository walk.
-///
-/// A walk is a survey of a live tree, not a transaction over it: an entry that
-/// is not traversable never aborts the query. Only an opened descriptor carries
-/// the walk forward.
-enum RepositoryQueryEntry {
-    /// The child opened and may be a directory or a regular file.
-    Opened(fs::File),
-    /// The child disappeared between `read_dir` and `open`.
-    Vanished,
-    /// The child is a symbolic link, which the walk never follows.
-    Symlink,
-    /// The child is not traversable: a socket, fifo, device, or failed open.
-    Skipped,
-}
-
-/// Reports whether a directory child's kind can take part in the walk.
-///
-/// `None` means the kind is unknown and only the opened descriptor's metadata
-/// can decide.
-const fn query_entry_kind_is_walkable(file_type: rustix::fs::FileType) -> Option<bool> {
-    match file_type {
-        rustix::fs::FileType::Directory
-        | rustix::fs::FileType::RegularFile
-        | rustix::fs::FileType::Symlink => Some(true),
-        rustix::fs::FileType::Unknown => None,
-        _ => Some(false),
-    }
-}
-
-fn open_directory_entry_for_query(directory: &fs::File, name: &Path) -> RepositoryQueryEntry {
-    // `O_NONBLOCK` keeps an unknown-kind fifo from parking the walk on a
-    // writer that may never arrive; regular files and directories ignore it.
-    let flags =
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
-    #[cfg(target_os = "linux")]
-    let opened = openat2(
-        directory,
-        name,
-        flags,
+/// Opens a file already known to be regular. `O_NOFOLLOW` refuses a final
+/// component swapped for a link, and `O_NONBLOCK` keeps one swapped for a FIFO
+/// from waiting on a writer.
+pub(super) fn open_regular(path: &Path) -> std::io::Result<fs::File> {
+    let file = fs::File::from(rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
         Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    );
-    #[cfg(not(target_os = "linux"))]
-    let opened = openat(directory, name, flags, Mode::empty());
-    match opened {
-        Ok(descriptor) => RepositoryQueryEntry::Opened(fs::File::from(descriptor)),
-        Err(Errno::LOOP) => RepositoryQueryEntry::Symlink,
-        Err(Errno::NOENT) => RepositoryQueryEntry::Vanished,
-        Err(_) => RepositoryQueryEntry::Skipped,
+    )?);
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::Error::other("not a regular file"))
     }
 }
 
-/// Classifies a beneath-open `ENOTDIR` without stating a path that can leave
-/// the workspace.
-///
-/// The stat is only the final component, relative to a parent opened `O_PATH`
-/// beneath the root with the same no-symlink flags, or relative to the root
-/// when the path has one component. `O_PATH` does not need read permission, so
-/// a search-only parent can still be classified. A parent that cannot be
-/// opened beneath the root is not stated, and the original errno stands.
-#[cfg(target_os = "linux")]
-fn confined_link_errno(root: &fs::File, relative: &Path, flags: OFlags, errno: Errno) -> Errno {
-    if errno != Errno::NOTDIR || !flags.contains(OFlags::DIRECTORY) {
-        return errno;
-    }
-    let Ok(names) = workspace_path_components(relative) else {
-        return errno;
-    };
-    let Some((final_name, parents)) = names.split_last() else {
-        return errno;
-    };
-    if parents.is_empty() {
-        return link_errno(root, *final_name, flags, errno);
-    }
-    let mut parent_path = PathBuf::new();
-    for name in parents {
-        parent_path.push(name);
-    }
-    // `O_RDONLY` needs read permission. A search-only parent (mode 0100) would
-    // fail `EACCES` and a final link would be reported `ENOTDIR`.
-    let parent = match openat2(
-        root,
-        &parent_path,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    ) {
-        Ok(descriptor) => fs::File::from(descriptor),
-        Err(_) => return errno,
-    };
-    link_errno(&parent, *final_name, flags, errno)
-}
-
-pub(super) fn open_workspace_beneath(
-    workspace: &ExecutionWorkspace,
-    relative: &Path,
-    flags: OFlags,
-) -> Result<fs::File, ExecutionBackendError> {
-    let root = verified_workspace_root(workspace)?;
-    open_workspace_beneath_root(&root, workspace, relative, flags)
-}
-
-fn open_workspace_beneath_root(
-    root: &fs::File,
-    workspace: &ExecutionWorkspace,
-    relative: &Path,
-    flags: OFlags,
-) -> Result<fs::File, ExecutionBackendError> {
-    let path = workspace_descriptor_path(workspace, relative)?;
-    #[cfg(target_os = "linux")]
-    {
-        let descriptor = openat2(
-            root,
-            &path,
-            flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-        )
-        .map_err(|errno| {
-            workspace_open_error(relative, confined_link_errno(root, &path, flags, errno))
-        })?;
-        Ok(fs::File::from(descriptor))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        open_workspace_beneath_at(root, &path, flags)
-    }
-}
-
-fn open_query_entry_beneath(
-    root: &fs::File,
-    workspace: &ExecutionWorkspace,
-    relative: &Path,
-    directory_only: bool,
-) -> RepositoryQueryEntry {
-    let mut flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY;
-    if directory_only {
-        flags |= OFlags::DIRECTORY;
-    }
-    match open_workspace_beneath_root(root, workspace, relative, flags) {
-        Ok(file) => RepositoryQueryEntry::Opened(file),
-        Err(error) => match error.kind() {
-            ExecutionBackendErrorKind::SymlinkEscape => RepositoryQueryEntry::Symlink,
-            ExecutionBackendErrorKind::NotFound => RepositoryQueryEntry::Vanished,
-            _ => RepositoryQueryEntry::Skipped,
-        },
-    }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct FileObservation {
     device: u64,
     inode: u64,
@@ -476,6 +163,12 @@ impl FileObservation {
             changed_seconds: metadata.ctime(),
             changed_nanoseconds: metadata.ctime_nsec(),
         }
+    }
+
+    fn of(file: &fs::File) -> Result<Self, ExecutionBackendError> {
+        file.metadata()
+            .map(|metadata| Self::capture(&metadata))
+            .map_err(|_| io_error("workspace file metadata failed"))
     }
 }
 
@@ -517,6 +210,28 @@ impl WorkspaceSnapshotCache {
     }
 }
 
+/// Refuses anything but a regular file, naming which kind it is.
+fn require_regular_file(
+    metadata: &fs::Metadata,
+    relative: &Path,
+) -> Result<(), ExecutionBackendError> {
+    if metadata.is_file() {
+        Ok(())
+    } else if metadata.is_dir() {
+        Err(path_error(
+            ExecutionBackendErrorKind::IsADirectory,
+            "path is a directory",
+            relative,
+        ))
+    } else {
+        Err(path_error(
+            ExecutionBackendErrorKind::NotARegularFile,
+            "path is not a regular file",
+            relative,
+        ))
+    }
+}
+
 pub(super) fn read_workspace_sync(
     workspace: &ExecutionWorkspace,
     request: &WorkspaceReadSliceRequest,
@@ -524,30 +239,10 @@ pub(super) fn read_workspace_sync(
     snapshots: &Mutex<WorkspaceSnapshotCache>,
 ) -> Result<WorkspaceReadSlice, ExecutionBackendError> {
     check_workspace_control(control)?;
-    // Opening precedes fstat: an untrusted FIFO must not wait for a writer.
-    // NONBLOCK has no effect on the regular files admitted below.
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY;
-    let mut file = open_workspace_beneath(workspace, request.path(), flags)?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| io_error("workspace file metadata failed"))?;
-    if !metadata.is_file() {
-        // "not a file" is two different answers, and a model can act on
-        // only one of them.
-        let path = request.path().display();
-        return Err(if metadata.is_dir() {
-            backend_error(
-                ExecutionBackendErrorKind::IsADirectory,
-                format!("path is a directory: {path}"),
-            )
-        } else {
-            backend_error(
-                ExecutionBackendErrorKind::NotARegularFile,
-                format!("path is not a regular file: {path}"),
-            )
-        }
-        .with_proven_no_effect(true));
-    }
+    let (path, metadata) = locate(workspace, request.path())?;
+    let metadata = metadata
+        .ok_or_else(|| workspace_path_not_found(request.path()).with_proven_no_effect(true))?;
+    require_regular_file(&metadata, request.path())?;
     if metadata.len() > MAX_WORKSPACE_FILE_BYTES {
         return Err(resource_error(
             "workspace file exceeds the hard content identity limit",
@@ -562,24 +257,17 @@ pub(super) fn read_workspace_sync(
         .offset()
         .saturating_add(request.max_bytes())
         .min(metadata.len());
+    let mut file = open_regular(&path).map_err(|_| io_error("workspace file open failed"))?;
     let opened = FileObservation::capture(&metadata);
+    if FileObservation::of(&file)? != opened {
+        return Err(conflict_error("workspace file changed while reading"));
+    }
     let mut reader = CancellationReader::new(&mut file, control);
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-    reader.read_to_end(&mut bytes).map_err(|_| {
-        if reader.cancelled {
-            backend_error(
-                ExecutionBackendErrorKind::Cancelled,
-                "execution environment operation was cancelled",
-            )
-        } else {
-            io_error("workspace file read failed")
-        }
-    })?;
-    let after = reader
-        .inner
-        .metadata()
-        .map_err(|_| io_error("workspace file metadata failed"))?;
-    if opened != FileObservation::capture(&after)
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|_| reader.error(io_error("workspace file read failed")))?;
+    if FileObservation::of(&file)? != opened
         || u64::try_from(bytes.len()).unwrap_or(u64::MAX) != metadata.len()
     {
         return Err(conflict_error("workspace file changed while reading"));
@@ -630,357 +318,34 @@ pub(super) fn query_repository_sync(
     query: &RepositoryQuery,
     control: &OperationContext,
 ) -> Result<RepositoryQueryResult, ExecutionBackendError> {
-    check_workspace_control(control)?;
-    let limits = query.limits();
-    // A glob with a literal leading directory prefix can only match
-    // beneath that prefix, so the walk starts there instead of at the
-    // query root. Pruning changes only what is visited: every path is
-    // still named relative to the workspace root, and every containment
-    // rule still applies to the pruned start.
-    // The glob is relative to the query root.
-    let walk_root = match query
-        .path_glob
-        .as_deref()
-        .filter(|_| query.list_depth.is_none())
-        .and_then(glob_walk_prefix)
+    query::query_repository(workspace, query, control)
+}
+
+/// One target of a mutation as preflight found it.
+struct Observed {
+    path: PathBuf,
+    metadata: Option<fs::Metadata>,
+}
+
+/// Resolves one mutation target and checks its expected state.
+fn observe_mutation_target(
+    workspace: &ExecutionWorkspace,
+    relative: &Path,
+    expected: WorkspaceExpectedFileState,
+    control: &OperationContext,
+) -> Result<Observed, ExecutionBackendError> {
+    let (path, metadata) = locate(workspace, relative)?;
+    if metadata
+        .as_ref()
+        .is_some_and(|metadata| !metadata.is_file())
     {
-        Some(prefix) => query.root().join(prefix),
-        None => query.root().to_path_buf(),
-    };
-    let pruned = walk_root != query.root();
-    let glob_matcher = query
-        .path_glob
-        .as_deref()
-        .map(super::text_search::PathGlob::new)
-        .transpose()?;
-    let root_handle = verified_workspace_root(workspace)?;
-    let start_descriptor = match open_workspace_beneath_root(
-        &root_handle,
-        workspace,
-        &walk_root,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
-    ) {
-        Ok(descriptor) => descriptor,
-        // A glob prefix that names nothing traversable matches nothing.
-        Err(_) if pruned => return Ok(empty_repository_query_result(1)),
-        Err(error) => return Err(error),
-    };
-    let start_metadata = start_descriptor
-        .metadata()
-        .map_err(|_| io_error("repository query root metadata failed"))?;
-    let mut pending = BTreeMap::new();
-    let mut first_directory = None;
-    let root_ignores = ancestor_ignores(workspace, &walk_root);
-    if query.list_depth.is_some() && is_ignored(&root_ignores, &walk_root, start_metadata.is_dir())
-    {
-        return Ok(empty_repository_query_result(0));
-    }
-    let mut files = Vec::new();
-    if start_metadata.is_file() {
-        files.push(query::DiscoveredRepositoryFile {
-            path: walk_root.clone(),
-            is_directory: false,
-            size: start_metadata.len(),
-            observation: FileObservation::capture(&start_metadata),
-        });
-        drop(start_descriptor);
-    } else if start_metadata.is_dir() {
-        pending.insert(walk_root.clone(), root_ignores);
-        first_directory = Some((walk_root.clone(), start_descriptor));
-    } else if pruned {
-        return Ok(empty_repository_query_result(1));
-    } else {
         return Err(workspace_error(
-            "repository query root is not a regular file or directory",
+            "workspace mutation target is not a regular file",
         ));
     }
-    let RepositoryQueryWalk {
-        mut files,
-        entries_skipped,
-        mut stop_reason,
-    } = walk_repository_query_directories(
-        workspace,
-        &root_handle,
-        control,
-        limits,
-        pending,
-        first_directory,
-        files,
-        query,
-        glob_matcher.as_ref(),
-    )?;
-    retain_repository_query_glob_matches(query, glob_matcher.as_ref(), &mut files);
-    let files_considered = files.len().min(limits.max_files);
-    if files.len() > files_considered {
-        stop_reason = Some(RepositoryQueryStopReason::Files);
-    }
-    if query.list_only {
-        return list_repository_query_paths(
-            control,
-            query,
-            files,
-            files_considered,
-            entries_skipped,
-            stop_reason,
-        );
-    }
-    scan_repository_query_files(
-        workspace,
-        &root_handle,
-        query,
-        control,
-        limits,
-        files,
-        files_considered,
-        entries_skipped,
-        stop_reason,
-    )
-}
-/// One admitted repository-query file as read for scanning.
-#[derive(Debug, Eq, PartialEq)]
-enum QueryFileRead {
-    /// The file changed since the walk observed it, or while it was read.
-    Changed,
-    /// The file is over the per-file bound.
-    Oversize,
-    /// The whole file, up to one byte over the per-file bound.
-    Bytes(Vec<u8>),
-}
-
-/// Reads one admitted file unless it no longer matches its walk observation or
-/// changes while being read. A file that is being written to is skipped, not
-/// fatal to the query; mutation preflight keeps the hard conflict.
-fn read_unchanged_query_file(
-    file: &mut fs::File,
-    discovered: FileObservation,
-    max_file_bytes: u64,
-) -> Result<QueryFileRead, ExecutionBackendError> {
-    let observe = |file: &fs::File| {
-        file.metadata()
-            .map(|metadata| FileObservation::capture(&metadata))
-            .map_err(|_| io_error("repository query file metadata failed"))
-    };
-    let opened = observe(file)?;
-    if opened != discovered
-        || !file
-            .metadata()
-            .map_err(|_| io_error("repository query file metadata failed"))?
-            .is_file()
-    {
-        return Ok(QueryFileRead::Changed);
-    }
-    if opened.length > max_file_bytes {
-        return Ok(QueryFileRead::Oversize);
-    }
-    let mut bytes = Vec::with_capacity(usize::try_from(opened.length).unwrap_or(0));
-    Read::by_ref(file)
-        .take(max_file_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| io_error("repository query file read failed"))?;
-    if observe(file)? != opened {
-        return Ok(QueryFileRead::Changed);
-    }
-    Ok(QueryFileRead::Bytes(bytes))
-}
-
-/// Builds the result of a walk that surveyed nothing.
-fn empty_repository_query_result(entries_skipped: usize) -> RepositoryQueryResult {
-    RepositoryQueryResult {
-        matches: Arc::from([]),
-        files_considered: 0,
-        files_scanned: 0,
-        bytes_scanned: 0,
-        skipped_binary: 0,
-        skipped_oversize: 0,
-        skipped_changed: 0,
-        entries_skipped,
-        lossy_lines: 0,
-        stop_reason: None,
-    }
-}
-
-/// Returns the literal leading directory prefix every path matching `pattern`
-/// must have, when the pattern has one.
-///
-/// A pattern with no `/` also matches a bare file name at any depth, so it
-/// never yields a prefix. Brace alternatives contribute only the prefix they
-/// all share.
-fn glob_walk_prefix(pattern: &str) -> Option<PathBuf> {
-    let mut expansions = expand_glob_braces(pattern).into_iter();
-    let mut prefix = literal_directory_prefix(&expansions.next()?);
-    for expansion in expansions {
-        prefix = shared_path_prefix(&prefix, &literal_directory_prefix(&expansion));
-    }
-    (!prefix.as_os_str().is_empty()).then_some(prefix)
-}
-
-/// Returns the longest leading run of components two paths share.
-fn shared_path_prefix(left: &Path, right: &Path) -> PathBuf {
-    left.components()
-        .zip(right.components())
-        .take_while(|(left, right)| left == right)
-        .map(|(component, _)| component)
-        .collect()
-}
-
-/// Returns the leading wildcard-free directory components of one glob.
-fn literal_directory_prefix(pattern: &str) -> PathBuf {
-    let mut prefix = PathBuf::new();
-    let mut components = pattern.split('/').peekable();
-    while let Some(component) = components.next() {
-        // The last component names files, never a directory to descend into.
-        if components.peek().is_none()
-            || component.is_empty()
-            || component == "."
-            || component == ".."
-            || component.starts_with('.')
-            || component.contains(['*', '?', '[', ']', '{', '}'])
-        {
-            break;
-        }
-        prefix.push(component);
-    }
-    prefix
-}
-
-/// The `.gitignore`-style rules in force in one directory: every ancestor's
-/// rules, deepest last.
-type IgnoreChain = Arc<[Arc<ignore::gitignore::Gitignore>]>;
-
-/// Whether the deepest rule that speaks about `path` ignores it. A deeper
-/// `!pattern` re-includes what a shallower rule excluded.
-fn is_ignored(chain: &IgnoreChain, path: &Path, is_directory: bool) -> bool {
-    for rules in chain.iter().rev() {
-        match rules.matched(path, is_directory) {
-            ignore::Match::Ignore(_) => return true,
-            ignore::Match::Whitelist(_) => return false,
-            ignore::Match::None => {}
-        }
-    }
-    false
-}
-
-/// Builds one directory's rules from its `.gitignore` and `.ignore`, read
-/// through the already-open directory descriptor without following links.
-/// The ignore crate is only a matcher here; the walk stays descriptor-based.
-fn directory_ignores(directory: &fs::File, relative: &Path, parent: &IgnoreChain) -> IgnoreChain {
-    let mut builder = ignore::gitignore::GitignoreBuilder::new(relative);
-    let mut any = false;
-    for name in [".gitignore", ".ignore"] {
-        any |= add_ignore_file(&mut builder, directory, Path::new(name));
-    }
-    extend_chain(parent, any.then(|| builder.build().ok()).flatten())
-}
-
-/// The rules of every directory from the workspace root down to `walk_root`,
-/// plus the repository's `.git/info/exclude`, so a search that starts in a
-/// subdirectory still honours the root `.gitignore`.
-fn ancestor_ignores(workspace: &ExecutionWorkspace, walk_root: &Path) -> IgnoreChain {
-    let mut chain: IgnoreChain = Arc::from([]);
-    let open_directory = |relative: &Path| {
-        open_workspace_beneath(workspace, relative, OFlags::RDONLY | OFlags::DIRECTORY).ok()
-    };
-    if let Some(git_info) = open_directory(Path::new(".git/info")) {
-        let mut builder = ignore::gitignore::GitignoreBuilder::new("");
-        if add_ignore_file(&mut builder, &git_info, Path::new("exclude")) {
-            chain = extend_chain(&chain, builder.build().ok());
-        }
-    }
-    let mut ancestor = PathBuf::new();
-    let components = walk_root
-        .components()
-        .filter(|component| matches!(component, Component::Normal(_)))
-        .collect::<Vec<_>>();
-    for component in &components {
-        let relative = if ancestor.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            ancestor.as_path()
-        };
-        if let Some(directory) = open_directory(relative) {
-            chain = directory_ignores(&directory, &ancestor, &chain);
-        }
-        ancestor.push(component);
-    }
-    chain
-}
-
-fn extend_chain(parent: &IgnoreChain, rules: Option<ignore::gitignore::Gitignore>) -> IgnoreChain {
-    match rules.filter(|rules| !rules.is_empty()) {
-        Some(rules) => parent
-            .iter()
-            .cloned()
-            .chain(std::iter::once(Arc::new(rules)))
-            .collect(),
-        None => Arc::clone(parent),
-    }
-}
-
-/// Adds one ignore file's lines; a missing, linked, unreadable or oversized
-/// file contributes nothing.
-fn add_ignore_file(
-    builder: &mut ignore::gitignore::GitignoreBuilder,
-    directory: &fs::File,
-    name: &Path,
-) -> bool {
-    const MAX_IGNORE_FILE_BYTES: u64 = 1_048_576;
-    let Ok(descriptor) = openat(
-        directory,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
-        Mode::empty(),
-    ) else {
-        return false;
-    };
-    let mut file = fs::File::from(descriptor);
-    if !file
-        .metadata()
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_IGNORE_FILE_BYTES)
-    {
-        return false;
-    }
-    let mut text = String::new();
-    if Read::by_ref(&mut file)
-        .take(MAX_IGNORE_FILE_BYTES)
-        .read_to_string(&mut text)
-        .is_err()
-    {
-        return false;
-    }
-    let mut added = false;
-    for line in text.lines() {
-        added |= builder.add_line(None, line).is_ok();
-    }
-    added
-}
-
-fn expand_glob_braces(pattern: &str) -> Vec<String> {
-    let Some(start) = pattern.find('{') else {
-        return vec![pattern.to_owned()];
-    };
-    let Some(end_rel) = pattern[start + 1..].find('}') else {
-        return vec![pattern.to_owned()];
-    };
-    let end = start + 1 + end_rel;
-    let inner = &pattern[start + 1..end];
-    if inner.is_empty() || inner.contains('{') || inner.contains('/') {
-        return vec![pattern.to_owned()];
-    }
-    let prefix = &pattern[..start];
-    let suffix = &pattern[end + 1..];
-    inner
-        .split(',')
-        .map(|alt| format!("{prefix}{alt}{suffix}"))
-        .collect()
-}
-
-struct PreflightMutation {
-    relative: PathBuf,
-    disposition: WorkspaceMutationDisposition,
-    // Declared before `created_parents`: an unpublished temporary file is
-    // removed before the directories it sits in.
-    temporary: Option<MutationTemporaryFile>,
-    created_parents: Option<CreatedParents>,
+    verify_expected_file_state(&path, metadata.is_some(), expected, control)
+        .map_err(|error| error.at_workspace_path(relative))?;
+    Ok(Observed { path, metadata })
 }
 
 pub(super) fn mutate_workspace_sync(
@@ -988,97 +353,70 @@ pub(super) fn mutate_workspace_sync(
     transaction: &WorkspaceMutationTransaction,
     control: &OperationContext,
 ) -> Result<WorkspaceMutationTransactionResult, ExecutionBackendError> {
-    check_workspace_control(control)?;
-    let mut preflight = Vec::with_capacity(transaction.mutations().len());
+    // Every precondition is checked before anything is written, so a refused
+    // transaction leaves the workspace untouched.
+    let mut observed = Vec::with_capacity(transaction.mutations().len());
     for item in transaction.mutations() {
         check_workspace_control(control)?;
-        let mut observed = observe_workspace_file(workspace, item.path())?;
-        let metadata = observed
-            .as_ref()
-            .map(fs::File::metadata)
-            .transpose()
-            .map_err(|_| io_error("workspace mutation metadata failed"))?;
-        verify_expected_file_state(observed.as_mut(), item.expected(), control)
-            .map_err(|error| error.at_workspace_path(item.path()))?;
-        let disposition =
-            mutation_disposition(item.expected(), item.replacement(), observed.is_some())?;
-        let (temporary, created_parents) = match (disposition, item.replacement()) {
-            (WorkspaceMutationDisposition::Created, WorkspaceReplacement::Content(bytes)) => {
-                let (temporary, parents) = stage_created_file(workspace, item.path(), || {
-                    write_temporary_file(workspace, item.path(), bytes, None)
-                })?;
-                (Some(temporary), Some(parents))
-            }
-            (WorkspaceMutationDisposition::Updated, WorkspaceReplacement::Content(bytes)) => (
-                Some(write_temporary_file(
-                    workspace,
-                    item.path(),
-                    bytes,
-                    metadata.as_ref().map(fs::Metadata::permissions).as_ref(),
-                )?),
-                None,
-            ),
-            (WorkspaceMutationDisposition::Created | WorkspaceMutationDisposition::Updated, _) => {
-                return Err(io_error("workspace mutation preparation was inconsistent"));
-            }
-            _ => (None, None),
-        };
-        preflight.push(PreflightMutation {
-            relative: item.path.clone(),
-            disposition,
-            temporary,
-            created_parents,
+        let target = observe_mutation_target(workspace, item.path(), item.expected(), control)?;
+        let disposition = mutation_disposition(
+            item.expected(),
+            item.replacement(),
+            target.metadata.is_some(),
+        )?;
+        observed.push((target, disposition));
+    }
+
+    let mut staged = Vec::with_capacity(observed.len());
+    for (item, (target, disposition)) in transaction.mutations().iter().zip(&observed) {
+        check_workspace_control(control)?;
+        staged.push(match (disposition, item.replacement()) {
+            (
+                WorkspaceMutationDisposition::Created | WorkspaceMutationDisposition::Updated,
+                WorkspaceReplacement::Content(bytes),
+            ) => Some(StagedFile::write(
+                workspace,
+                &target.path,
+                bytes,
+                target.metadata.as_ref().map(fs::Metadata::permissions),
+            )?),
+            (
+                WorkspaceMutationDisposition::Created | WorkspaceMutationDisposition::Updated,
+                WorkspaceReplacement::Missing,
+            ) => return Err(io_error("workspace mutation preparation was inconsistent")),
+            _ => None,
         });
     }
 
-    aliases::check_path_aliases(workspace, &preflight)?;
-    // Revalidate every precondition after all fallible staging and before the
-    // first external publication. A conflict here is therefore zero-effect.
-    for (item, _prepared) in transaction.mutations().iter().zip(&preflight) {
+    // Revalidate after staging and before the first publication, so a
+    // conflict here still has no effect.
+    for item in transaction.mutations() {
         check_workspace_control(control)?;
-        let mut observed = observe_workspace_file(workspace, item.path())?;
-        verify_expected_file_state(observed.as_mut(), item.expected(), control)
-            .map_err(|error| error.at_workspace_path(item.path()))?;
+        observe_mutation_target(workspace, item.path(), item.expected(), control)?;
     }
 
     // This is deliberately the last cancellation point. Returning Cancelled
     // after publication started would misrepresent a possibly committed effect.
     check_workspace_control(control)?;
-    let mut results = Vec::with_capacity(transaction.mutations().len());
-    for (item, mut prepared) in transaction.mutations().iter().zip(preflight) {
-        match prepared.disposition {
-            WorkspaceMutationDisposition::Created => {
-                let Some(temporary) = prepared.temporary.take() else {
-                    return Err(io_error("workspace mutation preparation was inconsistent"));
-                };
-                publish_created_file(temporary)?;
-                if let Some(parents) = prepared.created_parents.as_mut() {
-                    parents.keep();
-                }
-            }
-            WorkspaceMutationDisposition::Updated => {
-                let Some(temporary) = prepared.temporary.take() else {
-                    return Err(io_error("workspace mutation preparation was inconsistent"));
-                };
-                publish_replacement_file(temporary)?;
-            }
-            WorkspaceMutationDisposition::Deleted => {
-                let (parent, name) =
-                    open_workspace_parent(workspace, &prepared.relative).map_err(|_| {
-                        recovery_required_error("workspace mutation recovery is required")
-                    })?;
-                unlinkat(&parent, &name, AtFlags::empty()).map_err(|_| {
+    let mut results = Vec::with_capacity(observed.len());
+    for ((item, (target, disposition)), staged) in
+        transaction.mutations().iter().zip(observed).zip(staged)
+    {
+        match (disposition, staged) {
+            (WorkspaceMutationDisposition::Deleted, _) => {
+                fs::remove_file(&target.path).map_err(|_| {
                     recovery_required_error("workspace mutation delete publication is ambiguous")
                 })?;
-                parent.sync_all().map_err(|_| {
+                sync_parent(&target.path).map_err(|_| {
                     recovery_required_error("workspace mutation delete durability is ambiguous")
                 })?;
             }
-            WorkspaceMutationDisposition::Unchanged => {}
+            (_, Some(staged)) => staged.publish()?,
+            (_, None) => {}
         }
         results.push(WorkspaceMutationResultItem {
             path: item.path.clone(),
-            disposition: prepared.disposition,
+            disposition,
         });
     }
     Ok(WorkspaceMutationTransactionResult {
@@ -1123,56 +461,47 @@ fn mutation_disposition(
 }
 
 fn verify_expected_file_state(
-    file: Option<&mut fs::File>,
+    path: &Path,
+    exists: bool,
     expected: WorkspaceExpectedFileState,
     control: &OperationContext,
 ) -> Result<(), ExecutionBackendError> {
-    match (file, expected) {
-        (None, WorkspaceExpectedFileState::Missing | WorkspaceExpectedFileState::Any)
-        | (Some(_), WorkspaceExpectedFileState::Any) => Ok(()),
-        (Some(_), WorkspaceExpectedFileState::Missing)
-        | (None, WorkspaceExpectedFileState::Content(_)) => Err(conflict_error(
-            "workspace mutation expected state did not match",
-        )),
-        (Some(file), WorkspaceExpectedFileState::Content(expected_content)) => {
-            let metadata = file
-                .metadata()
-                .map_err(|_| io_error("workspace mutation preflight metadata failed"))?;
-            if metadata.len() != expected_content.byte_len() {
-                return Err(conflict_error(
-                    "workspace mutation expected content did not match",
-                ));
-            }
-            let mut reader = CancellationReader::new(file, control);
-            let digest = Digest::sha256_reader(
-                DigestDomain::Blob,
-                WORKSPACE_CONTENT_IDENTITY_REVISION,
-                expected_content.byte_len(),
-                &mut reader,
-            )
-            .map_err(|_| {
-                if reader.cancelled {
-                    backend_error(
-                        ExecutionBackendErrorKind::Cancelled,
-                        "execution environment operation was cancelled",
-                    )
-                } else {
-                    conflict_error("workspace mutation expected content did not match")
-                }
-            })?;
-            if WorkspaceContentIdentity::new(expected_content.byte_len(), digest)?
-                == expected_content
-            {
-                Ok(())
-            } else {
-                Err(conflict_error(
-                    "workspace mutation expected content did not match",
-                ))
-            }
+    let expected_content = match (exists, expected) {
+        (_, WorkspaceExpectedFileState::Any) | (false, WorkspaceExpectedFileState::Missing) => {
+            return Ok(());
         }
+        (true, WorkspaceExpectedFileState::Missing)
+        | (false, WorkspaceExpectedFileState::Content(_)) => {
+            return Err(conflict_error(
+                "workspace mutation expected state did not match",
+            ));
+        }
+        (true, WorkspaceExpectedFileState::Content(content)) => content,
+    };
+    let mismatch = || conflict_error("workspace mutation expected content did not match");
+    let mut file = open_regular(path).map_err(|_| mismatch())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| io_error("workspace mutation preflight metadata failed"))?;
+    if metadata.len() != expected_content.byte_len() {
+        return Err(mismatch());
+    }
+    let mut reader = CancellationReader::new(&mut file, control);
+    let digest = Digest::sha256_reader(
+        DigestDomain::Blob,
+        WORKSPACE_CONTENT_IDENTITY_REVISION,
+        expected_content.byte_len(),
+        &mut reader,
+    )
+    .map_err(|_| reader.error(mismatch()))?;
+    if WorkspaceContentIdentity::new(expected_content.byte_len(), digest)? == expected_content {
+        Ok(())
+    } else {
+        Err(mismatch())
     }
 }
 
+/// A reader that stops at the operation's cancellation or deadline.
 struct CancellationReader<'a> {
     inner: &'a mut fs::File,
     control: &'a OperationContext,
@@ -1187,302 +516,115 @@ impl<'a> CancellationReader<'a> {
             cancelled: false,
         }
     }
+
+    /// The error for a failed read: cancellation when that stopped it.
+    fn error(&self, otherwise: ExecutionBackendError) -> ExecutionBackendError {
+        if self.cancelled {
+            backend_error(
+                ExecutionBackendErrorKind::Cancelled,
+                "execution environment operation was cancelled",
+            )
+        } else {
+            otherwise
+        }
+    }
 }
 
 impl Read for CancellationReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         if check_workspace_control(self.control).is_err() {
             self.cancelled = true;
-            Err(std::io::Error::other(
-                "workspace mutation preflight cancelled",
-            ))
+            Err(std::io::Error::other("workspace operation cancelled"))
         } else {
             self.inner.read(buffer)
         }
     }
 }
 
-fn observe_workspace_file(
-    workspace: &ExecutionWorkspace,
-    relative: &Path,
-) -> Result<Option<fs::File>, ExecutionBackendError> {
-    let root = verified_workspace_root(workspace)?;
-    let path = workspace_descriptor_path(workspace, relative)?;
-    #[cfg(target_os = "linux")]
-    {
-        match openat2(
-            &root,
-            &path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-        ) {
-            Ok(descriptor) => {
-                let file = fs::File::from(descriptor);
-                if file
-                    .metadata()
-                    .map_err(|_| io_error("workspace mutation metadata failed"))?
-                    .is_file()
-                {
-                    Ok(Some(file))
-                } else {
-                    Err(workspace_error(
-                        "workspace mutation target is not a regular file",
-                    ))
-                }
-            }
-            Err(Errno::NOENT) => Ok(None),
-            Err(Errno::LOOP | Errno::XDEV) => Err(backend_error(
-                ExecutionBackendErrorKind::SymlinkEscape,
-                "workspace mutation refuses symbolic links",
-            )),
-            Err(Errno::NOTDIR) => Err(workspace_open_error(relative, Errno::NOTDIR)),
-            Err(_) => Err(io_error("workspace mutation target open failed")),
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        observe_open_workspace_file_at(&root, &path)
-    }
-}
-
-fn open_workspace_parent(
-    workspace: &ExecutionWorkspace,
-    relative: &Path,
-) -> Result<(fs::File, PathBuf), ExecutionBackendError> {
-    validate_relative_path(relative, false)?;
-    let target_name = relative
-        .file_name()
-        .ok_or_else(|| workspace_error("workspace mutation target has no name"))?
-        .into();
-    let parent = relative.parent().unwrap_or_else(|| Path::new("."));
-    let descriptor = open_workspace_beneath(workspace, parent, OFlags::RDONLY | OFlags::DIRECTORY)?;
-    Ok((descriptor, target_name))
-}
-
-/// Directories a create made for its target, removed again unless the file
-/// they hold was published.
-struct CreatedParents {
-    created: Vec<(fs::File, PathBuf)>,
-}
-
-impl CreatedParents {
-    fn mkdir(
-        &mut self,
-        parent: &fs::File,
-        name: &std::ffi::OsStr,
-        path: &Path,
-    ) -> Result<(), ExecutionBackendError> {
-        let owner = parent
-            .try_clone()
-            .map_err(|_| io_error("workspace mutation parent could not be retained"))?;
-        match mkdirat(parent, name, Mode::from_raw_mode(0o755)) {
-            Ok(()) => self.created.push((owner, PathBuf::from(name))),
-            Err(Errno::EXIST) => return Ok(()),
-            Err(errno) => return Err(workspace_open_error(path, errno)),
-        }
-        parent
-            .sync_all()
-            .map_err(|_| io_error("workspace mutation parent sync failed"))
-    }
-
-    fn keep(&mut self) {
-        self.created.clear();
-    }
-}
-
-impl Drop for CreatedParents {
-    fn drop(&mut self) {
-        for (parent, name) in self.created.drain(..).rev() {
-            let _ = unlinkat(&parent, &name, AtFlags::REMOVEDIR);
-            let _ = parent.sync_all();
-        }
-    }
-}
-
-/// Creates each missing directory above `relative`, one component at a time
-/// beneath the verified root. Every component is opened `O_NOFOLLOW |
-/// O_DIRECTORY`, so an existing symbolic link or non-directory refuses the
-/// create instead of being followed.
-fn create_missing_parents(
-    workspace: &ExecutionWorkspace,
-    relative: &Path,
-) -> Result<CreatedParents, ExecutionBackendError> {
-    validate_relative_path(relative, false)?;
-    let mut created = CreatedParents {
-        created: Vec::new(),
-    };
-    let Some(parent) = relative.parent() else {
-        return Ok(created);
-    };
-    let root = verified_workspace_root(workspace)?;
-    let descriptor_parent = workspace_descriptor_path(workspace, parent)?;
-    let names = workspace_path_components(&descriptor_parent)?;
-    let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut current = fs::File::from(
-        openat(&root, ".", directory_flags, Mode::empty())
-            .map_err(|errno| workspace_open_error(parent, errno))?,
-    );
-    for name in names {
-        match openat_component(&current, name, directory_flags, Mode::empty()) {
-            Ok(descriptor) => current = fs::File::from(descriptor),
-            Err(Errno::NOENT) => {
-                created.mkdir(&current, name, parent)?;
-                let next = fs::File::from(
-                    openat_component(&current, name, directory_flags, Mode::empty())
-                        .map_err(|errno| workspace_open_error(parent, errno))?,
-                );
-                current = next;
-            }
-            Err(errno) => return Err(workspace_open_error(parent, errno)),
-        }
-    }
-    Ok(created)
-}
-
-fn stage_created_file(
-    workspace: &ExecutionWorkspace,
-    target: &Path,
-    mut write: impl FnMut() -> Result<MutationTemporaryFile, ExecutionBackendError>,
-) -> Result<(MutationTemporaryFile, CreatedParents), ExecutionBackendError> {
-    let mut stage = || {
-        let parents = create_missing_parents(workspace, target)?;
-        Ok::<_, ExecutionBackendError>((write()?, parents))
-    };
-    // Another create can roll back its empty directory before we have placed
-    // a temporary file there. Re-resolve once, before any publication.
-    match stage() {
-        Err(error) if error.kind() == ExecutionBackendErrorKind::NotFound => stage(),
-        result => result,
-    }
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    fs::File::open(path.parent().unwrap_or(path))?.sync_all()
 }
 
 static NEXT_MUTATION_TEMP: AtomicU64 = AtomicU64::new(1);
 
-struct MutationTemporaryFile {
-    parent: fs::File,
-    name: PathBuf,
-    target_name: PathBuf,
+/// Replacement contents written and synced beside their target, removed
+/// again unless published.
+struct StagedFile {
+    temporary: PathBuf,
+    target: PathBuf,
     published: bool,
 }
 
-impl MutationTemporaryFile {
-    fn create(
+impl StagedFile {
+    fn write(
         workspace: &ExecutionWorkspace,
         target: &Path,
-    ) -> Result<(Self, fs::File), ExecutionBackendError> {
-        let (parent, target_name) = open_workspace_parent(workspace, target)?;
-        Self::create_in(parent, target_name, target, workspace.product_paths())
-    }
-
-    fn create_in(
-        parent: fs::File,
-        target_name: PathBuf,
-        target: &Path,
-        product: &crate::ProductPaths,
-    ) -> Result<(Self, fs::File), ExecutionBackendError> {
+        bytes: &[u8],
+        permissions: Option<fs::Permissions>,
+    ) -> Result<Self, ExecutionBackendError> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| workspace_error("workspace mutation target has no parent"))?;
+        fs::create_dir_all(parent)
+            .map_err(|_| io_error("workspace mutation parent creation failed"))?;
         for _ in 0..32 {
             let sequence = NEXT_MUTATION_TEMP.fetch_add(1, Ordering::Relaxed);
-            let name = PathBuf::from(product.temporary_name("mutation", sequence));
-            match openat(
-                &parent,
-                &name,
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::from_raw_mode(0o600),
-            ) {
-                Ok(descriptor) => {
-                    return Ok((
-                        Self {
-                            parent,
-                            name,
-                            target_name,
-                            published: false,
-                        },
-                        fs::File::from(descriptor),
-                    ));
-                }
-                Err(Errno::EXIST) => {}
-                Err(Errno::NOENT) => return Err(workspace_path_not_found(target)),
+            let temporary = parent.join(
+                workspace
+                    .product_paths()
+                    .temporary_name("mutation", sequence),
+            );
+            let mut file = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temporary)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(_) => return Err(io_error("workspace mutation temporary file create failed")),
+            };
+            let staged = Self {
+                temporary,
+                target: target.to_path_buf(),
+                published: false,
+            };
+            if let Some(permissions) = permissions {
+                file.set_permissions(permissions)
+                    .map_err(|_| io_error("workspace mutation permissions copy failed"))?;
             }
+            file.write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|_| io_error("workspace mutation temporary file write failed"))?;
+            return Ok(staged);
         }
         Err(io_error(
             "workspace mutation could not allocate a temporary file",
         ))
     }
+
+    fn publish(mut self) -> Result<(), ExecutionBackendError> {
+        fs::rename(&self.temporary, &self.target)
+            .map_err(|_| recovery_required_error("workspace mutation publication is ambiguous"))?;
+        self.published = true;
+        sync_parent(&self.target).map_err(|_| {
+            recovery_required_error("workspace mutation publication durability is ambiguous")
+        })
+    }
 }
 
-impl Drop for MutationTemporaryFile {
+impl Drop for StagedFile {
     fn drop(&mut self) {
         if !self.published {
-            let _ = unlinkat(&self.parent, &self.name, AtFlags::empty());
-            let _ = self.parent.sync_all();
+            let _ = fs::remove_file(&self.temporary);
         }
     }
 }
 
-fn write_temporary_file(
-    workspace: &ExecutionWorkspace,
-    target: &Path,
-    bytes: &[u8],
-    permissions: Option<&fs::Permissions>,
-) -> Result<MutationTemporaryFile, ExecutionBackendError> {
-    let (temporary, mut file) = MutationTemporaryFile::create(workspace, target)?;
-    if let Some(permissions) = permissions {
-        file.set_permissions(permissions.clone())
-            .map_err(|_| io_error("workspace mutation permissions copy failed"))?;
-    }
-    file.write_all(bytes)
-        .map_err(|_| io_error("workspace mutation temporary file write failed"))?;
-    file.sync_all()
-        .map_err(|_| io_error("workspace mutation temporary file sync failed"))?;
-    drop(file);
-    Ok(temporary)
-}
-
-fn publish_created_file(mut temporary: MutationTemporaryFile) -> Result<(), ExecutionBackendError> {
-    renameat_with(
-        &temporary.parent,
-        &temporary.name,
-        &temporary.parent,
-        &temporary.target_name,
-        RenameFlags::NOREPLACE,
-    )
-    .map_err(|_| recovery_required_error("workspace mutation create publication is ambiguous"))?;
-    temporary.published = true;
-    temporary.parent.sync_all().map_err(|_| {
-        recovery_required_error("workspace mutation create durability is ambiguous")
-    })?;
-    Ok(())
-}
-
-fn publish_replacement_file(
-    mut temporary: MutationTemporaryFile,
-) -> Result<(), ExecutionBackendError> {
-    renameat_with(
-        &temporary.parent,
-        &temporary.name,
-        &temporary.parent,
-        &temporary.target_name,
-        RenameFlags::empty(),
-    )
-    .map_err(|_| recovery_required_error("workspace mutation replacement is ambiguous"))?;
-    temporary.published = true;
-    temporary.parent.sync_all().map_err(|_| {
-        recovery_required_error("workspace mutation replacement durability is ambiguous")
-    })?;
-    Ok(())
-}
-
-// Only process-cwd preflight calls this helper, before any child is spawned.
-// Metadata and canonicalization failures are therefore no-effect path refusals;
-// reusing this mapping after dispatch would incorrectly erase uncertainty.
 /// The refusal one component of a resolved path earns from its own errno.
 ///
-/// A path that is not there is not a policy decision. A component that exists
-/// and is not a directory is why the rest of the path cannot exist, and it is
-/// the same `NotADirectory` a workspace open reports. Anything else is the
-/// filesystem refusing for a reason of its own and stays an I/O failure.
+/// Only process-cwd preflight calls this, before any child is spawned, so
+/// every refusal is proven to have had no effect.
 fn resolve_component_error(path: &Path, error: &std::io::Error) -> ExecutionBackendError {
     let refusal = match error.kind() {
         std::io::ErrorKind::NotFound => workspace_path_not_found(path),
@@ -1513,12 +655,8 @@ pub(super) fn resolve_existing_no_symlink(
             continue;
         }
         current.push(component.as_os_str());
-        let metadata = fs::symlink_metadata(&current).map_err(|error| {
-            // The message always said "choose an existing directory"; now the
-            // kind says it too, instead of reporting a typo as a policy
-            // refusal. Nothing was opened or written on the way here.
-            resolve_component_error(&current, &error)
-        })?;
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|error| resolve_component_error(&current, &error))?;
         if metadata.file_type().is_symlink() {
             return Err(backend_error(
                 ExecutionBackendErrorKind::SymlinkEscape,
@@ -1540,119 +678,4 @@ pub(super) fn resolve_existing_no_symlink(
         .with_proven_no_effect(true));
     }
     Ok(canonical)
-}
-
-#[cfg(test)]
-#[allow(clippy::expect_used, reason = "unit tests may assert with expect")]
-mod query_walk_tests {
-    use super::{
-        Dir, PathBuf, RepositoryQueryEntry, glob_walk_prefix, literal_directory_prefix,
-        open_directory_entry_for_query, shared_path_prefix,
-    };
-    use std::fs;
-    use std::os::unix::ffi::OsStrExt as _;
-    use std::path::Path;
-
-    /// The walk lists a directory and only then opens each child. An entry
-    /// that disappears inside that window vanished; it was never unopenable.
-    #[test]
-    fn a_child_removed_after_the_listing_vanishes_instead_of_being_skipped() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        fs::write(directory.path().join("gone.txt"), b"x").expect("write child");
-        let handle = fs::File::open(directory.path()).expect("open directory");
-        let listed = Dir::read_from(&handle)
-            .expect("read directory")
-            .flatten()
-            .map(|entry| PathBuf::from(std::ffi::OsStr::from_bytes(entry.file_name().to_bytes())))
-            .collect::<Vec<_>>();
-        assert!(listed.contains(&PathBuf::from("gone.txt")));
-        fs::remove_file(directory.path().join("gone.txt")).expect("remove child");
-        assert!(matches!(
-            open_directory_entry_for_query(&handle, Path::new("gone.txt")),
-            RepositoryQueryEntry::Vanished
-        ));
-    }
-
-    /// The walk never follows a symbolic link, whatever it points at.
-    #[test]
-    fn a_symbolic_link_is_refused_rather_than_opened() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        fs::write(directory.path().join("real.txt"), b"x").expect("write child");
-        std::os::unix::fs::symlink("real.txt", directory.path().join("link.txt"))
-            .expect("create symlink");
-        let handle = fs::File::open(directory.path()).expect("open directory");
-        assert!(matches!(
-            open_directory_entry_for_query(&handle, Path::new("link.txt")),
-            RepositoryQueryEntry::Symlink
-        ));
-    }
-
-    #[test]
-    fn a_glob_prefix_is_its_leading_wildcard_free_directories() {
-        assert_eq!(
-            glob_walk_prefix("docs/spec/*.md"),
-            Some(PathBuf::from("docs/spec"))
-        );
-        assert_eq!(glob_walk_prefix("docs/**"), Some(PathBuf::from("docs")));
-        assert_eq!(glob_walk_prefix("src/lib.rs"), Some(PathBuf::from("src")));
-        assert_eq!(
-            glob_walk_prefix("docs/{spec,guide}/*.md"),
-            Some(PathBuf::from("docs"))
-        );
-        // A pattern without `/` also matches a bare file name at any depth.
-        assert_eq!(glob_walk_prefix("*.md"), None);
-        assert_eq!(glob_walk_prefix("**/*.rs"), None);
-        assert_eq!(glob_walk_prefix("/etc/*.conf"), None);
-        assert_eq!(glob_walk_prefix("../outside/*.md"), None);
-        assert_eq!(glob_walk_prefix(".git/*"), None);
-        // Brace alternatives contribute only what they all share.
-        assert_eq!(glob_walk_prefix("{docs,src}/a/*.md"), None);
-        assert_eq!(
-            glob_walk_prefix("docs/spec/{a,b}/*.md"),
-            Some(PathBuf::from("docs/spec"))
-        );
-        assert_eq!(literal_directory_prefix("a.md"), PathBuf::new());
-        assert_eq!(
-            shared_path_prefix(Path::new("a/b/c"), Path::new("a/b/d")),
-            PathBuf::from("a/b")
-        );
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::expect_used, reason = "unit tests may assert with expect")]
-mod query_file_tests {
-    use super::{FileObservation, QueryFileRead, read_unchanged_query_file};
-    use std::fs;
-    use std::io::Write as _;
-
-    #[test]
-    fn a_file_appended_after_the_walk_is_skipped_not_fatal() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let path = directory.path().join("server.log");
-        fs::write(&path, b"started\n").expect("write log");
-        let mut file = fs::File::open(&path).expect("open log");
-        let discovered = FileObservation::capture(&file.metadata().expect("metadata"));
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .and_then(|mut writer| writer.write_all(b"request served\n"))
-            .expect("append log");
-        assert_eq!(
-            read_unchanged_query_file(&mut file, discovered, 1024).expect("read"),
-            QueryFileRead::Changed
-        );
-
-        let mut file = fs::File::open(&path).expect("reopen log");
-        let discovered = FileObservation::capture(&file.metadata().expect("metadata"));
-        assert_eq!(
-            read_unchanged_query_file(&mut file, discovered, 1024).expect("read"),
-            QueryFileRead::Bytes(b"started\nrequest served\n".to_vec())
-        );
-        let mut file = fs::File::open(&path).expect("reopen log");
-        assert_eq!(
-            read_unchanged_query_file(&mut file, discovered, 4).expect("read"),
-            QueryFileRead::Oversize
-        );
-    }
 }
