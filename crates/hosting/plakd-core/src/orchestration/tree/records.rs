@@ -8,7 +8,7 @@ use super::{
 };
 
 /// What one accepted message did to the child's turn: the wire
-/// word `send_agent_message` reports back.
+/// word `message_agent` reports back.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MailDisposition {
@@ -116,10 +116,10 @@ pub struct AbandonedChildTurn {
     pub claim: plakous::agent::AbandonedTurnClaim,
 }
 
-/// One attempt of one node: the unit of status, token, and result.
-/// A `followup` opens a fresh row on the same node.
+/// One attempt of one node: the unit of status and result. A re-task opens
+/// a fresh row on the same node. Unknown fields are ignored so wait results
+/// recorded with the retired `turn_token` still decode.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AttemptRecord {
     /// Immutable schema admitted when this attempt was created.
     pub output_schema_json: String,
@@ -150,9 +150,6 @@ pub struct AttemptRecord {
     pub usage: UsageRow,
     /// The attempt's own status; the node's is derived from it.
     pub status: AttemptStatus,
-    /// The token a `submit_result` must carry; a stale one is refused, so a
-    /// turn that lost its race cannot submit over its successor.
-    pub turn_token: u64,
     /// The runtime turn currently bound to this attempt, when one is.
     pub turn_id: Option<String>,
     /// Own-position abandonment reads applied by this attempt's fold.

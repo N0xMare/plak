@@ -1,45 +1,28 @@
 //! Durable transcript facts of a wait, derived from its arguments and result.
 
-use plakd_wire_types::topology::WaitAgentRequest;
+use plakd_wire_types::topology::WaitAgentsRequest;
 use plakd_wire_types::views::transcript::WaitFacts;
 use serde_json::Value;
 
 /// The facts a wait starts with: its requested ceiling. `None` for a call
-/// that is not a wait (`wait_agent`, or a process wait).
+/// that is not a wait (`wait_agents`, or a process wait).
 pub(crate) fn wait_started(
     name: &str,
     process_label: Option<&str>,
     args: Option<&Value>,
 ) -> Option<WaitFacts> {
-    let timeout_ms =
-        if name == "wait_agent" && args.is_some_and(|args| args.get("task_ids").is_some()) {
-            // Grok's output tool over children: an omitted timeout is a snapshot.
-            Some(
-                args.and_then(|args| args.get("timeout_ms"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    .min(plakd_wire_types::topology::MAX_WAIT_TIMEOUT_MS),
-            )
-        } else if name == "wait_agent" && args.is_some_and(|args| args.get("ids").is_some()) {
-            // Pi's `wait` over children: an omitted timeout is 300000 ms.
-            Some(
-                args.and_then(|args| args.get("timeout_ms"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(plakd_wire_types::topology::DEFAULT_WAIT_TIMEOUT_MS)
-                    .min(plakd_wire_types::topology::MAX_WAIT_TIMEOUT_MS),
-            )
-        } else if name == "wait_agent" {
-            args.and_then(|args| serde_json::from_value::<WaitAgentRequest>(args.clone()).ok())
-                .and_then(|request| request.validate().ok())
-        } else if process_label == Some("process_session_wait") {
-            args.and_then(|args| {
-                ["yield_time_ms", "timeout_ms"]
-                    .iter()
-                    .find_map(|key| args.get(key).and_then(Value::as_u64))
-            })
-        } else {
-            return None;
-        };
+    let timeout_ms = if name == "wait_agents" {
+        args.and_then(|args| serde_json::from_value::<WaitAgentsRequest>(args.clone()).ok())
+            .and_then(|request| request.validate().ok())
+    } else if process_label == Some("process_session_wait") {
+        args.and_then(|args| {
+            ["yield_time_ms", "timeout_ms"]
+                .iter()
+                .find_map(|key| args.get(key).and_then(Value::as_u64))
+        })
+    } else {
+        return None;
+    };
     Some(WaitFacts {
         timeout_ms,
         ..WaitFacts::default()
@@ -60,7 +43,7 @@ pub(crate) fn wait_settled(
     let mut facts = started?;
     facts.waited_ms = waited_ms;
     if let Some(result) = result.filter(|_| succeeded) {
-        if name == "wait_agent" {
+        if name == "wait_agents" {
             agent_wake(&await_receipt(result), &mut facts);
         } else if let Some([id]) = process_ids {
             facts.woke_by =
@@ -85,7 +68,7 @@ pub(crate) fn await_receipt(result: &Value) -> std::borrow::Cow<'_, Value> {
     }
 }
 
-/// What woke a `wait_agent`, from its own result.
+/// What woke a `wait_agents`, from its own result.
 fn agent_wake(result: &Value, facts: &mut WaitFacts) {
     let rows = result
         .get("agents")

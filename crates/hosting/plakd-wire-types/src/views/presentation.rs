@@ -39,12 +39,12 @@ fn builtin_activity_label(name: &str, kind: ActivityKind) -> &'static str {
     ) {
         return "waiting";
     }
-    if name == "wait_agent" {
+    if name == "wait_agents" {
         return "waiting on agents";
     }
     if matches!(
         name,
-        "spawn_agent" | "list_agents" | "send_agent_message" | "adopt_candidate"
+        "spawn_agent" | "list_agents" | "message_agent" | "apply_agent_changes"
     ) {
         return "working";
     }

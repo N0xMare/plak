@@ -103,7 +103,7 @@ pub fn topology_registrations(
         .iter()
         .map(|contract| {
             let name = contract.name.as_str();
-            let mutating = !matches!(name, "list_agents" | "wait_agent");
+            let mutating = !matches!(name, "list_agents" | "wait_agents");
             let definition = ToolDefinition::new(
                 ToolName::new(name).map_err(|_| invalid("topology tool name is invalid"))?,
                 "plak.topology.v1",
@@ -144,12 +144,7 @@ struct LineTopologyTool {
 
 /// Decodes the model's arguments as the tree's tool request.
 fn tool_request(name: &str, arguments: &Value) -> Result<TopologyTool, serde_json::Error> {
-    let tagged = if name == "list_agents" {
-        json!({ "name": name })
-    } else {
-        json!({ "name": name, "args": arguments })
-    };
-    serde_json::from_value(tagged)
+    serde_json::from_value(json!({ "name": name, "args": arguments }))
 }
 
 fn present(reply: TopologyReply) -> Result<ToolOutcome, ToolRuntimeError> {
@@ -249,13 +244,43 @@ mod tests {
     #[test]
     fn model_arguments_decode_as_tree_requests() {
         assert!(matches!(
-            tool_request("list_agents", &json!({"include_self": true})),
-            Ok(TopologyTool::ListAgents)
+            tool_request("list_agents", &json!({})),
+            Ok(TopologyTool::ListAgents(request)) if request.page_limit() == 20
         ));
         assert!(matches!(
-            tool_request("wait_agent", &json!({"agent_ids": ["c1"]})),
-            Ok(TopologyTool::WaitAgent(_))
+            tool_request("list_agents", &json!({"include_closed": true, "limit": 5, "offset": 10})),
+            Ok(TopologyTool::ListAgents(request))
+                if request.include_closed == Some(true) && request.page_limit() == 5
         ));
-        assert!(tool_request("send_agent_message", &json!({})).is_err());
+        // The schema the model sees takes only those three; a guessed
+        // option is refused, not ignored.
+        assert!(tool_request("list_agents", &json!({"include_read": true})).is_err());
+        assert!(matches!(
+            tool_request("wait_agents", &json!({"agent_ids": ["c1"]})),
+            Ok(TopologyTool::WaitAgents(_))
+        ));
+        assert!(matches!(
+            tool_request("stop_agent", &json!({"agent_id": "c1"})),
+            Ok(TopologyTool::StopAgent(request))
+                if request.mode == crate::orchestration::protocol::StopMode::Interrupt
+        ));
+        // submit_result's arguments are the result object itself.
+        assert!(matches!(
+            tool_request("submit_result", &json!({"ok": true})),
+            Ok(TopologyTool::SubmitResult(request)) if request.output == json!({"ok": true})
+        ));
+        for retired in [
+            "send_agent_message",
+            "wait_agent",
+            "interrupt_agent",
+            "close_agent",
+            "adopt_candidate",
+            "discard_workspace",
+        ] {
+            assert!(
+                tool_request(retired, &json!({"agent_id": "c1"})).is_err(),
+                "{retired}"
+            );
+        }
     }
 }

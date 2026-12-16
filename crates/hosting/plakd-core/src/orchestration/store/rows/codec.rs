@@ -399,7 +399,8 @@ impl Row for AttemptRecord {
                 attempt.attempt_id.as_str(),
                 attempt.agent_id,
                 agent_tree_enum_text(attempt.status)?,
-                to_i64(attempt.turn_token)?,
+                // Retired submit token; the column stays for stored rows.
+                1_i64,
                 attempt.turn_id,
                 i64::from(attempt.submit_harness_nudge.rounds()),
                 attempt.candidate_id.as_ref().map(CandidateId::as_str),
@@ -464,7 +465,6 @@ impl Row for AttemptRecord {
             failure,
             usage,
             status,
-            turn_token,
             turn_id,
             applied_terminal_read_seqs,
             submit_harness_nudge,
@@ -483,7 +483,6 @@ impl Row for AttemptRecord {
             && *failure == other.failure
             && *usage == other.usage
             && *status == other.status
-            && *turn_token == other.turn_token
             && *turn_id == other.turn_id
             && *applied_terminal_read_seqs == other.applied_terminal_read_seqs
             && *submit_harness_nudge == other.submit_harness_nudge

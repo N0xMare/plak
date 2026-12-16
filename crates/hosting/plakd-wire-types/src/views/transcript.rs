@@ -288,7 +288,7 @@ pub struct ToolItem {
     /// Local-composition cell owning this row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_id: Option<String>,
-    /// Facts of a wait call: `wait_agent` or a process wait.
+    /// Facts of a wait call: `wait_agents` or a process wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<WaitFacts>,
 }

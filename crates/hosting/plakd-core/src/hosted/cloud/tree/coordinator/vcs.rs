@@ -34,7 +34,9 @@ use serde_json::{Value, json};
 
 use crate::hosted::cloud::LocalTimerKind;
 use crate::hosted::cloud::runner::{EFFECT_WINDOW_MS, Link, LinkError, RunnerRoute, digest};
-use crate::orchestration::tree::intents::{ParkedCall, VcsDispatch, VcsStageIntent, VcsStageKind};
+use crate::orchestration::tree::intents::{
+    HeldMessage, ParkedCall, VcsDispatch, VcsStageIntent, VcsStageKind,
+};
 use crate::orchestration::tree::refresh::{RefreshReport, RefreshSettled};
 use crate::orchestration::tree::{
     AttemptFailure, MintSettled, OperationRecord, StageOutcome, TopologyError, stage_outcome,
@@ -896,7 +898,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         settled: RefreshSettled,
         now: i64,
     ) -> Result<()> {
-        let Some(request) = &intent.mail else {
+        let Some(request) = intent.mail.as_ref().map(HeldMessage::request) else {
             return Ok(());
         };
         let refused = |code: TopologyErrorCode, message: &str, report: Option<&RefreshReport>| {
@@ -937,7 +939,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     let line = report.as_ref().map(RefreshReport::start_line);
                     match tree.hosted_send(
                         &caller,
-                        request,
+                        &request,
                         line.as_deref(),
                         now.max(0).unsigned_abs(),
                     ) {

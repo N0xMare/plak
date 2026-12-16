@@ -291,7 +291,7 @@ pub struct OrchestrationSnapshot {
         skip_serializing_if = "is_default_max_agents_per_cell"
     )]
     pub max_agents_per_cell: u16,
-    /// `adopt_candidate` must cite review evidence about the candidate.
+    /// Adopting a candidate must cite review evidence about it.
     /// Off by default.
     #[serde(default)]
     pub require_review_evidence: bool,
@@ -434,7 +434,7 @@ pub struct RosterInput {
     pub writer_mode: WriterMode,
     /// The five bounds as written; `freeze` clamps them.
     pub bounds: EpochBounds,
-    /// `adopt_candidate` must cite review evidence.
+    /// Adopting a candidate must cite review evidence.
     pub require_review_evidence: bool,
     /// Maximum transient continuation rounds per attempt.
     pub transient_resumes: u8,

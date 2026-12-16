@@ -190,7 +190,9 @@ fn a_dropped_flush_leaves_the_outbox_deliverable() {
             super::super::topology_call(
                 protocol,
                 "topology:x",
-                &TopologyTool::ListAgents,
+                &TopologyTool::ListAgents(
+                    crate::orchestration::protocol::ListAgentsRequest::default(),
+                ),
                 false,
                 100,
             )
@@ -233,7 +235,9 @@ fn failed_deliveries_back_off_to_the_cap_and_a_settled_one_resets() {
             super::super::topology_call(
                 protocol,
                 "topology:x",
-                &TopologyTool::ListAgents,
+                &TopologyTool::ListAgents(
+                    crate::orchestration::protocol::ListAgentsRequest::default(),
+                ),
                 false,
                 100,
             )
@@ -259,7 +263,9 @@ fn failed_deliveries_back_off_to_the_cap_and_a_settled_one_resets() {
             super::super::topology_call(
                 protocol,
                 "topology:y",
-                &TopologyTool::ListAgents,
+                &TopologyTool::ListAgents(
+                    crate::orchestration::protocol::ListAgentsRequest::default(),
+                ),
                 false,
                 100,
             )
@@ -279,7 +285,7 @@ fn a_served_topology_call_asks_for_a_detached_flush() {
     let (reply, _answer) = oneshot::channel();
     port.send_for_test(TopologyRequest {
         call: "topology:y".to_owned(),
-        tool: TopologyTool::ListAgents,
+        tool: TopologyTool::ListAgents(crate::orchestration::protocol::ListAgentsRequest::default()),
         nested: false,
         reply,
     });

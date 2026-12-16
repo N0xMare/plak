@@ -38,26 +38,40 @@ A session is created on a paired runner with an absolute workspace under one
 of that runner's roots (wire `new_session` with a `request_id`, a `runner`
 object naming the runner and its paired machine ID, a `workspace` and an
 optional `profile`). If the root template sets `runner`, it must be that
-runner. Every agent in the tree runs its `shell` tool on the same runner and
-in the same workspace as the root.
+runner. By default every agent in the tree runs its `shell` tool on the same
+runner as the root.
 
 ## Tiers
 
-`spawn_agent` takes a `tier`, clipped down to the template's `max_tier`:
+`spawn_agent` takes an optional `tier`, which defaults to the template's
+`max_tier` and is clipped down to it:
 
 | Tier | Meaning |
 | --- | --- |
-| `read_only` | Plak file writes refused. |
-| `execute` | Process tools allowed; Plak file writes refused. |
+| `read_only` | Process tools allowed; Plak file writes refused. |
 | `mutate` | File writes allowed. |
 
-By default a child shares its parent's workspace at its clipped tier, `mutate`
+A template or row that still says the retired `execute` reads as
+`read_only`. Tiers are not a sandbox: a shell can still do anything the
+runner's user can.
+
+## Workspaces and machines
+
+By default a child shares its parent's checkout at its clipped tier, `mutate`
 included. `workspace: "fork"` gives it its own copy of the parent's checkout
-instead, minted on the same runner; the child's edits stay in that copy until
-its parent adopts them. `spawn_agent` offers no `runner` or `inputs` field, and
-a spawn whose template sets `runner` or `requires_native_mint` is refused with
-`mint_unavailable`, because copies cannot move between runners yet. Tiers
-are not a sandbox: a shell can still do anything the runner's user can.
+instead, minted on the session's runner; the child's edits stay in that copy
+until its parent adopts them.
+
+`machine` places a child on another paired runner, such as `"mac"`, and then
+`workspace_path` must name an absolute directory on that runner. The child
+works in that directory directly. A fork cannot move between runners, so
+`workspace: "fork"` together with `machine` or `workspace_path` is refused
+with `cross_runner_copy_unavailable`; a machine without a path is refused with
+`runner_mismatch`, and an unpaired name with `runner_not_configured`.
+`machine: "local"` means the caller's own runner. `list_agents` and the
+client's tree view show each child's machine and workspace path. A spawn whose
+template sets `runner` or `requires_native_mint` is refused with
+`mint_unavailable`.
 
 ## The topology tools
 
@@ -66,17 +80,31 @@ A line is granted some of these tools:
 | Tool | Granted when |
 | --- | --- |
 | `spawn_agent` | The caller may spawn, depth remains, and its spawn menu is not empty. |
-| `send_agent_message`, `list_agents` | The caller may spawn or has message peers. |
-| `wait_agent`, `interrupt_agent`, `close_agent` | The caller may spawn and depth remains. |
-| `submit_result` | Every non-root agent. |
-| `adopt_candidate` | The caller's template sets `may_adopt` (always for the root). |
-| `discard_workspace` | The caller may spawn. |
+| `message_agent`, `list_agents` | The caller may spawn or has message peers. |
+| `wait_agents`, `stop_agent` | The caller may spawn and depth remains. |
+| `apply_agent_changes` | The caller may spawn; `adopt` also needs the template's `may_adopt` (always for the root). |
+| `submit_result` | A child whose parent passed an `output_schema`. |
 
-`spawn_agent` requires `template`, `prompt`, `output_schema_json` and `tier`,
-and takes an optional `description`, `workspace` and `request_key`. A repeated
-`request_key` with the same brief returns the same child instead of a second
-one; the same key on a different brief is refused. `output_schema_json` is the
-JSON schema of the child's `submit_result` object.
+`spawn_agent` requires `template` and `prompt`, and takes an optional
+`description`, `tier`, `workspace`, `machine`, `workspace_path`,
+`output_schema` and `request_key`. A repeated `request_key` with the same
+brief returns the same child instead of a second one; the same key on a
+different brief is refused.
+
+A child's result is its final message. Only when the parent passes
+`output_schema`, a JSON object schema, is the child offered `submit_result`,
+whose arguments are the result object; an invalid object is refused with
+`schema_mismatch`. A child that finishes while children of its own still run
+closes them, and its result stands.
+
+`message_agent` picks the delivery itself: a parent's message steers its
+running child, re-tasks its idle finished child on a new turn, and otherwise
+waits in the recipient's inbox. `stop_agent` interrupts a child's turn
+(`mode: "interrupt"`, the default) or closes it (`mode: "close"`);
+`discard_workspace: true` on a close also discards a forked child's copy.
+`list_agents` returns one page of at most 100 rows under a fixed byte cap,
+active agents first; closed agents appear only with `include_closed: true`,
+and `next_offset` reads the next page.
 
 A tree is at most 4 levels deep, and one agent has at most 64 live direct
 children. The tree has its own node and attempt budgets; a spawn past them is
@@ -84,9 +112,9 @@ refused with `spawn_budget`.
 
 Each topology call is keyed by its turn and provider call ID and answered from
 the tree's receipt, so a retried call never spawns twice. A parked
-`wait_agent` keeps its line in memory until the tree answers it.
+`wait_agents` keeps its line in memory until the tree answers it.
 
-Mail a child sends its parent reaches the root without a `wait_agent`: the
+Mail a child sends its parent reaches the root without a `wait_agents`: the
 root's next turn appends its unread messages to the prompt, up to the prompt
 size limit. A steer carries none. The mail stays unread until the root's line
 accepts that turn, so a withdrawn or refused turn leaves it for the next one.
@@ -95,13 +123,13 @@ accepts that turn, so a withdrawn or refused turn leaves it for the next one.
 
 When a forked child's attempt ends, the tree seals its copy into a candidate
 and its result mail names it (`"candidate": "cand-..."`). A child that changed
-nothing seals to no candidate. `adopt_candidate` lands a candidate from the
-caller's subtree on the caller's own checkout as uncommitted changes and lists
-the changed files. If the candidate conflicts with the checkout, the call
+nothing seals to no candidate. `apply_agent_changes` with `action: "adopt"`
+lands the child's latest unadopted candidate on the caller's own checkout as
+uncommitted changes and lists the changed files. If the candidate conflicts with the checkout, the call
 returns `outcome: "refused"` with `merge_conflict` and the conflicting paths,
 and changes nothing: the checkout and the child's copy stay as they were.
 `revert` and `accept_conflicts` are not available on a hosted tree.
-`discard_workspace` removes a child's copy (`ws-<agent>`) and drops its
+`action: "discard"` removes a child's copy (`ws-<agent>`) and drops its
 unadopted candidates.
 
 Adopt and discard calls wait until the runner answers. If the runner restarts
@@ -112,7 +140,9 @@ removed once its work is sealed; its candidates stay adoptable.
 
 ## What a child sees
 
-- The prompt and output schema its parent passed.
+- The prompt its parent passed, and the result schema when there is one.
+- Where it works: its parent's checkout, its own fork, or a directory on a
+  named machine.
 - Its own template's binding: account, model, effort and tier. A child does
   not inherit its parent's model.
 - Its own template's spawn menu.

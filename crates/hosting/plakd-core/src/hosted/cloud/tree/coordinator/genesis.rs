@@ -271,10 +271,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .root_template
                 .clone(),
         };
-        let runner = ProductTransaction::new(tx, tree)
-            .session(&ProductTransaction::new(tx, tree).root_session_id()?)?
-            .and_then(|session| session.runner)
-            .map(|runner| runner.name);
+        // A child spawned onto another paired runner is created there.
+        let session_runner = Self::runner_name(tx, tree)?;
+        let runner = tree
+            .hosted_machine(id, session_runner.as_deref())
+            .map(str::to_owned);
         let tools = tree.line_tool_contracts(id).map_err(topology_error)?;
         let line = node
             .line_id

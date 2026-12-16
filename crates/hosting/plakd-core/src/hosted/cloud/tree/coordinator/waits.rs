@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::hosted::cloud::{LocalTimerKind, Timer};
 use crate::hosted::sessions::digest_parts;
 use crate::orchestration::protocol::{
-    AttemptStatus, MessagePriority, MessagePurpose, NodeStatus, WaitAgentRequest,
+    AttemptStatus, MessagePriority, MessagePurpose, NodeStatus, WaitAgentsRequest,
 };
 use crate::orchestration::tree::{MailRecord, OperationRecord, TopologyError};
 
@@ -19,10 +19,10 @@ use crate::hosted::cloud::line::topology::call_identity;
 pub(super) const WAIT: &str = "hosted_wait";
 pub(super) const TOPOLOGY: &str = "hosted_topology";
 
-/// What a cell's parked `wait_agent` answers when the turn that sent it
+/// What a cell's parked `wait_agents` answers when the turn that sent it
 /// ended.
-const WAIT_TURN_ENDED: &str = "the turn that sent this wait_agent ended, so the wait was \
-    abandoned; the agents' results reach you as messages, and wait_agent can be called again";
+const WAIT_TURN_ENDED: &str = "the turn that sent this wait_agents ended, so the wait was \
+    abandoned; the agents' results reach you as messages, and wait_agents can be called again";
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct ReceiptScope {
@@ -83,7 +83,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tree: &mut ProductAgentTree,
         line: &NodeLineId,
         call: &TopologyCall,
-        request: &WaitAgentRequest,
+        request: &WaitAgentsRequest,
         record: &mut OperationRecord,
         now: i64,
     ) -> Result<std::result::Result<Option<Value>, TopologyError>> {

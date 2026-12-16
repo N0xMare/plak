@@ -11,10 +11,10 @@
 use serde::Serialize;
 
 use crate::topology::{
-    AdoptCandidateRequest, AdoptOutcome, AttemptId, AttemptScopedRequest, CandidateId, Delegation,
-    INVOKE_TOOL_NAMES, ListAgentsRequest, MessagePriority, MessagePurpose, SendAgentMessageRequest,
-    SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, TemplateName, Tier, TopologyErrorCode,
-    WaitAgentRequest, WorkspaceIdRequest,
+    AdoptOutcome, AgentChangesAction, ApplyAgentChangesRequest, AttemptId, AttemptScopedRequest,
+    CandidateId, Delegation, INVOKE_TOOL_NAMES, ListAgentsRequest, MessageAgentRequest,
+    MessagePriority, MessagePurpose, SpawnAgentRequest, SpawnWorkspace, StopAgentRequest, StopMode,
+    SubmitResultRequest, TemplateName, Tier, TopologyErrorCode, WaitAgentsRequest,
 };
 
 /// identity golden: a change here is a wire/durable-format change and needs the
@@ -26,52 +26,52 @@ use crate::topology::{
 const TOPOLOGY_PAYLOAD_PINS: &[(&str, &str)] = &[
     (
         "spawn_agent/full",
-        r#"{"template":"review","description":"reviewer","prompt":"review the diff","output_schema_json":"{}","tier":"read_only","inputs":["cand-a2-1"],"request_key":"k1"}"#,
+        r#"{"template":"review","description":"reviewer","prompt":"review the diff","output_schema":"{}","tier":"read_only","workspace":"fork","machine":"tars1","workspace_path":"/work/repo","request_key":"k1"}"#,
     ),
     (
         "spawn_agent/minimal",
-        r#"{"template":"review","description":"reviewer","prompt":"review the diff","output_schema_json":"{}","tier":"mutate"}"#,
+        r#"{"template":"review","description":"","prompt":"review the diff"}"#,
     ),
     (
-        "send_agent_message/full",
-        r#"{"agent_id":"a2","message":"follow up","purpose":"reply","priority":"urgent","in_reply_to":"m1","output_schema_json":"{}"}"#,
+        "message_agent/full",
+        r#"{"agent_id":"a2","message":"follow up","purpose":"reply","in_reply_to":"m1","refresh":false}"#,
     ),
     (
-        "send_agent_message/refresh",
-        r#"{"refresh":false,"agent_id":"a2","message":"follow up","purpose":"followup","priority":null,"in_reply_to":null}"#,
+        "message_agent/minimal",
+        r#"{"agent_id":"a2","message":"follow up"}"#,
     ),
     (
         "list_agents/full",
-        r#"{"include_self":true,"include_completed":true}"#,
+        r#"{"include_closed":true,"limit":50,"offset":20}"#,
     ),
+    ("list_agents/minimal", "{}"),
     (
-        "list_agents/minimal",
-        r#"{"include_self":null,"include_completed":null}"#,
-    ),
-    (
-        "wait_agent/full",
+        "wait_agents/full",
         r#"{"agent_ids":["a2"],"timeout_ms":1000}"#,
     ),
-    ("wait_agent/minimal", r#"{"timeout_ms":null}"#),
+    ("wait_agents/minimal", r#"{"timeout_ms":null}"#),
+    (
+        "stop_agent/full",
+        r#"{"agent_id":"a2","mode":"close","discard_workspace":true}"#,
+    ),
+    (
+        "stop_agent/minimal",
+        r#"{"agent_id":"a2","mode":"interrupt"}"#,
+    ),
     (
         "attempt_scoped/full",
         r#"{"agent_id":"a2","expected_attempt_id":"a2-a1"}"#,
     ),
     ("attempt_scoped/minimal", r#"{"agent_id":"a2"}"#),
     (
-        "submit_result",
-        r#"{"turn_token":1,"output_json":"{\"ok\":true}"}"#,
+        "apply_agent_changes/adopt",
+        r#"{"agent_id":"a2","action":"adopt"}"#,
     ),
-    ("workspace_id", r#"{"workspace_id":"w1"}"#),
     (
-        "adopt_candidate/full",
-        r#"{"accept_conflicts":true,"candidate_id":"cand-a2-1","expected_target":"0000000000000000000000000000000000000000","evidence":["a3-1"]}"#,
+        "apply_agent_changes/discard",
+        r#"{"agent_id":"a2","action":"discard"}"#,
     ),
-    ("adopt_candidate/minimal", r#"{"candidate_id":"cand-a2-1"}"#),
-    (
-        "adopt_candidate/revert",
-        r#"{"revert":true,"candidate_id":"cand-a2-1"}"#,
-    ),
+    ("submit_result", r#"{"ok":true}"#),
     (
         "adopt_outcome",
         r#"{"candidate_id":"cand-a2-1","target_before":"0000000000000000000000000000000000000000","target_after":"1111111111111111111111111111111111111111","files_changed":3}"#,
@@ -87,9 +87,9 @@ const TOPOLOGY_PAYLOAD_PINS: &[(&str, &str)] = &[
 const CLOSED_VOCABULARY_PINS: &[(&str, &str)] = &[
     (
         "invoke_tool_names",
-        "spawn_agent,list_agents,send_agent_message,wait_agent,interrupt_agent,close_agent,recover_agent,submit_result,adopt_candidate,discard_workspace",
+        "spawn_agent,message_agent,wait_agents,list_agents,stop_agent,recover_agent,apply_agent_changes,submit_result",
     ),
-    ("tier", "read_only,execute,mutate"),
+    ("tier", "read_only,mutate"),
     ("delegation", "explicit,proactive"),
     (
         "message_purpose",
@@ -98,7 +98,7 @@ const CLOSED_VOCABULARY_PINS: &[(&str, &str)] = &[
     ("message_priority", "deferred,urgent"),
     (
         "topology_error_codes",
-        "unknown_field,schema_mismatch,bound_exceeded,grant_denied,self_send,recipient_closed,recipient_attempt_terminal,recipient_recovery_required,reply_invalid,mailbox_full,spawn_budget,capacity,storage_low,request_key_conflict,depth_exhausted,template_not_spawnable,template_unknown,mint_unavailable,mint_hook_failed,input_not_sealed,workspace_identity_mismatch,workspace_recovery_required,workspace_not_owned,workspace_referenced,model_not_admitted,submit_root_forbidden,submit_stale_token,submit_duplicate_conflict,live_work,tree_restored_paused,operation_recovery_required,candidate_unknown,not_sealed,not_authorized,evidence_mismatch,target_changed,merge_conflict,adopt_not_applicable,discard_not_applicable,followup_not_idle,followup_closed,followup_binding_changed,followup_recovery_required,followup_workspace_gone,quota_blocked,attempt_mismatch,no_pending_children,wait_caller_settled,recovery_lease_held,recovery_owner_live,recovery_storage_unavailable,recovery_effect_evidence_refused,recovery_vcs_ambiguous,recovery_session_unavailable,runner_mismatch,runner_not_configured,runner_unreachable,cross_runner_copy_unavailable",
+        "unknown_field,schema_mismatch,bound_exceeded,grant_denied,self_send,recipient_closed,recipient_attempt_terminal,recipient_recovery_required,reply_invalid,mailbox_full,spawn_budget,capacity,storage_low,request_key_conflict,depth_exhausted,template_not_spawnable,template_unknown,mint_unavailable,mint_hook_failed,input_not_sealed,workspace_identity_mismatch,workspace_recovery_required,workspace_not_owned,workspace_referenced,model_not_admitted,submit_root_forbidden,submit_duplicate_conflict,live_work,tree_restored_paused,operation_recovery_required,candidate_unknown,not_sealed,not_authorized,evidence_mismatch,target_changed,merge_conflict,adopt_not_applicable,discard_not_applicable,followup_not_idle,followup_closed,followup_binding_changed,followup_recovery_required,followup_workspace_gone,quota_blocked,attempt_mismatch,no_pending_children,wait_caller_settled,recovery_lease_held,recovery_owner_live,recovery_storage_unavailable,recovery_effect_evidence_refused,recovery_vcs_ambiguous,recovery_session_unavailable,runner_mismatch,runner_not_configured,runner_unreachable,cross_runner_copy_unavailable",
     ),
 ];
 
@@ -148,208 +148,153 @@ fn template(name: &str) -> TemplateName {
 fn wire_identity_topology_payloads_are_pinned() {
     let mut rows = Vec::new();
     let mut failures = Vec::new();
-
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "spawn_agent/full",
-        &encoded(&SpawnAgentRequest {
-            template: template("review"),
-            description: "reviewer".into(),
-            prompt: "review the diff".into(),
-            output_schema_json: "{}".into(),
-            tier: Tier::ReadOnly,
-            workspace: SpawnWorkspace::Inherit,
-            runner: None,
-            inputs: Some(vec!["cand-a2-1".into()]),
-            request_key: Some("k1".into()),
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "spawn_agent/minimal",
-        &encoded(&SpawnAgentRequest {
-            template: template("review"),
-            description: "reviewer".into(),
-            prompt: "review the diff".into(),
-            output_schema_json: "{}".into(),
-            tier: Tier::Mutate,
-            workspace: SpawnWorkspace::Inherit,
-            runner: None,
-            inputs: None,
-            request_key: None,
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "send_agent_message/full",
-        &encoded(&SendAgentMessageRequest {
-            acknowledge_recovery: None,
-            refresh: None,
-            agent_id: "a2".into(),
-            message: "follow up".into(),
-            purpose: Some(MessagePurpose::Reply),
-            priority: Some(MessagePriority::Urgent),
-            in_reply_to: Some("m1".into()),
-            output_schema_json: Some("{}".into()),
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "send_agent_message/refresh",
-        &encoded(&SendAgentMessageRequest {
-            acknowledge_recovery: None,
-            refresh: Some(false),
-            agent_id: "a2".into(),
-            message: "follow up".into(),
-            purpose: Some(MessagePurpose::Followup),
-            priority: None,
-            in_reply_to: None,
-            output_schema_json: None,
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "list_agents/full",
-        &encoded(&ListAgentsRequest {
-            include_read: None,
-            include_self: Some(true),
-            include_completed: Some(true),
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "list_agents/minimal",
-        &encoded(&ListAgentsRequest {
-            include_read: None,
-            include_self: None,
-            include_completed: None,
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "wait_agent/full",
-        &encoded(&WaitAgentRequest {
-            agent_ids: Some(vec!["a2".into()]),
-            timeout_ms: Some(1_000),
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "wait_agent/minimal",
-        &encoded(&WaitAgentRequest {
-            agent_ids: None,
-            timeout_ms: None,
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "attempt_scoped/full",
-        &encoded(&AttemptScopedRequest {
-            agent_id: "a2".into(),
-            expected_attempt_id: Some(AttemptId::new("a2", 1)),
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "attempt_scoped/minimal",
-        &encoded(&AttemptScopedRequest {
-            agent_id: "a2".into(),
-            expected_attempt_id: None,
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "submit_result",
-        &encoded(&SubmitResultRequest {
-            turn_token: 1,
-            output_json: r#"{"ok":true}"#.into(),
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "workspace_id",
-        &encoded(&WorkspaceIdRequest {
-            workspace_id: "w1".into(),
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "adopt_candidate/full",
-        &encoded(&AdoptCandidateRequest {
-            revert: false,
-            accept_conflicts: true,
-            candidate_id: CandidateId::from_persisted("cand-a2-1".to_owned()),
-            expected_target: Some("0".repeat(40)),
-            evidence: Some(vec!["a3-1".into()]),
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "adopt_candidate/minimal",
-        &encoded(&AdoptCandidateRequest {
-            revert: false,
-            accept_conflicts: false,
-            candidate_id: CandidateId::from_persisted("cand-a2-1".to_owned()),
-            expected_target: None,
-            evidence: None,
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "adopt_candidate/revert",
-        &encoded(&AdoptCandidateRequest {
-            revert: true,
-            accept_conflicts: false,
-            candidate_id: CandidateId::from_persisted("cand-a2-1".to_owned()),
-            expected_target: None,
-            evidence: None,
-        }),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        TOPOLOGY_PAYLOAD_PINS,
-        "adopt_outcome",
-        &encoded(&AdoptOutcome {
-            reverted: false,
-            candidate_id: CandidateId::from_persisted("cand-a2-1".to_owned()),
-            target_before: "0".repeat(40),
-            target_after: "1".repeat(40),
-            files_changed: 3,
-            files: Vec::new(),
-            files_truncated: false,
-        }),
-    );
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "spawn_agent/full",
+            encoded(&SpawnAgentRequest {
+                template: template("review"),
+                description: "reviewer".into(),
+                prompt: "review the diff".into(),
+                output_schema: Some("{}".into()),
+                tier: Some(Tier::ReadOnly),
+                workspace: SpawnWorkspace::Fork,
+                machine: Some("tars1".into()),
+                workspace_path: Some("/work/repo".into()),
+                request_key: Some("k1".into()),
+            }),
+        ),
+        (
+            "spawn_agent/minimal",
+            encoded(&SpawnAgentRequest {
+                template: template("review"),
+                description: String::new(),
+                prompt: "review the diff".into(),
+                output_schema: None,
+                tier: None,
+                workspace: SpawnWorkspace::Inherit,
+                machine: None,
+                workspace_path: None,
+                request_key: None,
+            }),
+        ),
+        (
+            "message_agent/full",
+            encoded(&MessageAgentRequest {
+                agent_id: "a2".into(),
+                message: "follow up".into(),
+                purpose: Some(MessagePurpose::Reply),
+                in_reply_to: Some("m1".into()),
+                refresh: Some(false),
+            }),
+        ),
+        (
+            "message_agent/minimal",
+            encoded(&MessageAgentRequest {
+                agent_id: "a2".into(),
+                message: "follow up".into(),
+                purpose: None,
+                in_reply_to: None,
+                refresh: None,
+            }),
+        ),
+        (
+            "list_agents/full",
+            encoded(&ListAgentsRequest {
+                include_closed: Some(true),
+                limit: Some(50),
+                offset: Some(20),
+            }),
+        ),
+        (
+            "list_agents/minimal",
+            encoded(&ListAgentsRequest::default()),
+        ),
+        (
+            "wait_agents/full",
+            encoded(&WaitAgentsRequest {
+                agent_ids: Some(vec!["a2".into()]),
+                timeout_ms: Some(1_000),
+            }),
+        ),
+        (
+            "wait_agents/minimal",
+            encoded(&WaitAgentsRequest {
+                agent_ids: None,
+                timeout_ms: None,
+            }),
+        ),
+        (
+            "stop_agent/full",
+            encoded(&StopAgentRequest {
+                agent_id: "a2".into(),
+                mode: StopMode::Close,
+                discard_workspace: Some(true),
+            }),
+        ),
+        (
+            "stop_agent/minimal",
+            encoded(&StopAgentRequest {
+                agent_id: "a2".into(),
+                mode: StopMode::Interrupt,
+                discard_workspace: None,
+            }),
+        ),
+        (
+            "attempt_scoped/full",
+            encoded(&AttemptScopedRequest {
+                agent_id: "a2".into(),
+                expected_attempt_id: Some(AttemptId::new("a2", 1)),
+            }),
+        ),
+        (
+            "attempt_scoped/minimal",
+            encoded(&AttemptScopedRequest {
+                agent_id: "a2".into(),
+                expected_attempt_id: None,
+            }),
+        ),
+        (
+            "apply_agent_changes/adopt",
+            encoded(&ApplyAgentChangesRequest {
+                agent_id: "a2".into(),
+                action: AgentChangesAction::Adopt,
+            }),
+        ),
+        (
+            "apply_agent_changes/discard",
+            encoded(&ApplyAgentChangesRequest {
+                agent_id: "a2".into(),
+                action: AgentChangesAction::Discard,
+            }),
+        ),
+        (
+            "submit_result",
+            encoded(&SubmitResultRequest {
+                output: serde_json::json!({"ok": true}),
+            }),
+        ),
+        (
+            "adopt_outcome",
+            encoded(&AdoptOutcome {
+                reverted: false,
+                candidate_id: CandidateId::from_persisted("cand-a2-1".to_owned()),
+                target_before: "0".repeat(40),
+                target_after: "1".repeat(40),
+                files_changed: 3,
+                files: Vec::new(),
+                files_truncated: false,
+            }),
+        ),
+    ];
+    for (case, actual) in &cases {
+        check(
+            &mut failures,
+            &mut rows,
+            TOPOLOGY_PAYLOAD_PINS,
+            case,
+            actual,
+        );
+    }
 
     report(
         "topology payload",
@@ -391,7 +336,7 @@ fn wire_identity_closed_vocabularies_are_pinned() {
         &mut rows,
         CLOSED_VOCABULARY_PINS,
         "tier",
-        &joined(&[Tier::ReadOnly, Tier::Execute, Tier::Mutate]),
+        &joined(&[Tier::ReadOnly, Tier::Mutate]),
     );
     check(
         &mut failures,
@@ -456,7 +401,6 @@ fn wire_identity_closed_vocabularies_are_pinned() {
             TopologyErrorCode::WorkspaceReferenced,
             TopologyErrorCode::ModelNotAdmitted,
             TopologyErrorCode::SubmitRootForbidden,
-            TopologyErrorCode::SubmitStaleToken,
             TopologyErrorCode::SubmitDuplicateConflict,
             TopologyErrorCode::LiveWork,
             TopologyErrorCode::TreeRestoredPaused,

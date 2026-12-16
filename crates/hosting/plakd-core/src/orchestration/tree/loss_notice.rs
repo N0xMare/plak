@@ -24,7 +24,7 @@ fn notice_element(agent_id: &str, continuation: &str) -> String {
 }
 
 fn more_line(more: usize) -> String {
-    format!("{more} more sub-agents were interrupted the same way; wait_agent lists each.")
+    format!("{more} more sub-agents were interrupted the same way; wait_agents lists each.")
 }
 
 /// What a command's trailing loss notice named, for a transcript row.

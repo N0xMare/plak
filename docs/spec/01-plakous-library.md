@@ -4866,7 +4866,7 @@ registry, stop at host quit, and settle on the next open. Same-branch reopen
 transfers live jobs with their numbers intact; loss of registry authority on a
 process crash settles them as OutcomeUnknown. Only attempt end (Completed,
 completed_without_submission, Failed, Blocked, Cancelled), a failed turn
-requiring recovery, and close_agent stop a child's jobs. Recovery-required child
+requiring recovery, and closing a child stop its jobs. Recovery-required child
 failure stops jobs with attempt-end attribution before parking or releasing its
 owner. Terminal snapshots remain available for durable reconciliation even if
 the failed runtime cannot publish.

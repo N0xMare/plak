@@ -24,16 +24,14 @@ use plakd_wire_types::views::presentation::ActivityKind;
 const LOCAL_COMPOSITION_MARKERS: [&str; 3] = ["exec", "exec_js", "exec_py"];
 
 /// Canonical topology tools that act on the agent tree.
-const TOPOLOGY_TOOLS: [&str; 10] = [
+const TOPOLOGY_TOOLS: [&str; 8] = [
     "spawn_agent",
-    "send_agent_message",
-    "wait_agent",
-    "interrupt_agent",
-    "close_agent",
+    "message_agent",
+    "wait_agents",
+    "stop_agent",
+    "apply_agent_changes",
     "recover_agent",
     "submit_result",
-    "adopt_candidate",
-    "discard_workspace",
     "stop_all",
 ];
 

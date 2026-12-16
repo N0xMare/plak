@@ -299,13 +299,9 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
         // The three read-side topology tools carry §5.2 subjects too. Left
         // to the generic fallback they rendered as a bare tool name, because
         // none of their arguments is `path`/`query`/`prompt`/`url`.
-        "wait_agent" => {
-            // Grok's output tool names its children among `task_ids`, pi's
-            // `wait` among `ids`.
+        "wait_agents" => {
             let ids = obj
                 .get("agent_ids")
-                .or_else(|| obj.get("task_ids"))
-                .or_else(|| obj.get("ids"))
                 .and_then(serde_json::Value::as_array)
                 .map(|ids| {
                     ids.iter()
@@ -321,11 +317,15 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
             })
         }
         "list_agents" => Some("agents".to_owned()),
-        "send_agent_message" => first_str(&["agent_id"]),
-        "close_agent" | "interrupt_agent" | "recover_agent" | "discard_workspace" => {
-            first_str(&["agent_id", "task_id", "id"])
-        }
-        "adopt_candidate" => first_str(&["candidate_id"]),
+        "message_agent" | "recover_agent" => first_str(&["agent_id"]),
+        "stop_agent" => first_str(&["agent_id"]).map(|id| match first_str(&["mode"]) {
+            Some(mode) if mode == "close" => format!("{id} · close"),
+            _ => id,
+        }),
+        "apply_agent_changes" => first_str(&["agent_id"]).map(|id| match first_str(&["action"]) {
+            Some(action) => format!("{id} · {action}"),
+            None => id,
+        }),
         // A `wait*` continuation names the cell it resumes and the bound it
         // waits under; the Compose row keeps the counts.
         "wait" | "wait_js" | "wait_py" => {

@@ -12968,15 +12968,10 @@
       "type": "object"
     },
     "Tier": {
-      "description": "Spawn capability ceiling. Checkout is `workspace` on the spawn, not a\nside effect of tier: `read_only` refuses Plak file writes, `execute`\nallows process tools, `mutate` allows file writes.",
+      "description": "Spawn capability ceiling. Checkout is `workspace` on the spawn, not a\nside effect of tier: `read_only` refuses Plak file writes and `mutate`\nallows them. Both allow process tools, so a tier is not a sandbox.\n\nThe retired `execute` tier, which behaved as `read_only`, still reads as\n`read_only` from rows and settings written before it was removed.",
       "oneOf": [
         {
           "const": "read_only",
-          "description": "Process tools allowed; Plak file writes refused.",
-          "type": "string"
-        },
-        {
-          "const": "execute",
           "description": "Process tools allowed; Plak file writes refused.",
           "type": "string"
         },
@@ -13501,7 +13496,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Facts of a wait call: `wait_agent` or a process wait."
+              "description": "Facts of a wait call: `wait_agents` or a process wait."
             }
           },
           "required": [
@@ -14661,7 +14656,7 @@
               "type": "null"
             }
           ],
-          "description": "Facts of a wait call: `wait_agent` or a process wait."
+          "description": "Facts of a wait call: `wait_agents` or a process wait."
         }
       },
       "required": [
@@ -14903,7 +14898,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Facts of a wait call: `wait_agent` or a process wait."
+              "description": "Facts of a wait call: `wait_agents` or a process wait."
             }
           },
           "required": [

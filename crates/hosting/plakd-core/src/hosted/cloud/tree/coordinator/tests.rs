@@ -21,8 +21,8 @@ use crate::hosted::sessions::projector::{
 };
 use crate::orchestration::epoch::{OrchestrationSnapshot, RosterInput};
 use crate::orchestration::protocol::{
-    AttemptScopedRequest, SendAgentMessageRequest, SpawnAgentRequest, SpawnWorkspace, Tier,
-    WaitAgentRequest,
+    ListAgentsRequest, MessageAgentRequest, SpawnAgentRequest, SpawnWorkspace, StopAgentRequest,
+    StopMode, Tier, WaitAgentsRequest,
 };
 use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
 
@@ -201,11 +201,16 @@ fn tool(
     .settlement
 }
 
-fn scope() -> AttemptScopedRequest {
-    AttemptScopedRequest {
+fn stop(mode: StopMode) -> TopologyTool {
+    TopologyTool::StopAgent(StopAgentRequest {
         agent_id: "c1".to_owned(),
-        expected_attempt_id: None,
-    }
+        mode,
+        discard_workspace: None,
+    })
+}
+
+fn list() -> TopologyTool {
+    TopologyTool::ListAgents(ListAgentsRequest::default())
 }
 
 fn spawn() -> TopologyTool {
@@ -213,11 +218,11 @@ fn spawn() -> TopologyTool {
         template: crate::orchestration::protocol::TemplateName::parse("review").unwrap(),
         description: "review".to_owned(),
         prompt: "review this".to_owned(),
-        output_schema_json: r#"{"type":"object","properties":{}}"#.to_owned(),
-        tier: Tier::ReadOnly,
+        output_schema: Some(r#"{"type":"object","properties":{}}"#.to_owned()),
+        tier: Some(Tier::ReadOnly),
         workspace: SpawnWorkspace::Inherit,
-        runner: None,
-        inputs: None,
+        machine: None,
+        workspace_path: None,
         request_key: None,
     })
 }
@@ -239,15 +244,12 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     let tree = reopen(dir, 30);
     assert_eq!(tool(&tree, 2, "spawn", spawn()), receipt);
     tree.store.assert_hosted_baseline().unwrap();
-    let mail = TopologyTool::SendAgentMessage(SendAgentMessageRequest {
+    let mail = TopologyTool::MessageAgent(MessageAgentRequest {
         agent_id: "c1".to_owned(),
         message: "review the test".to_owned(),
         purpose: None,
-        priority: None,
         in_reply_to: None,
-        output_schema_json: None,
         refresh: None,
-        acknowledge_recovery: None,
     });
     // A parent's mail reaches a child that has not started; it waits in
     // the child's inbox, deferred, rather than steering a turn.
@@ -257,7 +259,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             && body["result"]["message_id"] == "m1"
     ));
     let tree = reopen(dir, 110);
-    let wait = TopologyTool::WaitAgent(WaitAgentRequest {
+    let wait = TopologyTool::WaitAgents(WaitAgentsRequest {
         agent_ids: Some(vec!["c1".to_owned()]),
         timeout_ms: Some(1_000),
     });
@@ -266,10 +268,16 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     let command: CommandEffect = decode(&start.envelope.body).unwrap();
     // The parent's mail sent before the start rides on the first turn.
     assert_eq!(command.command.message_ids, ["m1"]);
-    // The child's first Start is its assignment, with the token submit_result echoes.
+    // The child's first Start is its assignment: its shared checkout and
+    // its result schema, with no token to echo.
     assert!(
         command.command.text.contains("Prompt: review this")
-            && command.command.text.contains("Turn token: 1"),
+            && command
+                .command
+                .text
+                .contains("Workspace: /checkout (your parent's checkout, shared)")
+            && command.command.text.contains("Result schema:")
+            && !command.command.text.contains("Turn token"),
         "{}",
         command.command.text
     );
@@ -321,7 +329,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     let tree = reopen(dir, 140);
     // Only the child runs a turn, and the session reads busy.
     assert_eq!(busy(&tree), json!(true));
-    let TopologyTool::SendAgentMessage(mut mail) = mail else {
+    let TopologyTool::MessageAgent(mut mail) = mail else {
         unreachable!()
     };
     mail.agent_id = ID.to_owned();
@@ -333,7 +341,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             TreeRequest::Topology(TopologyCall {
                 call: call.into(),
                 attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
-                tool: TopologyTool::SendAgentMessage(mail),
+                tool: TopologyTool::MessageAgent(mail),
                 nested: false,
             }),
             140,
@@ -395,7 +403,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         })
         .unwrap();
     let tree = reopen(dir, 143);
-    tool(&tree, 6, "interrupt", TopologyTool::InterruptAgent(scope()));
+    tool(&tree, 6, "interrupt", stop(StopMode::Interrupt));
     let interrupt = tree.alarm(140).unwrap().remove(0);
     assert_eq!(
         decode::<LineControl>(&interrupt.envelope.body).unwrap(),
@@ -449,10 +457,10 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             && body["result"]["mail"] == json!([])
     ));
     assert!(matches!(
-        tool(&tree, 9, "bare-wait", TopologyTool::WaitAgent(WaitAgentRequest { agent_ids: None, timeout_ms: Some(1_000) })),
+        tool(&tree, 9, "bare-wait", TopologyTool::WaitAgents(WaitAgentsRequest { agent_ids: None, timeout_ms: Some(1_000) })),
         Settlement::Applied(body) if body["code"] == "no_pending_children"
     ));
-    tool(&tree, 10, "close", TopologyTool::CloseAgent(scope()));
+    tool(&tree, 10, "close", stop(StopMode::Close));
     let tree = reopen(dir, 170);
     let close = tree
         .alarm(170)
@@ -626,7 +634,7 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
     let make_call = |call| TopologyCall {
         call,
         attempt: None,
-        tool: TopologyTool::ListAgents,
+        tool: list(),
         nested: false,
     };
     tree.store
@@ -695,7 +703,7 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
         Settlement::Applied(json!(3))
     );
     assert!(
-        matches!(tool(&tree, 3, "freed-by-history", TopologyTool::ListAgents), Settlement::Applied(body) if body["kind"] == "completed")
+        matches!(tool(&tree, 3, "freed-by-history", list()), Settlement::Applied(body) if body["kind"] == "completed")
     );
     assert_eq!(
         facts(
@@ -743,7 +751,7 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
         Settlement::Applied(json!(5))
     );
     assert!(
-        matches!(tool(&tree, 6, "new-turn", TopologyTool::ListAgents), Settlement::Applied(body) if body["kind"] == "completed")
+        matches!(tool(&tree, 6, "new-turn", list()), Settlement::Applied(body) if body["kind"] == "completed")
     );
     assert_eq!(
         tree.store
@@ -925,12 +933,12 @@ fn interrupt_and_close_before_genesis_never_start_the_child() {
     tool(&tree, 1, "spawn", spawn());
     drop(tree);
     let tree = reopen(dir, 20);
-    tool(&tree, 2, "interrupt", TopologyTool::InterruptAgent(scope()));
+    tool(&tree, 2, "interrupt", stop(StopMode::Interrupt));
     assert_eq!(
         tree.attach("c1", None).unwrap().unwrap().roster[1].status,
         crate::orchestration::protocol::NodeStatus::Interrupted
     );
-    tool(&tree, 3, "close", TopologyTool::CloseAgent(scope()));
+    tool(&tree, 3, "close", stop(StopMode::Close));
     assert_eq!(
         tree.attach("c1", None).unwrap().unwrap().roster[1].status,
         crate::orchestration::protocol::NodeStatus::Closed
@@ -1061,35 +1069,57 @@ fn spawn_agent_offers_only_the_fields_a_hosted_spawn_admits() {
         fields,
         [
             "description",
-            "output_schema_json",
+            "machine",
+            "output_schema",
             "prompt",
             "request_key",
             "template",
             "tier",
-            "workspace"
+            "workspace",
+            "workspace_path",
         ]
     );
+    // Only the brief is required: tier, workspace and the result schema
+    // all have defaults.
+    assert_eq!(spawn.schema["required"], json!(["template", "prompt"]));
     assert_eq!(spawn.schema["additionalProperties"], json!(false));
     assert_eq!(
         spawn.schema["properties"]["tier"]["enum"],
-        json!(["read_only", "execute", "mutate"])
+        json!(["read_only", "mutate"])
     );
     assert_eq!(
         spawn.schema["properties"]["workspace"]["enum"],
         json!(["inherit", "fork"])
     );
     assert!(spawn.description.contains("workspace=fork"));
-    for refused in ["pass runner", "{runners}"] {
+    assert!(spawn.description.contains("final message is its result"));
+    for retired in ["output_schema_json", "turn_token", "execute", "wait_agent "] {
         assert!(
-            !spawn.description.contains(refused),
-            "{refused}: {}",
+            !spawn.description.contains(retired),
+            "{retired}: {}",
             spawn.description
         );
     }
 }
 
+/// The machine a spawned child's line is created on, from its Create.
+fn created_on(tree: &TreeCoordinator<NativeDatabase>, now: i64, agent: &str) -> Option<String> {
+    let line = line_for_node(ID, agent).unwrap();
+    tree.alarm(now)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.envelope.stream.dst == line_object(&line))
+        .find_map(
+            |delivery| match decode::<LineControl>(&delivery.envelope.body) {
+                Ok(LineControl::Create { runner, .. }) => Some(runner),
+                _ => None,
+            },
+        )
+        .flatten()
+}
+
 #[test]
-fn a_mutate_child_shares_or_forks_the_callers_workspace_and_only_another_runner_is_refused() {
+fn a_child_shares_or_forks_on_the_callers_runner_or_works_in_a_directory_on_a_paired_machine() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let tree = reopen(dir, 10);
@@ -1102,26 +1132,22 @@ fn a_mutate_child_shares_or_forks_the_callers_workspace_and_only_another_runner_
         .requires_native_mint = true;
     create_with(&tree, None, roster);
     drain(&tree, dir, 10);
-    let request = |tier, workspace, runner: Option<&str>| {
-        let mut request = SpawnAgentRequest::test_named("implement", tier, "fix", "fix the bug");
+    tree.pair_machines(["fixture".to_owned(), "mac".to_owned()].into());
+    let request = |workspace, machine: Option<&str>, path: Option<&str>| {
+        let mut request =
+            SpawnAgentRequest::test_named("implement", Tier::Mutate, "fix", "fix the bug");
         request.workspace = workspace;
-        request.runner = runner.map(str::to_owned);
+        request.machine = machine.map(str::to_owned);
+        request.workspace_path = path.map(str::to_owned);
         TopologyTool::SpawnAgent(request)
     };
-    let refused = |seq, call, request| {
-        matches!(
-            tool(&tree, seq, call, request),
-            Settlement::Applied(body) if body["code"] == "mint_unavailable"
-        )
+    let code = |settlement: &Settlement| match settlement {
+        Settlement::Applied(body) => body["code"].as_str().unwrap_or_default().to_owned(),
+        other => panic!("{other:?}"),
     };
     // A fork runs on the caller's runner in a copy of its own, minted
     // before its line is created.
-    let fork = tool(
-        &tree,
-        1,
-        "fork",
-        request(Tier::Mutate, SpawnWorkspace::Fork, None),
-    );
+    let fork = tool(&tree, 1, "fork", request(SpawnWorkspace::Fork, None, None));
     assert!(
         matches!(&fork, Settlement::Applied(body)
             if body["result"]["agent_id"] == "c1"
@@ -1130,46 +1156,98 @@ fn a_mutate_child_shares_or_forks_the_callers_workspace_and_only_another_runner_
         "{fork:?}"
     );
     assert!(!tree.vcs_due(100).unwrap().is_empty(), "the mint is due");
-    assert!(refused(
+    // Another machine needs a directory on it, and has no fork to give.
+    let bare = tool(
+        &tree,
         2,
-        "remote",
-        request(Tier::ReadOnly, SpawnWorkspace::Inherit, Some("build-box"))
-    ));
-    let mutate = tool(
+        "bare",
+        request(SpawnWorkspace::Inherit, Some("mac"), None),
+    );
+    assert_eq!(code(&bare), "runner_mismatch", "{bare:?}");
+    let forked = tool(
         &tree,
         3,
-        "mutate",
-        request(Tier::Mutate, SpawnWorkspace::Inherit, None),
+        "forked",
+        request(SpawnWorkspace::Fork, Some("mac"), Some("/Users/me/app")),
     );
-    assert!(
-        matches!(&mutate, Settlement::Applied(body)
-            if body["result"]["agent_id"] == "c2"
-                && body["result"]["tier"] == "mutate"
-                && body["result"]["workspace"]["mode"] == "inherit"),
-        "{mutate:?}"
-    );
-    // `local` names the caller's own runner.
-    let local = tool(
+    assert_eq!(code(&forked), "cross_runner_copy_unavailable", "{forked:?}");
+    let unpaired = tool(
         &tree,
         4,
-        "local",
-        request(Tier::Mutate, SpawnWorkspace::Inherit, Some("local")),
+        "unpaired",
+        request(SpawnWorkspace::Inherit, Some("build-box"), Some("/srv/app")),
+    );
+    assert_eq!(code(&unpaired), "runner_not_configured", "{unpaired:?}");
+    // On a paired machine the child's line is created there, in the named
+    // directory.
+    let remote = tool(
+        &tree,
+        5,
+        "remote",
+        request(SpawnWorkspace::Inherit, Some("mac"), Some("/Users/me/app")),
     );
     assert!(
-        matches!(&local, Settlement::Applied(body) if body["result"]["agent_id"] == "c3"),
-        "{local:?}"
+        matches!(&remote, Settlement::Applied(body) if body["result"]["agent_id"] == "c2"),
+        "{remote:?}"
     );
+    assert_eq!(created_on(&tree, 100, "c2").as_deref(), Some("mac"));
+    // `local` and the session's own runner name both mean the caller's
+    // runner, and its line is created there.
+    for (seq, machine, agent) in [(6, "local", "c3"), (7, "fixture", "c4")] {
+        let local = tool(
+            &tree,
+            seq,
+            machine,
+            request(SpawnWorkspace::Inherit, Some(machine), None),
+        );
+        assert!(
+            matches!(&local, Settlement::Applied(body) if body["result"]["agent_id"] == agent),
+            "{local:?}"
+        );
+        assert_eq!(created_on(&tree, 100, agent).as_deref(), Some("fixture"));
+    }
+    // The roster shows each child's machine and directory, to the model
+    // and on the wire.
+    let listed = tool(&tree, 8, "list", list());
+    let Settlement::Applied(body) = &listed else {
+        panic!("{listed:?}")
+    };
+    let row = |agent: &str| {
+        body["result"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["agent_id"] == agent)
+            .cloned()
+            .unwrap_or_else(|| panic!("{agent} in {body}"))
+    };
+    assert_eq!(row("c2")["machine"], "mac");
+    assert_eq!(row("c2")["workspace_path"], "/Users/me/app");
+    assert_eq!(row("c3")["machine"], "fixture");
+    assert_eq!(row("c3")["workspace_path"], "/checkout");
+    assert_eq!(row("c1")["workspace"], "fork");
+    let view = tree.topology_view().unwrap().unwrap();
+    let node = |agent: &str| {
+        view.nodes
+            .iter()
+            .find(|node| node.agent_id == agent)
+            .unwrap()
+    };
+    assert_eq!(node("c2").runner.name, "mac");
+    assert_eq!(node("c2").workspace_path, "/Users/me/app");
+    assert_eq!(node("c3").runner, node(ID).runner);
     // A mutate request on a read_only card is clipped, never refused.
     let mut clipped = SpawnAgentRequest::test_named("review", Tier::Mutate, "read", "read it");
     clipped.request_key = Some("clipped".to_owned());
-    let clipped = tool(&tree, 5, "clipped", TopologyTool::SpawnAgent(clipped));
+    let clipped = tool(&tree, 9, "clipped", TopologyTool::SpawnAgent(clipped));
     assert!(
         matches!(&clipped, Settlement::Applied(body) if body["result"]["tier"] == "read_only"),
         "{clipped:?}"
     );
     // A template whose native mint effect a hosted spawn cannot run.
     let native = SpawnAgentRequest::test_named("explore", Tier::ReadOnly, "map", "map it");
-    assert!(refused(6, "native", TopologyTool::SpawnAgent(native)));
+    let native = tool(&tree, 10, "native", TopologyTool::SpawnAgent(native));
+    assert_eq!(code(&native), "mint_unavailable", "{native:?}");
 }
 
 #[test]
@@ -1190,15 +1268,12 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
         TreeRequest::Topology(TopologyCall {
             call: "finding".to_owned(),
             attempt: Some(AttemptId::new("c1", 1)),
-            tool: TopologyTool::SendAgentMessage(SendAgentMessageRequest {
+            tool: TopologyTool::MessageAgent(MessageAgentRequest {
                 agent_id: ID.to_owned(),
                 message: "the cache <is> stale".to_owned(),
                 purpose: Some(MessagePurpose::Finding),
-                priority: None,
                 in_reply_to: None,
-                output_schema_json: None,
                 refresh: None,
-                acknowledge_recovery: None,
             }),
             nested: false,
         }),
@@ -1364,6 +1439,25 @@ fn creates_carry_each_nodes_granted_line_tools() {
     );
     // The review card spawns nothing, so the child is offered no spawn.
     assert!(!tools.iter().any(|name| name == "spawn_agent"), "{tools:?}");
+    // A child spawned without a result schema is offered no submit_result.
+    tree.acknowledge(&fake_line(dir, &child, true, false), 110)
+        .unwrap();
+    let freeform = SpawnAgentRequest::test_review().freeform();
+    tool(&tree, 2, "freeform", TopologyTool::SpawnAgent(freeform));
+    let line = line_object(&line_for_node(ID, "c2").unwrap());
+    let freeform = tree
+        .alarm(110)
+        .unwrap()
+        .into_iter()
+        .find(|delivery| {
+            delivery.envelope.stream.dst == line && delivery.envelope.body["op"] == "create"
+        })
+        .expect("the freeform child's create");
+    let tools = create_tools(&freeform);
+    assert!(
+        !tools.iter().any(|name| name == "submit_result"),
+        "{tools:?}"
+    );
 }
 
 #[test]
@@ -1703,7 +1797,18 @@ fn effects(tree: &TreeCoordinator<NativeDatabase>, now: i64) -> Vec<CommandEffec
 /// Spawns c1 from the root (root line sequence 1) and admits its first
 /// turn, `turn(1)`, on c1's line (sequence 1). Returns c1's line.
 fn running_child(tree: &TreeCoordinator<NativeDatabase>, dir: &Path, now: i64) -> String {
-    tool(tree, 1, "spawn", spawn());
+    running(tree, dir, now, spawn()).0
+}
+
+/// Spawns `request` from the root as c1 and admits its first turn,
+/// `turn(1)`. Returns c1's line and its Start.
+fn running(
+    tree: &TreeCoordinator<NativeDatabase>,
+    dir: &Path,
+    now: i64,
+    request: TopologyTool,
+) -> (String, CommandEffect) {
+    tool(tree, 1, "spawn", request);
     drain(tree, dir, now);
     let start = tree.alarm(now).unwrap().remove(0);
     let effect: CommandEffect = decode(&start.envelope.body).unwrap();
@@ -1718,7 +1823,402 @@ fn running_child(tree: &TreeCoordinator<NativeDatabase>, dir: &Path, now: i64) -
         facts("c1", 1, vec![accepted(&effect.command.command_id, turn(1))]),
         now,
     );
-    line
+    (line, effect)
+}
+
+/// `node`'s record `seq`: its turn says `text` and ends.
+fn says_and_ends(node: &str, seq: u64, command: &str, turn: TurnId, text: &str) -> TreeRequest {
+    use crate::hosted::sessions::projector::{ReadActor, ReadItem, ReadPart};
+    let locator = head(&line_create_id(ID, node));
+    let entry: EntryId = "00000000-0000-4000-8000-000000000380".parse().unwrap();
+    let TreeRequest::Facts(mut page) = facts(
+        node,
+        seq,
+        vec![
+            FeedFact::HistoryAppended {
+                turn_id: Some(turn),
+                segment: HistorySegmentKind::Conversation,
+                first_ordinal: 0,
+                count: 1,
+                first_entry: entry,
+                last_entry: entry,
+                tool_results: Vec::new(),
+            },
+            ended(command, turn, completed()),
+        ],
+    ) else {
+        unreachable!()
+    };
+    page.reads.insert(
+        0,
+        (
+            ReadRequest::Items {
+                branch: locator.branch_id(),
+                checkpoint: locator.checkpoint_id(),
+                first_ordinal: 0,
+                count: 1,
+                first_entry: Some(entry),
+                last_entry: Some(entry),
+            },
+            ReadValue::Items(Some(vec![ReadItem {
+                actor: ReadActor::Assistant,
+                harness_authored: false,
+                parts: vec![ReadPart::Text(text.to_owned())],
+            }])),
+        ),
+    );
+    TreeRequest::Facts(page)
+}
+
+/// The refusal code of a settled tool call, or "" when it succeeded.
+fn refusal(settlement: &Settlement) -> String {
+    match settlement {
+        Settlement::Applied(body) => body["code"].as_str().unwrap_or_default().to_owned(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn child_call(attempt: u32, call: &str, tool: TopologyTool) -> TreeRequest {
+    TreeRequest::Topology(TopologyCall {
+        call: call.to_owned(),
+        attempt: Some(crate::orchestration::protocol::AttemptId::new(
+            "c1", attempt,
+        )),
+        tool,
+        nested: false,
+    })
+}
+
+fn output_json(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> String {
+    tree.store
+        .update_with(|_, rows| Ok(rows.attempt(agent).unwrap().output_json.clone()))
+        .unwrap()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_freeform_child_settles_on_its_final_text_without_submit_result() {
+    use crate::orchestration::protocol::{NodeStatus, SubmitResultRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let freeform =
+        SpawnAgentRequest::test_named("review", Tier::ReadOnly, "read", "read it").freeform();
+    let (child, start) = running(&tree, dir, 110, TopologyTool::SpawnAgent(freeform));
+    assert!(
+        !start.command.text.contains("submit_result") && start.command.text.contains("final"),
+        "{}",
+        start.command.text
+    );
+    // With no schema there is nothing to submit.
+    let submit = send(
+        &tree,
+        &child,
+        2,
+        child_call(
+            1,
+            "submit",
+            TopologyTool::SubmitResult(SubmitResultRequest {
+                output: json!({"ok": true}),
+            }),
+        ),
+        120,
+    )
+    .settlement;
+    assert_eq!(refusal(&submit), "grant_denied", "{submit:?}");
+    // The turn's last words are its result: no corrective round, no nudge.
+    send(
+        &tree,
+        &child,
+        3,
+        says_and_ends(
+            "c1",
+            2,
+            &start.command.command_id,
+            turn(1),
+            "two bugs, both in parse",
+        ),
+        121,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Completed);
+    assert_eq!(output_json(&tree, "c1"), r#""two bugs, both in parse""#);
+    assert!(
+        effects(&tree, 121)
+            .iter()
+            .all(|effect| effect.command.kind != AgentCommandKind::Corrective),
+        "a freeform child is never nudged"
+    );
+    let waited = tool(
+        &tree,
+        2,
+        "wait",
+        TopologyTool::WaitAgents(WaitAgentsRequest {
+            agent_ids: Some(vec!["c1".to_owned()]),
+            timeout_ms: Some(1_000),
+        }),
+    );
+    assert!(
+        matches!(&waited, Settlement::Applied(body)
+            if body.to_string().contains("two bugs, both in parse")),
+        "{waited:?}"
+    );
+}
+
+#[test]
+fn a_schema_child_submits_its_object_without_a_token_once() {
+    use crate::orchestration::protocol::{NodeStatus, SubmitResultRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let request = SpawnAgentRequest::test_named("review", Tier::ReadOnly, "read", "read it");
+    let (child, start) = running(&tree, dir, 110, TopologyTool::SpawnAgent(request));
+    assert!(
+        start.command.text.contains("submit_result")
+            && start.command.text.contains(r#""required":["ok"]"#)
+            && !start.command.text.contains("turn_token"),
+        "{}",
+        start.command.text
+    );
+    let submit = |seq, output| {
+        send(
+            &tree,
+            &child,
+            seq,
+            child_call(
+                1,
+                &format!("submit-{seq}"),
+                TopologyTool::SubmitResult(SubmitResultRequest { output }),
+            ),
+            120,
+        )
+        .settlement
+    };
+    let wrong = submit(2, json!({"ok": "yes"}));
+    assert_eq!(refusal(&wrong), "schema_mismatch", "{wrong:?}");
+    let right = submit(3, json!({"ok": true}));
+    assert_eq!(refusal(&right), "", "{right:?}");
+    let again = submit(4, json!({"ok": false}));
+    assert_eq!(refusal(&again), "submit_duplicate_conflict", "{again:?}");
+    // The submitted object, not the turn's last words, is the result.
+    send(
+        &tree,
+        &child,
+        5,
+        says_and_ends("c1", 2, &start.command.command_id, turn(1), "submitted"),
+        121,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Completed);
+    assert_eq!(output_json(&tree, "c1"), r#"{"ok":true}"#);
+}
+
+#[test]
+fn a_settled_child_closes_the_work_it_left_running() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    let mut roster = RosterInput::test_working_set("fixture-tuple");
+    roster.bounds.max_depth = 2;
+    create_with(&tree, None, roster);
+    drain(&tree, dir, 110);
+    let lead =
+        SpawnAgentRequest::test_named("orchestrate", Tier::ReadOnly, "lead", "split it").freeform();
+    let (child, start) = running(&tree, dir, 110, TopologyTool::SpawnAgent(lead));
+    let spawned = send(
+        &tree,
+        &child,
+        2,
+        child_call(
+            1,
+            "grandchild",
+            TopologyTool::SpawnAgent(
+                SpawnAgentRequest::test_named("review", Tier::ReadOnly, "look", "look").freeform(),
+            ),
+        ),
+        120,
+    )
+    .settlement;
+    let Settlement::Applied(body) = &spawned else {
+        panic!("{spawned:?}")
+    };
+    let grandchild = body["result"]["agent_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"))
+        .to_owned();
+    assert_eq!(status(&tree, &grandchild), NodeStatus::Pending);
+    // c1 answers without waiting: its answer stands, and the grandchild
+    // it left behind is closed instead of refusing that answer.
+    send(
+        &tree,
+        &child,
+        3,
+        says_and_ends("c1", 2, &start.command.command_id, turn(1), "done early"),
+        121,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Completed);
+    assert_eq!(output_json(&tree, "c1"), r#""done early""#);
+    assert_eq!(status(&tree, &grandchild), NodeStatus::Closed);
+}
+
+#[test]
+fn list_agents_pages_active_agents_first_within_its_byte_cap() {
+    use plakd_wire_types::topology::MAX_LIST_AGENTS_BYTES;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    let mut roster = RosterInput::test_working_set("fixture-tuple");
+    roster.bounds.max_attempts = 256;
+    create_with(&tree, None, roster);
+    drain(&tree, dir, 110);
+    let long = "a long brief that would bloat an unbounded listing ".repeat(40);
+    let spawn_named = |seq: &mut i64, n: usize| {
+        let mut request = SpawnAgentRequest::test_named("review", Tier::ReadOnly, &long, "look");
+        request.request_key = Some(format!("k{n}"));
+        *seq += 1;
+        let spawned = tool(
+            &tree,
+            *seq,
+            &format!("spawn-{n}"),
+            TopologyTool::SpawnAgent(request),
+        );
+        assert_eq!(refusal(&spawned), "", "c{n}: {spawned:?}");
+    };
+    let mut seq = 0;
+    // 110 children spawned and closed, then three left running.
+    for n in 1..=110 {
+        spawn_named(&mut seq, n);
+        seq += 1;
+        let closed = tool(
+            &tree,
+            seq,
+            &format!("close-{n}"),
+            TopologyTool::StopAgent(StopAgentRequest {
+                agent_id: format!("c{n}"),
+                mode: StopMode::Close,
+                discard_workspace: None,
+            }),
+        );
+        assert_eq!(refusal(&closed), "", "{closed:?}");
+    }
+    for n in 111..=113 {
+        spawn_named(&mut seq, n);
+    }
+    let mut page = |request: ListAgentsRequest| {
+        seq += 1;
+        match tool(
+            &tree,
+            seq,
+            &format!("list-{seq}"),
+            TopologyTool::ListAgents(request),
+        ) {
+            Settlement::Applied(body) => body["result"].clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let ids = |page: &Value| -> Vec<String> {
+        page["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["agent_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // By default only the running children show.
+    let first = page(ListAgentsRequest::default());
+    assert_eq!(ids(&first), ["c111", "c112", "c113"]);
+    assert_eq!(first["total"], 3);
+    assert!(first.get("next_offset").is_none());
+    // Closed children page in after them, each page under the cap.
+    let mut seen = Vec::new();
+    let mut offset = None;
+    let mut pages = 0;
+    loop {
+        let listed = page(ListAgentsRequest {
+            include_closed: Some(true),
+            limit: Some(100),
+            offset,
+        });
+        assert!(
+            listed.to_string().len() <= MAX_LIST_AGENTS_BYTES,
+            "{} bytes",
+            listed.to_string().len()
+        );
+        assert_eq!(listed["total"], 113);
+        seen.extend(ids(&listed));
+        pages += 1;
+        match listed["next_offset"].as_u64() {
+            Some(next) => offset = Some(u32::try_from(next).unwrap()),
+            None => break,
+        }
+    }
+    assert!(pages > 1, "a full listing takes more than one page");
+    assert_eq!(&seen[..3], ["c111", "c112", "c113"]);
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 113, "every agent is listed exactly once");
+}
+
+#[test]
+fn start_prompts_name_the_childs_composition_and_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    let mut roster = RosterInput::test_working_set("fixture-tuple");
+    let review = crate::orchestration::protocol::TemplateName::parse("review").unwrap();
+    roster.templates.get_mut(&review).unwrap().composition =
+        Some(plakd_wire_types::selection::CompositionSelection::CodeModeJs);
+    create_with(&tree, None, roster);
+    drain(&tree, dir, 10);
+    tree.pair_machines(["fixture".to_owned(), "mac".to_owned()].into());
+    let start = |agent: &str| {
+        let line = line_for_node(ID, agent).unwrap();
+        effects(&tree, 100)
+            .into_iter()
+            .find(|effect| effect.line_id == line && effect.command.kind == AgentCommandKind::Start)
+            .unwrap_or_else(|| panic!("{agent} has a Start"))
+            .command
+            .text
+    };
+    // A Code Mode reviewer sharing the checkout submits from a cell.
+    let spawned = tool(
+        &tree,
+        1,
+        "code",
+        TopologyTool::SpawnAgent(SpawnAgentRequest::test_review()),
+    );
+    assert_eq!(refusal(&spawned), "", "{spawned:?}");
+    drain(&tree, dir, 100);
+    let code = start("c1");
+    assert!(
+        code.contains("await tools.submit_result(")
+            && code.contains("Workspace: /checkout (your parent's checkout, shared)")
+            && !code.contains("Machine:"),
+        "{code}"
+    );
+    // A writer on another machine is told where it runs, and that it is
+    // not in its parent's checkout.
+    let mut remote = SpawnAgentRequest::test_named("implement", Tier::Mutate, "port", "port it");
+    remote.machine = Some("mac".to_owned());
+    remote.workspace_path = Some("/Users/me/app".to_owned());
+    let spawned = tool(&tree, 2, "remote", TopologyTool::SpawnAgent(remote));
+    assert_eq!(refusal(&spawned), "", "{spawned:?}");
+    drain(&tree, dir, 100);
+    let remote = start("c2");
+    assert!(
+        remote.contains("Machine: mac\n")
+            && remote.contains("Workspace: /Users/me/app\n")
+            && remote.contains("not in your parent's checkout")
+            && remote.contains("call submit_result with"),
+        "{remote}"
+    );
 }
 
 fn status(
@@ -1743,16 +2243,13 @@ fn root_intents(
         .unwrap()
 }
 
-fn mail_to(agent: &str, message: &str) -> SendAgentMessageRequest {
-    SendAgentMessageRequest {
+fn mail_to(agent: &str, message: &str) -> MessageAgentRequest {
+    MessageAgentRequest {
         agent_id: agent.to_owned(),
         message: message.to_owned(),
         purpose: None,
-        priority: None,
         in_reply_to: None,
-        output_schema_json: None,
         refresh: None,
-        acknowledge_recovery: None,
     }
 }
 
@@ -1935,8 +2432,8 @@ fn a_root_interrupt_cascades_to_every_running_child() {
 }
 
 #[test]
-fn parent_mail_steers_a_running_child_and_a_followup_retasks_a_finished_one() {
-    use crate::orchestration::protocol::{MessagePurpose, NodeStatus};
+fn parent_mail_steers_a_running_child_and_retasks_a_finished_one() {
+    use crate::orchestration::protocol::NodeStatus;
 
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -1950,7 +2447,7 @@ fn parent_mail_steers_a_running_child_and_a_followup_retasks_a_finished_one() {
         &tree,
         2,
         "steer",
-        TopologyTool::SendAgentMessage(mail_to("c1", "use the fixture")),
+        TopologyTool::MessageAgent(mail_to("c1", "use the fixture")),
     );
     assert!(
         matches!(&steered, Settlement::Applied(body) if body["result"]["disposition"] == "steered"),
@@ -1966,19 +2463,20 @@ fn parent_mail_steers_a_running_child_and_a_followup_retasks_a_finished_one() {
         steer.command.text
     );
     drain(&tree, dir, 130);
-    // A running child is not idle, so a followup is refused.
-    let mut followup = mail_to("c1", "now check the docs");
-    followup.purpose = Some(MessagePurpose::Followup);
+    // A second message to the still-running child steers it again; it
+    // never opens another attempt.
+    let followup = mail_to("c1", "now check the docs");
     let busy = tool(
         &tree,
         3,
         "busy",
-        TopologyTool::SendAgentMessage(followup.clone()),
+        TopologyTool::MessageAgent(mail_to("c1", "and the tests")),
     );
     assert!(
-        matches!(&busy, Settlement::Applied(body) if body["code"] == "followup_not_idle"),
+        matches!(&busy, Settlement::Applied(body) if body["result"]["disposition"] == "steered"),
         "{busy:?}"
     );
+    drain(&tree, dir, 130);
     // The child's turn fails, so it is finished.
     let attempt = |tree: &TreeCoordinator<NativeDatabase>| {
         tree.store
@@ -2012,12 +2510,7 @@ fn parent_mail_steers_a_running_child_and_a_followup_retasks_a_finished_one() {
     assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
     // A followup to the finished child opens its next attempt and starts it
     // with the new assignment.
-    let started = tool(
-        &tree,
-        4,
-        "followup",
-        TopologyTool::SendAgentMessage(followup),
-    );
+    let started = tool(&tree, 4, "followup", TopologyTool::MessageAgent(followup));
     assert!(
         matches!(&started, Settlement::Applied(body) if body["result"]["disposition"] == "started"),
         "{started:?}"
@@ -2035,7 +2528,8 @@ fn parent_mail_steers_a_running_child_and_a_followup_retasks_a_finished_one() {
     );
     assert!(
         effect.command.text.contains("now check the docs")
-            && effect.command.text.contains("Turn token: 2"),
+            && effect.command.text.contains("Prompt: review this")
+            && !effect.command.text.contains("Turn token"),
         "{}",
         effect.command.text
     );
@@ -2136,7 +2630,7 @@ fn a_fenced_root_wake_restages_under_a_fresh_id() {
         TreeRequest::Topology(TopologyCall {
             call: "ask".into(),
             attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
-            tool: TopologyTool::SendAgentMessage(question),
+            tool: TopologyTool::MessageAgent(question),
             nested: false,
         }),
         120,
@@ -2218,7 +2712,7 @@ fn a_queued_root_followup_leaves_child_mail_for_the_running_turn() {
         TreeRequest::Topology(TopologyCall {
             call: "ask".into(),
             attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
-            tool: TopologyTool::SendAgentMessage(question),
+            tool: TopologyTool::MessageAgent(question),
             nested: false,
         }),
         132,
@@ -2246,12 +2740,12 @@ fn a_queued_root_followup_leaves_child_mail_for_the_running_turn() {
     assert_eq!(effect.command.text, "then tidy up");
     assert_eq!(effect.command.message_ids, [] as [String; 0]);
     drain(&tree, dir, 133);
-    // The running root still reads m1 through wait_agent.
+    // The running root still reads m1 through wait_agents.
     let waited = tool(
         &tree,
         3,
         "wait",
-        TopologyTool::WaitAgent(WaitAgentRequest {
+        TopologyTool::WaitAgents(WaitAgentsRequest {
             agent_ids: Some(vec!["c1".to_owned()]),
             timeout_ms: Some(1_000),
         }),
@@ -2270,7 +2764,7 @@ fn a_queued_root_followup_leaves_child_mail_for_the_running_turn() {
 
 #[test]
 fn a_followup_to_a_finished_child_runs_on_its_real_line() {
-    use crate::orchestration::protocol::{AttemptId, MessagePurpose, NodeStatus};
+    use crate::orchestration::protocol::{AttemptId, NodeStatus};
 
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -2314,14 +2808,8 @@ fn a_followup_to_a_finished_child_runs_on_its_real_line() {
     );
     assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
 
-    let mut followup = mail_to("c1", "now check the docs");
-    followup.purpose = Some(MessagePurpose::Followup);
-    let started = tool(
-        &tree,
-        2,
-        "followup",
-        TopologyTool::SendAgentMessage(followup),
-    );
+    let followup = mail_to("c1", "now check the docs");
+    let started = tool(&tree, 2, "followup", TopologyTool::MessageAgent(followup));
     assert!(
         matches!(&started, Settlement::Applied(body) if body["result"]["disposition"] == "started"),
         "{started:?}"
@@ -2360,8 +2848,7 @@ fn a_followup_to_a_finished_child_runs_on_its_real_line() {
             call: "submit".into(),
             attempt: Some(AttemptId::new("c1", 2)),
             tool: TopologyTool::SubmitResult(crate::orchestration::protocol::SubmitResultRequest {
-                turn_token: 2,
-                output_json: "{}".into(),
+                output: json!({}),
             }),
             nested: false,
         }),
@@ -2415,7 +2902,7 @@ fn a_child_without_submit_gets_two_corrective_rounds_then_wakes_the_idle_root() 
         TreeRequest::Topology(TopologyCall {
             call: "finding".into(),
             attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
-            tool: TopologyTool::SendAgentMessage(finding),
+            tool: TopologyTool::MessageAgent(finding),
             nested: false,
         }),
         125,
@@ -2698,9 +3185,7 @@ fn a_waiting_root_prompt_shows_one_notice_until_it_starts_or_is_withdrawn() {
 
 #[test]
 fn a_child_at_its_max_turns_ends_blocked_and_takes_no_further_turn() {
-    use crate::orchestration::protocol::{
-        AttemptStatus, MessagePriority, NodeStatus, TemplateName,
-    };
+    use crate::orchestration::protocol::{AttemptStatus, NodeStatus, TemplateName};
 
     for ceiling in 1..=2_u8 {
         let dir = tempfile::tempdir().unwrap();
@@ -2777,15 +3262,29 @@ fn a_child_at_its_max_turns_ends_blocked_and_takes_no_further_turn() {
         // A replayed terminal stages nothing either.
         send(&tree, &child, i64::try_from(seq).unwrap(), last, 141);
         assert_eq!(correctives(), 0);
-        // The parent cannot steer the spent attempt into another turn.
-        let mut steer = mail_to("c1", "keep going");
-        steer.priority = Some(MessagePriority::Urgent);
-        let refused = tool(&tree, 2, "steer", TopologyTool::SendAgentMessage(steer));
-        assert!(
-            matches!(&refused, Settlement::Applied(body) if body["code"] == "recipient_attempt_terminal"),
-            "{refused:?}"
+        // A message re-tasks the idle child on a fresh attempt; the spent
+        // one takes no further turn.
+        let retask = tool(
+            &tree,
+            2,
+            "retask",
+            TopologyTool::MessageAgent(mail_to("c1", "keep going")),
         );
-        assert_eq!(attempt().usage.turns, u32::from(ceiling));
+        assert!(
+            matches!(&retask, Settlement::Applied(body) if body["result"]["disposition"] == "started"),
+            "{retask:?}"
+        );
+        let spent = tree
+            .store
+            .update_with(|_, rows| {
+                Ok(
+                    rows.attempts()[&crate::orchestration::protocol::AttemptId::new("c1", 1)]
+                        .clone(),
+                )
+            })
+            .unwrap();
+        assert_eq!(spent.status, AttemptStatus::Blocked);
+        assert_eq!(spent.usage.turns, u32::from(ceiling));
     }
 }
 
@@ -2961,7 +3460,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
         TreeRequest::Topology(TopologyCall {
             call: call.to_owned(),
             attempt: None,
-            tool: TopologyTool::WaitAgent(WaitAgentRequest {
+            tool: TopologyTool::WaitAgents(WaitAgentsRequest {
                 agent_ids: Some(vec!["c1".to_owned()]),
                 timeout_ms: Some(60_000),
             }),
@@ -2972,10 +3471,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
         TreeRequest::Topology(TopologyCall {
             call: format!("submit-{attempt}"),
             attempt: Some(AttemptId::new("c1", attempt.into())),
-            tool: TopologyTool::SubmitResult(SubmitResultRequest {
-                turn_token: attempt.into(),
-                output_json: "{}".into(),
-            }),
+            tool: TopologyTool::SubmitResult(SubmitResultRequest { output: json!({}) }),
             nested: false,
         })
     };
@@ -3034,10 +3530,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
         TreeRequest::Topology(TopologyCall {
             call: "followup".into(),
             attempt: None,
-            tool: TopologyTool::SendAgentMessage(SendAgentMessageRequest {
-                purpose: Some(crate::orchestration::protocol::MessagePurpose::Followup),
-                ..mail_to("c1", "again")
-            }),
+            tool: TopologyTool::MessageAgent(mail_to("c1", "again")),
             nested: false,
         }),
         137,
@@ -3076,7 +3569,7 @@ fn host_wake_texts(tree: &TreeCoordinator<NativeDatabase>) -> Vec<String> {
         .unwrap()
 }
 
-/// A `wait_agent` on c1 that a Code Mode cell of the root sends: the Line
+/// A `wait_agents` on c1 that a Code Mode cell of the root sends: the Line
 /// names it by the cell's origin turn and the nested call id Code Mode
 /// derives from the starting call, the cell and the call's ordinal.
 fn nested_wait(origin: TurnId) -> (String, TreeRequest) {
@@ -3085,7 +3578,7 @@ fn nested_wait(origin: TurnId) -> (String, TreeRequest) {
     let request = TreeRequest::Topology(TopologyCall {
         call: call.clone(),
         attempt: None,
-        tool: TopologyTool::WaitAgent(WaitAgentRequest {
+        tool: TopologyTool::WaitAgents(WaitAgentsRequest {
             agent_ids: Some(vec!["c1".to_owned()]),
             timeout_ms: Some(60_000),
         }),
@@ -3104,10 +3597,7 @@ fn child_submits_and_ends(tree: &TreeCoordinator<NativeDatabase>, child: &str, n
         TreeRequest::Topology(TopologyCall {
             call: "submit-1".into(),
             attempt: Some(AttemptId::new("c1", 1)),
-            tool: TopologyTool::SubmitResult(SubmitResultRequest {
-                turn_token: 1,
-                output_json: "{}".into(),
-            }),
+            tool: TopologyTool::SubmitResult(SubmitResultRequest { output: json!({}) }),
             nested: false,
         }),
         now,
@@ -3278,7 +3768,7 @@ fn a_nested_wait_pending_at_its_turns_end_is_refused_and_its_result_wakes_once()
         (refused.as_str(), code),
         (call.as_str(), TopologyErrorCode::WaitCallerSettled)
     );
-    assert!(message.contains("wait_agent"), "{message}");
+    assert!(message.contains("wait_agents"), "{message}");
     // The child's result reaches the idle root once, as a host wake.
     child_submits_and_ends(&tree, &child, 135);
     let wakes = host_wake_texts(&tree);

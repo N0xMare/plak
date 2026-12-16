@@ -1122,7 +1122,7 @@ export const e2e = {
         check(child, "child is in the roster", roster);
         const seen = await counts(env);
         const calls = seen.rounds.map(round => round.call).filter(Boolean);
-        for (const name of ["spawn_agent", "send_agent_message", "wait_agent", "submit_result"]) {
+        for (const name of ["spawn_agent", "message_agent", "wait_agents", "submit_result"]) {
             check(calls.includes(name), "model called " + name, seen.rounds);
         }
         check(seen.invalid === 0, "gateway saw only valid requests", seen);
@@ -1290,7 +1290,7 @@ export const cellwait = {
                 const children = exec ? [...latest.values()].filter(row => row.parent_call_id === exec.call_id) : [];
                 const state = name => children.find(row => row.name === name)?.state;
                 if (state("spawn_agent") === "succeeded" && state("list_agents") === "succeeded"
-                    && state("wait_agent") === "running") {
+                    && state("wait_agents") === "running") {
                     live = { exec, children };
                     break;
                 }
@@ -1330,7 +1330,7 @@ export const cellwait = {
         check(execs.length === 1 && execs[0].call_id === live.exec.call_id, "one exec row", tools);
         const children = tools.filter(row => row.parent_call_id === live.exec.call_id);
         check(JSON.stringify(children.map(row => [row.name, row.state, row.cell_id]))
-            === JSON.stringify(["spawn_agent", "list_agents", "wait_agent"]
+            === JSON.stringify(["spawn_agent", "list_agents", "wait_agents"]
                 .map(name => [name, "succeeded", live.children[0].cell_id])),
             "the nested rows after a fresh attach, in call order under the cell", children);
         check(JSON.stringify(children.map(row => row.call_id))

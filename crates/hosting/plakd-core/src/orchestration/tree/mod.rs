@@ -86,8 +86,9 @@ impl AbandonedChildTurn {
 
 /// Immutable admitted request identity for keyed spawn replay. Repository heads,
 /// followups, and candidate retirement cannot change what the key admitted.
+/// Unknown fields are ignored so identities stored with the retired candidate
+/// `inputs` list still decode.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SpawnIdentity {
     caller_id: String,
     template: TemplateName,
@@ -96,9 +97,10 @@ pub struct SpawnIdentity {
     schema_digest: String,
     #[serde(default, skip_serializing_if = "SpawnWorkspace::is_inherit")]
     workspace: SpawnWorkspace,
+    #[serde(default, alias = "runner", skip_serializing_if = "Option::is_none")]
+    machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    runner: Option<String>,
-    inputs: Vec<String>,
+    workspace_path: Option<String>,
 }
 
 impl SpawnIdentity {
@@ -110,8 +112,8 @@ impl SpawnIdentity {
             prompt: request.prompt.clone(),
             schema_digest,
             workspace: request.workspace,
-            runner: request.runner.clone(),
-            inputs: request.input_ids().to_vec(),
+            machine: request.named_machine().map(str::to_owned),
+            workspace_path: request.workspace_path.clone(),
         }
     }
 }
@@ -476,7 +478,7 @@ pub const OUTPUT_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/s
 pub const OUTPUT_SCHEMA_EXAMPLE: &str =
     r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#;
 
-/// One actionable `output_schema_json` refusal.
+/// One actionable `output_schema` refusal.
 ///
 /// The message is the model's only repair instruction: the Code Mode `exec`
 /// catalog renders nested tools as TypeScript declarations and drops per-field
@@ -485,8 +487,8 @@ fn output_schema_error(detail: &str) -> TopologyError {
     TopologyError::new(
         TopologyErrorCode::SchemaMismatch,
         format!(
-            "output_schema_json {detail}. Send a JSON string holding one closed object schema, \
-             like {OUTPUT_SCHEMA_EXAMPLE}. Property types are object, array, string, number, \
+            "output_schema {detail}. Send one closed object schema, like \
+             {OUTPUT_SCHEMA_EXAMPLE}, or omit output_schema to take the child's final message. Property types are object, array, string, number, \
              integer, or boolean; no $ref and no combinators. \"$schema\" and \
              \"additionalProperties\": false are filled in when omitted; \"additionalProperties\": \
              true is refused because a submitted result is validated closed."
@@ -569,6 +571,10 @@ fn admit_output_schema(raw: &str) -> Result<(String, String), TopologyError> {
         value = inner;
     }
     normalize_output_schema(&mut value, true)?;
+    // The schema is also `submit_result`'s argument schema, which is an object.
+    if value.get("type").and_then(serde_json::Value::as_str) != Some("object") {
+        return Err(output_schema_error("is not an object schema"));
+    }
     // The V2 reason is a static, content-free string; without it models loop on
     // schema_mismatch (231 rejections across one live corpus) because they cannot
     // tell which closed-dialect rule the authored schema broke.
@@ -576,7 +582,7 @@ fn admit_output_schema(raw: &str) -> Result<(String, String), TopologyError> {
         TopologyError::new(
             TopologyErrorCode::SchemaMismatch,
             format!(
-                "output_schema_json is not PortableToolSchemaV2: {error}; every object needs \
+                "output_schema is not PortableToolSchemaV2: {error}; every object needs \
                  $schema=https://json-schema.org/draft/2020-12/schema at the root, type, \
                  properties, required (array), additionalProperties=false"
             ),

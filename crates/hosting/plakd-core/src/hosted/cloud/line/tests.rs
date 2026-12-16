@@ -815,7 +815,7 @@ fn line_id_genesis() -> SessionLocator {
 }
 
 fn list_tool() -> TopologyTool {
-    TopologyTool::ListAgents
+    TopologyTool::ListAgents(crate::orchestration::protocol::ListAgentsRequest::default())
 }
 
 /// The outbox frame for `call`, and a receipt the tree would store for it.

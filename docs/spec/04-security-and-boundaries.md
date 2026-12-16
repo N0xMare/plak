@@ -31,7 +31,7 @@ preflight; this guard does not itself change exact reopen.
 
 ### 1.1 Shells are the widest boundary
 
-Read-only/execute tiers fence dedicated writes, not shells. Forking
+The read-only tier fences dedicated writes, not shells. Forking
 separates checkouts by convention; isolation requires a VM or container.
 Occupancy admits only the enrolled process tools; lowering grants no new
 effect or child authority.

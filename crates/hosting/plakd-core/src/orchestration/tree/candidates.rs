@@ -14,7 +14,6 @@ use super::{
     NodeStatus, OperationRecord, ProductAgentTree, TopologyError, TopologyErrorCode as Code,
     WorkspaceStatus,
 };
-use crate::orchestration::protocol::AdoptCandidateRequest;
 
 /// What a recorded seal answer left behind.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -257,13 +256,30 @@ impl ProductAgentTree {
         settled
     }
 
-    /// Admits `adopt_candidate`: the candidate's copy goes `adopting` and
-    /// its adopt stage, with a probe that the caller's checkout exists, is
-    /// returned with the receipt.
+    /// The latest unadopted work candidate `agent_id` sealed.
+    fn latest_unadopted(&self, agent_id: &str) -> Option<&CandidateRecord> {
+        self.candidates
+            .values()
+            .filter(|candidate| {
+                candidate.kind == CandidateKind::Work
+                    && candidate.producing_agent_id == agent_id
+                    && candidate.adopted_by.is_none()
+            })
+            .max_by_key(|candidate| {
+                self.attempts
+                    .get(&candidate.producing_attempt_id)
+                    .map(|attempt| attempt.started_at)
+            })
+    }
+
+    /// Admits `apply_agent_changes(adopt)`: the latest unadopted candidate
+    /// `agent_id` sealed lands in the caller's checkout. Its copy goes
+    /// `adopting` and its adopt stage, with a probe that the caller's
+    /// checkout exists, is returned with the receipt.
     pub(crate) fn hosted_begin_adopt(
         &mut self,
         caller: &str,
-        request: &AdoptCandidateRequest,
+        agent_id: &str,
         runner: &str,
     ) -> Result<(Value, VcsStageIntent), TopologyError> {
         if !self.grant(caller)?.may_adopt {
@@ -272,18 +288,25 @@ impl ProductAgentTree {
                 "caller may not adopt candidates",
             ));
         }
-        if request.revert || request.accept_conflicts {
-            return Err(TopologyError::new(
-                Code::AdoptNotApplicable,
-                "revert and accept_conflicts are not available on a hosted tree",
-            ));
-        }
-        let candidate = self
-            .candidates
-            .get(&request.candidate_id)
-            .filter(|candidate| candidate.kind == CandidateKind::Work)
-            .ok_or_else(|| TopologyError::new(Code::CandidateUnknown, "candidate is unknown"))?
-            .clone();
+        let Some(candidate) = self.latest_unadopted(agent_id).cloned() else {
+            let node = self.node(agent_id)?;
+            return Err(if node.workspace_id != Self::copy_workspace_id(agent_id) {
+                TopologyError::new(
+                    Code::AdoptNotApplicable,
+                    "the agent shares your checkout; its changes are already there",
+                )
+            } else if self.attempt_sealed(agent_id) {
+                TopologyError::new(
+                    Code::AdoptNotApplicable,
+                    "the agent's sealed work was already adopted",
+                )
+            } else {
+                TopologyError::new(
+                    Code::NotSealed,
+                    "the agent's fork is not sealed yet; wait for it to finish",
+                )
+            });
+        };
         if !self.is_strict_ancestor(caller, &candidate.producing_agent_id) {
             return Err(TopologyError::new(
                 Code::NotAuthorized,
@@ -294,17 +317,6 @@ impl ProductAgentTree {
             return Err(TopologyError::new(
                 Code::AdoptNotApplicable,
                 "the candidate was already adopted",
-            ));
-        }
-        let evidence = request.evidence.clone().unwrap_or_default();
-        if evidence.iter().any(|attempt| {
-            !self.attempts.values().any(|row| {
-                row.attempt_id.as_str() == attempt && self.is_strict_ancestor(caller, &row.agent_id)
-            })
-        }) {
-            return Err(TopologyError::new(
-                Code::EvidenceMismatch,
-                "evidence names an attempt outside the caller's subtree",
             ));
         }
         let row = self
@@ -373,7 +385,7 @@ impl ProductAgentTree {
             base_commit: &candidate.base_commit,
             base_change_id: candidate.base_change_id.as_deref(),
             candidate: &snapshot,
-            expected_target: request.expected_target.as_deref(),
+            expected_target: None,
             namespace: &namespace,
             candidate_id: candidate.candidate_id.as_str(),
             source_agent_id: retained.then_some(candidate.producing_agent_id.as_str()),
@@ -389,7 +401,6 @@ impl ProductAgentTree {
         intent.candidate_id = Some(candidate.candidate_id.clone());
         intent.workspace_id = Some(row.workspace_id.clone());
         intent.resume = Some(resume);
-        intent.evidence = evidence;
         intent.probe = Some(encode_call(&VcsCall::PathExists { path: target_path })?);
         if let Some(row) = self.workspaces.get_mut(&row.workspace_id) {
             row.status = WorkspaceStatus::Adopting;

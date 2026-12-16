@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{AttemptId, CandidateId, OperationRecord, TopologyError, TopologyErrorCode};
-use crate::orchestration::protocol::{SendAgentMessageRequest, WorkspaceStatus};
+use crate::orchestration::protocol::{MessageAgentRequest, WorkspaceStatus};
 
 /// One VCS stage the tree asks its runner to run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -93,9 +93,34 @@ pub struct VcsStageIntent {
     /// The parked topology call an adopt, discard or refresh answers once
     /// settled.
     pub parked: Option<ParkedCall>,
-    /// The followup a refresh sends once it settles.
+    /// The re-task a refresh sends once it settles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mail: Option<SendAgentMessageRequest>,
+    pub mail: Option<HeldMessage>,
+}
+
+/// The re-task message a refresh holds until it settles. Unknown fields are
+/// ignored so an intent stored with the retired `send_agent_message`
+/// arguments still decodes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HeldMessage {
+    /// The re-tasked child.
+    pub agent_id: String,
+    /// The parent's message.
+    pub message: String,
+}
+
+impl HeldMessage {
+    /// The message as `message_agent` arguments.
+    #[must_use]
+    pub fn request(&self) -> MessageAgentRequest {
+        MessageAgentRequest {
+            agent_id: self.agent_id.clone(),
+            message: self.message.clone(),
+            purpose: None,
+            in_reply_to: None,
+            refresh: Some(false),
+        }
+    }
 }
 
 /// A model's topology call held open until its stage settles.

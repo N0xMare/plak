@@ -385,7 +385,7 @@ pub fn exited_child_process_runtime_binding(
 }
 
 /// Builds the loopback runtime whose one turn per round drives a tree:
-/// `spawn_agent`, `wait_agent`, `adopt_candidate`, then final text.
+/// `spawn_agent`, `wait_agents`, `apply_agent_changes`, then final text.
 ///
 /// The tree's own tool executors are the caller's — the harness knows nothing
 /// about topology and never links it — so the caller compiles them against

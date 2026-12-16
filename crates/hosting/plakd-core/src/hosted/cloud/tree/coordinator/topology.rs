@@ -9,7 +9,7 @@ use crate::hosted::sessions::projector::{
 };
 use crate::hosted::sessions::{NoticeScope, TranscriptRow, digest_parts};
 use crate::orchestration::protocol::{
-    AttemptScopedRequest, AttemptStatus, MessagePurpose, NodeStatus,
+    AgentChangesAction, AttemptScopedRequest, AttemptStatus, MessagePurpose, NodeStatus, StopMode,
 };
 use crate::orchestration::tree::hosted::{HostedDelivery, starts_attempt_turn};
 use crate::orchestration::tree::{MailRecord, OperationRecord, TopologyError};
@@ -339,6 +339,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 "topology caller line or attempt moved".to_owned(),
             );
         };
+        if matches!(call.tool, TopologyTool::SubmitResult(_))
+            && tree
+                .attempt(&caller.agent_id)
+                .is_some_and(|attempt| attempt.status == AttemptStatus::Submitted)
+        {
+            return refusal(
+                TopologyErrorCode::SubmitDuplicateConflict,
+                "a result was already submitted; end your turn",
+            );
+        }
         if matches!(
             caller.status,
             NodeStatus::Closed | NodeStatus::RecoveryRequired
@@ -396,7 +406,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
         };
         tree.put_hosted_operation(record);
-        if matches!(call.tool, TopologyTool::CloseAgent(_)) {
+        if matches!(&call.tool, TopologyTool::StopAgent(request) if request.mode == StopMode::Close)
+        {
             prune_closed_receipts(tree);
         }
         self.settle_waits(tx, tree, now)?;
@@ -413,29 +424,52 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         record: &mut OperationRecord,
         now: i64,
     ) -> Result<std::result::Result<Option<Value>, TopologyError>> {
+        let session_runner = Self::runner_name(tx, tree)?;
         let result = match &call.tool {
-            TopologyTool::SpawnAgent(request) => match tree.hosted_spawn(caller, request, now.max(0).unsigned_abs()) {
-                Ok((output, fresh)) => {
-                    if fresh && request.workspace.is_inherit() {
-                        self.enqueue_create(tx, tree, &output.agent_id, now)?;
-                    } else if fresh {
-                        // A forked child's line is created once its copy is minted.
-                        self.begin_mint(tx, tree, &output.agent_id, now)?;
-                    }
-                    encode(output).map(Some).map(Ok)?
+            TopologyTool::SpawnAgent(request) => {
+                if let Some(machine) = request.named_machine()
+                    && Some(machine) != session_runner.as_deref()
+                    && self
+                        .machines
+                        .get()
+                        .is_some_and(|paired| !paired.contains(machine))
+                {
+                    return Ok(Err(TopologyError::new(
+                        TopologyErrorCode::RunnerNotConfigured,
+                        format!("machine={machine} is not a paired runner"),
+                    )));
                 }
-                Err(error) => Err(error),
-            },
-            TopologyTool::SendAgentMessage(request) => {
+                match tree.hosted_spawn(
+                    caller,
+                    request,
+                    session_runner.as_deref(),
+                    now.max(0).unsigned_abs(),
+                ) {
+                    Ok((output, fresh)) => {
+                        if fresh && request.workspace.is_inherit() {
+                            self.enqueue_create(tx, tree, &output.agent_id, now)?;
+                        } else if fresh {
+                            // A forked child's line is created once its copy is minted.
+                            self.begin_mint(tx, tree, &output.agent_id, now)?;
+                        }
+                        Ok(Some(encode(output)?))
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            TopologyTool::MessageAgent(request) => {
                 // A delivery that stages a command needs room for it.
                 tree.hosted_prune_commands();
                 if tree.hosted_command_capacity() {
-                    return Ok(Err(TopologyError::new(TopologyErrorCode::Capacity, "tree command capacity reached")));
+                    return Ok(Err(TopologyError::new(
+                        TopologyErrorCode::Capacity,
+                        "tree command capacity reached",
+                    )));
                 }
-                // A followup to a child in its own live fork parks on the
+                // A re-task of a child in its own live fork parks on the
                 // copy's refresh and is sent once it settles.
-                let refresh = match Self::runner_name(tx, tree)? {
-                    Some(runner) => tree.hosted_refresh_stage(caller, request, &runner),
+                let refresh = match &session_runner {
+                    Some(runner) => tree.hosted_refresh_stage(caller, request, runner),
                     None => Ok(None),
                 };
                 match refresh {
@@ -443,43 +477,94 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         self.park_stage(tx, tree, line, call, record, intent, now)?;
                         Ok(None)
                     }
-                    Ok(None) => match tree.hosted_send(caller, request, None, now.max(0).unsigned_abs()) {
-                        Ok((mail, delivery)) => {
-                            self.deliver_mail(tx, tree, &mail, delivery, now)?;
-                            Ok(Some(json!({"message_id": mail.message_id, "disposition": mail.disposition})))
+                    Ok(None) => {
+                        match tree.hosted_send(caller, request, None, now.max(0).unsigned_abs()) {
+                            Ok((mail, delivery)) => {
+                                self.deliver_mail(tx, tree, &mail, delivery, now)?;
+                                Ok(Some(
+                                    json!({"message_id": mail.message_id, "disposition": mail.disposition}),
+                                ))
+                            }
+                            Err(error) => Err(error),
                         }
-                        Err(error) => Err(error),
-                    },
+                    }
                     Err(error) => Err(error),
                 }
             }
-            TopologyTool::ListAgents => tree.grant(caller).map(|grant| {
-                Some(json!({"agents": tree.preorder_ids().into_iter()
-                    .filter(|id| grant.visible_ids.contains(id))
-                    .filter_map(|id| tree.nodes().get(&id))
-                    .map(|node| json!({"agent_id": node.agent_id, "status": node.status, "attempt_id": node.attempt_id}))
-                    .collect::<Vec<_>>() }))
-            }),
-            TopologyTool::WaitAgent(request) => self.wait_tool(tx, tree, line, call, request, record, now)?,
-            TopologyTool::InterruptAgent(request) | TopologyTool::CloseAgent(request) => {
-                let close = matches!(call.tool, TopologyTool::CloseAgent(_));
-                self.control_nodes(tx, tree, caller, request, &record.operation_id, close, now)?
-                    .map(|ids| Some(json!({"agent_ids": ids})))
+            TopologyTool::ListAgents(request) => {
+                super::navigator::list_agents(tree, caller, request, session_runner.as_deref())
+                    .map(Some)
             }
-            TopologyTool::SubmitResult(request) => match tree.hosted_submit_result(caller, request) {
+            TopologyTool::WaitAgents(request) => {
+                self.wait_tool(tx, tree, line, call, request, record, now)?
+            }
+            TopologyTool::StopAgent(request) => {
+                let close = request.mode == StopMode::Close;
+                let scope = AttemptScopedRequest {
+                    agent_id: request.agent_id.clone(),
+                    expected_attempt_id: None,
+                };
+                let discard = close && request.discard_workspace == Some(true);
+                if discard && let Err(error) = tree.hosted_control_scope(caller, &scope, true) {
+                    return Ok(Err(error));
+                }
+                match self.control_nodes(
+                    tx,
+                    tree,
+                    caller,
+                    &scope,
+                    &record.operation_id,
+                    close,
+                    now,
+                )? {
+                    Ok(_) if discard => {
+                        // The child is closed; its copy goes with it, and
+                        // the call answers with the discard's receipt, as a
+                        // parked discard does once it settles.
+                        self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
+                            let (output, intent) =
+                                tree.hosted_begin_discard(caller, &request.agent_id, runner)?;
+                            let reply = serde_json::to_value(output).map_err(|_| {
+                                TopologyError::new(
+                                    TopologyErrorCode::OperationRecoveryRequired,
+                                    "discard receipt is not encodable",
+                                )
+                            })?;
+                            Ok((reply, intent))
+                        })?
+                    }
+                    Ok(ids) => Ok(Some(
+                        json!({"agent_ids": ids, "mode": if close { "close" } else { "interrupt" }}),
+                    )),
+                    Err(error) => Err(error),
+                }
+            }
+            TopologyTool::ApplyAgentChanges(request) => match request.action {
+                AgentChangesAction::Adopt => {
+                    self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
+                        tree.hosted_begin_adopt(caller, &request.agent_id, runner)
+                            .map(|(reply, intent)| (reply, Some(intent)))
+                    })?
+                }
+                AgentChangesAction::Discard => {
+                    self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
+                        let (output, intent) =
+                            tree.hosted_begin_discard(caller, &request.agent_id, runner)?;
+                        let reply = serde_json::to_value(output).map_err(|_| {
+                            TopologyError::new(
+                                TopologyErrorCode::OperationRecoveryRequired,
+                                "discard receipt is not encodable",
+                            )
+                        })?;
+                        Ok((reply, intent))
+                    })?
+                }
+            },
+            TopologyTool::SubmitResult(request) => match tree.hosted_submit_result(caller, request)
+            {
                 Ok(output) => Ok(Some(encode(output)?)),
                 Err(error) => Err(error),
             },
-            TopologyTool::AdoptCandidate(request) => self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
-                tree.hosted_begin_adopt(caller, request, runner).map(|(reply, intent)| (reply, Some(intent)))
-            })?,
-            TopologyTool::DiscardWorkspace(request) => self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
-                let (output, intent) = tree.hosted_begin_discard(caller, request, runner)?;
-                let reply = serde_json::to_value(output).map_err(|_| TopologyError::new(
-                    TopologyErrorCode::OperationRecoveryRequired, "discard receipt is not encodable",
-                ))?;
-                Ok((reply, intent))
-            })?,
         };
         Ok(result)
     }
@@ -506,7 +591,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 let attempt = tree
                     .attempt(&mail.to)
                     .ok_or_else(|| TreeStoreError::corrupt("followup attempt missing"))?;
-                let text = assignment(node, attempt, &node.prompt, Some(&mail.body));
+                let text = Self::assignment(tx, tree, &mail.to, &node.prompt, Some(&mail.body))?;
                 (
                     format!("followup:{}", attempt.attempt_id),
                     AgentCommandKind::Followup,
@@ -526,8 +611,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         )
     }
 
-    /// Stages a running child's corrective round after a turn that ended
-    /// without `submit_result`: the native reminder, then the forcing nudge.
+    /// Stages a schema-bound child's corrective round after a turn that
+    /// ended without `submit_result`: the reminder, then the forcing nudge.
     /// The child's unread mail rides along.
     pub(super) fn stage_corrective(
         &self,
@@ -541,7 +626,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         };
         let round = attempt.submit_harness_nudge.rounds();
         let nudge = crate::hosted::child_prompts::SubmitNudge::after(round)
-            .render(attempt.turn_token, &attempt.output_schema_json);
+            .render(&attempt.output_schema_json);
         let command = format!("corrective:{}:{round}", attempt.attempt_id);
         let (text, mail) = framed_mail(tree, id, &nudge);
         tree.hosted_prune_commands();
@@ -944,6 +1029,92 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(())
     }
 
+    /// A child's assignment Start: template, tier, the workspace it
+    /// actually has, brief and how it returns its result, in the
+    /// composition its line presents, plus a re-task's message.
+    fn assignment(
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        id: &str,
+        prompt: &str,
+        message: Option<&str>,
+    ) -> Result<String> {
+        use crate::hosted::child_prompts::{
+            ChildAssignmentStart, ChildAssignmentStartKind, ChildWorkspace,
+        };
+        let node = tree.node(id).map_err(topology_error)?;
+        let session_runner = Self::runner_name(tx, tree)?;
+        let machine = tree
+            .hosted_machine(id, session_runner.as_deref())
+            .filter(|machine| Some(*machine) != session_runner.as_deref());
+        let path = node.path.to_string_lossy();
+        let parent_path = node
+            .parent_agent_id
+            .as_deref()
+            .and_then(|parent| tree.nodes().get(parent))
+            .map(|parent| parent.path.clone());
+        let workspace = if tree.own_copy(id).is_some() {
+            ChildWorkspace::Fork(&path)
+        } else if machine.is_some() || parent_path.as_ref() != Some(&node.path) {
+            ChildWorkspace::Directory {
+                machine,
+                path: &path,
+            }
+        } else {
+            ChildWorkspace::Shared(&path)
+        };
+        let composition = Self::child_composition(tx, tree, id)?;
+        let schema = tree
+            .attempt(id)
+            .map(|attempt| attempt.output_schema_json.as_str())
+            .filter(|schema| !schema.is_empty());
+        Ok(ChildAssignmentStart {
+            kind: ChildAssignmentStartKind::from_composition(
+                crate::hosted::prompt_inputs::prompt_composition(composition),
+            ),
+            template: node.template.as_ref().map_or("", |name| name.as_str()),
+            tier: crate::hosted::prompt_inputs::prompt_agent_tier(node.tier),
+            description: &node.description,
+            prompt,
+            schema,
+            workspace,
+            message,
+        }
+        .render())
+    }
+
+    /// The composition a child's line presents: its card's choice when the
+    /// card names one, otherwise what its line reported resolving
+    /// `plakous-default` to, otherwise Direct.
+    fn child_composition(
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        id: &str,
+    ) -> Result<crate::hosted::binding::CompositionSelection> {
+        use crate::hosted::binding::CompositionSelection;
+        let node = tree.node(id).map_err(topology_error)?;
+        let card = node.template.as_ref().and_then(|template| {
+            tree.epoch_of(id)
+                .and_then(|epoch| epoch.binding(template))
+                .and_then(|card| card.composition)
+                .map(CompositionSelection::from)
+        });
+        if let Some(chosen) = card.filter(|chosen| *chosen != CompositionSelection::FollowCatalog) {
+            return Ok(chosen);
+        }
+        let presented = match Self::conversation(tx, tree, id)? {
+            Some(conversation) => ProductTransaction::new(tx, tree)
+                .views(&conversation)?
+                .and_then(|views| views.state.effective_presentation)
+                .and_then(|presentation| {
+                    plakd_wire_types::CompositionSelection::parse(&presentation)
+                })
+                .map(CompositionSelection::from),
+            None => None,
+        };
+        Ok(presented.unwrap_or(CompositionSelection::Direct))
+    }
+
     pub(super) fn dispatch_child_start(
         &self,
         timer: &Timer,
@@ -968,10 +1139,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             };
             let (prompt, mail) = framed_mail(tree, id, &node.prompt);
             // The child's first Start is its assignment: template, tier,
-            // brief, output schema and the token submit_result echoes.
-            let prompt = match tree.attempt(id) {
-                Some(attempt) => assignment(node, attempt, &prompt, None),
-                None => prompt,
+            // workspace, brief and how its result is returned.
+            let prompt = if tree.attempt(id).is_some() {
+                Self::assignment(tx, tree, id, &prompt, None)?
+            } else {
+                prompt
             };
             tree.hosted_prune_commands();
             if tree.hosted_command_capacity() {
@@ -1026,28 +1198,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         }
         Ok(())
     }
-}
-
-/// A child's assignment Start: template, tier, brief, output schema and
-/// the token `submit_result` echoes, plus a followup's message.
-fn assignment(
-    node: &crate::orchestration::tree::NodeRecord,
-    attempt: &crate::orchestration::tree::AttemptRecord,
-    prompt: &str,
-    message: Option<&str>,
-) -> String {
-    crate::hosted::child_prompts::ChildAssignmentStart {
-        kind: crate::hosted::child_prompts::ChildAssignmentStartKind::Direct,
-        template: node.template.as_ref().map_or("", |name| name.as_str()),
-        tier: crate::hosted::prompt_inputs::prompt_agent_tier(node.tier),
-        description: &node.description,
-        prompt,
-        schema: &attempt.output_schema_json,
-        turn_token: attempt.turn_token,
-        workspace_path: None,
-        message,
-    }
-    .render()
 }
 
 pub(super) fn framed_mail(

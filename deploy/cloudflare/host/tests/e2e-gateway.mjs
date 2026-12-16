@@ -121,24 +121,23 @@ function script(input) {
             .includes(item.type) && item.call_id === call.call_id);
         return result && (typeof result.output === "string" ? result.output : JSON.stringify(result.output));
     };
-    const token = users.join("\n").match(/Turn token: (\d+)/);
-    if (token) {
+    if (users.join("\n").includes("Result schema:")) {
         // A child: find its parent, mail it, then submit its result.
         if (!calls.length) return { call: { name: "list_agents", args: {} } };
         if (lastCall.name === "list_agents") {
             const ids = [...(outputOf("list_agents") ?? "").matchAll(/"agent_id":"([^"]+)"/g)].map(match => match[1]);
             const parent = ids.find(id => !/^c\d/.test(id)) ?? ids[0];
-            return { call: { name: "send_agent_message", args: { agent_id: parent, message: "hello from the child" } } };
+            return { call: { name: "message_agent", args: { agent_id: parent, message: "hello from the child" } } };
         }
-        if (lastCall.name === "send_agent_message") {
-            return { call: { name: "submit_result", args: { turn_token: Number(token[1]), output_json: "{\"answer\":\"pong\"}" } } };
+        if (lastCall.name === "message_agent") {
+            return { call: { name: "submit_result", args: { answer: "pong" } } };
         }
         return { text: "submitted" };
     }
     if (users.at(-1)?.startsWith("spawn")) {
         if (last?.type !== "function_call_output") {
             return { call: { name: "spawn_agent", args: { template: "helper", description: "pong", prompt: "answer pong",
-                output_schema_json: "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"]}",
+                output_schema: "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"]}",
                 tier: "read_only" } } };
         }
         let child = "c1";
@@ -148,9 +147,9 @@ function script(input) {
             return { text: "spawn failed: " + outputOf("spawn_agent") };
         }
         if (lastCall.name === "spawn_agent") {
-            return { call: { name: "wait_agent", args: { agent_ids: [child], timeout_ms: 30000 } } };
+            return { call: { name: "wait_agents", args: { agent_ids: [child], timeout_ms: 30000 } } };
         }
-        return { text: "child answered: " + (outputOf("wait_agent") ?? "").slice(0, 200) };
+        return { text: "child answered: " + (outputOf("wait_agents") ?? "").slice(0, 200) };
     }
     if (users.at(-1)?.startsWith("cellwait")) {
         // One `code-mode-js` cell spawns a child, lists the tree and waits
@@ -162,10 +161,10 @@ function script(input) {
             return { custom: { name: "exec", input: [
                 "// @exec: {\"yield_time_ms\": 500}",
                 "const spawned = await tools.spawn_agent({ template: \"helper\", description: \"pong\",",
-                "    prompt: \"answer pong\", output_schema_json: " + JSON.stringify(schema) + ", tier: \"read_only\" });",
+                "    prompt: \"answer pong\", output_schema: " + JSON.stringify(schema) + ", tier: \"read_only\" });",
                 "const agents = await tools.list_agents({});",
                 "text(`listed ${agents.agents.length}`);",
-                "const r = await tools.wait_agent({ agent_ids: [spawned.agent_id], timeout_ms: 30000 });",
+                "const r = await tools.wait_agents({ agent_ids: [spawned.agent_id], timeout_ms: 30000 });",
                 "text(JSON.stringify(r).slice(0, 300));",
             ].join("\n") } };
         }
@@ -364,7 +363,7 @@ export default {
         const stall = prompt.startsWith("stall");
         const parts = stall ? events(body.model, { text: "streaming..." }).slice(0, 4) : events(body.model, step);
         transmissions.set(id, { parts, stall });
-        const child = /Turn token: \d+/.test(body.input.filter(item => item.role === "user").map(textOf).join("\n"));
+        const child = /Result schema:/.test(body.input.filter(item => item.role === "user").map(textOf).join("\n"));
         const final = body.input.filter(item => item.type === "function_call").at(-1)?.name === "submit_result";
         // The last round of a "tools" turn streams its first text chunk
         // (frame 4: status, created, item, part, delta) and then waits.

@@ -1,181 +1,194 @@
-#[test]
-fn transient_resume_render_preserves_failure_and_does_not_replay_work() {
-    let rendered = TransientResume {
-        failure: "DNS lookup failed before anything was sent",
-    }
-    .render();
-    assert!(rendered.contains("DNS lookup failed before anything was sent"));
-    assert!(rendered.contains("Do not repeat completed actions"));
-    assert!(rendered.contains("Keep the same turn_token and result schema"));
-    assert!(!rendered.contains("{failure}"));
-}
 use super::*;
 
-#[test]
-fn child_assignment_prompts_are_stable() {
-    assert!(PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_DIRECT.starts_with("Template:"));
-    assert!(
-        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_DIRECT
-            .contains("retry only if the tool result says the draft was rejected")
-    );
-    for template in [
-        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_DIRECT,
-        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_CODE_MODE_JS,
-        PLAK_CHILD_ASSIGNMENT_START_TEMPLATE_CODE_MODE_PY,
-    ] {
-        assert!(template.contains("Tier: {tier}"));
-        assert!(template.ends_with("{tier_line}"));
-        assert!(!template.contains("write_effect"));
-        assert!(!template.contains("merge_workspace"));
-        assert!(!template.contains("workspace_mode"));
-        assert!(!template.contains("{class}"));
+const KINDS: [ChildAssignmentStartKind; 3] = [
+    ChildAssignmentStartKind::Direct,
+    ChildAssignmentStartKind::CodeModeJs,
+    ChildAssignmentStartKind::CodeModePy,
+];
+
+fn start<'a>(
+    kind: ChildAssignmentStartKind,
+    tier: AgentTier,
+    schema: Option<&'a str>,
+    workspace: ChildWorkspace<'a>,
+) -> ChildAssignmentStart<'a> {
+    ChildAssignmentStart {
+        kind,
+        template: "reviewer",
+        tier,
+        description: "",
+        prompt: "check it",
+        schema,
+        workspace,
+        message: None,
     }
-    assert_eq!(
-        PLAK_CHILD_ASSIGNMENT_WORKSPACE_LINE_TEMPLATE,
-        "Workspace: {path}\n"
-    );
-    assert_eq!(PLAK_CHILD_ASSIGNMENT_MESSAGE_PREFIX, "\n\nMessage:\n");
 }
 
-/// the Start prompt names the workspace the child actually
-/// has, and exactly one tier line is rendered.
+/// A child without an output schema is told its final message is the
+/// result, in every composition, and is never told to call a tool it is
+/// not given.
 #[test]
-fn each_tier_renders_one_workspace_line() {
-    for (tier, isolated, expected, needle) in [
-        (
+fn a_freeform_start_names_no_submit_tool_or_token() {
+    for kind in KINDS {
+        let rendered = start(
+            kind,
             AgentTier::ReadOnly,
-            false,
-            PLAK_CHILD_TIER_LINE_READ_ONLY,
-            "live checkout",
-        ),
-        (
-            AgentTier::ReadOnly,
-            true,
-            PLAK_CHILD_TIER_LINE_READ_ONLY_ISOLATED,
-            "own snapshot copy",
-        ),
-        (
-            AgentTier::Execute,
-            false,
-            PLAK_CHILD_TIER_LINE_EXECUTE,
-            "share the parent's live checkout",
-        ),
-        (
-            AgentTier::Execute,
-            true,
-            PLAK_CHILD_TIER_LINE_EXECUTE_ISOLATED,
-            "own snapshot copy",
-        ),
-        (
-            AgentTier::Mutate,
-            false,
-            PLAK_CHILD_TIER_LINE_MUTATE,
-            "share the parent's live checkout",
-        ),
-        (
-            AgentTier::Mutate,
-            true,
-            PLAK_CHILD_TIER_LINE_MUTATE_ISOLATED,
-            "own fork",
-        ),
-    ] {
-        let line = child_tier_line(tier, isolated);
-        assert_eq!(line, expected);
-        assert!(line.contains(needle), "{line}");
-        assert_eq!(line.matches("Your tier is").count(), 1);
-    }
-    for tier in [AgentTier::ReadOnly, AgentTier::Execute] {
-        for isolated in [false, true] {
-            let line = child_tier_line(tier, isolated);
-            assert!(line.contains("File-writing tools are not presented"));
-            assert!(line.contains("Process tools are allowed."));
+            None,
+            ChildWorkspace::Shared("/repo"),
+        )
+        .render();
+        assert!(rendered.contains("final message"), "{rendered}");
+        for absent in ["submit_result", "turn_token", "Turn token", "schema", "{"] {
+            assert!(!rendered.contains(absent), "{absent} in {rendered}");
         }
     }
-    assert!(PLAK_CHILD_TIER_LINE_READ_ONLY.contains("adopt_candidate and discard_workspace"));
 }
 
+/// A schema-bound child is told its schema and its own composition's call
+/// form, with no token to copy.
 #[test]
-fn child_submit_nudges_are_stable() {
-    assert!(PLAK_CHILD_SUBMIT_NUDGE_REMINDER_TEMPLATE.starts_with("Your previous"));
-    assert!(PLAK_CHILD_SUBMIT_NUDGE_FORCE_TEMPLATE.starts_with("Required:"));
-}
-
-/// The typed renderer must write exactly what the retired `replace` chain
-/// at the assembly site wrote, for every tier and both optional parts.
-#[test]
-fn typed_start_renders_the_retired_substitution_chain() {
-    for tier in [AgentTier::ReadOnly, AgentTier::Execute, AgentTier::Mutate] {
-        for kind in [
+fn a_schema_start_names_its_composition_call_and_no_token() {
+    let schema = r#"{"type":"object","properties":{"ok":{"type":"boolean"}}}"#;
+    for (kind, call, other) in [
+        (
             ChildAssignmentStartKind::Direct,
+            "call submit_result with the result object as its arguments",
+            "tools.submit_result",
+        ),
+        (
             ChildAssignmentStartKind::CodeModeJs,
+            "await tools.submit_result({...}) in a cell",
+            "keyword arguments",
+        ),
+        (
             ChildAssignmentStartKind::CodeModePy,
-        ] {
-            for workspace_path in [None, Some("/repo/.plak/worktrees/c1")] {
-                for message in [None, Some("hello")] {
-                    let start = ChildAssignmentStart {
-                        kind,
-                        template: "reviewer",
-                        tier,
-                        description: "",
-                        prompt: "check it",
-                        schema: "{\"type\":\"object\"}",
-                        turn_token: 7,
-                        workspace_path,
-                        message,
-                    };
-                    let rendered = start.render();
-                    for placeholder in [
-                        "{template}",
-                        "{tier}",
-                        "{workspace_line}",
-                        "{tier_line}",
-                        "{description}",
-                        "{prompt}",
-                        "{schema}",
-                    ] {
-                        assert!(
-                            !rendered.contains(placeholder),
-                            "{placeholder} in {rendered}"
-                        );
-                    }
-                    assert!(rendered.contains("reviewer"));
-                    assert!(rendered.contains("check it"));
-                    // Each runtime's own call syntax: a JavaScript object,
-                    // Python keyword arguments.
-                    let call = match kind {
-                        ChildAssignmentStartKind::Direct => "Call submit_result with",
-                        ChildAssignmentStartKind::CodeModeJs => {
-                            "await tools.submit_result({turn_token: 7, output_json: "
-                        }
-                        ChildAssignmentStartKind::CodeModePy => {
-                            "await submit_result(turn_token=7, output_json="
-                        }
-                    };
-                    assert!(rendered.contains(call), "{rendered}");
-                    assert!(
-                        rendered.ends_with(child_tier_line(tier, workspace_path.is_some()))
-                            || message.is_some()
-                    );
-                    assert_eq!(
-                        rendered.contains("Workspace: /repo/.plak/worktrees/c1"),
-                        workspace_path.is_some()
-                    );
-                    assert_eq!(rendered.contains("\n\nMessage:\nhello"), message.is_some());
-                }
-            }
+            "await submit_result(field=value, ...) in a cell",
+            "tools.submit_result",
+        ),
+    ] {
+        let rendered = start(
+            kind,
+            AgentTier::Mutate,
+            Some(schema),
+            ChildWorkspace::Shared("/repo"),
+        )
+        .render();
+        assert!(rendered.contains(call), "{rendered}");
+        assert!(!rendered.contains(other), "{other} in {rendered}");
+        assert!(rendered.contains(schema));
+        assert!(!rendered.contains("turn_token") && !rendered.contains("output_json"));
+    }
+}
+
+/// The Start names the workspace the child actually has: a forked child is
+/// not told it shares the parent's checkout, and a child on another runner
+/// is told the machine and directory.
+#[test]
+fn the_start_names_the_childs_actual_workspace() {
+    let shared = start(
+        ChildAssignmentStartKind::Direct,
+        AgentTier::Mutate,
+        None,
+        ChildWorkspace::Shared("/repo"),
+    )
+    .render();
+    assert!(shared.contains("Workspace: /repo (your parent's checkout, shared)"));
+    assert!(shared.ends_with(PLAK_CHILD_TIER_LINE_MUTATE));
+
+    let fork = start(
+        ChildAssignmentStartKind::Direct,
+        AgentTier::Mutate,
+        None,
+        ChildWorkspace::Fork("/repo/.plak/copies/c1"),
+    )
+    .render();
+    assert!(fork.contains("Workspace: /repo/.plak/copies/c1 (your own fork)"));
+    assert!(fork.ends_with(PLAK_CHILD_TIER_LINE_MUTATE_FORK));
+    assert!(!fork.contains("live checkout") && !fork.contains("shared"));
+
+    let remote = start(
+        ChildAssignmentStartKind::CodeModeJs,
+        AgentTier::ReadOnly,
+        None,
+        ChildWorkspace::Directory {
+            machine: Some("mac"),
+            path: "/Users/me/src/app",
+        },
+    )
+    .render();
+    assert!(remote.contains("Machine: mac\nWorkspace: /Users/me/src/app\n"));
+    assert!(remote.ends_with(PLAK_CHILD_TIER_LINE_READ_ONLY_DIRECTORY));
+    assert!(!remote.contains("live checkout"));
+
+    let local_directory = start(
+        ChildAssignmentStartKind::Direct,
+        AgentTier::ReadOnly,
+        None,
+        ChildWorkspace::Directory {
+            machine: None,
+            path: "/srv/other",
+        },
+    )
+    .render();
+    assert!(local_directory.contains("Workspace: /srv/other\n"));
+    assert!(!local_directory.contains("Machine:"));
+}
+
+/// Exactly one tier line, and only `mutate` lines allow file writes.
+#[test]
+fn each_tier_and_workspace_renders_one_tier_line() {
+    for workspace in [
+        ChildWorkspace::Shared("/repo"),
+        ChildWorkspace::Fork("/copy"),
+        ChildWorkspace::Directory {
+            machine: None,
+            path: "/dir",
+        },
+    ] {
+        for tier in [AgentTier::ReadOnly, AgentTier::Execute, AgentTier::Mutate] {
+            let line = child_tier_line(tier, workspace);
+            assert_eq!(line.matches("Your tier is").count(), 1);
+            assert_eq!(
+                line.contains("File-writing tools are not presented"),
+                tier != AgentTier::Mutate,
+                "{line}"
+            );
         }
     }
 }
 
 #[test]
-fn submit_nudge_escalates_once_and_renders_both_fields() {
+fn a_message_rides_after_the_assignment() {
+    let mut start = start(
+        ChildAssignmentStartKind::Direct,
+        AgentTier::ReadOnly,
+        None,
+        ChildWorkspace::Shared("/repo"),
+    );
+    start.message = Some("hello");
+    let rendered = start.render();
+    assert!(rendered.ends_with("\n\nMessage:\nhello"));
+    for placeholder in [
+        "{template}",
+        "{tier}",
+        "{workspace_line}",
+        "{tier_line}",
+        "{description}",
+        "{prompt}",
+        "{result}",
+    ] {
+        assert!(!rendered.contains(placeholder), "{placeholder}");
+    }
+}
+
+#[test]
+fn submit_nudge_escalates_once_and_names_no_token() {
     assert_eq!(SubmitNudge::after(0), SubmitNudge::Reminder);
     assert_eq!(SubmitNudge::after(1), SubmitNudge::Reminder);
     assert_eq!(SubmitNudge::after(2), SubmitNudge::Force);
     for nudge in [SubmitNudge::Reminder, SubmitNudge::Force] {
-        let rendered = nudge.render(9, "{}");
-        assert!(rendered.contains("turn_token=9"), "{rendered}");
-        assert!(!rendered.contains("{turn_token}"));
-        assert!(!rendered.contains("{schema}"));
+        let rendered = nudge.render("{\"type\":\"object\"}");
+        assert!(rendered.contains("{\"type\":\"object\"}"));
+        assert!(!rendered.contains("turn_token") && !rendered.contains("{schema}"));
     }
 }

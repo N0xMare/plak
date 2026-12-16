@@ -1681,7 +1681,7 @@ the host facts:
   run and must not `submit_result` before every child it started has
   reported; both use the presented await only when they need a result to
   continue the turn. Without it every spawner is told to await results
-  before ending the turn. The await is `wait_agent`.
+  before ending the turn. The await is `wait_agents`.
 - The **assignment paragraph** renders when `submit_result` compiled: the
   turn's outcome is `submit_result` under the assignment schema, and
   assistant text and native plan updates are not a result. Where the host
@@ -1708,7 +1708,7 @@ on every route: `read`, `edit`, `write`, `bash`, `process_wait` and
 under their own names; the three process tools lower to the canonical
 process-session operations. Each tool's name, schema, effect and output
 contract live on its definition, and the prompt lines and Code Mode
-declarations derive from it. A `read_only` or `execute` node compiles
+declarations derive from it. A `read_only` node compiles
 without `edit` and `write` (`CodingRole::ReadOnly`), so neither its Direct
 catalog nor its cells offer them; the occupancy fence still denies them.
 A hosted line on a runner registers the coding packs; its other tools

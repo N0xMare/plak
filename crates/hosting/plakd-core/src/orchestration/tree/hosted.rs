@@ -5,20 +5,25 @@ use plakous::sessions::SessionLocator;
 use plakous::sessions::feed::FeedTurnOutcome;
 
 use crate::orchestration::protocol::{
-    AttemptScopedRequest, MAX_TREE_DEPTH, SendAgentMessageRequest, SubmitResultRequest,
-    WaitAgentRequest,
+    AttemptScopedRequest, MAX_TREE_DEPTH, MessageAgentRequest, SubmitResultRequest,
+    WaitAgentsRequest,
 };
 
 use super::{
     AttemptId, AttemptRecord, AttemptStatus, BTreeSet, BlockedReason, CellAgentBudget, CommandFact,
     MailDisposition, MailDurableState, MailRecord, MessagePriority, MessagePurpose, NodeLineId,
-    NodeRecord, NodeStatus, OperationRecord, OrchestrationSnapshot, ProductAgentTree,
-    SpawnAgentOutput, SpawnAgentRequest, SpawnIdentity, SubmitNudgeBudget, SubmitResultOutput,
-    TopologyError, TopologyErrorCode as Code, TopologyGrant, TreeAdmissionState, UsageRow,
-    WorkspaceMode, WorkspaceReceipt, WorkspaceStatus, admit_output_schema, validate_output_json,
+    NodePlacement, NodeRecord, NodeStatus, NodeWorkspace, OperationRecord, OrchestrationSnapshot,
+    ProductAgentTree, SpawnAgentOutput, SpawnAgentRequest, SpawnIdentity, SubmitNudgeBudget,
+    SubmitResultOutput, TopologyError, TopologyErrorCode as Code, TopologyGrant,
+    TreeAdmissionState, UsageRow, WorkspaceMode, WorkspaceReceipt, WorkspaceStatus,
+    admit_output_schema, validate_output_json,
 };
 
 type Result<T> = std::result::Result<T, TopologyError>;
+
+/// Most bytes of a freeform child's final text kept as its result: the
+/// JSON string encoding stays within `MAX_OUTPUT_JSON_BYTES`.
+const MAX_OUTPUT_TEXT_BYTES: usize = crate::orchestration::protocol::MAX_OUTPUT_JSON_BYTES / 2;
 
 /// What an admitted hosted send asks its coordinator to stage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,8 +41,6 @@ pub(crate) struct HostedSend {
     purpose: MessagePurpose,
     priority: MessagePriority,
     delivery: HostedDelivery,
-    /// The followup attempt's schema and digest.
-    followup: Option<(String, String)>,
 }
 
 impl ProductAgentTree {
@@ -104,23 +107,46 @@ impl ProductAgentTree {
             .find(|node| node.line_id.as_ref() == Some(line))
     }
 
+    /// The paired runner name `id` runs on: a child spawned onto another
+    /// machine records that name; every other node runs on the session's
+    /// runner, `session_runner`.
+    pub(crate) fn hosted_machine<'a>(
+        &'a self,
+        id: &str,
+        session_runner: Option<&'a str>,
+    ) -> Option<&'a str> {
+        let root = self
+            .nodes
+            .get(&self.root_agent_id)?
+            .placement
+            .runner_id
+            .as_deref();
+        let own = self.nodes.get(id)?.placement.runner_id.as_deref();
+        if own == root { session_runner } else { own }
+    }
+
     pub(crate) fn hosted_spawn(
         &mut self,
         caller: &str,
         request: &SpawnAgentRequest,
+        session_runner: Option<&str>,
         now: u64,
     ) -> Result<(SpawnAgentOutput, bool)> {
         request
             .validate()
             .map_err(|code| TopologyError::new(code, "invalid spawn arguments"))?;
-        for text in [
-            &request.description,
-            &request.prompt,
-            &request.output_schema_json,
-        ] {
+        for text in [&request.description, &request.prompt] {
             self.bound_text(text)?;
         }
-        let (schema, schema_digest) = admit_output_schema(&request.output_schema_json)?;
+        // Omitted, the child settles on its final assistant text: the empty
+        // schema is what every later step reads as freeform.
+        let (schema, schema_digest) = match &request.output_schema {
+            Some(raw) => {
+                self.bound_text(raw)?;
+                admit_output_schema(raw)?
+            }
+            None => (String::new(), String::new()),
+        };
         let identity = SpawnIdentity::admitted(caller, request, schema_digest.clone());
         let parent = self.node(caller)?;
         if let Some(key) = &request.request_key
@@ -193,24 +219,19 @@ impl ProductAgentTree {
                 "template is not on the caller's menu",
             ));
         }
-        let tier = request.tier.clipped_to(card.max_tier);
-        // Any tier, mutate included, may share the caller's checkout or fork
-        // its own copy on the caller's runner. Another runner, candidate
-        // inputs or a template's native mint effect would need a copy
-        // carried between runners, which a hosted tree cannot run yet.
-        if request
-            .runner
-            .as_deref()
-            .is_some_and(|runner| runner != "local")
-            || card.runner.is_some()
-            || card.requires_native_mint
-            || !request.input_ids().is_empty()
-        {
+        let tier = request
+            .tier
+            .unwrap_or(card.max_tier)
+            .clipped_to(card.max_tier);
+        // A template's native mint effect, or a runner the card pins, would
+        // need a copy carried between runners, which a hosted tree cannot run.
+        if card.runner.is_some() || card.requires_native_mint {
             return Err(TopologyError::new(
                 Code::MintUnavailable,
-                "hosted spawns run on the caller's runner, sharing or forking its workspace",
+                "hosted spawns run on the caller's runner or a named machine",
             ));
         }
+        let placement = self.spawn_placement(parent, request, session_runner)?;
         if !request.workspace.is_inherit()
             && self
                 .nodes
@@ -247,12 +268,15 @@ impl ProductAgentTree {
             tier,
             attempt_id: Some(attempt_id.clone()),
             session_locator: None,
-            path: parent.path.clone(),
+            path: placement
+                .workspace
+                .as_ref()
+                .map_or_else(|| parent.path.clone(), |workspace| workspace.cwd.clone()),
             branch: parent.branch.clone(),
             active_turn: false,
             line_id: Some(line),
             epoch_no,
-            placement: parent.placement.clone(),
+            placement,
             parent_composition: None,
             abandoned_turn: None,
             fold_order: Some(0),
@@ -289,7 +313,6 @@ impl ProductAgentTree {
                 failure: None,
                 usage: UsageRow::default(),
                 status: AttemptStatus::Running,
-                turn_token: 1,
                 turn_id: None,
                 applied_terminal_read_seqs: BTreeSet::new(),
                 output_json: None,
@@ -302,6 +325,58 @@ impl ProductAgentTree {
         self.grants.insert(agent_id, child_grant);
         self.bump();
         Ok((output, true))
+    }
+
+    /// Where a spawned child runs. Omitted or naming the caller's runner,
+    /// it inherits the caller's placement, at `workspace_path` when one is
+    /// given. Another paired runner needs `workspace_path`, which the child
+    /// works in directly: there is no copy carried between runners to fork.
+    fn spawn_placement(
+        &self,
+        parent: &NodeRecord,
+        request: &SpawnAgentRequest,
+        session_runner: Option<&str>,
+    ) -> Result<NodePlacement> {
+        let path = request
+            .workspace_path
+            .as_deref()
+            .map(std::path::PathBuf::from);
+        let own = self.hosted_machine(&parent.agent_id, session_runner);
+        let machine = request
+            .named_machine()
+            .filter(|machine| Some(*machine) != own);
+        // Copies are minted on the session's runner only.
+        let off_session = own != session_runner;
+        if (machine.is_some() || path.is_some() || off_session) && !request.workspace.is_inherit() {
+            return Err(TopologyError::new(
+                Code::CrossRunnerCopyUnavailable,
+                "workspace=fork forks the caller's checkout; a child on another machine or \
+                 path works in workspace_path directly",
+            ));
+        }
+        let Some(machine) = machine else {
+            let mut placement = parent.placement.clone();
+            if let Some(path) = path {
+                placement.workspace = Some(NodeWorkspace {
+                    root: path.clone(),
+                    cwd: path,
+                });
+            }
+            return Ok(placement);
+        };
+        let Some(path) = path else {
+            return Err(TopologyError::new(
+                Code::RunnerMismatch,
+                format!("machine={machine} is not your runner; name workspace_path on it"),
+            ));
+        };
+        Ok(NodePlacement {
+            runner_id: Some(machine.to_owned()),
+            workspace: Some(NodeWorkspace {
+                root: path.clone(),
+                cwd: path,
+            }),
+        })
     }
 
     pub(crate) fn hosted_set_head(&mut self, node: &str, head: SessionLocator) {
@@ -479,14 +554,15 @@ impl ProductAgentTree {
         self.bump();
     }
 
-    /// Admits one message. A parent's urgent mail steers its running child;
-    /// `followup` re-tasks an idle finished child on a new attempt; anything
-    /// else waits in the recipient's inbox for its next command or wait. A
-    /// followup's refresh report rides its Start as `start_line`.
+    /// Admits one message, choosing its delivery: a parent's message steers
+    /// its running child and re-tasks its idle finished child on a new
+    /// attempt; anything else waits in the recipient's inbox for its next
+    /// command or wait. A re-task's refresh report rides its Start as
+    /// `start_line`.
     pub(crate) fn hosted_send(
         &mut self,
         caller: &str,
-        request: &SendAgentMessageRequest,
+        request: &MessageAgentRequest,
         start_line: Option<&str>,
         now: u64,
     ) -> Result<(MailRecord, HostedDelivery)> {
@@ -496,8 +572,8 @@ impl ProductAgentTree {
         };
         let admitted = self.hosted_admit_send(caller, request, body.len())?;
         let message_id = self.hosted_message_id()?;
-        if let Some((schema, digest)) = admitted.followup {
-            self.open_hosted_followup(&request.agent_id, schema, digest, now);
+        if admitted.delivery == HostedDelivery::Followup {
+            self.open_hosted_followup(&request.agent_id, now);
         }
         let mail = MailRecord {
             message_id,
@@ -518,18 +594,32 @@ impl ProductAgentTree {
         Ok((mail, admitted.delivery))
     }
 
+    /// Whether `caller`'s message to `target` re-tasks it: the target is
+    /// the caller's child, idle, with a finished attempt.
+    pub(crate) fn hosted_retasks(&self, caller: &str, target: &str) -> bool {
+        let Some(node) = self.nodes.get(target) else {
+            return false;
+        };
+        node.parent_agent_id.as_deref() == Some(caller)
+            && self.hosted_active_turn(target).is_none()
+            && matches!(
+                node.status,
+                NodeStatus::Completed | NodeStatus::Failed | NodeStatus::Interrupted
+            )
+    }
+
     /// Every refusal of [`Self::hosted_send`] for a body of `body_bytes`,
     /// changing nothing.
     pub(crate) fn hosted_admit_send(
         &self,
         caller: &str,
-        request: &SendAgentMessageRequest,
+        request: &MessageAgentRequest,
         body_bytes: usize,
     ) -> Result<HostedSend> {
         self.require_live()?;
         request
             .validate(caller)
-            .map_err(|code| TopologyError::new(code, "invalid mail arguments"))?;
+            .map_err(|code| TopologyError::new(code, "invalid message arguments"))?;
         if !self
             .grant(caller)?
             .message_peers
@@ -541,11 +631,13 @@ impl ProductAgentTree {
             ));
         }
         let target = self.node(&request.agent_id)?.clone();
-        let purpose = request.purpose.unwrap_or(MessagePurpose::Coordinate);
+        let mut purpose = request.purpose.unwrap_or(MessagePurpose::Coordinate);
         let active = target.agent_id != self.root_agent_id
             && self.hosted_active_turn(&target.agent_id).is_some();
-        let followup = if purpose == MessagePurpose::Followup {
-            Some(self.admit_hosted_followup(caller, &target, active, request)?)
+        let retask = self.hosted_retasks(caller, &target.agent_id);
+        if retask {
+            self.admit_hosted_followup(caller, &target, active)?;
+            purpose = MessagePurpose::Followup;
         } else {
             if target.status == NodeStatus::Closed {
                 return Err(TopologyError::new(
@@ -568,8 +660,7 @@ impl ProductAgentTree {
                     "recipient attempt settled",
                 ));
             }
-            None
-        };
+        }
         if let Some(id) = &request.in_reply_to
             && !self
                 .messages
@@ -582,43 +673,28 @@ impl ProductAgentTree {
             ));
         }
         self.check_mailbox_budget(&request.agent_id, body_bytes)?;
-        // Urgent by default only from a parent to its running child.
-        let priority = request.priority.unwrap_or(
-            if active
-                && target.status == NodeStatus::Running
-                && target.parent_agent_id.as_deref() == Some(caller)
-            {
-                MessagePriority::Urgent
-            } else {
-                MessagePriority::Deferred
-            },
-        );
-        let delivery = if followup.is_some() {
-            HostedDelivery::Followup
-        } else if active && priority == MessagePriority::Urgent {
-            HostedDelivery::Steer
+        // A parent's message to its running child steers it.
+        let steer = active
+            && target.status == NodeStatus::Running
+            && target.parent_agent_id.as_deref() == Some(caller);
+        let (priority, delivery) = if retask {
+            (MessagePriority::Deferred, HostedDelivery::Followup)
+        } else if steer {
+            (MessagePriority::Urgent, HostedDelivery::Steer)
         } else {
-            HostedDelivery::Inbox
+            (MessagePriority::Deferred, HostedDelivery::Inbox)
         };
         Ok(HostedSend {
             purpose,
             priority,
             delivery,
-            followup,
         })
     }
 
-    /// Native `admit_followup` for a hosted child, which shares its parent's
-    /// workspace: only the parent re-tasks an idle finished child, within
-    /// the tree's node, child and attempt budgets. Returns the next
-    /// attempt's schema and digest.
-    fn admit_hosted_followup(
-        &self,
-        caller: &str,
-        target: &NodeRecord,
-        active: bool,
-        request: &SendAgentMessageRequest,
-    ) -> Result<(String, String)> {
+    /// Native `admit_followup` for a hosted child: only the parent re-tasks
+    /// an idle finished child, within the tree's node, child and attempt
+    /// budgets. The next attempt keeps the child's result schema.
+    fn admit_hosted_followup(&self, caller: &str, target: &NodeRecord, active: bool) -> Result<()> {
         if target.parent_agent_id.as_deref() != Some(caller) {
             return Err(TopologyError::new(
                 Code::GrantDenied,
@@ -661,8 +737,8 @@ impl ProductAgentTree {
             _ => {
                 return Err(TopologyError::new(
                     Code::FollowupNotIdle,
-                    "recipient is not an idle finished child; steer a running child with \
-                     priority=urgent instead",
+                    "recipient is not an idle finished child; message it again once it is \
+                     running or has finished",
                 ));
             }
         }
@@ -705,26 +781,19 @@ impl ProductAgentTree {
                 ));
             }
         }
-        match request
-            .output_schema_json
-            .as_deref()
-            .filter(|raw| !raw.is_empty())
-        {
-            Some(raw) => {
-                self.bound_text(raw)?;
-                admit_output_schema(raw)
-            }
-            None => Ok((
-                target.output_schema_json.clone(),
-                target.schema_digest.clone(),
-            )),
-        }
+        Ok(())
     }
 
-    /// Opens the next attempt on an idle finished child. The previous
-    /// attempt keeps its output and usage; the turn token advances so a late
-    /// submission against the old attempt stays stale.
-    fn open_hosted_followup(&mut self, id: &str, schema: String, digest: String, now: u64) {
+    /// Opens the next attempt on an idle finished child, under its result
+    /// schema. The previous attempt keeps its output and usage.
+    fn open_hosted_followup(&mut self, id: &str, now: u64) {
+        let Some((schema, digest)) = self
+            .nodes
+            .get(id)
+            .map(|node| (node.output_schema_json.clone(), node.schema_digest.clone()))
+        else {
+            return;
+        };
         let seq = self
             .attempts
             .values()
@@ -733,10 +802,6 @@ impl ProductAgentTree {
             .saturating_add(1);
         let attempt_id = AttemptId::new(id, u32::try_from(seq).unwrap_or(u32::MAX));
         let previous = self.nodes.get(id).and_then(|node| node.attempt_id.clone());
-        let turn_token = previous
-            .as_ref()
-            .and_then(|previous| self.attempts.get(previous))
-            .map_or(1, |attempt| attempt.turn_token.saturating_add(1));
         self.attempts.insert(
             attempt_id.clone(),
             AttemptRecord {
@@ -747,13 +812,12 @@ impl ProductAgentTree {
                 spawn_identity: None,
                 started_at: now,
                 ended_at: None,
-                output_schema_json: schema.clone(),
-                schema_digest: digest.clone(),
+                output_schema_json: schema,
+                schema_digest: digest,
                 blocked: None,
                 failure: None,
                 usage: UsageRow::default(),
                 status: AttemptStatus::Running,
-                turn_token,
                 turn_id: None,
                 applied_terminal_read_seqs: BTreeSet::new(),
                 output_json: None,
@@ -765,8 +829,6 @@ impl ProductAgentTree {
             node.attempt_id = Some(attempt_id);
             node.status = NodeStatus::Pending;
             node.active_turn = false;
-            node.output_schema_json = schema;
-            node.schema_digest = digest;
         }
         self.bump();
     }
@@ -791,7 +853,7 @@ impl ProductAgentTree {
     pub(crate) fn hosted_wait_scope(
         &self,
         caller: &str,
-        request: &WaitAgentRequest,
+        request: &WaitAgentsRequest,
     ) -> Result<(Vec<String>, u64)> {
         self.require_live()?;
         let timeout = request
@@ -875,6 +937,8 @@ impl ProductAgentTree {
         self.bump();
     }
 
+    /// Stores a schema-bound child's result on its running attempt. The
+    /// submission binds to the caller's bound turn; there is no token.
     pub(crate) fn hosted_submit_result(
         &mut self,
         id: &str,
@@ -889,19 +953,29 @@ impl ProductAgentTree {
         let attempt = self.attempts.get_mut(&attempt_id).ok_or_else(|| {
             TopologyError::new(Code::OperationRecoveryRequired, "attempt is missing")
         })?;
-        if attempt.status != AttemptStatus::Running
-            || attempt.turn_token != request.turn_token
-            || attempt.turn_id.is_none()
-        {
+        if attempt.output_schema_json.is_empty() {
             return Err(TopologyError::new(
-                Code::AttemptMismatch,
-                "result does not name the bound turn",
+                Code::GrantDenied,
+                "this assignment has no output schema; your final message is the result",
             ));
         }
-        validate_output_json(&attempt.output_schema_json, &request.output_json)?;
-        attempt.output_json = Some(request.output_json.clone());
+        if attempt.status == AttemptStatus::Submitted && attempt.turn_id.is_some() {
+            return Err(TopologyError::new(
+                Code::SubmitDuplicateConflict,
+                "this attempt already submitted its result; end the turn",
+            ));
+        }
+        if attempt.status != AttemptStatus::Running || attempt.turn_id.is_none() {
+            return Err(TopologyError::new(
+                Code::AttemptMismatch,
+                "no running turn of this attempt is bound",
+            ));
+        }
+        let output = request.output_json();
+        validate_output_json(&attempt.output_schema_json, &output)?;
+        attempt.output_json = Some(output.clone());
         attempt.status = AttemptStatus::Submitted;
-        self.bump();
+        self.record_submitted(id, &attempt_id, &output);
         Ok(SubmitResultOutput {
             agent_id: id.to_owned(),
             attempt: AttemptStatus::Submitted,
@@ -960,10 +1034,16 @@ impl ProductAgentTree {
         self.bump();
     }
 
-    /// Settles one turn's terminal. Returns true when a running child
-    /// ended without `submit_result` and has a corrective round left of its
-    /// native 1+1 submit-harness budget, within its template's `max_turns`:
-    /// the coordinator then stages it.
+    /// Settles one turn's terminal. A freeform child's completed turn
+    /// settles its attempt on `final_text`, the turn's last assistant text.
+    /// Returns true when a schema-bound child ended without `submit_result`
+    /// and has a corrective round left of its native 1+1 submit-harness
+    /// budget, within its template's `max_turns`: the coordinator then
+    /// stages it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one terminal fact's fields, as the projection reads them"
+    )]
     pub(crate) fn hosted_terminal(
         &mut self,
         node: &str,
@@ -971,6 +1051,7 @@ impl ProductAgentTree {
         turn: &str,
         outcome: FeedTurnOutcome,
         usage: plakous::agent::TurnUsage,
+        final_text: Option<&str>,
         now: u64,
     ) -> bool {
         if self.hosted_active_turn(node) != Some(turn) {
@@ -992,6 +1073,7 @@ impl ProductAgentTree {
             return false;
         };
         let mut nudge = false;
+        let mut settled_text = None;
         if let Some(attempt) = row
             .attempt_id
             .as_ref()
@@ -1020,10 +1102,25 @@ impl ProductAgentTree {
             let next_nudge = attempt.submit_harness_nudge.next();
             // The turn just ended counted when its command was accepted.
             let turns_spent = ceiling.is_some_and(|ceiling| attempt.usage.turns >= ceiling);
+            let freeform = attempt.output_schema_json.is_empty();
+            let completed = matches!(outcome, FeedTurnOutcome::Completed { .. });
             if row.status == NodeStatus::RecoveryRequired {
                 attempt.status = AttemptStatus::RecoveryRequired;
+            } else if freeform
+                && completed
+                && row.status == NodeStatus::Running
+                && attempt.status == AttemptStatus::Running
+            {
+                // A freeform child's final assistant text is its result.
+                let text =
+                    super::bounded_text(final_text.unwrap_or_default(), MAX_OUTPUT_TEXT_BYTES);
+                let output = serde_json::Value::String(text).to_string();
+                attempt.output_json = Some(output.clone());
+                settled_text = Some((attempt.attempt_id.clone(), output));
+                (row.status, attempt.status) = (NodeStatus::Completed, AttemptStatus::Completed);
             } else if let Some(next) = next_nudge.filter(|_| {
-                matches!(outcome, FeedTurnOutcome::Completed { .. })
+                completed
+                    && !freeform
                     && row.status == NodeStatus::Running
                     && attempt.status == AttemptStatus::Running
                     && !turns_spent
@@ -1087,12 +1184,41 @@ impl ProductAgentTree {
         for id in steers {
             self.withdraw_command(&id);
         }
+        if let Some((attempt, output)) = settled_text {
+            self.record_submitted(node, &attempt, &output);
+        }
         self.bump();
         // A child that ended in its own copy reports once the copy is sealed.
         if push && !self.seal_needed(node) {
             self.push_hosted_result(node);
         }
         nudge
+    }
+
+    /// Whether `node` is a child whose attempt just settled finished or
+    /// failed.
+    pub(crate) fn hosted_settled_child(&self, node: &str) -> bool {
+        self.nodes.get(node).is_some_and(|row| {
+            row.parent_agent_id.is_some()
+                && !row.active_turn
+                && matches!(row.status, NodeStatus::Completed | NodeStatus::Failed)
+        })
+    }
+
+    /// The nodes below `node` that have not finished, children before
+    /// their parents.
+    pub(crate) fn hosted_unfinished_descendants(&self, node: &str) -> Vec<String> {
+        let mut ids = Vec::new();
+        self.collect_subtree(node, &mut ids);
+        ids.retain(|id| {
+            id != node
+                && self
+                    .nodes
+                    .get(id)
+                    .is_some_and(|row| !row.status.is_finished() || row.active_turn)
+        });
+        ids.reverse();
+        ids
     }
 
     pub(crate) fn push_hosted_result(&mut self, node: &str) {
@@ -1106,9 +1232,15 @@ impl ProductAgentTree {
         let Some(attempt) = self.attempt(node) else {
             return;
         };
-        let output = attempt
-            .output_json
-            .as_ref()
+        // A freeform result is stored as a JSON string; preview its text.
+        let output = attempt.output_json.as_deref().map(|json| {
+            match serde_json::from_str::<serde_json::Value>(json) {
+                Ok(serde_json::Value::String(text)) => text,
+                _ => json.to_owned(),
+            }
+        });
+        let output = output
+            .as_deref()
             .and_then(|output| output.lines().find(|line| !line.trim().is_empty()));
         let mut body = serde_json::json!({
             "purpose": "result", "from": node, "attempt_id": attempt.attempt_id, "status": attempt.status,

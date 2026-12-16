@@ -2,9 +2,12 @@
 //! `TreeView`, for an operator's explicit refresh.
 
 use plakd_wire_types::views::{AttemptUsage, BlockedObservation, NodeView, TreeView};
+use serde_json::{Value, json};
 
-use crate::orchestration::protocol::{AttemptId, WorkspaceMode};
-use crate::orchestration::tree::{MailDurableState, ProductAgentTree};
+use crate::orchestration::protocol::{
+    AttemptId, ListAgentsRequest, MAX_LIST_AGENTS_BYTES, NodeStatus, WorkspaceMode,
+};
+use crate::orchestration::tree::{MailDurableState, ProductAgentTree, TopologyError};
 
 /// Maximum UTF-8 bytes carried per node prompt in a navigator snapshot so a
 /// full tree stays well under the wire frame output cap.
@@ -73,11 +76,18 @@ fn node_view(tree: &ProductAgentTree, id: &str) -> Option<NodeView> {
         tier: Some(node.tier),
         description: node.description.clone(),
         prompt: truncate_utf8(&node.prompt, MAX_PROMPT_PREVIEW_BYTES),
-        workspace_path: workspace.map_or_else(
+        // A forked child names its copy; every other node its own
+        // directory, which a child on another machine or path does not
+        // share with its parent.
+        workspace_path: tree.own_copy(id).map_or_else(
             || node.path.display().to_string(),
-            |workspace| workspace.path.display().to_string(),
+            |copy| copy.path.display().to_string(),
         ),
-        workspace_mode: workspace.map_or(WorkspaceMode::Inherit, |workspace| workspace.mode),
+        workspace_mode: if tree.own_copy(id).is_some() {
+            WorkspaceMode::Fork
+        } else {
+            WorkspaceMode::Inherit
+        },
         workspace_status: workspace.map(|workspace| workspace.status),
         candidate_id: attempt.and_then(|attempt| attempt.candidate_id.clone()),
         blocked: attempt
@@ -118,7 +128,7 @@ fn node_view(tree: &ProductAgentTree, id: &str) -> Option<NodeView> {
         model_account: node.account.clone(),
         model_tuple: node.tuple_id.clone(),
         model_effort: node.effort.clone(),
-        turns: attempt.map(|attempt| u32::try_from(attempt.turn_token).unwrap_or(u32::MAX)),
+        turns: attempt.map(|attempt| attempt.usage.turns),
         started_at_unix: attempt
             .map(|attempt| attempt.started_at / 1_000)
             .filter(|seconds| *seconds > 0),
@@ -131,13 +141,135 @@ fn node_view(tree: &ProductAgentTree, id: &str) -> Option<NodeView> {
         waiting_on: None,
         dormancy: plakd_wire_types::views::NodeDormancy {
             closed: node.parent_agent_id.is_some()
-                && node.presentation_status(tree.state)
-                    == plakd_wire_types::topology::NodeStatus::Closed,
+                && node.presentation_status(tree.state) == NodeStatus::Closed,
             ..Default::default()
         },
         interrupt_cause: None,
         continuation: None,
     })
+}
+
+/// Most bytes of a row's description or path in `list_agents`.
+const MAX_LIST_FIELD_BYTES: usize = 256;
+/// Most unread messages `list_agents` previews, and bytes of each preview.
+const MAX_INBOX_PREVIEWS: usize = 16;
+const MAX_INBOX_PREVIEW_BYTES: usize = 256;
+/// Bytes a page keeps for its envelope around the rows.
+const LIST_ENVELOPE_BYTES: usize = 512;
+
+/// One bounded page of the agents `caller` can see: unfinished agents in
+/// tree order, then finished ones, most recently ended first; closed ones
+/// only with `include_closed`. Rows stop at the page limit or before the
+/// page would reach [`MAX_LIST_AGENTS_BYTES`], whichever comes first.
+pub(super) fn list_agents(
+    tree: &ProductAgentTree,
+    caller: &str,
+    request: &ListAgentsRequest,
+    session_runner: Option<&str>,
+) -> Result<Value, TopologyError> {
+    let grant = tree.grant(caller)?;
+    let include_closed = request.include_closed == Some(true);
+    let mut active = Vec::new();
+    let mut finished = Vec::new();
+    for id in tree.preorder_ids() {
+        if id == caller || !grant.visible_ids.contains(&id) {
+            continue;
+        }
+        let Some(node) = tree.nodes().get(&id) else {
+            continue;
+        };
+        if node.status == NodeStatus::Closed && !include_closed {
+            continue;
+        }
+        if node.status.is_finished() && !node.active_turn {
+            let ended = tree.attempt(&id).and_then(|attempt| attempt.ended_at);
+            finished.push((ended, id));
+        } else {
+            active.push(id);
+        }
+    }
+    finished.sort_by_key(|(ended, _)| std::cmp::Reverse(*ended));
+    let ordered: Vec<String> = active
+        .into_iter()
+        .chain(finished.into_iter().map(|(_, id)| id))
+        .collect();
+    let total = ordered.len();
+    let offset = request
+        .offset
+        .map_or(0, |offset| offset as usize)
+        .min(total);
+    let limit = request.page_limit();
+    let inbox: Vec<Value> = tree
+        .hosted_mail_ids(caller)
+        .iter()
+        .filter_map(|id| tree.mail(id))
+        .take(MAX_INBOX_PREVIEWS)
+        .map(|mail| {
+            json!({
+                "message_id": mail.message_id,
+                "from": mail.from,
+                "purpose": mail.purpose,
+                "preview": crate::orchestration::tree::bounded_text(&mail.body, MAX_INBOX_PREVIEW_BYTES),
+            })
+        })
+        .collect();
+    let mut used = LIST_ENVELOPE_BYTES + json!(inbox).to_string().len();
+    let mut agents = Vec::new();
+    for id in ordered.iter().skip(offset).take(limit) {
+        let row = list_row(tree, id, session_runner);
+        let bytes = row.to_string().len() + 1;
+        if used + bytes > MAX_LIST_AGENTS_BYTES {
+            break;
+        }
+        used += bytes;
+        agents.push(row);
+    }
+    let next = offset + agents.len();
+    let mut page = json!({ "agents": agents, "total": total, "inbox": inbox });
+    if next < total {
+        page["next_offset"] = json!(next);
+    }
+    Ok(page)
+}
+
+fn list_row(tree: &ProductAgentTree, id: &str, session_runner: Option<&str>) -> Value {
+    let Some(node) = tree.nodes().get(id) else {
+        return Value::Null;
+    };
+    let attempt = tree.attempt(id);
+    let candidate = attempt
+        .and_then(|attempt| attempt.candidate_id.as_ref())
+        .filter(|candidate| {
+            tree.candidates()
+                .get(*candidate)
+                .is_some_and(|row| row.adopted_by.is_none())
+        });
+    let path = tree
+        .own_copy(id)
+        .map_or_else(|| node.path.clone(), |copy| copy.path.clone());
+    let mut row = json!({
+        "agent_id": node.agent_id,
+        "status": node.status,
+        "template": node.template.as_ref().map(crate::orchestration::protocol::TemplateName::as_str),
+        "description": crate::orchestration::tree::bounded_text(&node.description, MAX_LIST_FIELD_BYTES),
+        "tier": node.tier,
+        "machine": tree.hosted_machine(id, session_runner).unwrap_or("local"),
+        "workspace_path": crate::orchestration::tree::bounded_text(&path.to_string_lossy(), MAX_LIST_FIELD_BYTES),
+    });
+    if let Some(parent) = &node.parent_agent_id {
+        row["parent_agent_id"] = json!(parent);
+    }
+    if let Some(attempt) = attempt {
+        row["attempt_id"] = json!(attempt.attempt_id);
+        row["attempt"] = json!(attempt.status);
+    }
+    if tree.hosted_forked(id) {
+        row["workspace"] = json!("fork");
+    }
+    if let Some(candidate) = candidate {
+        row["candidate"] = json!(candidate);
+    }
+    row
 }
 
 /// `agent-7-a2` on node `agent-7` is attempt `2`; any other id has none.

@@ -14,7 +14,6 @@ use super::{
     ProductAgentTree, TopologyError, TopologyErrorCode as Code, WorkspaceMode, WorkspaceRecord,
     WorkspaceStatus,
 };
-use crate::orchestration::protocol::WorkspaceIdRequest;
 
 /// The operation kind that marks a copy retained against reclamation.
 pub(crate) const VCS_RETAINED: &str = "vcs_retained";
@@ -79,6 +78,14 @@ impl ProductAgentTree {
             .then(|| self.workspaces.get(&id))
             .flatten()
             .filter(|row| row.mode == WorkspaceMode::Fork)
+    }
+
+    /// Whether `agent_id` works in a fork of its own, minted or minting.
+    pub(crate) fn hosted_forked(&self, agent_id: &str) -> bool {
+        self.own_copy(agent_id).is_some()
+            || self.vcs_stage_open(|intent| {
+                intent.stage == VcsStageKind::Mint && intent.agent_id == agent_id
+            })
     }
 
     /// The mint stage of a freshly reserved forked child: its copy of the
@@ -228,13 +235,14 @@ impl ProductAgentTree {
         self.push_hosted_result(agent_id);
     }
 
-    /// Admits `discard_workspace`: the caller's own idle child copy goes
-    /// `discarding`, and its unmint stage is returned with the receipt.
-    /// A copy already discarded answers its receipt again.
+    /// Admits `apply_agent_changes(discard)`: the fork of `agent_id`, the
+    /// caller's own idle child copy, goes `discarding`, and its unmint
+    /// stage is returned with the receipt. A copy already discarded answers
+    /// its receipt again.
     pub(crate) fn hosted_begin_discard(
         &mut self,
         caller: &str,
-        request: &WorkspaceIdRequest,
+        agent_id: &str,
         runner: &str,
     ) -> Result<(DiscardWorkspaceOutput, Option<VcsStageIntent>), TopologyError> {
         let not_owned = || {
@@ -245,7 +253,7 @@ impl ProductAgentTree {
         };
         let row = self
             .workspaces
-            .get(&request.workspace_id)
+            .get(&Self::copy_workspace_id(agent_id))
             .filter(|row| row.owner_agent_id == caller)
             .ok_or_else(not_owned)?
             .clone();

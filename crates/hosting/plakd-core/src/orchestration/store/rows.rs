@@ -508,7 +508,6 @@ fn decode_attempt(row: &sql::Row<'_>) -> sql::Result<AttemptRecord> {
         attempt_id: AttemptId::from_persisted(row.get::<String>(0)?),
         agent_id: row.get(1)?,
         status: parse_sql_enum(&row.get::<String>(2)?)?,
-        turn_token: from_i64(row.get(3)?)?,
         turn_id: row.get(4)?,
         output_json: None,
         submit_harness_nudge: {

@@ -250,15 +250,35 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             },
                             now,
                         )?;
+                        let started = tree
+                            .command(command_id.as_str())
+                            .and_then(|command| command.accepted_seq);
+                        let final_text =
+                            final_assistant_text(&projection.views.rows, started, header.seq.get());
                         if tree.hosted_terminal(
                             &node,
                             command_id.as_str(),
                             &turn_id.to_string(),
                             *outcome,
                             *usage,
+                            final_text,
                             header.committed_at_ms,
                         ) {
                             nudges.push(node.clone());
+                        }
+                        // A child that settled with work still running
+                        // below it closes that work rather than leave it
+                        // orphaned.
+                        if tree.hosted_settled_child(&node) {
+                            let below = tree.hosted_unfinished_descendants(&node);
+                            self.apply_control_ids(
+                                tx,
+                                tree,
+                                &below,
+                                &format!("settled:{}", command_id.as_str()),
+                                true,
+                                now,
+                            )?;
                         }
                     }
                     _ => {}
@@ -303,6 +323,30 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tree.hosted_prune_commands();
         encode(cursor)
     }
+}
+
+/// The last assistant text a turn published: the latest `Assistant` row
+/// after the record that accepted its command, through its terminal record.
+fn final_assistant_text(
+    rows: &std::collections::BTreeMap<
+        plakd_wire_types::views::transcript::RowKey,
+        crate::hosted::sessions::TranscriptRow,
+    >,
+    started: Option<u64>,
+    terminal: u64,
+) -> Option<&str> {
+    let started = started?;
+    rows.iter()
+        .rev()
+        .filter(|(key, _)| key.anchor >= started && key.anchor <= terminal)
+        .find_map(|(_, row)| match row {
+            crate::hosted::sessions::TranscriptRow::Assistant { text }
+                if !text.trim().is_empty() =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
 }
 
 /// The writes of rows the line's cells changed outside any record.

@@ -38,6 +38,9 @@ const BATCH_LIMIT: usize = 32;
 pub struct TreeCoordinator<D> {
     store: DoTreeStore<D>,
     object: Object,
+    /// The deployment's paired runner names, once the host supplied them:
+    /// a spawn onto another machine must name one of them.
+    machines: std::sync::OnceLock<std::collections::BTreeSet<String>>,
 }
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
@@ -51,7 +54,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             RevisionCodec::initial(1),
             now,
         )?;
-        let coordinator = Self { store, object };
+        let coordinator = Self {
+            store,
+            object,
+            machines: std::sync::OnceLock::new(),
+        };
         if coordinator.store.exists(&tree_id)? {
             coordinator.store.update_with(|tx, tree| {
                 tree.reopen_coordinator();
@@ -62,6 +69,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             })?;
         }
         Ok(coordinator)
+    }
+
+    /// Records the deployment's paired runner names for this activation.
+    /// Without them a named machine is checked only when its line is
+    /// created.
+    pub fn pair_machines(&self, names: std::collections::BTreeSet<String>) {
+        let _ = self.machines.set(names);
     }
 
     /// Object admission generation (a local custody fence, not an RPC fence).
@@ -334,7 +348,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         // A start on an idle line carries the root's unread child mail, as a
         // native root prompt did. A steer joins a running turn, and a
         // follow-up queued behind one carries none: the running turn's
-        // `wait_agent` still reads that mail, and the idle wake after the
+        // `wait_agents` still reads that mail, and the idle wake after the
         // turn delivers what is left. The batch is acknowledged only when
         // the Line accepts the command, and a withdrawn or rejected command
         // leaves it unread for the next turn. A command the tree already

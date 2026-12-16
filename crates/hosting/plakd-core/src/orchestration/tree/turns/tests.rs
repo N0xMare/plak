@@ -55,7 +55,6 @@ fn tree() -> ProductAgentTree {
                 failure: None,
                 usage: UsageRow::default(),
                 status: AttemptStatus::Running,
-                turn_token: 1,
                 turn_id: None,
                 applied_terminal_read_seqs: BTreeSet::new(),
                 output_json: None,

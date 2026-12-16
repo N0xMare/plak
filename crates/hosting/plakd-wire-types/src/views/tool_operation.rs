@@ -86,6 +86,9 @@ impl ToolOperation {
         detail: Option<&str>,
     ) -> Self {
         let operation = Self::classify_name(name, kind);
+        if let Some(operation) = Self::topology_detail(operation, detail) {
+            return operation;
+        }
         if matches!(operation, Self::Compose | Self::Agent)
             || !matches!(kind, ActivityKind::Tool | ActivityKind::Process)
         {
@@ -154,23 +157,49 @@ impl ToolOperation {
         }
     }
 
+    /// `stop_agent` and `apply_agent_changes` each carry two operations;
+    /// their argument object names which: `mode=close` closes and
+    /// `action=discard` discards. Without readable arguments they read as
+    /// the interrupt and the adoption.
+    fn topology_detail(operation: Self, detail: Option<&str>) -> Option<Self> {
+        if !matches!(operation, Self::InterruptAgent | Self::Adopt) {
+            return None;
+        }
+        let arguments = detail.and_then(|detail| {
+            serde_json::Deserializer::from_str(detail)
+                .into_iter::<serde_json::Value>()
+                .next()?
+                .ok()
+        });
+        let field = |key: &str| {
+            arguments
+                .as_ref()
+                .and_then(|arguments| arguments.get(key))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        Some(match operation {
+            Self::InterruptAgent if field("mode").as_deref() == Some("close") => Self::CloseAgent,
+            Self::Adopt if field("action").as_deref() == Some("discard") => Self::DiscardWorkspace,
+            other => other,
+        })
+    }
+
     fn classify_name(name: &str, kind: ActivityKind) -> Self {
-        // The three read/mail topology tools carry their own verb. Collapsing
-        // every `ActivityKind::Agent` row to `Agent` printed `▸ ✓ Agent · 6.3s`
-        // for a `wait_agent`, which says nothing about what is being waited on.
+        // The topology tools carry their own verb. Collapsing every
+        // `ActivityKind::Agent` row to `Agent` printed `▸ ✓ Agent · 6.3s` for
+        // a `wait_agents`, which says nothing about what is being waited on.
         match name {
             "spawn_agent" => return Self::SpawnAgent,
-            "wait_agent" => return Self::WaitAgent,
+            "wait_agents" => return Self::WaitAgent,
             "list_agents" => return Self::ListAgents,
-            "send_agent_message" => return Self::MessageAgent,
-            // The tool is named `adopt_candidate`; without an arm here the call
-            // falls through to `ActivityKind::Agent` and the transcript says
-            // "Agent" for the one call that rewrites the human's checkout.
-            "adopt_candidate" => return Self::Adopt,
-            "close_agent" => return Self::CloseAgent,
-            "interrupt_agent" => return Self::InterruptAgent,
+            "message_agent" => return Self::MessageAgent,
+            // Without an arm here the call falls through to
+            // `ActivityKind::Agent` and the transcript says "Agent" for the
+            // one call that rewrites the human's checkout.
+            "apply_agent_changes" => return Self::Adopt,
+            "stop_agent" => return Self::InterruptAgent,
             "recover_agent" => return Self::RecoverAgent,
-            "discard_workspace" => return Self::DiscardWorkspace,
             "stop_all" => return Self::StopAll,
             "submit_result" => return Self::SubmitResult,
             _ => {}
@@ -250,13 +279,41 @@ mod tests {
     #[test]
     fn canonical_topology_wins_before_kind_and_kind_before_generic_aliases() {
         assert_eq!(
-            ToolOperation::classify("wait_agent", None, ActivityKind::Agent, None, None),
+            ToolOperation::classify("wait_agents", None, ActivityKind::Agent, None, None),
             ToolOperation::WaitAgent
         );
         assert_eq!(
-            ToolOperation::classify("adopt_candidate", None, ActivityKind::Tool, None, None),
+            ToolOperation::classify("apply_agent_changes", None, ActivityKind::Tool, None, None),
             ToolOperation::Adopt
         );
+        for (name, detail, expected) in [
+            (
+                "stop_agent",
+                r#"{"agent_id":"c1"}"#,
+                ToolOperation::InterruptAgent,
+            ),
+            (
+                "stop_agent",
+                r#"{"agent_id":"c1","mode":"close"}"#,
+                ToolOperation::CloseAgent,
+            ),
+            (
+                "apply_agent_changes",
+                r#"{"agent_id":"c1","action":"discard"}"#,
+                ToolOperation::DiscardWorkspace,
+            ),
+            (
+                "apply_agent_changes",
+                r#"{"agent_id":"c1","action":"adopt"}"#,
+                ToolOperation::Adopt,
+            ),
+        ] {
+            assert_eq!(
+                ToolOperation::classify(name, None, ActivityKind::Agent, None, Some(detail)),
+                expected,
+                "{detail}"
+            );
+        }
         assert_eq!(
             ToolOperation::classify("read_file", None, ActivityKind::Compose, None, None),
             ToolOperation::Compose

@@ -69,6 +69,7 @@ export class Tree extends DurableObject {
             }
             initSync({ module: wasm });
             const tree = new TreeBinding(sqlHost(ctx.storage), id, BigInt(Date.now()));
+            tree.pair_machines(env.RUNNERS ?? "");
             const admission = admissionReply(tree.admission());
             if (admission.kind === "admitted") await this.#schedule(tree);
             return { tree, admission, key: "tree:" + id };

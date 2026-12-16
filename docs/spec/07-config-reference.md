@@ -111,7 +111,7 @@ deployment's `LINE_TOOLS` (chapter 02 §4.8) for that home.
 | `orchestration.child_retention_count` | integer | `128` | 1..=65535 | Dormant conversations retained; protected work refs never expire. |
 | `orchestration.max_attempts` | integer | `64` | 1..=256 | Attempts one root prompt may open across the tree. |
 | `orchestration.transient_resumes` | integer | `1` | 0..=2 | New continuation turns after transient failure per root user prompt or child attempt; 0 disables automatic continuation. |
-| `orchestration.require_review_evidence` | bool | `false` | true or false | When true, adopt_candidate refuses unless its evidence names a subtree attempt that referenced the candidate. |
+| `orchestration.require_review_evidence` | bool | `false` | true or false | When true, adopting refuses unless its evidence names a subtree attempt that referenced the candidate. |
 | `turn.auto_continue` | bool | `true` | true or false | Wake an idle interactive root when background processes finish or child results or questions arrive. Takes effect immediately; JSONL and children do not auto-continue. |
 | `turn.max_model_rounds` | integer | `512` | 1..=1024 | Model rounds one root turn may run; the next round must answer without tools. A turn has no wall clock, so this is what stops a runaway turn. Takes effect when a session next attaches; a running turn keeps the cap it was admitted under. |
 | `jobs.foreground_seconds` | integer | `30` | 1..=600 | Default process foreground budget before promotion: a `bash` start without `timeout` uses it. Bound at session construction and rebind; exact reopen keeps the stored value. |

@@ -594,7 +594,7 @@ export const treeSpawn = {
         check((await stub.admission()).generation > 1n, "reopened tree");
         const result = await topology(stub, 1, "spawn_agent", {
             template: "review", prompt: "review the fixture", tier: "read_only",
-            output_schema_json: '{"type":"object","properties":{}}',
+            output_schema: '{"type":"object","properties":{}}',
         });
         check(result.result.agent_id === "c1", "spawn child");
         await stub.tick();
@@ -605,7 +605,7 @@ export const treeMail = {
     async test(_ctrl, env) {
         const stub = treeStub(env);
         // A parent's mail waits in its unstarted child's inbox.
-        const mail = await topology(stub, 2, "send_agent_message", {
+        const mail = await topology(stub, 2, "message_agent", {
             agent_id: "c1", message: "check the results",
         });
         check(mail.result?.message_id === "m1" && mail.result.disposition === "queued",
@@ -634,16 +634,16 @@ export const treeWait = {
         });
         const [root] = await roster(stub);
         const wait = { agent_ids: ["c1"], timeout_ms: 60000 };
-        check((await topology(stub, 3, "wait_agent", wait)).kind === "pending", "the wait parks");
+        check((await topology(stub, 3, "wait_agents", wait)).kind === "pending", "the wait parks");
         check((await apply(stub, "line:" + child.line_id, 2, {
             kind: "topology", call: "send-root", attempt: child.attempt_id,
-            tool: { name: "send_agent_message", args: {
+            tool: { name: "message_agent", args: {
                 agent_id: root.agent_id, message: "which results?", purpose: "question",
             } },
         })).result.message_id === "m2", "mail receipt");
         // The question ended the parked wait; its call now answers with it.
         check((await apply(stub, "line:" + root.line_id, 4, {
-            kind: "topology", call: "wait_agent:3", attempt: null, tool: { name: "wait_agent", args: wait },
+            kind: "topology", call: "wait_agents:3", attempt: null, tool: { name: "wait_agents", args: wait },
         })).result.mail[0].message_id === "m2", "a question ends the wait");
     },
 };
@@ -651,10 +651,10 @@ export const treeWait = {
 export const treeInterrupt = {
     async test(_ctrl, env) {
         const stub = treeStub(env);
-        check((await topology(stub, 5, "wait_agent", {
+        check((await topology(stub, 5, "wait_agents", {
             agent_ids: ["c1"], timeout_ms: 60000,
         })).kind === "pending", "second wait parks after draining mail");
-        check((await topology(stub, 6, "interrupt_agent", { agent_id: "c1" })).result.agent_ids[0] === "c1", "interrupt receipt");
+        check((await topology(stub, 6, "stop_agent", { agent_id: "c1", mode: "interrupt" })).result.agent_ids[0] === "c1", "interrupt receipt");
         const [, child] = await roster(stub);
         await objectStub(env.LINE, "line:" + child.line_id).advanceHead();
         await stub.tick();
@@ -672,7 +672,7 @@ export const treeClose = {
         check((await home.projectDeltas(frame)).kind === "applied"
             && (await home.liveDeltas(browser(), treeKey, line, 0)).kind === "deltas",
         "bound child has live deltas before closure");
-        check((await topology(stub, 7, "close_agent", { agent_id: "c1" })).result.agent_ids[0] === "c1", "close receipt");
+        check((await topology(stub, 7, "stop_agent", { agent_id: "c1", mode: "close" })).result.agent_ids[0] === "c1", "close receipt");
         await objectStub(env.LINE, line).advanceHead();
         await stub.tick();
         await stub.tick();

@@ -16,16 +16,13 @@ use crate::hosted::account::Vertical;
 
 /// Occupancy fence for a non-`mutate` tier: denies the workspace-mutating
 /// coding tools (`edit` and `write`) but keeps the tree's topology
-/// tools and the process tools. `read_only` and `execute` may run commands;
-/// they still cannot write files through the file tools.
+/// tools and the process tools. `read_only` may run commands; it still
+/// cannot write files through the file tools.
 ///
 /// `ReadOnlyToolPolicy` is the wrong fence here: it denies every mutating
 /// definition, the topology tools included.
 #[derive(Clone, Copy, Debug)]
-pub struct OccupancyReadOnlyPolicy {
-    /// Distinguishes the `execute` identity from `read_only`.
-    execute_copy: bool,
-}
+pub struct OccupancyReadOnlyPolicy;
 
 /// The process-session tools, by their canonical names.
 const PROCESS_SESSION_TOOLS: [&str; 4] = [
@@ -63,12 +60,10 @@ pub fn occupancy_read_only_allows(name: &str, effect: ToolEffect) -> bool {
             matches!(
                 name,
                 "submit_result"
-                    | "send_agent_message"
+                    | "message_agent"
                     | "spawn_agent"
-                    | "interrupt_agent"
-                    | "close_agent"
-                    | "adopt_candidate"
-                    | "discard_workspace"
+                    | "stop_agent"
+                    | "apply_agent_changes"
             ) || PROCESS_SESSION_TOOLS.contains(&name)
                 || is_process_presentation_tool(name)
         }
@@ -78,16 +73,12 @@ pub fn occupancy_read_only_allows(name: &str, effect: ToolEffect) -> bool {
 
 impl ToolPolicy for OccupancyReadOnlyPolicy {
     fn revision(&self) -> ToolPolicyRevision {
-        let identity = if self.execute_copy {
-            "plak.occupancy.execute.v5"
-        } else {
-            "plak.occupancy.read-only.v8"
-        };
         #[allow(
             clippy::expect_used,
             reason = "occupancy policy identity is a compile-time portable literal"
         )]
-        ToolPolicyRevision::new(identity, 1).expect("occupancy policy identity is portable")
+        ToolPolicyRevision::new("plak.occupancy.read-only.v8", 1)
+            .expect("occupancy policy identity is portable")
     }
 
     fn evaluate(&self, request: ToolPolicyRequest) -> ToolPolicyFuture {
@@ -108,14 +99,11 @@ impl ToolPolicy for OccupancyReadOnlyPolicy {
 }
 
 /// The tool policy of a node at `tier`: the root and `mutate` nodes allow
-/// every tool, `read_only` and `execute` nodes are fenced.
+/// every tool, `read_only` nodes are fenced.
 #[must_use]
 pub fn tier_policy(tier: Tier) -> Arc<dyn ToolPolicy> {
     match tier {
-        Tier::ReadOnly => Arc::new(OccupancyReadOnlyPolicy {
-            execute_copy: false,
-        }),
-        Tier::Execute => Arc::new(OccupancyReadOnlyPolicy { execute_copy: true }),
+        Tier::ReadOnly => Arc::new(OccupancyReadOnlyPolicy),
         Tier::Mutate => Arc::new(AlwaysAllowPolicy),
     }
 }
@@ -128,7 +116,7 @@ pub fn tier_policy(tier: Tier) -> Arc<dyn ToolPolicy> {
 pub const fn coding_role(tier: Tier) -> plakous::tools::CodingRole {
     match tier {
         Tier::Mutate => plakous::tools::CodingRole::Mutate,
-        Tier::ReadOnly | Tier::Execute => plakous::tools::CodingRole::ReadOnly,
+        Tier::ReadOnly => plakous::tools::CodingRole::ReadOnly,
     }
 }
 
@@ -310,7 +298,6 @@ mod tests {
     fn tiers_select_their_policy_identity() {
         let revision = |tier| tier_policy(tier).revision().policy_id().to_owned();
         assert_eq!(revision(Tier::ReadOnly), "plak.occupancy.read-only.v8");
-        assert_eq!(revision(Tier::Execute), "plak.occupancy.execute.v5");
         assert_eq!(
             revision(Tier::Mutate),
             AlwaysAllowPolicy.revision().policy_id(),

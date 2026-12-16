@@ -15,10 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::intents::{VcsStageIntent, VcsStageKind};
-use super::{
-    MessagePurpose, ProductAgentTree, TopologyError, TopologyErrorCode as Code, bounded_text,
-};
-use crate::orchestration::protocol::SendAgentMessageRequest;
+use super::{ProductAgentTree, TopologyError, TopologyErrorCode as Code, bounded_text};
+use crate::orchestration::protocol::MessageAgentRequest;
 
 /// The longest refresh line a child's Start carries.
 pub const MAX_START_LINE_BYTES: usize = 1024;
@@ -144,8 +142,8 @@ fn encode_call(call: &VcsCall) -> Result<Value, TopologyError> {
 }
 
 impl ProductAgentTree {
-    /// The refresh stage `caller`'s followup `request` parks on, or `None`
-    /// when it is sent at once: not a followup, opted out with
+    /// The refresh stage `caller`'s re-task `request` parks on, or `None`
+    /// when it is sent at once: opted out with
     /// `refresh=false`, or to a child without its own live fork. An
     /// explicit `refresh=true` to such a child is refused. Every refusal
     /// the send itself would make is made here first, with room kept for
@@ -153,10 +151,10 @@ impl ProductAgentTree {
     pub(crate) fn hosted_refresh_stage(
         &self,
         caller: &str,
-        request: &SendAgentMessageRequest,
+        request: &MessageAgentRequest,
         runner: &str,
     ) -> Result<Option<VcsStageIntent>, TopologyError> {
-        if request.purpose != Some(MessagePurpose::Followup) || request.refresh == Some(false) {
+        if request.refresh == Some(false) {
             return Ok(None);
         }
         let agent = request.agent_id.as_str();
@@ -173,6 +171,9 @@ impl ProductAgentTree {
                 Ok(None)
             };
         };
+        if !self.hosted_retasks(caller, agent) {
+            return Ok(None);
+        }
         self.hosted_admit_send(
             caller,
             request,
@@ -202,7 +203,10 @@ impl ProductAgentTree {
         intent.attempt_id.clone_from(&node.attempt_id);
         intent.workspace_id = Some(row.workspace_id.clone());
         intent.probe = Some(encode_call(&VcsCall::PrepareRefresh { request: prepare })?);
-        intent.mail = Some(request.clone());
+        intent.mail = Some(super::intents::HeldMessage {
+            agent_id: request.agent_id.clone(),
+            message: request.message.clone(),
+        });
         Ok(Some(intent))
     }
 

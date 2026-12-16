@@ -28,7 +28,6 @@ pub const fn prompt_composition(selection: ProductCompositionSelection) -> Compo
 pub(crate) const fn prompt_agent_tier(tier: Tier) -> AgentTier {
     match tier {
         Tier::ReadOnly => AgentTier::ReadOnly,
-        Tier::Execute => AgentTier::Execute,
         Tier::Mutate => AgentTier::Mutate,
     }
 }

@@ -1,89 +1,7 @@
 use super::*;
 
-/// Grok's output and kill calls read as the await and the interrupt only
-/// when they name a child; process-only calls and other tools keep their
-/// names.
 #[test]
-fn presented_slot_name_reads_grok_calls_naming_a_child_as_the_slot() {
-    use serde_json::json;
-    for (name, args, expected) in [
-        (
-            "get_command_or_subagent_output",
-            json!({"task_ids": ["p1", "c2"], "timeout_ms": 0}),
-            "wait_agent",
-        ),
-        (
-            "get_command_or_subagent_output",
-            json!({"task_ids": ["c2"]}),
-            "wait_agent",
-        ),
-        (
-            "get_command_or_subagent_output",
-            json!({"task_ids": ["p1", "2"]}),
-            "get_command_or_subagent_output",
-        ),
-        (
-            "kill_command_or_subagent",
-            json!({"task_id": "c2"}),
-            "interrupt_agent",
-        ),
-        (
-            "kill_command_or_subagent",
-            json!({"task_id": "p3"}),
-            "kill_command_or_subagent",
-        ),
-        ("wait_agent", json!({"agent_ids": ["c2"]}), "wait_agent"),
-        ("wait", json!({"ids": ["p1", "c2"]}), "wait_agent"),
-        ("wait", json!({"ids": ["p1", "2"]}), "wait"),
-        ("wait", json!({}), "wait"),
-        ("wait", json!({"cell_id": "c2"}), "wait"),
-        ("stop", json!({"id": "c2"}), "interrupt_agent"),
-        ("stop", json!({"id": "p2"}), "stop"),
-        ("TaskStop", json!({"task_id": "c2"}), "TaskStop"),
-    ] {
-        assert_eq!(
-            presented_slot_name(name, Some(&args), true),
-            expected,
-            "{args}"
-        );
-    }
-    assert_eq!(
-        presented_slot_name("get_command_or_subagent_output", None, true),
-        "get_command_or_subagent_output"
-    );
-    let child = json!({"task_ids": ["c2"]});
-    assert_eq!(
-        presented_slot_name("get_command_or_subagent_output", Some(&child), false),
-        "get_command_or_subagent_output"
-    );
-    assert!(is_topology_registration("plak.topology.wait_agent.v1"));
-    assert!(!is_topology_registration("plakous.process-session-poll.v3"));
-    // A bare pi `wait` reads as the await once it settled as one.
-    let bare = json!({"timeout_ms": 5000});
-    let envelope = json!({"result": "{\"woke_by\":\"mail\",\"agents\":[]}"});
-    let raw = json!({"mail": [], "woke_by": "settled", "agents": [{"agent_id": "c1"}]});
-    let tasks = json!({"tasks": [{"task_id": "p1", "status": "exited"}]});
-    for (name, args, result, topology, expected) in [
-        ("wait", &bare, &envelope, true, "wait_agent"),
-        ("wait", &bare, &raw, true, "wait_agent"),
-        ("wait", &bare, &tasks, true, "wait"),
-        ("wait", &bare, &envelope, false, "wait"),
-        ("wait", &json!({"ids": ["p1"]}), &envelope, true, "wait"),
-        ("wait", &json!({"cell_id": "c2"}), &raw, true, "wait"),
-        ("wait_agent", &bare, &tasks, true, "wait_agent"),
-        ("exec", &bare, &envelope, true, "exec"),
-    ] {
-        assert_eq!(
-            presented_settled_name(name, Some(args), Some(result), topology),
-            expected,
-            "{name} {args} {result} {topology}"
-        );
-    }
-    assert_eq!(
-        presented_settled_name("wait", None, Some(&envelope), true),
-        "wait_agent"
-    );
-    assert_eq!(presented_settled_name("wait", None, None, true), "wait");
+fn process_task_ids_are_numbers_with_an_optional_p() {
     for (id, process) in [
         ("p1", true),
         ("7", true),
@@ -94,14 +12,15 @@ fn presented_slot_name_reads_grok_calls_naming_a_child_as_the_slot() {
         assert_eq!(is_process_task_id(id), process, "{id}");
     }
 }
+
 #[test]
 fn spawn_request_parses_template_and_tier_and_refuses_removed_fields() {
     let parsed = serde_json::from_str::<SpawnAgentRequest>(
-        r#"{"template":"smol","description":"r","prompt":"t","output_schema_json":"{}","tier":"execute"}"#,
+        r#"{"template":"smol","description":"r","prompt":"t","output_schema":"{}","tier":"execute"}"#,
     )
     .unwrap();
     assert_eq!(parsed.template.as_str(), "smol");
-    assert_eq!(parsed.tier, Tier::Execute);
+    assert_eq!(parsed.tier, Some(Tier::ReadOnly));
     assert_eq!(parsed.validate(), Ok(()));
     for removed in [
         "class",
@@ -109,17 +28,17 @@ fn spawn_request_parses_template_and_tier_and_refuses_removed_fields() {
         "workspace_from",
         "workspace_id",
         "write_effect",
+        "output_schema_json",
+        "runner",
+        "inputs",
     ] {
-        let request = format!(
-            r#"{{"template":"smol","prompt":"t","output_schema_json":"{{}}","tier":"mutate","{removed}":"x"}}"#
-        );
+        let request =
+            format!(r#"{{"template":"smol","prompt":"t","tier":"mutate","{removed}":"x"}}"#);
         let error = serde_json::from_str::<SpawnAgentRequest>(&request).unwrap_err();
         assert!(error.to_string().contains(removed), "{removed}");
     }
     for rejected in ["Smol", "1smol", "-smol", "sm_ol", "roster", "agent", ""] {
-        let request = format!(
-            r#"{{"template":"{rejected}","prompt":"t","output_schema_json":"{{}}","tier":"mutate"}}"#
-        );
+        let request = format!(r#"{{"template":"{rejected}","prompt":"t"}}"#);
         let error = serde_json::from_str::<SpawnAgentRequest>(&request).unwrap_err();
         assert!(
             error.to_string().contains("template name"),
@@ -129,44 +48,48 @@ fn spawn_request_parses_template_and_tier_and_refuses_removed_fields() {
 }
 
 #[test]
-fn tier_is_required_and_clips_to_the_ceiling() {
-    let error = serde_json::from_str::<SpawnAgentRequest>(
-        r#"{"template":"smol","prompt":"t","output_schema_json":"{}"}"#,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("tier"));
+fn tier_and_schema_are_optional_and_tier_clips_to_the_ceiling() {
+    let request: SpawnAgentRequest =
+        serde_json::from_str(r#"{"template":"smol","prompt":"t"}"#).unwrap();
+    assert_eq!(request.tier, None);
+    assert_eq!(request.output_schema, None);
+    assert_eq!(request.description, "");
     assert_eq!(Tier::Mutate.clipped_to(Tier::ReadOnly), Tier::ReadOnly);
     assert_eq!(Tier::ReadOnly.clipped_to(Tier::Mutate), Tier::ReadOnly);
-    assert_eq!(Tier::Execute.clipped_to(Tier::Mutate), Tier::Execute);
     assert!(!Tier::ReadOnly.allows_file_writes());
-    assert!(!Tier::Execute.allows_file_writes());
     assert!(Tier::Mutate.allows_file_writes());
+    assert!(Tier::parse("execute").is_err());
     assert_eq!(SpawnWorkspace::default(), SpawnWorkspace::Inherit);
 }
 
+/// `machine` must be a runner name and `workspace_path` an absolute path;
+/// `local` is the caller's own runner.
 #[test]
-fn inherit_with_candidate_input_is_schema_mismatch() {
+fn spawn_validates_machine_and_workspace_path_shapes() {
     let mut request = SpawnAgentRequest::test_review();
-    request.inputs = Some(vec!["cand-c1-1".into()]);
-    assert_eq!(request.validate(), Err(TopologyErrorCode::SchemaMismatch));
-    request.tier = Tier::Execute;
-    assert_eq!(request.validate(), Err(TopologyErrorCode::SchemaMismatch));
-    request.workspace = SpawnWorkspace::Fork;
+    request.machine = Some("tars1".into());
+    request.workspace_path = Some("/srv/repo".into());
     assert_eq!(request.validate(), Ok(()));
-    request.inputs = Some(vec![String::new()]);
+    assert_eq!(request.named_machine(), Some("tars1"));
+    request.machine = Some("local".into());
+    assert_eq!(request.named_machine(), None);
+    request.machine = Some("Bad Name".into());
+    assert_eq!(
+        request.validate(),
+        Err(TopologyErrorCode::RunnerNotConfigured)
+    );
+    request.machine = Some("mac".into());
+    for path in ["relative/repo", "", "/a\0b"] {
+        request.workspace_path = Some(path.into());
+        assert_eq!(
+            request.validate(),
+            Err(TopologyErrorCode::SchemaMismatch),
+            "{path:?}"
+        );
+    }
+    request.workspace_path = None;
+    request.prompt.clear();
     assert_eq!(request.validate(), Err(TopologyErrorCode::SchemaMismatch));
-    request.inputs = Some((0..=MAX_SPAWN_INPUTS).map(|n| format!("c{n}")).collect());
-    assert_eq!(request.validate(), Err(TopologyErrorCode::SchemaMismatch));
-}
-
-#[test]
-fn omitted_description_deserializes_empty() {
-    let req: SpawnAgentRequest = serde_json::from_str(
-        r#"{"template":"review","prompt":"t","output_schema_json":"{}","tier":"read_only"}"#,
-    )
-    .unwrap();
-    assert_eq!(req.description, "");
-    assert_eq!(req.template.as_str(), "review");
 }
 
 #[test]
@@ -225,104 +148,109 @@ fn error_codes_serialize_snake_case() {
 #[test]
 fn account_model_effort_on_spawn_wire_reject() {
     let err = serde_json::from_str::<SpawnAgentRequest>(
-        r#"{"template":"review","description":"r","prompt":"t","output_schema_json":"{}","tier":"read_only","account":"grok"}"#,
+        r#"{"template":"review","description":"r","prompt":"t","tier":"read_only","account":"grok"}"#,
     )
     .unwrap_err();
     assert!(err.to_string().contains("account"));
 }
 
-#[test]
-fn delegate_purpose_is_schema_mismatch() {
-    let err = serde_json::from_str::<SendAgentMessageRequest>(
-        r#"{"agent_id":"c1","message":"hi","purpose":"delegate"}"#,
-    )
-    .unwrap_err();
-    assert!(err.to_string().contains("delegate"));
-}
-
-#[test]
-fn followup_parses_and_result_purpose_is_refused_from_a_model() {
-    let followup: SendAgentMessageRequest = serde_json::from_str(
-        r#"{"agent_id":"c1","message":"again","purpose":"followup","output_schema_json":"{}"}"#,
-    )
-    .unwrap();
-    assert_eq!(followup.purpose, Some(MessagePurpose::Followup));
-    assert_eq!(followup.validate("root"), Ok(()));
-    let result = SendAgentMessageRequest {
-        acknowledge_recovery: None,
-        refresh: None,
-        agent_id: "root".into(),
-        message: "done".into(),
-        purpose: Some(MessagePurpose::Result),
-        priority: None,
-        in_reply_to: None,
-        output_schema_json: None,
-    };
-    assert_eq!(
-        result.validate("c1"),
-        Err(TopologyErrorCode::SchemaMismatch)
-    );
-    let schema_on_coordinate = SendAgentMessageRequest {
-        acknowledge_recovery: None,
-        refresh: None,
+fn message(purpose: Option<MessagePurpose>, in_reply_to: Option<&str>) -> MessageAgentRequest {
+    MessageAgentRequest {
         agent_id: "c1".into(),
         message: "hi".into(),
-        purpose: None,
-        priority: None,
-        in_reply_to: None,
-        output_schema_json: Some("{}".into()),
-    };
+        purpose,
+        in_reply_to: in_reply_to.map(str::to_owned),
+        refresh: None,
+    }
+}
+
+/// A model never names a re-task or a result: the host infers the first
+/// and authors the second. Retired delivery knobs do not parse.
+#[test]
+fn message_agent_refuses_host_purposes_and_retired_fields() {
+    for retired in [
+        "priority",
+        "output_schema_json",
+        "acknowledge_recovery",
+        "expected_attempt_id",
+    ] {
+        let request = format!(r#"{{"agent_id":"c1","message":"hi","{retired}":"x"}}"#);
+        let error = serde_json::from_str::<MessageAgentRequest>(&request).unwrap_err();
+        assert!(error.to_string().contains(retired), "{retired}");
+    }
+    assert!(
+        serde_json::from_str::<MessageAgentRequest>(
+            r#"{"agent_id":"c1","message":"hi","purpose":"delegate"}"#
+        )
+        .is_err()
+    );
+    assert_eq!(message(None, None).validate("root"), Ok(()));
+    for purpose in [MessagePurpose::Followup, MessagePurpose::Result] {
+        assert_eq!(
+            message(Some(purpose), None).validate("root"),
+            Err(TopologyErrorCode::SchemaMismatch),
+            "{purpose:?}"
+        );
+    }
     assert_eq!(
-        schema_on_coordinate.validate("root"),
-        Err(TopologyErrorCode::SchemaMismatch)
+        message(None, None).validate("c1"),
+        Err(TopologyErrorCode::SelfSend)
+    );
+    let mut empty = message(None, None);
+    empty.message.clear();
+    assert_eq!(
+        empty.validate("root"),
+        Err(TopologyErrorCode::BoundExceeded)
     );
 }
 
 #[test]
-fn reply_requires_in_reply_to() {
-    let req = SendAgentMessageRequest {
-        acknowledge_recovery: None,
-        refresh: None,
-        agent_id: "p".into(),
-        message: "q".into(),
-        purpose: Some(MessagePurpose::Reply),
-        priority: None,
-        in_reply_to: None,
-        output_schema_json: None,
-    };
-    assert_eq!(req.validate("c1"), Err(TopologyErrorCode::ReplyInvalid));
-    let empty_ref = SendAgentMessageRequest {
-        acknowledge_recovery: None,
-        refresh: None,
-        agent_id: "c1".into(),
-        message: "hi".into(),
-        purpose: None,
-        priority: None,
-        in_reply_to: Some(String::new()),
-        output_schema_json: None,
-    };
-    assert_eq!(empty_ref.validate("root"), Ok(()));
+fn reply_requires_in_reply_to_and_only_reply_carries_one() {
+    assert_eq!(
+        message(Some(MessagePurpose::Reply), None).validate("root"),
+        Err(TopologyErrorCode::ReplyInvalid)
+    );
+    assert_eq!(
+        message(Some(MessagePurpose::Reply), Some("m1")).validate("root"),
+        Ok(())
+    );
+    assert_eq!(
+        message(Some(MessagePurpose::Question), Some("m1")).validate("root"),
+        Err(TopologyErrorCode::ReplyInvalid)
+    );
+    assert_eq!(message(None, Some("")).validate("root"), Ok(()));
 }
 
 #[test]
-fn recovery_acknowledgement_is_only_a_followup_parameter() {
-    let mut request: SendAgentMessageRequest = serde_json::from_value(serde_json::json!({
-        "agent_id": "c1", "message": "inspect and continue", "purpose": "followup",
-        "acknowledge_recovery": "c1-a1"
-    }))
-    .unwrap();
-    assert_eq!(request.validate("root"), Ok(()));
-    request.purpose = Some(MessagePurpose::Coordinate);
-    assert_eq!(
-        request.validate("root"),
-        Err(TopologyErrorCode::SchemaMismatch)
+fn list_agents_pages_default_to_twenty_and_clamp_to_the_ceiling() {
+    let request: ListAgentsRequest = serde_json::from_str("{}").unwrap();
+    assert_eq!(request.page_limit(), DEFAULT_LIST_AGENTS_LIMIT as usize);
+    for (limit, expected) in [(0, 1), (7, 7), (10_000, MAX_LIST_AGENTS_LIMIT as usize)] {
+        let request = ListAgentsRequest {
+            limit: Some(limit),
+            ..ListAgentsRequest::default()
+        };
+        assert_eq!(request.page_limit(), expected, "{limit}");
+    }
+    for retired in ["include_self", "include_completed", "include_read"] {
+        let error = serde_json::from_str::<ListAgentsRequest>(&format!(r#"{{"{retired}":true}}"#))
+            .unwrap_err();
+        assert!(error.to_string().contains(retired), "{retired}");
+    }
+}
+
+#[test]
+fn stop_agent_defaults_to_interrupt_and_apply_names_its_action() {
+    let stop: StopAgentRequest = serde_json::from_str(r#"{"agent_id":"c1"}"#).unwrap();
+    assert_eq!(stop.mode, StopMode::Interrupt);
+    assert_eq!(stop.discard_workspace, None);
+    assert!(
+        serde_json::from_str::<StopAgentRequest>(r#"{"agent_id":"c1","mode":"kill"}"#).is_err()
     );
-    request.purpose = Some(MessagePurpose::Reply);
-    request.in_reply_to = Some("mail-1".into());
-    assert_eq!(
-        request.validate("root"),
-        Err(TopologyErrorCode::SchemaMismatch)
-    );
+    assert!(serde_json::from_str::<ApplyAgentChangesRequest>(r#"{"agent_id":"c1"}"#).is_err());
+    let apply: ApplyAgentChangesRequest =
+        serde_json::from_str(r#"{"agent_id":"c1","action":"adopt"}"#).unwrap();
+    assert_eq!(apply.action, AgentChangesAction::Adopt);
 }
 
 #[test]
@@ -339,30 +267,33 @@ fn spawn_wires_parent_peer_to_child_and_adopt_follows_may_adopt() {
     assert_eq!(child.message_peers, vec!["root"]);
     assert!(!child.may_spawn);
     assert!(!child.may_adopt);
-    let root_tools = parent.compiled_tool_names(true, true);
+    let root_tools = parent.compiled_tool_names(true, false);
     assert_eq!(
         root_tools,
         [
             "spawn_agent",
+            "message_agent",
+            "wait_agents",
             "list_agents",
-            "send_agent_message",
-            "wait_agent",
-            "interrupt_agent",
-            "close_agent",
-            "adopt_candidate",
-            "discard_workspace",
+            "stop_agent",
+            "apply_agent_changes",
         ]
     );
-    parent.may_adopt = false;
-    assert!(
-        !parent
-            .compiled_tool_names(true, true)
-            .contains(&"adopt_candidate")
-    );
-    let child_tools = child.compiled_tool_names(false, false);
+    // No depth left: the node can still talk to and list its peers and land
+    // what its children already sealed, but not spawn, wait or stop.
     assert_eq!(
-        child_tools,
-        ["list_agents", "send_agent_message", "submit_result"]
+        parent.compiled_tool_names(false, false),
+        ["message_agent", "list_agents", "apply_agent_changes"]
+    );
+    // A leaf child spawned with an output schema is the only submitter; one
+    // spawned without settles on its final text.
+    assert_eq!(
+        child.compiled_tool_names(false, true),
+        ["message_agent", "list_agents", "submit_result"]
+    );
+    assert_eq!(
+        child.compiled_tool_names(false, false),
+        ["message_agent", "list_agents"]
     );
 }
 
@@ -379,71 +310,59 @@ fn writer_mode_parse_is_closed_to_single_lease() {
 
 #[test]
 fn wait_defaults_to_five_minutes_and_clamps_to_one_hour() {
-    let ok = WaitAgentRequest {
+    let ok = WaitAgentsRequest {
         agent_ids: Some(vec!["a".into()]),
         timeout_ms: Some(7_200_000),
     };
     assert_eq!(ok.validate(), Ok(MAX_WAIT_TIMEOUT_MS));
-    let defaulted = WaitAgentRequest {
+    let defaulted = WaitAgentsRequest {
         agent_ids: None,
         timeout_ms: None,
     };
     assert_eq!(defaulted.validate(), Ok(DEFAULT_WAIT_TIMEOUT_MS));
-    let from_float: WaitAgentRequest = serde_json::from_value(serde_json::json!({
+    let from_float: WaitAgentsRequest = serde_json::from_value(serde_json::json!({
         "agent_ids": ["c1"],
         "timeout_ms": 60000.0
     }))
     .expect("whole JSON numbers decode as wait timeout");
     assert_eq!(from_float.timeout_ms, Some(60_000));
-    let token: SubmitResultRequest = serde_json::from_value(serde_json::json!({
-        "turn_token": 1.0,
-        "output_json": "{\"ok\":true}"
-    }))
-    .expect("whole JSON numbers decode as turn token");
-    assert_eq!(token.turn_token, 1);
-    assert!(
-        serde_json::from_value::<WaitAgentRequest>(serde_json::json!({
-            "agent_ids": ["c1"],
-            "timeout_ms": 60000.5
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<WaitAgentRequest>(serde_json::json!({
-            "agent_ids": ["c1"],
-            "timeout_ms": -1
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<SubmitResultRequest>(serde_json::json!({
-            "turn_token": 1.5,
-            "output_json": "{\"ok\":true}"
-        }))
-        .is_err()
-    );
-    let dup = WaitAgentRequest {
+    for bad in [serde_json::json!(60000.5), serde_json::json!(-1)] {
+        assert!(
+            serde_json::from_value::<WaitAgentsRequest>(serde_json::json!({
+                "agent_ids": ["c1"],
+                "timeout_ms": bad
+            }))
+            .is_err()
+        );
+    }
+    let dup = WaitAgentsRequest {
         agent_ids: Some(vec!["a".into(), "a".into()]),
         timeout_ms: None,
     };
     assert_eq!(dup.validate(), Err(TopologyErrorCode::SchemaMismatch));
-    let empty = WaitAgentRequest {
+    let empty = WaitAgentsRequest {
         agent_ids: Some(Vec::new()),
         timeout_ms: None,
     };
     assert_eq!(empty.validate(), Err(TopologyErrorCode::SchemaMismatch));
 }
 
+/// `submit_result` takes the result object itself: no token, no string
+/// wrapper; the root never submits.
 #[test]
-fn root_cannot_submit() {
-    let req = SubmitResultRequest {
-        turn_token: 1,
-        output_json: "{}".into(),
-    };
+fn submit_result_is_the_bare_result_object() {
+    let request: SubmitResultRequest =
+        serde_json::from_value(serde_json::json!({"ok": true})).unwrap();
+    assert_eq!(request.output_json(), r#"{"ok":true}"#);
+    assert_eq!(request.validate(false), Ok(()));
     assert_eq!(
-        req.validate(true),
+        request.validate(true),
         Err(TopologyErrorCode::SubmitRootForbidden)
     );
+    let huge = SubmitResultRequest {
+        output: serde_json::json!({"text": "x".repeat(MAX_OUTPUT_JSON_BYTES)}),
+    };
+    assert_eq!(huge.validate(false), Err(TopologyErrorCode::BoundExceeded));
 }
 
 #[test]

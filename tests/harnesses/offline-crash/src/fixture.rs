@@ -139,9 +139,9 @@ enum LoopbackScenario {
     TextBlocks(&'static [&'static str]),
     Compaction,
     ExitedChildContinuation,
-    /// One tree turn per round: `spawn_agent`, then `wait_agent` on the agent
-    /// the spawn named, then `adopt_candidate` on the candidate the wait row
-    /// named, then final text. Every argument after the first comes from the
+    /// One tree turn per round: `spawn_agent`, then `wait_agents` on the agent
+    /// the spawn named, then `apply_agent_changes` adopting that agent's work,
+    /// then final text. Every argument after the first comes from the
     /// previous round's tool result, so the script drives a real tree rather
     /// than replaying fixed ids.
     Topology,

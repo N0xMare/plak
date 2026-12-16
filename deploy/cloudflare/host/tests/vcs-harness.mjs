@@ -305,7 +305,7 @@ export const vcs = {
         for (const name of ["one", "two"]) {
             const spawned = await rootCall("spawn-" + name, "spawn_agent", {
                 template: "implement", description: name, prompt: "edit SEED.txt as " + name, tier: "mutate",
-                output_schema_json: '{"type":"object","properties":{}}', workspace: "fork",
+                output_schema: '{"type":"object","properties":{}}', workspace: "fork",
             });
             check(spawned.result?.workspace?.mode === "fork", "fork receipt", spawned);
         }
@@ -355,9 +355,8 @@ export const vcs = {
         // The parent lands c1's candidate; c2's then conflicts cleanly.
         // The runner sits on c1's landing, and the Tree's alarm does not
         // wait on it: its deliveries keep flowing meanwhile.
-        const candidate = async id => "cand-" + (await node(id)).attempt_id;
         await fake.holdNext("adopt");
-        const parked = await rootCall("adopt-c1", "adopt_candidate", { candidate_id: await candidate("c1") });
+        const parked = await rootCall("adopt-c1", "apply_agent_changes", { agent_id: "c1", action: "adopt" });
         check(parked.kind === "pending", "the adopt parks", parked);
         await until("c1's landing sent", async () =>
             (await fake.vcsReport()).effects.some(effect => effect.op === "adopt"));
@@ -365,10 +364,10 @@ export const vcs = {
             tree().tick().then(() => false), scheduler.wait(5_000).then(() => true)]);
         check(!stalled, "the alarm returns while a runner step is outstanding");
         await fake.release();
-        const first = await settled("adopt-c1", "adopt_candidate", { candidate_id: await candidate("c1") });
+        const first = await settled("adopt-c1", "apply_agent_changes", { agent_id: "c1", action: "adopt" });
         check(first.result?.outcome === "adopted" && first.result.files[0] === "M SEED.txt", "c1 adopted", first);
         check((await fake.vcsReport()).work["SEED.txt"] === "one\n", "the adopt landed c1's edit");
-        const second = await settled("adopt-c2", "adopt_candidate", { candidate_id: await candidate("c2") });
+        const second = await settled("adopt-c2", "apply_agent_changes", { agent_id: "c2", action: "adopt" });
         check(second.result?.outcome === "refused" && second.result.error.code === "merge_conflict"
             && second.result.conflicts[0].path === "SEED.txt", "c2 conflicts", second);
         report = await fake.vcsReport();
@@ -377,7 +376,7 @@ export const vcs = {
         check(report.paths.includes(c2Path), "a conflict keeps the child's copy", report);
 
         // Discarding c2's copy removes it and drops its candidate's pin.
-        const discarded = await settled("discard-c2", "discard_workspace", { workspace_id: "ws-c2" });
+        const discarded = await settled("discard-c2", "apply_agent_changes", { agent_id: "c2", action: "discard" });
         check(discarded.result?.status === "discarded", "c2 discarded", discarded);
         report = await fake.vcsReport();
         check(!report.paths.includes(c2Path) && report.paths.includes((await node("c1")).path),

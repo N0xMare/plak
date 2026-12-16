@@ -11,8 +11,8 @@ use crate::hosted::sessions::RunnerDisplay;
 use crate::hosted::sessions::projector::{ReadRequest, ReadValue, Submission};
 use crate::orchestration::epoch::OrchestrationSnapshot;
 use crate::orchestration::protocol::{
-    AttemptId, AttemptScopedRequest, NodeStatus, SendAgentMessageRequest, SpawnAgentRequest,
-    SubmitResultRequest, TopologyErrorCode, WaitAgentRequest,
+    ApplyAgentChangesRequest, AttemptId, ListAgentsRequest, MessageAgentRequest, NodeStatus,
+    SpawnAgentRequest, StopAgentRequest, SubmitResultRequest, TopologyErrorCode, WaitAgentsRequest,
 };
 use crate::orchestration::tree::{AttemptRecord, MailRecord, NodeLineId, NodeRecord};
 
@@ -258,22 +258,18 @@ pub struct TopologyCall {
 pub enum TopologyTool {
     /// Spawn from the caller's frozen epoch.
     SpawnAgent(SpawnAgentRequest),
-    /// Inspect the caller's visible roster.
-    ListAgents,
-    /// Accept peer mail.
-    SendAgentMessage(SendAgentMessageRequest),
+    /// Steer, re-task or write to another node; the host picks which.
+    MessageAgent(MessageAgentRequest),
     /// Wait on managed children.
-    WaitAgent(WaitAgentRequest),
-    /// Stop a current turn.
-    InterruptAgent(AttemptScopedRequest),
-    /// Close a subtree.
-    CloseAgent(AttemptScopedRequest),
-    /// Store a child result for terminal finalization.
+    WaitAgents(WaitAgentsRequest),
+    /// One bounded page of the caller's visible roster.
+    ListAgents(ListAgentsRequest),
+    /// Interrupt a child's turn or close its subtree.
+    StopAgent(StopAgentRequest),
+    /// Adopt or discard a forked child's work.
+    ApplyAgentChanges(ApplyAgentChangesRequest),
+    /// Store a schema-bound child result for terminal finalization.
     SubmitResult(SubmitResultRequest),
-    /// Land a workspace candidate.
-    AdoptCandidate(crate::orchestration::protocol::AdoptCandidateRequest),
-    /// Discard a workspace.
-    DiscardWorkspace(crate::orchestration::protocol::WorkspaceIdRequest),
 }
 
 /// A committed line feed page and the exact bounded reads it depends on.

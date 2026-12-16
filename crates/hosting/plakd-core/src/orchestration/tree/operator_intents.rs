@@ -47,7 +47,7 @@ pub(super) enum Decision {
 pub enum InterruptCause {
     /// The operator interrupted this node.
     Operator,
-    /// A managing parent's `interrupt_agent`.
+    /// A managing parent's `stop_agent`.
     Parent,
     /// The root's interrupt cascading to its descendants.
     Cascade,
@@ -60,6 +60,40 @@ pub enum InterruptCause {
 }
 
 impl ProductAgentTree {
+    /// Records `output` as the result of `agent_id`'s `attempt_id`, the
+    /// intent a reopened tree restores the attempt's output from.
+    pub(super) fn record_submitted(
+        &mut self,
+        agent_id: &str,
+        attempt_id: &AttemptId,
+        output: &str,
+    ) {
+        let intent = OperatorIntent {
+            attempt_id: Some(attempt_id.clone()),
+            decision: Decision::Submitted {
+                output_json: output.to_owned(),
+            },
+        };
+        let Ok(request) = serde_json::to_string(&intent) else {
+            return;
+        };
+        let operation_id = format!("{SUBMITTED_KIND}:{attempt_id}");
+        self.operations.insert(
+            operation_id.clone(),
+            OperationRecord {
+                operation_id,
+                caller_agent_id: agent_id.to_owned(),
+                tool_name: SUBMITTED_KIND.to_owned(),
+                request_digest: plakous::model::sha256_hex(&[request.as_bytes()]),
+                canonical_request: request,
+                fold: None,
+                terminal_code: None,
+                terminal_response: None,
+            },
+        );
+        self.bump();
+    }
+
     /// Child lines whose current attempts have a recorded stop, with the intent key.
     #[must_use]
     pub fn recorded_process_stops(&self) -> Vec<(String, String)> {

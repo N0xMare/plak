@@ -1,9 +1,9 @@
 use crate::topology::{
-    AdoptCandidateRequest, AdoptOutcome, AttemptId, AttemptScopedRequest, AttemptStatus,
-    CandidateId, Delegation, ListAgentsRequest, MessagePriority, MessagePurpose, NodeStatus,
-    SendAgentMessageRequest, SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, TemplateName,
-    Tier, TopologyErrorCode, WaitAgentRequest, WorkspaceIdRequest, WorkspaceMode, WorkspaceStatus,
-    WriterMode,
+    AdoptOutcome, AgentChangesAction, ApplyAgentChangesRequest, AttemptId, AttemptScopedRequest,
+    AttemptStatus, CandidateId, Delegation, ListAgentsRequest, MessageAgentRequest,
+    MessagePriority, MessagePurpose, NodeStatus, SpawnAgentRequest, SpawnWorkspace,
+    StopAgentRequest, StopMode, SubmitResultRequest, TemplateName, Tier, TopologyErrorCode,
+    WaitAgentsRequest, WorkspaceMode, WorkspaceStatus, WriterMode,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -24,58 +24,56 @@ fn every_topology_request_kind_round_trips() {
             template: TemplateName::parse("review").unwrap(),
             description: "reviewer".into(),
             prompt: "review the diff".into(),
-            output_schema_json: "{}".into(),
-            tier: Tier::ReadOnly,
+            output_schema: Some("{}".into()),
+            tier: Some(Tier::ReadOnly),
             workspace: SpawnWorkspace::Inherit,
-            runner: Some("build".into()),
-            inputs: Some(vec!["cand-1".into()]),
+            machine: Some("build".into()),
+            workspace_path: Some("/srv/repo".into()),
             request_key: Some("k1".into()),
         },
         json!({
             "template": "review",
             "description": "reviewer",
             "prompt": "review the diff",
-            "output_schema_json": "{}",
+            "output_schema": "{}",
             "tier": "read_only",
-            "runner": "build",
-            "inputs": ["cand-1"],
+            "machine": "build",
+            "workspace_path": "/srv/repo",
             "request_key": "k1",
         }),
     );
     round_trip(
-        &SendAgentMessageRequest {
-            acknowledge_recovery: None,
-            refresh: None,
+        &MessageAgentRequest {
             agent_id: "a1".into(),
             message: "status?".into(),
-            purpose: Some(MessagePurpose::Followup),
-            priority: Some(MessagePriority::Urgent),
+            purpose: Some(MessagePurpose::Question),
             in_reply_to: None,
-            output_schema_json: Some("{}".into()),
+            refresh: None,
         },
-        json!({
-            "agent_id": "a1",
-            "message": "status?",
-            "purpose": "followup",
-            "priority": "urgent",
-            "in_reply_to": Value::Null,
-            "output_schema_json": "{}",
-        }),
+        json!({"agent_id": "a1", "message": "status?", "purpose": "question"}),
     );
     round_trip(
         &ListAgentsRequest {
-            include_read: None,
-            include_self: Some(false),
-            include_completed: Some(true),
+            include_closed: Some(true),
+            limit: Some(10),
+            offset: None,
         },
-        json!({"include_self": false, "include_completed": true}),
+        json!({"include_closed": true, "limit": 10}),
     );
     round_trip(
-        &WaitAgentRequest {
+        &WaitAgentsRequest {
             agent_ids: Some(vec!["a1".into(), "a2".into()]),
             timeout_ms: Some(1_000),
         },
         json!({"agent_ids": ["a1", "a2"], "timeout_ms": 1000}),
+    );
+    round_trip(
+        &StopAgentRequest {
+            agent_id: "a1".into(),
+            mode: StopMode::Close,
+            discard_workspace: Some(true),
+        },
+        json!({"agent_id": "a1", "mode": "close", "discard_workspace": true}),
     );
     round_trip(
         &AttemptScopedRequest {
@@ -86,31 +84,44 @@ fn every_topology_request_kind_round_trips() {
     );
     round_trip(
         &SubmitResultRequest {
-            turn_token: 7,
-            output_json: r#"{"ok":true}"#.into(),
+            output: json!({"ok": true}),
         },
-        json!({"turn_token": 7, "output_json": "{\"ok\":true}"}),
+        json!({"ok": true}),
     );
     round_trip(
-        &WorkspaceIdRequest {
-            workspace_id: "w1".into(),
+        &ApplyAgentChangesRequest {
+            agent_id: "a1".into(),
+            action: AgentChangesAction::Discard,
         },
-        json!({"workspace_id": "w1"}),
+        json!({"agent_id": "a1", "action": "discard"}),
     );
-    round_trip(
-        &AdoptCandidateRequest {
-            revert: false,
-            accept_conflicts: false,
-            candidate_id: CandidateId::from_persisted("c1".to_owned()),
-            expected_target: Some("deadbeef".into()),
-            evidence: Some(vec!["a2-a1".into()]),
-        },
-        json!({
-            "candidate_id": "c1",
-            "expected_target": "deadbeef",
-            "evidence": ["a2-a1"],
-        }),
+}
+
+/// An object schema and its JSON text both admit; an empty string is the
+/// freeform child; `execute` reads back as `read_only`.
+#[test]
+fn spawn_accepts_schema_objects_and_reads_retired_execute_as_read_only() {
+    let object: SpawnAgentRequest = serde_json::from_value(
+        json!({"template": "review", "prompt": "p", "output_schema": {"type": "object"}, "tier": "execute"}),
+    )
+    .unwrap();
+    assert_eq!(
+        object.output_schema.as_deref(),
+        Some(r#"{"type":"object"}"#)
     );
+    assert_eq!(object.tier, Some(Tier::ReadOnly));
+    let freeform: SpawnAgentRequest =
+        serde_json::from_value(json!({"template": "review", "prompt": "p", "output_schema": ""}))
+            .unwrap();
+    assert_eq!(freeform.output_schema, None);
+    assert_eq!(freeform.tier, None);
+    assert!(
+        serde_json::from_value::<SpawnAgentRequest>(
+            json!({"template": "review", "prompt": "p", "output_schema": 3})
+        )
+        .is_err()
+    );
+    assert_eq!(StopMode::default(), StopMode::Interrupt);
 }
 
 #[test]
@@ -136,11 +147,7 @@ fn adopt_outcome_round_trips_without_its_empty_file_list() {
 
 #[test]
 fn every_row_vocabulary_round_trips() {
-    for (value, wire) in [
-        (Tier::ReadOnly, "read_only"),
-        (Tier::Execute, "execute"),
-        (Tier::Mutate, "mutate"),
-    ] {
+    for (value, wire) in [(Tier::ReadOnly, "read_only"), (Tier::Mutate, "mutate")] {
         round_trip(&value, Value::from(wire));
         assert_eq!(value.as_str(), wire);
         assert_eq!(Tier::parse(wire), Ok(value));
@@ -257,7 +264,6 @@ fn every_error_code_has_a_distinct_snake_case_wire_form() {
         TopologyErrorCode::WorkspaceReferenced,
         TopologyErrorCode::ModelNotAdmitted,
         TopologyErrorCode::SubmitRootForbidden,
-        TopologyErrorCode::SubmitStaleToken,
         TopologyErrorCode::SubmitDuplicateConflict,
         TopologyErrorCode::LiveWork,
         TopologyErrorCode::TreeRestoredPaused,

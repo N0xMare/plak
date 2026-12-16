@@ -29,7 +29,8 @@ use crate::hosted::cloud::line::actor::{HostError, LocalFuture};
 use crate::hosted::cloud::runner::{RunnerChannel, RunnerHost, RunnerPin, RunnerRoute, hex};
 use crate::hosted::cloud::tree::{VcsCut, VcsHost};
 use crate::orchestration::protocol::{
-    AdoptCandidateRequest, CandidateId, NodeStatus, WorkspaceIdRequest, WorkspaceStatus,
+    AgentChangesAction, ApplyAgentChangesRequest, CandidateId, NodeStatus, StopAgentRequest,
+    StopMode, WorkspaceStatus,
 };
 use crate::orchestration::tree::intents::{VcsStageIntent, VcsStageKind};
 
@@ -530,19 +531,17 @@ fn candidate(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> CandidateId
     .expect("the seal recorded a candidate")
 }
 
-fn adopt(candidate: &CandidateId) -> TopologyTool {
-    TopologyTool::AdoptCandidate(AdoptCandidateRequest {
-        revert: false,
-        accept_conflicts: false,
-        candidate_id: candidate.clone(),
-        expected_target: None,
-        evidence: None,
+fn adopt(agent: &str) -> TopologyTool {
+    TopologyTool::ApplyAgentChanges(ApplyAgentChangesRequest {
+        agent_id: agent.to_owned(),
+        action: AgentChangesAction::Adopt,
     })
 }
 
-fn discard(workspace: &str) -> TopologyTool {
-    TopologyTool::DiscardWorkspace(WorkspaceIdRequest {
-        workspace_id: workspace.to_owned(),
+fn discard(agent: &str) -> TopologyTool {
+    TopologyTool::ApplyAgentChanges(ApplyAgentChangesRequest {
+        agent_id: agent.to_owned(),
+        action: AgentChangesAction::Discard,
     })
 }
 
@@ -584,17 +583,17 @@ fn two_forked_children_seal_and_only_one_lands() {
         }
         assert_eq!(seed(&fixture), "seed\n", "nothing lands before an adopt");
 
-        let parked = fixture.call(&tree, "adopt-one", adopt(&first));
+        let parked = fixture.call(&tree, "adopt-one", adopt(&one));
         assert_eq!(parked, json!({"kind": "pending"}));
         settle_stages(&tree, &host).await;
-        let landed = fixture.call(&tree, "adopt-one", adopt(&first));
+        let landed = fixture.call(&tree, "adopt-one", adopt(&one));
         assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
         assert_eq!(seed(&fixture), "one\n");
         assert_eq!(copy(&tree, &one).1, WorkspaceStatus::Adopted);
 
-        fixture.call(&tree, "adopt-two", adopt(&second));
+        fixture.call(&tree, "adopt-two", adopt(&two));
         settle_stages(&tree, &host).await;
-        let refused = fixture.call(&tree, "adopt-two", adopt(&second));
+        let refused = fixture.call(&tree, "adopt-two", adopt(&two));
         let result = &refused["result"];
         assert_eq!(result["outcome"], "refused", "{refused}");
         assert_eq!(result["error"]["code"], "merge_conflict", "{refused}");
@@ -607,9 +606,9 @@ fn two_forked_children_seal_and_only_one_lands() {
             "two\n"
         );
 
-        fixture.call(&tree, "discard-two", discard(&format!("ws-{two}")));
+        fixture.call(&tree, "discard-two", discard(&two));
         settle_stages(&tree, &host).await;
-        let discarded = fixture.call(&tree, "discard-two", discard(&format!("ws-{two}")));
+        let discarded = fixture.call(&tree, "discard-two", discard(&two));
         assert_eq!(discarded["result"]["status"], "discarded", "{discarded}");
         assert_eq!(copy(&tree, &two).1, WorkspaceStatus::Discarded);
         assert!(!two_path.exists(), "the copy is removed");
@@ -630,6 +629,55 @@ fn two_forked_children_seal_and_only_one_lands() {
                 "{op}: {effects:?}"
             );
         }
+    });
+}
+
+/// A forked child is told it works in its own copy, and closing it with
+/// `discard_workspace` removes that copy in the same call.
+#[test]
+fn a_forked_child_knows_its_copy_and_closing_it_can_discard_the_copy() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let child = fixture.fork(&tree, "one");
+        settle_stages(&tree, &host).await;
+        drain(&tree, &fixture.dir, 100);
+        drain(&tree, &fixture.dir, 100);
+        let (path, _) = copy(&tree, &child);
+        let start = rows(&tree, |rows| {
+            rows.commands()
+                .values()
+                .find(|command| {
+                    command.recipient == child && command.kind == AgentCommandKind::Start
+                })
+                .expect("the child was started")
+                .text
+                .clone()
+        });
+        assert!(
+            start.contains(&format!("Workspace: {} (your own fork)", path.display()))
+                && start.contains("your own fork of the parent's state")
+                && !start.contains("shared"),
+            "{start}"
+        );
+        let close = |fixture: &Fixture, tree| {
+            fixture.call(
+                tree,
+                "close",
+                TopologyTool::StopAgent(StopAgentRequest {
+                    agent_id: child.clone(),
+                    mode: StopMode::Close,
+                    discard_workspace: Some(true),
+                }),
+            )
+        };
+        assert_eq!(close(&fixture, &tree), json!({"kind": "pending"}));
+        settle_stages(&tree, &host).await;
+        let closed = close(&fixture, &tree);
+        assert_eq!(closed["result"]["status"], "discarded", "{closed}");
+        assert_eq!(status(&tree, &child), NodeStatus::Closed);
+        assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Discarded);
+        assert!(!path.exists(), "the copy is removed");
     });
 }
 
@@ -685,17 +733,17 @@ fn a_restarted_runner_reruns_a_seal_and_faults_an_adopt() {
         fixture.runner.restart();
         let (tree, host) = fixture.reopen(200);
         settle_stages(&tree, &host).await;
-        let sealed = candidate(&tree, &child);
+        candidate(&tree, &child);
         assert_eq!(fixture.runner.effects(), ["mint", "seal"]);
 
-        fixture.call(&tree, "adopt", adopt(&sealed));
+        fixture.call(&tree, "adopt", adopt(&child));
         host.cut.set(Some(VcsCut::Recorded));
         tree.run_vcs(&host).await.unwrap();
         drop(tree);
         fixture.runner.restart();
         let (tree, host) = fixture.reopen(300);
         settle_stages(&tree, &host).await;
-        let faulted = fixture.call(&tree, "adopt", adopt(&sealed));
+        let faulted = fixture.call(&tree, "adopt", adopt(&child));
         assert_eq!(
             faulted["result"]["outcome"], "recovery_required",
             "{faulted}"
@@ -704,9 +752,9 @@ fn a_restarted_runner_reruns_a_seal_and_faults_an_adopt() {
         assert_eq!(fixture.runner.effects(), ["mint", "seal"], "no adopt ran");
         assert_eq!(seed(&fixture), "seed\n");
         // The adopter, having inspected its checkout, adopts again.
-        fixture.call(&tree, "adopt-again", adopt(&sealed));
+        fixture.call(&tree, "adopt-again", adopt(&child));
         settle_stages(&tree, &host).await;
-        let landed = fixture.call(&tree, "adopt-again", adopt(&sealed));
+        let landed = fixture.call(&tree, "adopt-again", adopt(&child));
         assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
         assert_eq!(seed(&fixture), "one\n");
         assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Adopted);
@@ -758,9 +806,9 @@ fn an_idle_copy_is_reclaimed_after_the_epochs_idle_seconds() {
         assert!(rows(&tree, |rows| rows.candidates().contains_key(&sealed)));
         assert_eq!(fixture.runner.effects(), ["mint", "seal", "unmint"]);
         // Its candidate still lands from the pin the launch checkout keeps.
-        fixture.call(&tree, "adopt", adopt(&sealed));
+        fixture.call(&tree, "adopt", adopt(&child));
         settle_stages(&tree, &host).await;
-        let landed = fixture.call(&tree, "adopt", adopt(&sealed));
+        let landed = fixture.call(&tree, "adopt", adopt(&child));
         assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
         assert_eq!(seed(&fixture), "one\n");
         assert_eq!(copy(&tree, &child).1, WorkspaceStatus::CleanRemoved);
@@ -779,8 +827,8 @@ fn an_adopt_sent_before_a_reset_lands_once() {
             settle_stages(&tree, &host).await;
             run_child(&fixture, &tree, &child, 1, "one\n", 100);
             settle_stages(&tree, &host).await;
-            let sealed = candidate(&tree, &child);
-            fixture.call(&tree, "adopt", adopt(&sealed));
+            candidate(&tree, &child);
+            fixture.call(&tree, "adopt", adopt(&child));
             host.cut.set(Some(cut));
             tree.run_vcs(&host).await.unwrap();
             assert_eq!(host.cut.get(), None, "{cut:?} was reached");
@@ -788,7 +836,7 @@ fn an_adopt_sent_before_a_reset_lands_once() {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             let (tree, host) = fixture.reopen(200);
             settle_stages(&tree, &host).await;
-            let landed = fixture.call(&tree, "adopt", adopt(&sealed));
+            let landed = fixture.call(&tree, "adopt", adopt(&child));
             assert_eq!(landed["result"]["outcome"], "adopted", "{cut:?}: {landed}");
             assert_eq!(seed(&fixture), "one\n");
             let adopts = fixture.runner.effects();
@@ -888,12 +936,12 @@ fn a_refused_step_settles_in_the_run_that_sent_it() {
 
         run_child(&fixture, &tree, &two, 2, "two\n", 100);
         settle_stages(&tree, &host).await;
-        let sealed = candidate(&tree, &two);
+        candidate(&tree, &two);
         fixture.runner.script("adopt", Scripted::Refuse);
-        fixture.call(&tree, "adopt", adopt(&sealed));
+        fixture.call(&tree, "adopt", adopt(&two));
         tree.run_vcs(&host).await.unwrap();
         assert_eq!(open_stages(&tree), [] as [String; 0]);
-        let refused = fixture.call(&tree, "adopt", adopt(&sealed));
+        let refused = fixture.call(&tree, "adopt", adopt(&two));
         assert_eq!(refused["result"]["outcome"], "refused", "{refused}");
         assert_eq!(copy(&tree, &two).1, WorkspaceStatus::Active);
         assert_eq!(seed(&fixture), "seed\n");
@@ -914,20 +962,20 @@ fn an_unproven_adopt_failure_faults_and_its_adopter_retries() {
             settle_stages(&tree, &host).await;
             run_child(&fixture, &tree, &child, 1, "one\n", 100);
             settle_stages(&tree, &host).await;
-            let sealed = candidate(&tree, &child);
+            candidate(&tree, &child);
             fixture.runner.script("adopt", scripted);
-            fixture.call(&tree, "adopt", adopt(&sealed));
+            fixture.call(&tree, "adopt", adopt(&child));
             settle_stages(&tree, &host).await;
-            let faulted = fixture.call(&tree, "adopt", adopt(&sealed));
+            let faulted = fixture.call(&tree, "adopt", adopt(&child));
             assert_eq!(
                 faulted["result"]["outcome"], "recovery_required",
                 "{scripted:?}: {faulted}"
             );
             assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Adopting);
 
-            fixture.call(&tree, "retry", adopt(&sealed));
+            fixture.call(&tree, "retry", adopt(&child));
             settle_stages(&tree, &host).await;
-            let landed = fixture.call(&tree, "retry", adopt(&sealed));
+            let landed = fixture.call(&tree, "retry", adopt(&child));
             assert_eq!(
                 landed["result"]["outcome"], "adopted",
                 "{scripted:?}: {landed}"
@@ -955,9 +1003,10 @@ fn interrupting_a_sealing_child_keeps_its_result() {
         fixture.call(
             &tree,
             "interrupt",
-            TopologyTool::InterruptAgent(AttemptScopedRequest {
+            TopologyTool::StopAgent(StopAgentRequest {
                 agent_id: child.clone(),
-                expected_attempt_id: None,
+                mode: StopMode::Interrupt,
+                discard_workspace: None,
             }),
         );
         assert_eq!(status(&tree, &child), NodeStatus::Sealing);
@@ -1012,7 +1061,7 @@ fn an_adopt_landing_in_its_adopters_copy_holds_that_copy() {
         candidate(&tree, &child);
 
         landing(&tree);
-        let discard = fixture.call(&tree, "discard", discard(&workspace));
+        let discard = fixture.call(&tree, "discard", discard(&child));
         assert_eq!(discard["code"], "live_work", "{discard}");
         assert_eq!(rows(&tree, |rows| rows.reclaim_due(&workspace)), None);
     });
@@ -1059,7 +1108,7 @@ fn deleting_a_session_removes_its_copies_and_pins() {
         run_child(&fixture, &tree, &two, 2, "two\n", 100);
         settle_stages(&tree, &host).await;
         let first = candidate(&tree, &one);
-        fixture.call(&tree, "adopt", adopt(&first));
+        fixture.call(&tree, "adopt", adopt(&one));
         settle_stages(&tree, &host).await;
         let paths = [copy(&tree, &one).0, copy(&tree, &two).0];
         assert!(paths.iter().all(|path| path.is_dir()));
@@ -1142,9 +1191,8 @@ fn deleting_a_session_whose_runner_is_gone_still_finishes() {
 
 fn followup(agent: &str, refresh: Option<bool>) -> TopologyTool {
     let mut request = mail_to(agent, "carry on");
-    request.purpose = Some(crate::orchestration::protocol::MessagePurpose::Followup);
     request.refresh = refresh;
-    TopologyTool::SendAgentMessage(request)
+    TopologyTool::MessageAgent(request)
 }
 
 /// The text of `agent`'s followup Start.

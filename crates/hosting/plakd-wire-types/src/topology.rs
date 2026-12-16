@@ -6,16 +6,24 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// UTF-8 byte ceiling on one `send_agent_message` body.
+/// UTF-8 byte ceiling on one `message_agent` body.
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
-/// `wait_agent` timeout when the caller omits one.
+/// `wait_agents` timeout when the caller omits one.
 pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 300_000;
-/// `wait_agent` timeout ceiling; a larger request is clamped, not refused.
+/// `wait_agents` timeout ceiling; a larger request is clamped, not refused.
 pub const MAX_WAIT_TIMEOUT_MS: u64 = 3_600_000;
-/// Agent ids one `wait_agent` may name: every direct child a node may hold.
+/// Agent ids one `wait_agents` may name: every direct child a node may hold.
 pub const MAX_WAIT_TARGETS: usize = MAX_DIRECT_CHILDREN;
-/// Byte ceiling on a `submit_result` payload.
+/// Byte ceiling on a child's result: its `submit_result` object or its
+/// final assistant text.
 pub const MAX_OUTPUT_JSON_BYTES: usize = 262_144;
+/// Rows one `list_agents` page returns when the caller names no `limit`.
+pub const DEFAULT_LIST_AGENTS_LIMIT: u32 = 20;
+/// Most rows one `list_agents` page may return.
+pub const MAX_LIST_AGENTS_LIMIT: u32 = 100;
+/// Serialized byte ceiling on one `list_agents` page. Rows past it go to the
+/// next page; a tree never answers one call with an unbounded dump.
+pub const MAX_LIST_AGENTS_BYTES: usize = 24 * 1024;
 /// Ceiling on nodes one tree may hold that are not closed, root included:
 /// the root plus a full row of direct children. A `recovery_required` node
 /// counts until it is resolved and closed.
@@ -42,24 +50,22 @@ pub const MAX_MAILBOX_RECORDS: usize = 256;
 pub const MAX_QUEUED_MAIL_BYTES: usize = 4 * 1024 * 1024;
 /// Byte ceiling on a spawn's description, prompt, and output schema.
 pub const MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES: usize = 64 * 1024;
-/// Candidate or attempt ids one spawn may start from.
-pub const MAX_SPAWN_INPUTS: usize = 8;
 /// Templates a working set may name (1–5 is the intended scale).
 pub const MAX_WORKING_SET: usize = 5;
 /// Depth a grant reaches below its holder when the template names none.
 pub const DEFAULT_GRANT_DEPTH: u8 = 1;
 
-/// Model-visible topology tools: agent lifecycle, then occupancy.
+/// Model-visible topology tools: agent lifecycle, then the assignee's
+/// `submit_result`, which only a child spawned with an `output_schema` is
+/// offered.
 pub const TOPOLOGY_PRESENTATION_ORDER: &[&str] = &[
     "spawn_agent",
+    "message_agent",
+    "wait_agents",
     "list_agents",
-    "send_agent_message",
-    "wait_agent",
-    "interrupt_agent",
-    "close_agent",
+    "stop_agent",
+    "apply_agent_changes",
     "submit_result",
-    "adopt_candidate",
-    "discard_workspace",
 ];
 
 /// The operator's retry of one child's recovery over JSONL `invoke_tool`:
@@ -68,110 +74,26 @@ pub const TOPOLOGY_PRESENTATION_ORDER: &[&str] = &[
 pub const OPERATOR_RECOVER_TOOL: &str = "recover_agent";
 
 /// Closed JSONL `invoke_tool` names: the model-visible topology tools, with
-/// the operator's [`OPERATOR_RECOVER_TOOL`] after `close_agent`.
+/// the operator's [`OPERATOR_RECOVER_TOOL`] after `stop_agent`.
 pub const INVOKE_TOOL_NAMES: &[&str] = &[
     "spawn_agent",
+    "message_agent",
+    "wait_agents",
     "list_agents",
-    "send_agent_message",
-    "wait_agent",
-    "interrupt_agent",
-    "close_agent",
+    "stop_agent",
     OPERATOR_RECOVER_TOOL,
+    "apply_agent_changes",
     "submit_result",
-    "adopt_candidate",
-    "discard_workspace",
 ];
 
 /// Whether a task id is a process id as the process tools write it: `N` or
-/// `pN`, nonzero. Any other id in a Grok output or kill call names an agent.
+/// `pN`, nonzero. Any other id names an agent.
 #[must_use]
 pub fn is_process_task_id(id: &str) -> bool {
     id.strip_prefix('p')
         .unwrap_or(id)
         .parse::<u32>()
         .is_ok_and(|number| number != 0)
-}
-
-/// Whether `tool_id` is a topology registration (`plak.topology.*`).
-///
-/// A process tool that happens to be spelled like Grok's output or kill tool
-/// is not one, so a refused leaf call keeps its own name.
-#[must_use]
-pub fn is_topology_registration(tool_id: &str) -> bool {
-    tool_id.starts_with("plak.topology.")
-}
-
-/// The topology slot a call fills, for presentation only (activity rows,
-/// wait facts, subjects): a Grok `get_command_or_subagent_output` or a pi
-/// `wait` naming a child is the await, and a `kill_command_or_subagent` or a
-/// pi `stop` naming one is the interrupt, so they read as `wait_agent` and
-/// `interrupt_agent`. Every other call keeps its name (a composition `wait`
-/// marker names a `cell_id`, never `ids`). Runtime decisions never read this;
-/// they stay on operation identity.
-///
-/// `topology_call` is the gate: the call's registered id is `plak.topology.*`,
-/// or the session presents those slots as Grok's or pi's tools. A refused
-/// leaf call is neither, and must not restore as `wait_agent`.
-#[must_use]
-pub fn presented_slot_name<'a>(
-    name: &'a str,
-    arguments: Option<&serde_json::Value>,
-    topology_call: bool,
-) -> &'a str {
-    if !topology_call {
-        return name;
-    }
-    let names_agent =
-        |id: &serde_json::Value| id.as_str().is_some_and(|id| !is_process_task_id(id));
-    match name {
-        "get_command_or_subagent_output" | "wait"
-            if arguments
-                .and_then(|args| args.get(if name == "wait" { "ids" } else { "task_ids" }))
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|ids| ids.iter().any(names_agent)) =>
-        {
-            "wait_agent"
-        }
-        "kill_command_or_subagent" | "stop"
-            if arguments
-                .and_then(|args| args.get(if name == "stop" { "id" } else { "task_id" }))
-                .is_some_and(names_agent) =>
-        {
-            "interrupt_agent"
-        }
-        _ => name,
-    }
-}
-
-/// The topology slot a settled call filled, for presentation only, where its
-/// start could not tell: a bare pi `wait` (no `ids`) on a node granted agent
-/// tools is either the process tool's own bare await (`{"tasks": [...]}`) or
-/// the tree's await, decided when it ran. The await returns its receipt in the
-/// topology envelope `{"result": "<receipt JSON>"}` on a Direct call and raw
-/// (`woke_by`, `agents`) in a cell, so such a call reads as `wait_agent` once
-/// it settles. `name` is the name its start presented; every other call keeps
-/// it. Arguments naming `ids` or a `cell_id` (a composition continuation)
-/// rule it out; `None` (a terminal with no arguments at hand) does not.
-#[must_use]
-pub fn presented_settled_name<'a>(
-    name: &'a str,
-    arguments: Option<&serde_json::Value>,
-    result: Option<&serde_json::Value>,
-    topology_call: bool,
-) -> &'a str {
-    let bare =
-        arguments.is_none_or(|args| args.get("ids").is_none() && args.get("cell_id").is_none());
-    let awaited = result.is_some_and(|result| {
-        result
-            .get("result")
-            .is_some_and(serde_json::Value::is_string)
-            || (result.get("woke_by").is_some() && result.get("agents").is_some())
-    });
-    if topology_call && name == "wait" && bare && awaited {
-        "wait_agent"
-    } else {
-        name
-    }
 }
 
 /// `[a-z][a-z0-9-]{0,31}`: the one name grammar for templates.
@@ -324,17 +246,19 @@ impl WorkingSet {
 }
 
 /// Spawn capability ceiling. Checkout is `workspace` on the spawn, not a
-/// side effect of tier: `read_only` refuses Plak file writes, `execute`
-/// allows process tools, `mutate` allows file writes.
+/// side effect of tier: `read_only` refuses Plak file writes and `mutate`
+/// allows them. Both allow process tools, so a tier is not a sandbox.
+///
+/// The retired `execute` tier, which behaved as `read_only`, still reads as
+/// `read_only` from rows and settings written before it was removed.
 #[derive(
     Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     /// Process tools allowed; Plak file writes refused.
+    #[serde(alias = "execute")]
     ReadOnly,
-    /// Process tools allowed; Plak file writes refused.
-    Execute,
     /// Process tools and Plak file writes allowed.
     Mutate,
 }
@@ -345,7 +269,6 @@ impl Tier {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "read_only",
-            Self::Execute => "execute",
             Self::Mutate => "mutate",
         }
     }
@@ -354,18 +277,16 @@ impl Tier {
     ///
     /// # Errors
     ///
-    /// Refuses anything but the three wire spellings.
+    /// Refuses anything but the two wire spellings.
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "read_only" => Ok(Self::ReadOnly),
-            "execute" => Ok(Self::Execute),
             "mutate" => Ok(Self::Mutate),
-            _ => Err("tier must be read_only|execute|mutate".to_owned()),
+            _ => Err("tier must be read_only|mutate".to_owned()),
         }
     }
 
-    /// Plak file-tool writes are admitted on `mutate` only. `execute` keeps
-    /// process tools and refuses file tools, on inherit or on a forked copy.
+    /// Plak file-tool writes are admitted on `mutate` only.
     #[must_use]
     pub const fn allows_file_writes(self) -> bool {
         matches!(self, Self::Mutate)
@@ -475,8 +396,6 @@ pub enum TopologyErrorCode {
     ModelNotAdmitted,
     /// The root has no parent to submit to.
     SubmitRootForbidden,
-    /// The turn token names a turn that has already ended.
-    SubmitStaleToken,
     /// The attempt already submitted a different result.
     SubmitDuplicateConflict,
     /// Submission would leave a running child attempt or process unattended.
@@ -517,9 +436,9 @@ pub enum TopologyErrorCode {
     QuotaBlocked,
     /// `expected_attempt_id` does not name the node's current attempt.
     AttemptMismatch,
-    /// A bare `wait_agent` found no managed child with an unreported result.
+    /// A bare `wait_agents` found no managed child with an unreported result.
     NoPendingChildren,
-    /// `wait_agent`: the waiting agent's own turn was interrupted or settled,
+    /// `wait_agents`: the waiting agent's own turn was interrupted or settled,
     /// so the wait is abandoned. Nothing about the watched children changed.
     WaitCallerSettled,
     /// A child recovery: the child's session lease is still held by another
@@ -537,7 +456,7 @@ pub enum TopologyErrorCode {
     RecoveryEffectEvidenceRefused,
     /// A child recovery: an interrupted seal, adopt, or removal is all that
     /// keeps the node `recovery_required`; its VCS outcome cannot be decided
-    /// exactly, and `close_agent` ends the node.
+    /// exactly, and `stop_agent` with `mode=close` ends the node.
     RecoveryVcsAmbiguous,
     /// A child recovery: the child session could not be reopened or recreated
     /// for another reason the message names. Never settles.
@@ -711,7 +630,7 @@ impl NodeStatus {
         )
     }
 
-    /// Whether a `wait_agent` on this node has nothing left to wait for.
+    /// Whether a `wait_agents` on this node has nothing left to wait for.
     ///
     /// An interrupted child is not finished — it can be resumed — but it is not
     /// going to produce a result for the wait that is open now. A `Sealing`
@@ -1069,7 +988,8 @@ pub enum MessagePurpose {
     Question,
     /// Answers a `question`; requires `in_reply_to`.
     Reply,
-    /// Re-task an idle finished child on a new attempt.
+    /// A parent's message that re-tasked its idle finished child on a new
+    /// attempt; inferred by the host, never asked for.
     Followup,
     /// Host-authored pushed completion; refused from a model.
     Result,
@@ -1099,51 +1019,86 @@ pub struct SpawnAgentRequest {
     pub description: String,
     /// The child's brief.
     pub prompt: String,
-    /// JSON Schema the child's `submit_result` must satisfy.
-    pub output_schema_json: String,
-    /// Requested tier; a template ceiling clips it rather than refusing.
-    pub tier: Tier,
+    /// JSON Schema of the child's result object, as JSON text (an object is
+    /// accepted too). Omitted, the child's final assistant text is its
+    /// result and it is offered no `submit_result`.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_schema",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub output_schema: Option<String>,
+    /// Requested tier; omitted, the template's ceiling. A ceiling clips a
+    /// higher request rather than refusing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<Tier>,
     /// Checkout: omit or `inherit` shares the parent cwd; `fork` isolates.
     #[serde(default, skip_serializing_if = "SpawnWorkspace::is_inherit")]
     pub workspace: SpawnWorkspace,
-    /// Paired runner name, or `local` to use the parent's runner.
+    /// Paired runner name the child runs on; omitted or `local` is the
+    /// caller's runner. Another runner needs `workspace_path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runner: Option<String>,
-    /// Candidate or attempt ids the child starts from.
+    pub machine: Option<String>,
+    /// Absolute directory on `machine` the child works in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inputs: Option<Vec<String>>,
+    pub workspace_path: Option<String>,
     /// Caller key recorded on the attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_key: Option<String>,
 }
 
+fn deserialize_optional_schema<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match Option::<serde_json::Value>::deserialize(deserializer)? {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) if text.trim().is_empty() => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(Some(text)),
+        Some(value @ serde_json::Value::Object(_)) => Ok(Some(value.to_string())),
+        Some(_) => Err(serde::de::Error::custom(
+            "output_schema must be a JSON object schema or its JSON text",
+        )),
+    }
+}
+
+/// Longest `workspace_path` a spawn may name.
+const MAX_WORKSPACE_PATH_BYTES: usize = 4096;
+
 impl SpawnAgentRequest {
     /// Shape rules only. The `max_tier` clip is not a validation error and
-    /// happens in `spawn_agent`.
+    /// happens in `spawn_agent`; whether `machine` is paired is the host's.
     ///
     /// # Errors
     ///
-    /// Refuses an empty prompt or schema, more than [`MAX_SPAWN_INPUTS`] inputs,
-    /// an empty input id, and any input on an inherit spawn.
+    /// Refuses an empty prompt, a `machine` outside the runner name grammar,
+    /// and a `workspace_path` that is not an absolute path.
     pub fn validate(&self) -> Result<(), TopologyErrorCode> {
-        if self.prompt.is_empty() || self.output_schema_json.is_empty() {
+        if self.prompt.is_empty() {
             return Err(TopologyErrorCode::SchemaMismatch);
         }
-        let inputs = self.inputs.as_deref().unwrap_or_default();
-        if inputs.len() > MAX_SPAWN_INPUTS || inputs.iter().any(String::is_empty) {
-            return Err(TopologyErrorCode::SchemaMismatch);
+        if self
+            .machine
+            .as_deref()
+            .is_some_and(|machine| !is_lowercase_config_name(machine))
+        {
+            return Err(TopologyErrorCode::RunnerNotConfigured);
         }
-        // A candidate can only be given a minted copy; inherit has none.
-        if self.workspace.is_inherit() && !inputs.is_empty() {
+        if self.workspace_path.as_deref().is_some_and(|path| {
+            !path.starts_with('/') || path.len() > MAX_WORKSPACE_PATH_BYTES || path.contains('\0')
+        }) {
             return Err(TopologyErrorCode::SchemaMismatch);
         }
         Ok(())
     }
 
+    /// The machine named apart from the caller's own runner: `None` when
+    /// omitted or `local`.
     #[must_use]
-    /// The named inputs, or an empty slice when the spawn named none.
-    pub fn input_ids(&self) -> &[String] {
-        self.inputs.as_deref().unwrap_or_default()
+    pub fn named_machine(&self) -> Option<&str> {
+        self.machine
+            .as_deref()
+            .filter(|machine| *machine != "local")
     }
 }
 
@@ -1151,9 +1106,6 @@ impl SpawnAgentRequest {
 impl SpawnAgentRequest {
     const TEST_SCHEMA: &str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}"#;
 
-    /// # Panics
-    ///
-    /// Panics when `template` is not a valid template name.
     /// One spawn request with a fixed object schema, for tests.
     ///
     /// # Panics
@@ -1169,11 +1121,11 @@ impl SpawnAgentRequest {
             },
             description: description.into(),
             prompt: prompt.into(),
-            output_schema_json: Self::TEST_SCHEMA.into(),
-            tier,
+            output_schema: Some(Self::TEST_SCHEMA.into()),
+            tier: Some(tier),
             workspace: SpawnWorkspace::Inherit,
-            runner: None,
-            inputs: None,
+            machine: None,
+            workspace_path: None,
             request_key: None,
         }
     }
@@ -1182,6 +1134,14 @@ impl SpawnAgentRequest {
     #[must_use]
     pub fn with_fork(mut self) -> Self {
         self.workspace = SpawnWorkspace::Fork;
+        self
+    }
+
+    /// Same as [`Self::test_named`], with no `output_schema`: the child
+    /// settles on its final assistant text.
+    #[must_use]
+    pub fn freeform(mut self) -> Self {
+        self.output_schema = None;
         self
     }
 
@@ -1205,38 +1165,35 @@ impl SpawnAgentRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// `send_agent_message` arguments.
-pub struct SendAgentMessageRequest {
-    /// Followup only: acknowledge uncertainty on this exact current attempt.
-    /// Only its parent may request recovery before admitting a fresh attempt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acknowledge_recovery: Option<AttemptId>,
-    /// Follow-up only: merge the parent's live state when clean; false opts out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refresh: Option<bool>,
+/// `message_agent` arguments. The host picks the delivery: a running child
+/// of the caller is steered, an idle finished one is re-tasked on a new
+/// attempt, and anything else waits in the recipient's inbox.
+pub struct MessageAgentRequest {
     /// The recipient.
     pub agent_id: String,
     /// The body, bounded by [`MAX_MESSAGE_BYTES`].
     pub message: String,
-    /// Delivery rules; `coordinate` when omitted.
-    pub purpose: Option<MessagePurpose>,
-    /// Delivery urgency; urgent from a parent to its running child, deferred otherwise.
-    pub priority: Option<MessagePriority>,
-    /// The message this answers; required by, and only by, `reply`.
-    pub in_reply_to: Option<String>,
-    /// Only with `purpose=followup`: a new result schema for the new attempt.
+    /// `coordinate` (default), `finding`, `question` or `reply`; a re-task
+    /// is inferred, never asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_schema_json: Option<String>,
+    pub purpose: Option<MessagePurpose>,
+    /// The message this answers; required by, and only by, `reply`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<String>,
+    /// Re-task only: merge the parent's live state into the child's fork
+    /// first when clean; false opts out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<bool>,
 }
 
-impl SendAgentMessageRequest {
+impl MessageAgentRequest {
     /// Shape and combination rules for one sender.
     ///
     /// # Errors
     ///
     /// Refuses a self-send, a body outside 1..=[`MAX_MESSAGE_BYTES`], the
-    /// host-only `result` purpose, a `reply`/`in_reply_to` mismatch, and a
-    /// schema, refresh or recovery acknowledgement on anything but a `followup`.
+    /// host-only `result` and inferred `followup` purposes, and a
+    /// `reply`/`in_reply_to` mismatch.
     pub fn validate(&self, sender_id: &str) -> Result<(), TopologyErrorCode> {
         if self.agent_id == sender_id {
             return Err(TopologyErrorCode::SelfSend);
@@ -1245,48 +1202,52 @@ impl SendAgentMessageRequest {
             return Err(TopologyErrorCode::BoundExceeded);
         }
         let purpose = self.purpose.unwrap_or(MessagePurpose::Coordinate);
-        // `result` is host-authored pushed completion; a model never sends it.
-        if purpose == MessagePurpose::Result {
+        if matches!(purpose, MessagePurpose::Result | MessagePurpose::Followup) {
             return Err(TopologyErrorCode::SchemaMismatch);
         }
         let in_reply_to = self
             .in_reply_to
             .as_deref()
             .filter(|value| !value.is_empty());
-        if purpose == MessagePurpose::Reply && in_reply_to.is_none() {
+        if (purpose == MessagePurpose::Reply) != in_reply_to.is_some() {
             return Err(TopologyErrorCode::ReplyInvalid);
-        }
-        if purpose != MessagePurpose::Reply && in_reply_to.is_some() {
-            return Err(TopologyErrorCode::ReplyInvalid);
-        }
-        if purpose != MessagePurpose::Followup
-            && (self.output_schema_json.is_some()
-                || self.refresh.is_some()
-                || self.acknowledge_recovery.is_some())
-        {
-            return Err(TopologyErrorCode::SchemaMismatch);
         }
         Ok(())
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// `list_agents` arguments.
+/// `list_agents` arguments: one bounded page of the caller's visible agents,
+/// active and recently finished first.
 pub struct ListAgentsRequest {
-    /// Include acknowledged history, newest first within the mailbox bound.
+    /// Include closed agents; omitted, they are left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub include_read: Option<bool>,
-    /// Include the caller's own row.
-    pub include_self: Option<bool>,
-    /// Include rows for nodes that have finished.
-    pub include_completed: Option<bool>,
+    pub include_closed: Option<bool>,
+    /// Rows on this page: [`DEFAULT_LIST_AGENTS_LIMIT`] when omitted, at
+    /// most [`MAX_LIST_AGENTS_LIMIT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Rows to skip: the previous page's `next_offset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+}
+
+impl ListAgentsRequest {
+    /// The page size this request asks for, clamped to
+    /// 1..=[`MAX_LIST_AGENTS_LIMIT`].
+    #[must_use]
+    pub fn page_limit(&self) -> usize {
+        self.limit
+            .unwrap_or(DEFAULT_LIST_AGENTS_LIMIT)
+            .clamp(1, MAX_LIST_AGENTS_LIMIT) as usize
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// `wait_agent` arguments.
-pub struct WaitAgentRequest {
+/// `wait_agents` arguments.
+pub struct WaitAgentsRequest {
     /// Omitted means every child the caller manages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_ids: Option<Vec<String>>,
@@ -1296,7 +1257,7 @@ pub struct WaitAgentRequest {
     pub timeout_ms: Option<u64>,
 }
 
-impl WaitAgentRequest {
+impl WaitAgentsRequest {
     /// Shape rules; returns the clamped timeout the wait will use.
     ///
     /// # Errors
@@ -1323,9 +1284,36 @@ impl WaitAgentRequest {
     }
 }
 
-/// `interrupt_agent`, `close_agent` and the operator's `recover_agent`:
-/// optionally fenced to one attempt.
-///
+/// What `stop_agent` does to the named child.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum StopMode {
+    /// Cancel the child's current turn; it can take another message.
+    #[default]
+    Interrupt,
+    /// End the child and its descendants permanently.
+    Close,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+/// `stop_agent` arguments.
+pub struct StopAgentRequest {
+    /// The child to stop.
+    pub agent_id: String,
+    /// `interrupt` (default) or `close`.
+    #[serde(default)]
+    pub mode: StopMode,
+    /// With `mode=close`: also drop the child's fork and its unadopted work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_workspace: Option<bool>,
+}
+
+/// Host and operator controls on one node, optionally fenced to one attempt:
+/// the attached navigator's close and interrupt and the operator's
+/// `recover_agent`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AttemptScopedRequest {
@@ -1336,22 +1324,34 @@ pub struct AttemptScopedRequest {
     pub expected_attempt_id: Option<AttemptId>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-/// `submit_result` arguments.
-pub struct SubmitResultRequest {
-    #[serde(deserialize_with = "deserialize_json_u64")]
-    /// The token of the turn submitting; a stale one is refused.
-    pub turn_token: u64,
-    /// The result, which must satisfy the spawn's output schema.
-    pub output_json: String,
+/// What `apply_agent_changes` does with a forked child's sealed work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChangesAction {
+    /// Land the child's latest unadopted candidate in the caller's checkout.
+    Adopt,
+    /// Drop the child's fork and every unadopted candidate sealed from it.
+    Discard,
 }
 
-fn deserialize_json_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    json_u64(&serde_json::Value::deserialize(deserializer)?)
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+/// `apply_agent_changes` arguments.
+pub struct ApplyAgentChangesRequest {
+    /// The forked child whose changes are applied.
+    pub agent_id: String,
+    /// `adopt` or `discard`.
+    pub action: AgentChangesAction,
+}
+
+/// `submit_result` arguments: the result object itself, validated against
+/// the schema the child was spawned with. The submission binds to the
+/// caller's running attempt; there is no token to copy.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct SubmitResultRequest {
+    /// The result object.
+    pub output: serde_json::Value,
 }
 
 fn deserialize_optional_json_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
@@ -1379,32 +1379,27 @@ fn json_u64<E: serde::de::Error>(value: &serde_json::Value) -> Result<u64, E> {
 }
 
 impl SubmitResultRequest {
+    /// The result as canonical JSON text, the form it is stored in.
+    #[must_use]
+    pub fn output_json(&self) -> String {
+        self.output.to_string()
+    }
+
     /// Shape rules; the root may never submit.
     ///
     /// # Errors
     ///
-    /// Refuses a submit from the root, a zero token, and an output over
+    /// Refuses a submit from the root and a result over
     /// [`MAX_OUTPUT_JSON_BYTES`].
     pub fn validate(&self, caller_is_root: bool) -> Result<(), TopologyErrorCode> {
         if caller_is_root {
             return Err(TopologyErrorCode::SubmitRootForbidden);
         }
-        if self.turn_token < 1 {
-            return Err(TopologyErrorCode::SchemaMismatch);
-        }
-        if self.output_json.len() > MAX_OUTPUT_JSON_BYTES {
+        if self.output_json().len() > MAX_OUTPUT_JSON_BYTES {
             return Err(TopologyErrorCode::BoundExceeded);
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-/// `discard_workspace` arguments.
-pub struct WorkspaceIdRequest {
-    /// The workspace to drop.
-    pub workspace_id: String,
 }
 
 /// One path a three-way merge could not resolve, with the VCS conflict kind.
@@ -1414,27 +1409,6 @@ pub struct ConflictPath {
     pub path: String,
     /// First non-contents conflict kind, otherwise contents; binary wins.
     pub kind: String,
-}
-
-/// Land immutable work into the caller's checkout.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AdoptCandidateRequest {
-    /// Undo this adoption's delta, preserving later target edits.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub revert: bool,
-    /// Explicitly allow conflict markers in the receiving checkout.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub accept_conflicts: bool,
-    /// The sealed candidate to land.
-    pub candidate_id: CandidateId,
-    /// When given, must equal the current target snapshot or the call returns
-    /// `target_changed`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_target: Option<String>,
-    /// Review attempts recorded as evidence for this adoption.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evidence: Option<Vec<String>>,
 }
 
 /// Successful adoption receipt.
@@ -1510,21 +1484,23 @@ impl TopologyGrant {
 
     /// Catalog families for one node's frozen nested-eligible set.
     ///
-    /// `send_agent_message` is included for `may_spawn` even before peers exist
-    /// because a session catalog cannot grow after the first spawn.
+    /// `message_agent` and `list_agents` are included for `may_spawn` even
+    /// before peers exist because a session catalog cannot grow after the
+    /// first spawn. `submits` is true only for a child spawned with an
+    /// `output_schema`: every other node settles on its final text and is
+    /// offered no `submit_result`.
     #[must_use]
-    pub fn compiled_tool_names(&self, is_root: bool, remaining_depth: bool) -> Vec<&'static str> {
+    pub fn compiled_tool_names(&self, remaining_depth: bool, submits: bool) -> Vec<&'static str> {
         let spawn_live = self.may_spawn && remaining_depth;
         let has_peers = self.may_spawn || !self.message_peers.is_empty();
         TOPOLOGY_PRESENTATION_ORDER
             .iter()
             .copied()
             .filter(|name| match *name {
-                "spawn_agent" | "wait_agent" | "interrupt_agent" | "close_agent" => spawn_live,
-                "list_agents" | "send_agent_message" => has_peers,
-                "submit_result" => !is_root,
-                "adopt_candidate" => self.may_adopt,
-                "discard_workspace" => self.may_spawn,
+                "spawn_agent" | "wait_agents" | "stop_agent" => spawn_live,
+                "list_agents" | "message_agent" => has_peers,
+                "apply_agent_changes" => self.may_spawn,
+                "submit_result" => submits,
                 _ => false,
             })
             .collect()

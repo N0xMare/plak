@@ -860,8 +860,8 @@ pub(super) fn native_summary_response(
 /// The tree call for one round of [`LoopbackScenario::Topology`].
 ///
 /// Round 1 spawns; rounds 2 and 3 read the previous round's tool result, so
-/// the script names the exact agent the tree minted and the exact candidate it
-/// sealed instead of assuming the tree's id shapes.
+/// the script names the exact agent the tree minted instead of assuming the
+/// tree's id shapes.
 fn topology_call(
     round: u64,
     plan: &ValidatedRequestPlan,
@@ -875,7 +875,7 @@ fn topology_call(
                 "workspace": "fork",
                 "description": "offline parity child",
                 "prompt": "make the offline parity change",
-                "output_schema_json": "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"],\"additionalProperties\":false}"
+                "output_schema": "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"],\"additionalProperties\":false}"
             }),
         )),
         2 => {
@@ -885,16 +885,19 @@ fn topology_call(
                     "topology fixture did not receive a spawned agent id",
                 )
             })?;
-            Ok(("wait_agent", json!({ "agent_ids": [agent_id] })))
+            Ok(("wait_agents", json!({ "agent_ids": [agent_id] })))
         }
         _ => {
-            let candidate = tool_result_string(plan, "candidate").ok_or_else(|| {
+            let agent_id = tool_result_string(plan, "agent_id").ok_or_else(|| {
                 ModelError::new(
                     ModelErrorKind::InvalidEvent,
-                    "topology fixture did not receive a sealed candidate",
+                    "topology fixture did not receive the waited agent id",
                 )
             })?;
-            Ok(("adopt_candidate", json!({ "candidate_id": candidate })))
+            Ok((
+                "apply_agent_changes",
+                json!({ "agent_id": agent_id, "action": "adopt" }),
+            ))
         }
     }
 }
