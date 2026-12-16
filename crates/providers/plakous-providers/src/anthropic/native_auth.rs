@@ -246,8 +246,6 @@ struct ManagerCore {
     #[cfg(test)]
     control_origin: Option<String>,
     refresh_flight: AsyncMutex<()>,
-    #[cfg(test)]
-    refresh_probe_pause: std::sync::Mutex<Option<refresh::RefreshProbePause>>,
     /// The UTC clock admission and the custodied model read.
     clock: Arc<dyn plakous_model::Clock>,
 }

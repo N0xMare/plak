@@ -1,9 +1,9 @@
 //! Credential-store record regressions.
 
-use crate::auth::private_store::Fixture;
 use crate::auth::private_store::MAX_RECORD_FILE_BYTES;
 use crate::auth::private_store::PrivateCredentialStore;
 use crate::auth::private_store::PrivateStoreError;
+use crate::auth::private_store::tests::Fixture;
 use crate::auth::{
     AccountBinding, CredentialFence, CredentialGeneration, CredentialStatus, SecretBytes,
     SubscriptionIntegrationProfileId,

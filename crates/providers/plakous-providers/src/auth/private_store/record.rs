@@ -10,37 +10,6 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize as _, Zeroizing};
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum DiskStatus {
-    Ready,
-    RefreshRequired,
-    RefreshOutcomeUnknown,
-    Revoked,
-}
-
-impl From<CredentialStatus> for DiskStatus {
-    fn from(value: CredentialStatus) -> Self {
-        match value {
-            CredentialStatus::Ready => Self::Ready,
-            CredentialStatus::RefreshRequired => Self::RefreshRequired,
-            CredentialStatus::RefreshOutcomeUnknown => Self::RefreshOutcomeUnknown,
-            CredentialStatus::Revoked => Self::Revoked,
-        }
-    }
-}
-
-impl From<DiskStatus> for CredentialStatus {
-    fn from(value: DiskStatus) -> Self {
-        match value {
-            DiskStatus::Ready => Self::Ready,
-            DiskStatus::RefreshRequired => Self::RefreshRequired,
-            DiskStatus::RefreshOutcomeUnknown => Self::RefreshOutcomeUnknown,
-            DiskStatus::Revoked => Self::Revoked,
-        }
-    }
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct StoredDocument {
@@ -49,7 +18,7 @@ struct StoredDocument {
     slot_id: String,
     account_binding: String,
     generation: u64,
-    status: DiskStatus,
+    status: CredentialStatus,
     payload: String,
 }
 
@@ -77,7 +46,7 @@ pub(super) fn encode_record(
         slot_id: String::from(store.slot_id.as_str()),
         account_binding: String::from(record.account_binding().as_str()),
         generation: record.generation().get(),
-        status: record.status().into(),
+        status: record.status(),
         payload: STANDARD.encode(record.payload().expose_secret()),
     };
     let encoded = serde_json::to_vec(&document).map_err(|_| PrivateStoreError::InvalidRecord)?;
@@ -105,41 +74,23 @@ pub(super) fn decode_record(
     if slot != store.slot_id {
         return Err(PrivateStoreError::ForeignSlot);
     }
-    decode_document(
-        &mut document.profile_id,
-        &mut document.account_binding,
-        document.generation,
-        document.status,
-        &mut document.payload,
-    )
-}
-
-fn decode_document(
-    profile: &mut String,
-    account: &mut String,
-    generation: u64,
-    status: DiskStatus,
-    payload: &mut String,
-) -> Result<CredentialRecord, PrivateStoreError> {
-    let profile_id = SubscriptionIntegrationProfileId::new(std::mem::take(profile))
+    let profile_id =
+        SubscriptionIntegrationProfileId::new(std::mem::take(&mut document.profile_id))
+            .map_err(|_| PrivateStoreError::MalformedRecord)?;
+    let account_binding = AccountBinding::new(std::mem::take(&mut document.account_binding))
         .map_err(|_| PrivateStoreError::MalformedRecord)?;
-    let account_binding = AccountBinding::new(std::mem::take(account))
+    let generation = CredentialGeneration::new(document.generation)
         .map_err(|_| PrivateStoreError::MalformedRecord)?;
-    let generation =
-        CredentialGeneration::new(generation).map_err(|_| PrivateStoreError::MalformedRecord)?;
-    let capacity = payload.len().saturating_mul(3) / 4;
+    let capacity = document.payload.len().saturating_mul(3) / 4;
     let mut decoded = Zeroizing::new(Vec::with_capacity(capacity));
     STANDARD
-        .decode_vec(payload.as_bytes(), &mut decoded)
+        .decode_vec(document.payload.as_bytes(), &mut decoded)
         .map_err(|_| PrivateStoreError::MalformedRecord)?;
-    if decoded.len() > crate::auth::MAX_CREDENTIAL_PAYLOAD_BYTES {
-        return Err(PrivateStoreError::PayloadTooLarge);
-    }
     CredentialRecord::new(
         profile_id,
         account_binding,
         generation,
-        status.into(),
+        document.status,
         SecretBytes::new(std::mem::take(&mut decoded)),
     )
     .map_err(|error| match error {
@@ -148,18 +99,5 @@ fn decode_document(
     })
 }
 
-#[cfg(all(
-    test,
-    any(
-        target_os = "android",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "ios",
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )
-))]
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

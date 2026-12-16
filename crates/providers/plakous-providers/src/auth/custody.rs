@@ -163,6 +163,25 @@ impl CredentialFields {
         }
     }
 
+    /// Local subscriptions authorize with a bearer and, on some routes, a
+    /// separate account field. The dialect validates both against one lease.
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(
+            feature = "anthropic-native-auth",
+            feature = "openai-native-auth",
+            feature = "xai-native-auth"
+        )
+    ))]
+    pub(crate) fn oauth(token: &str, account: Option<(&'static str, &str)>) -> Self {
+        let mut fields = Self::new();
+        fields.push("authorization", CredentialField::bearer(token.as_bytes()));
+        if let Some((name, id)) = account {
+            fields.push(name, CredentialField::exact(id.as_bytes().to_vec()));
+        }
+        fields
+    }
+
     /// Appends one field.
     pub fn push(&mut self, name: &'static str, field: CredentialField) {
         self.fields.push((name, field));

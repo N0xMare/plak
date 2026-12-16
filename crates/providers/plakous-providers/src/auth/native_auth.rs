@@ -8,8 +8,7 @@ use serde::Serialize;
 
 use crate::auth::CredentialStatus;
 
-/// Only a settled Unknown is quarantined. Keep the exact shared lease alive
-/// across the read rather than reacquiring its record lock after the exchange.
+/// Keep the selected generation pinned until the usage response is decoded.
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(
@@ -18,32 +17,24 @@ use crate::auth::CredentialStatus;
         feature = "anthropic-native-auth"
     )
 ))]
-pub(crate) fn usage_lease(
+pub(crate) async fn usage_lease(
     store: &super::PrivateCredentialStore,
-) -> Result<(super::CredentialFence, super::ReadyCredentialLease), SubscriptionUsageUnavailable> {
-    use SubscriptionUsageUnavailable::{Busy, LocalState, NotConnected};
-    let fence = store
-        .try_load()
+) -> Result<super::ReadyCredentialLease, SubscriptionUsageUnavailable> {
+    use super::PrivateStoreError as Error;
+    use SubscriptionUsageCredentialState as State;
+    use SubscriptionUsageUnavailable::{Busy, CredentialState, LocalState, NotConnected};
+    store
+        .on_disk(super::PrivateCredentialStore::try_current_ready)
+        .await
         .map_err(|error| match error {
-            super::PrivateStoreError::StoreBusy => Busy,
+            Error::StoreBusy => Busy,
+            Error::RecordMissing => NotConnected,
+            Error::CredentialRevoked => CredentialState(State::Revoked),
+            Error::CredentialQuarantined => CredentialState(State::Quarantined),
+            Error::CredentialNotReady => CredentialState(State::RefreshRequired),
+            Error::WrittenByNewerBuild => CredentialState(State::WrittenByNewerBuild),
             _ => LocalState,
-        })?
-        .ok_or(NotConnected)?;
-    if fence.status() == CredentialStatus::RefreshOutcomeUnknown
-        && !store
-            .refresh_outcome_settled(&fence)
-            .map_err(|_| LocalState)?
-    {
-        return Err(Busy);
-    }
-    if let Some(reason) = usage_credential_refusal(fence.status()) {
-        return Err(reason);
-    }
-    let lease = store
-        .try_acquire_ready(&fence)
-        .map_err(|_| LocalState)?
-        .ok_or(Busy)?;
-    Ok((fence, lease))
+        })
 }
 
 #[cfg(any(
@@ -53,34 +44,7 @@ pub(crate) fn usage_lease(
         any(feature = "xai-native-auth", feature = "anthropic-native-auth")
     )
 ))]
-pub(crate) fn usage_reply(
-    observed_at: plakous_model::Timestamp,
-    status: u16,
-    is_json: bool,
-    held: impl FnOnce() -> bool,
-    decode: impl FnOnce() -> Result<
-        plakous_model::SubscriptionUsageSnapshot,
-        SubscriptionUsageUnavailable,
-    >,
-) -> plakous_model::SubscriptionUsageRead {
-    use SubscriptionUsageUnavailable as Reason;
-    use plakous_model::SubscriptionUsageRead;
-    let reason = match status {
-        401 | 403 => Reason::Unauthorized,
-        429 => Reason::RateLimited,
-        200 if !is_json => Reason::InvalidResponse,
-        200 if !held() => Reason::AccountChanged,
-        200 => match decode() {
-            Ok(snapshot) => return SubscriptionUsageRead::Snapshot(snapshot),
-            Err(reason) => reason,
-        },
-        _ => Reason::ProviderUnavailable,
-    };
-    SubscriptionUsageRead::Unavailable {
-        observed_at,
-        reason,
-    }
-}
+pub(crate) mod oauth;
 
 /// Names the exact local refusal for a record that is not Ready; `None` means
 /// the record is Ready and the read may proceed to lease it.

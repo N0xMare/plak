@@ -63,13 +63,6 @@ pub(super) struct CodexRefreshHooks<'a> {
     pub(super) detail: CredentialRefreshDetail,
 }
 
-#[cfg(test)]
-pub(super) struct RefreshProbePause {
-    pub(super) after_flight: bool,
-    pub(super) reached: Arc<tokio::sync::Notify>,
-    pub(super) resume: Arc<tokio::sync::Notify>,
-}
-
 pub(super) type RefreshForce<'a> = crate::auth::oauth_workflow::RefreshForce<&'a CredentialFence>;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -134,10 +127,6 @@ impl CodexRefreshHooks<'_> {
             .await
             .map_err(|_| NativeCodexAuthError::Store)??
             .ok_or(NativeCodexAuthError::Unavailable)?;
-        #[cfg(test)]
-        if fence.status() == CredentialStatus::Ready {
-            self.pause_after_probe().await?;
-        }
         if fence.account_binding() != selected {
             return Err(NativeCodexAuthError::AccountChanged);
         }
@@ -150,30 +139,6 @@ impl CodexRefreshHooks<'_> {
             NativeCodexAuthError::Unavailable,
         )
     }
-
-    #[cfg(test)]
-    async fn pause_after_probe(&mut self) -> Result<(), NativeCodexAuthError> {
-        let pause = {
-            let mut slot = self
-                .manager
-                .refresh_probe_pause
-                .lock()
-                .map_err(|_| NativeCodexAuthError::Coordination)?;
-            if slot
-                .as_ref()
-                .is_some_and(|pause| pause.after_flight == self.flight.is_some())
-            {
-                slot.take()
-            } else {
-                None
-            }
-        };
-        if let Some(pause) = pause {
-            pause.reached.notify_one();
-            pause.resume.notified().await;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -181,42 +146,16 @@ impl CodexRefreshHooks<'_> {
     clippy::unused_async_trait_impl,
     reason = "hook methods implement the orchestrator's async trait; some bodies finish without awaiting, and async keeps them lazy until the orchestrator polls"
 )]
-impl ClaimedRefreshHooks for CodexRefreshHooks<'_> {
+impl crate::auth::oauth_orchestrator::ExchangeDialect for CodexRefreshHooks<'_> {
     type Error = NativeCodexAuthError;
     type Prepared = StoredCredential;
-    type Output = ();
+    type Validated = CredentialRecord;
 
     async fn check_profile(&mut self) -> Result<(), Self::Error> {
         self.manager.validate_profile_admission()
     }
 
-    async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, Self::Error> {
-        self.request_permit = None;
-        let selected = self.manager.selected_account()?;
-        let Some(initial) = self.refresh_candidate(&selected).await? else {
-            return Ok(None);
-        };
-        if self.flight.is_none() {
-            self.flight = Some(self.manager.enter_flight(&initial).await?);
-        }
-        let Some(current) = self.refresh_candidate(&selected).await? else {
-            return Ok(None);
-        };
-        self.request_permit = self
-            .manager
-            .request_gate
-            .as_ref()
-            .map(|gate| gate.acquire(SubscriptionRequestClass::AuthRefresh))
-            .transpose()
-            .map_err(|_| NativeCodexAuthError::Unavailable)?;
-        Ok(Some(current))
-    }
-
-    fn fresh_output(&mut self) -> Result<Self::Output, Self::Error> {
-        Ok(())
-    }
-
-    fn build_refresh_request(
+    fn build(
         &mut self,
         claim: &RefreshClaim,
     ) -> Result<(Self::Prepared, Request), BuildRequestFailure<Self::Error>> {
@@ -326,7 +265,7 @@ impl ClaimedRefreshHooks for CodexRefreshHooks<'_> {
         }
     }
 
-    async fn validate_tokens(
+    async fn validate(
         &mut self,
         prepared: Self::Prepared,
         response: &mut ClaimedHttpResponse,
@@ -415,14 +354,7 @@ impl ClaimedRefreshHooks for CodexRefreshHooks<'_> {
         self.detail.clone().with_reason(reason)
     }
 
-    fn output_from_completed(
-        &mut self,
-        _fence: CredentialFence,
-    ) -> Result<Self::Output, Self::Error> {
-        Ok(())
-    }
-
-    fn refresh_observer(&self) -> Option<&dyn CredentialRefreshObserver> {
+    fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
         self.manager.refresh_observer.as_deref()
     }
 }
@@ -432,8 +364,6 @@ impl ClaimedRefreshHooks for CodexRefreshHooks<'_> {
 pub(super) struct CodexRevokeHooks<'a> {
     pub(super) manager: &'a CodexSubscriptionCredentialManager,
     pub(super) flight: Option<AuthSingleFlightGuard>,
-    #[cfg(test)]
-    pub(super) after_fence_read: Option<&'a mut (dyn FnMut(&CredentialFence) + Send)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -441,37 +371,19 @@ pub(super) struct CodexRevokeHooks<'a> {
     clippy::unused_async_trait_impl,
     reason = "hook methods implement the orchestrator's async trait; some bodies finish without awaiting, and async keeps them lazy until the orchestrator polls"
 )]
-impl ClaimedRevokeHooks for CodexRevokeHooks<'_> {
+impl crate::auth::oauth_orchestrator::ExchangeDialect for CodexRevokeHooks<'_> {
     type Error = NativeCodexAuthError;
-    type Output = CodexCredentialStatus;
+    type Prepared = ();
+    type Validated = ();
 
     async fn check_profile(&mut self) -> Result<(), Self::Error> {
         self.manager.validate_profile_admission()
     }
 
-    async fn fence_to_revoke(&mut self) -> Result<CredentialFence, Self::Error> {
-        if self.flight.is_none() {
-            let current = self.manager.load_fence().await?;
-            if current.account_binding() != &self.manager.selected_account()? {
-                return Err(NativeCodexAuthError::AccountChanged);
-            }
-            self.flight = Some(self.manager.enter_flight(&current).await?);
-        }
-        let current = self.manager.load_fence().await?;
-        if current.account_binding() != &self.manager.selected_account()? {
-            return Err(NativeCodexAuthError::AccountChanged);
-        }
-        #[cfg(test)]
-        if let Some(after_read) = &mut self.after_fence_read {
-            after_read(&current);
-        }
-        Ok(current)
-    }
-
-    fn build_revoke_request(
+    fn build(
         &mut self,
         claim: &RefreshClaim,
-    ) -> Result<Request, BuildRequestFailure<Self::Error>> {
+    ) -> Result<((), Request), BuildRequestFailure<Self::Error>> {
         let claim_fence = claim.fence();
         // A login this build cannot parse (an earlier build's) is not
         // revoked remotely here; nothing was sent, so it is restored as it was.
@@ -508,6 +420,7 @@ impl ClaimedRevokeHooks for CodexRevokeHooks<'_> {
             headers,
             body,
         )
+        .map(|request| ((), request))
         .map_err(BuildRequestFailure::Restore)
     }
 
@@ -515,8 +428,9 @@ impl ClaimedRevokeHooks for CodexRevokeHooks<'_> {
         ExchangeControl::new(Instant::now() + Duration::from_secs(30))
     }
 
-    async fn accept_revoke_response(
+    async fn validate(
         &mut self,
+        (): (),
         response: &mut ClaimedHttpResponse,
     ) -> Result<(), Self::Error> {
         let _body = pull_claimed_body(response, MAX_AUTH_BODY_BYTES)
@@ -554,14 +468,6 @@ impl ClaimedRevokeHooks for CodexRevokeHooks<'_> {
         }
     }
 
-    fn output_from_revoked(
-        &mut self,
-        _generation: CredentialGeneration,
-    ) -> Result<Self::Output, Self::Error> {
-        self.manager.clear_selected_account()?;
-        Ok(CodexCredentialStatus::Revoked)
-    }
-
     fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
         self.manager.refresh_observer.as_deref()
     }
@@ -582,10 +488,7 @@ pub(super) fn map_codex_claimed_http_error(error: ClaimedHttpError) -> NativeCod
         | ClaimedHttpDisposition::QuarantinedMayHaveTransmitted => {
             NativeCodexAuthError::Transport(error.transport_failure().and_then(network_failure))
         }
-        ClaimedHttpDisposition::RestorationFailed | ClaimedHttpDisposition::ClaimRejected => {
-            NativeCodexAuthError::Store
-        }
-        _ => NativeCodexAuthError::Store,
+        ClaimedHttpDisposition::StoreFailure => NativeCodexAuthError::Store,
     }
 }
 
@@ -763,8 +666,6 @@ impl CodexSubscriptionCredentialManager {
         let mut hooks = CodexRevokeHooks {
             manager: self,
             flight: None,
-            #[cfg(test)]
-            after_fence_read: None,
         };
         run_claimed_revoke(self.store()?, &self.client, &mut hooks).await
     }
@@ -1129,5 +1030,54 @@ impl CodexSubscriptionCredentialManager {
             checked_at,
             Some(valid_until),
         )
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl ClaimedRefreshHooks for CodexRefreshHooks<'_> {
+    async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, Self::Error> {
+        self.request_permit = None;
+        let selected = self.manager.selected_account()?;
+        let Some(initial) = self.refresh_candidate(&selected).await? else {
+            return Ok(None);
+        };
+        if self.flight.is_none() {
+            self.flight = Some(self.manager.enter_flight(&initial).await?);
+        }
+        let Some(current) = self.refresh_candidate(&selected).await? else {
+            return Ok(None);
+        };
+        self.request_permit = self
+            .manager
+            .request_gate
+            .as_ref()
+            .map(|gate| gate.acquire(SubscriptionRequestClass::AuthRefresh))
+            .transpose()
+            .map_err(|_| NativeCodexAuthError::Unavailable)?;
+        Ok(Some(current))
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl ClaimedRevokeHooks for CodexRevokeHooks<'_> {
+    type Output = CodexCredentialStatus;
+    async fn fence_to_revoke(&mut self) -> Result<CredentialFence, Self::Error> {
+        if self.flight.is_none() {
+            let current = self.manager.load_fence().await?;
+            if current.account_binding() != &self.manager.selected_account()? {
+                return Err(NativeCodexAuthError::AccountChanged);
+            }
+            self.flight = Some(self.manager.enter_flight(&current).await?);
+        }
+        let current = self.manager.load_fence().await?;
+        if current.account_binding() != &self.manager.selected_account()? {
+            return Err(NativeCodexAuthError::AccountChanged);
+        }
+        Ok(current)
+    }
+    fn output_from_revoked(
+        &mut self,
+        _generation: CredentialGeneration,
+    ) -> Result<Self::Output, Self::Error> {
+        self.manager.clear_selected_account()?;
+        Ok(CodexCredentialStatus::Revoked)
     }
 }

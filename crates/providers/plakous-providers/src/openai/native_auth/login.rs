@@ -4,14 +4,14 @@ use super::{
     AUTH_REQUEST_CAP, AccountBinding, Arc, AuthSecretString, AuthorizeUrlRequest,
     BROWSER_CALLBACK_PATH, BROWSER_DEADLINE, BrowserLoopbackHooks, CODEX_OAUTH,
     CallbackQueryPolicy, CodexCredentialStatus, CodexSubscriptionCredentialManager,
-    CredentialFence, CredentialGeneration, DEVICE_DEADLINE, DEVICE_REDIRECT_PATH,
-    DEVICE_TOKEN_PATH, DEVICE_USER_CODE_PATH, DEVICE_VERIFICATION_PATH, Deserialize,
-    DevicePollSchedule, Duration, Instant, LoopbackCallbackOutcome, LoopbackCallbackPage,
-    LoopbackConnectionEvent, MAX_CALLBACK_BYTES, MAX_DEVICE_INTERVAL_SECONDS,
-    MAX_OAUTH_VALUE_BYTES, MIN_DEVICE_INTERVAL_SECONDS, Method, NativeCodexAuthError,
-    OAuthCallbackOutcome, OAuthLoginTokenResponse, OPENAI_CODEX_NATIVE_CLIENT_ID,
-    OPENAI_CODEX_OAUTH_SCOPES, Serialize, StatusCode, StoredCredential, TOKEN_PATH, TcpListener,
-    Zeroizing, authorization_code_token_form, bind_loopback_listener, build_authorization_url,
+    CredentialFence, DEVICE_DEADLINE, DEVICE_REDIRECT_PATH, DEVICE_TOKEN_PATH,
+    DEVICE_USER_CODE_PATH, DEVICE_VERIFICATION_PATH, Deserialize, DevicePollSchedule, Duration,
+    Instant, LoopbackCallbackOutcome, LoopbackCallbackPage, LoopbackConnectionEvent,
+    MAX_CALLBACK_BYTES, MAX_DEVICE_INTERVAL_SECONDS, MAX_OAUTH_VALUE_BYTES,
+    MIN_DEVICE_INTERVAL_SECONDS, Method, NativeCodexAuthError, OAuthCallbackOutcome,
+    OAuthLoginTokenResponse, OPENAI_CODEX_NATIVE_CLIENT_ID, OPENAI_CODEX_OAUTH_SCOPES, Serialize,
+    StatusCode, StoredCredential, TOKEN_PATH, TcpListener, Zeroizing,
+    authorization_code_token_form, bind_loopback_listener, build_authorization_url,
     capped_deadline, constant_time_value_eq, endpoint_url, execute_bounded, fmt, form_body,
     form_headers, generate_oauth_correlation_token, json_headers, map_oauth_workflow_error,
     parse_http11_get_request, parse_loopback_callback_target, parse_strict_json, remaining_until,
@@ -20,6 +20,7 @@ use super::{
 };
 #[cfg(test)]
 use super::{CALLBACK_RESPONSE_CAP, format_http11_text_response, write_all_before_deadline};
+use crate::auth::native_auth::oauth::OAuthDialect;
 use zeroize::Zeroize as _;
 
 /// Non-cloneable browser login handle. Diagnostics redact URL correlation data.
@@ -244,7 +245,7 @@ impl CodexSubscriptionCredentialManager {
                 login.deadline,
             )
             .await?;
-        self.commit_login_with(
+        self.commit_login(
             credential,
             login.credential_baseline,
             login.replacement,
@@ -420,7 +421,7 @@ impl CodexSubscriptionCredentialManager {
                 authorization.deadline,
             )
             .await?;
-        self.commit_login_with(
+        self.commit_login(
             credential,
             authorization.credential_baseline,
             authorization.replacement,
@@ -472,23 +473,7 @@ impl CodexSubscriptionCredentialManager {
             .await
     }
 
-    #[cfg(test)]
-    pub(super) async fn commit_login(
-        &self,
-        credential: StoredCredential,
-        credential_baseline: Option<CredentialFence>,
-        deadline: Instant,
-    ) -> Result<(), NativeCodexAuthError> {
-        self.commit_login_with(
-            credential,
-            credential_baseline,
-            crate::auth::LoginReplacement::AnyAccount,
-            deadline,
-        )
-        .await
-    }
-
-    pub(super) async fn commit_login_with(
+    async fn commit_login(
         &self,
         credential: StoredCredential,
         credential_baseline: Option<CredentialFence>,
@@ -507,32 +492,15 @@ impl CodexSubscriptionCredentialManager {
                 .map_err(|_| NativeCodexAuthError::LoginPersistence)?;
             remaining_until(deadline, Instant::now())
                 .ok_or(NativeCodexAuthError::LoginPersistence)?;
-            let committed = if let Some(fence) = credential_baseline {
-                let next = fence
-                    .generation()
-                    .next()
-                    .map_err(|_| NativeCodexAuthError::LoginPersistence)?;
-                let record = stored_record(&credential, next)
-                    .map_err(|_| NativeCodexAuthError::LoginPersistence)?;
-                store
-                    .replace_selected_login_with(&fence, record, replacement)
-                    .map_err(|error| match error {
-                        crate::auth::PrivateStoreError::AccountReplacementRefused => {
-                            NativeCodexAuthError::AccountReplacementRefused
-                        }
-                        _ => NativeCodexAuthError::LoginPersistence,
-                    })?
-            } else {
-                let first = CredentialGeneration::new(1)
-                    .map_err(|_| NativeCodexAuthError::LoginPersistence)?;
-                let record = stored_record(&credential, first)
-                    .map_err(|_| NativeCodexAuthError::LoginPersistence)?;
-                let committed = record.fence();
-                store
-                    .initialize_selected(&record)
-                    .map_err(|_| NativeCodexAuthError::LoginPersistence)?;
-                committed
-            };
+            let committed = Self::save_login(
+                &store,
+                credential_baseline.as_ref(),
+                replacement,
+                |generation| {
+                    stored_record(&credential, generation)
+                        .map_err(|_| NativeCodexAuthError::LoginPersistence)
+                },
+            )?;
             if Instant::now() >= deadline {
                 store
                     .logout(committed.generation())
@@ -543,19 +511,10 @@ impl CodexSubscriptionCredentialManager {
         })
         .await
         .map_err(login_persistence_error)?;
-        if Instant::now() >= deadline {
-            let store = Arc::clone(self.store()?);
-            run_blocking(move || {
-                store
-                    .logout(committed.generation())
-                    .map_err(|_| NativeCodexAuthError::LoginPersistence)
-            })
-            .await
-            .map_err(login_persistence_error)?;
-            return Err(NativeCodexAuthError::LoginPersistence);
+        if Instant::now() < deadline {
+            self.install_selected_account(account)
+                .map_err(|_| NativeCodexAuthError::LoginPersistence)?;
         }
-        self.install_selected_account(account)
-            .map_err(|_| NativeCodexAuthError::LoginPersistence)?;
         if Instant::now() >= deadline {
             let store = Arc::clone(self.store()?);
             run_blocking(move || {

@@ -1,6 +1,7 @@
 use super::super::test_support::{RecordingObserver, fixture_store, spawn_loopback_response};
 use super::*;
 use crate::test_http::{TestResult, test_endpoint};
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use crate::transport::{Client as HttpClient, ExchangeControl, Limits, Method, Origin, Request};
@@ -26,40 +27,19 @@ struct ScriptedRevokeHooks<'a> {
     accept: Result<(), &'static str>,
 }
 
-impl ClaimedRevokeHooks for ScriptedRevokeHooks<'_> {
+impl crate::auth::oauth_orchestrator::ExchangeDialect for ScriptedRevokeHooks<'_> {
     type Error = &'static str;
-    type Output = ();
+    type Prepared = ();
+    type Validated = ();
 
     fn check_profile(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
         std::future::ready(Ok(()))
     }
 
-    fn fence_to_revoke(&mut self) -> impl Future<Output = Result<CredentialFence, Self::Error>> {
-        let fence = self.fence.clone();
-        if let Some((store, remaining)) = &mut self.peer_refreshes
-            && *remaining > 0
-        {
-            let claim = store.begin_refresh(&fence).expect("peer claim");
-            let replacement = CredentialRecord::new(
-                fence.profile_id().clone(),
-                fence.account_binding().clone(),
-                claim.fence().generation().next().expect("next generation"),
-                CredentialStatus::Ready,
-                SecretBytes::new(b"refreshed payload".to_vec()),
-            )
-            .expect("refreshed credential");
-            self.fence = store
-                .complete_refresh(claim.start(), replacement)
-                .expect("peer refresh completion");
-            *remaining -= 1;
-        }
-        std::future::ready(Ok(fence))
-    }
-
-    fn build_revoke_request(
+    fn build(
         &mut self,
         _claim: &RefreshClaim,
-    ) -> Result<Request, BuildRequestFailure<Self::Error>> {
+    ) -> Result<((), Request), BuildRequestFailure<Self::Error>> {
         if let Some(restore) = self.build_failure {
             return Err(if restore {
                 BuildRequestFailure::Restore("encode")
@@ -71,15 +51,18 @@ impl ClaimedRevokeHooks for ScriptedRevokeHooks<'_> {
             .origin
             .clone()
             .unwrap_or_else(|| Origin::parse("https://127.0.0.1:1").expect("origin"));
-        Ok(Request::new(
-            origin,
-            Method::POST,
-            "/revoke",
-            crate::transport::HeaderMap::new(),
-            crate::transport::Bytes::new(),
-            &Limits::default(),
-        )
-        .expect("request"))
+        Ok((
+            (),
+            Request::new(
+                origin,
+                Method::POST,
+                "/revoke",
+                crate::transport::HeaderMap::new(),
+                crate::transport::Bytes::new(),
+                &Limits::default(),
+            )
+            .expect("request"),
+        ))
     }
 
     fn authorize_dispatch(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
@@ -90,8 +73,9 @@ impl ClaimedRevokeHooks for ScriptedRevokeHooks<'_> {
         ExchangeControl::new(Instant::now() + Duration::from_secs(5))
     }
 
-    fn accept_revoke_response(
+    fn validate(
         &mut self,
+        (): (),
         _response: &mut ClaimedHttpResponse,
     ) -> impl Future<Output = Result<(), Self::Error>> {
         std::future::ready(self.accept)
@@ -111,13 +95,6 @@ impl ClaimedRevokeHooks for ScriptedRevokeHooks<'_> {
         } else {
             "store"
         }
-    }
-
-    fn output_from_revoked(
-        &mut self,
-        _generation: CredentialGeneration,
-    ) -> Result<Self::Output, Self::Error> {
-        Ok(())
     }
 
     fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
@@ -344,4 +321,34 @@ async fn revoke_accept_failure_reopens_quarantined() -> TestResult {
         Some(CredentialRefreshFailureClass::Validation)
     );
     Ok(())
+}
+impl ClaimedRevokeHooks for ScriptedRevokeHooks<'_> {
+    type Output = ();
+    fn fence_to_revoke(&mut self) -> impl Future<Output = Result<CredentialFence, Self::Error>> {
+        let fence = self.fence.clone();
+        if let Some((store, remaining)) = &mut self.peer_refreshes
+            && *remaining > 0
+        {
+            let claim = store.begin_refresh(&fence).expect("peer claim");
+            let replacement = CredentialRecord::new(
+                fence.profile_id().clone(),
+                fence.account_binding().clone(),
+                claim.fence().generation().next().expect("next generation"),
+                CredentialStatus::Ready,
+                SecretBytes::new(b"refreshed payload".to_vec()),
+            )
+            .expect("refreshed credential");
+            self.fence = store
+                .complete_refresh(claim.start(), replacement)
+                .expect("peer refresh completion");
+            *remaining -= 1;
+        }
+        std::future::ready(Ok(fence))
+    }
+    fn output_from_revoked(
+        &mut self,
+        _generation: CredentialGeneration,
+    ) -> Result<Self::Output, Self::Error> {
+        Ok(())
+    }
 }

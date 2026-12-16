@@ -3,7 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::{
     AuthBodyError, Bytes, CLAUDE_OAUTH_MESSAGES_ORIGIN, CLAUDE_OAUTH_TOKEN_PATH,
-    ClaudeOAuthTokenGrant, ClaudeSubscriptionStatus, CredentialFence, CredentialGeneration,
+    ClaudeNativeAuthManager, ClaudeOAuthTokenGrant, ClaudeSubscriptionStatus, CredentialFence,
     Duration, ExchangeControl, HEADER_ACCEPT, HEADER_CONTENT_TYPE, HEADER_USER_AGENT, HeaderMap,
     HeaderValue, Instant, MAX_CLAUDE_SUBSCRIPTION_USAGE_BODY_BYTES, MAX_TOKEN_BYTES, Method,
     Origin, PrivateCredentialStore, REQUEST_TIMEOUT, Request, SensitiveBytes, StatusCode,
@@ -11,6 +11,8 @@ use super::{
     user_agent,
 };
 use super::{ClaudeNativeAuthError, ManagerCore, validate_acceptance};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::native_auth::oauth::OAuthDialect;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::{is_json_media_type, pull_auth_body};
 
@@ -50,22 +52,19 @@ impl ManagerCore {
         grant: &ClaudeOAuthTokenGrant,
         replacement: crate::auth::LoginReplacement,
     ) -> Result<ClaudeSubscriptionStatus, ClaudeNativeAuthError> {
-        let generation = match baseline {
-            Some(fence) => fence.generation().next()?,
-            None => CredentialGeneration::new(1)?,
-        };
-        if replacement == crate::auth::LoginReplacement::SameAccount && baseline.is_some() {
-            self.require_same_account(grant)?;
-        }
-        let record = credential_record_from_grant(generation, grant)?;
-        let fence = if let Some(expected) = baseline {
-            // The store's binding is this grant's lineage, so the account is
-            // compared above; the fence CAS keeps that read the record written over.
-            self.store()?.replace_selected_login(expected, record)?
-        } else {
-            self.store()?.initialize_selected(&record)?;
-            record.fence()
-        };
+        // The store binds grant lineage, not account UUID. Compare UUIDs here;
+        // the baseline CAS still covers the record we inspected.
+        let fence = ClaudeNativeAuthManager::save_login(
+            self.store()?,
+            baseline,
+            crate::auth::LoginReplacement::AnyAccount,
+            |generation| {
+                if replacement == crate::auth::LoginReplacement::SameAccount && baseline.is_some() {
+                    self.require_same_account(grant)?;
+                }
+                credential_record_from_grant(generation, grant)
+            },
+        )?;
         Ok(ClaudeSubscriptionStatus {
             generation: fence.generation(),
             status: fence.status(),
@@ -203,12 +202,6 @@ impl ManagerCore {
         fence: &CredentialFence,
     ) -> Result<StoredTokens, ClaudeNativeAuthError> {
         let lease = store.acquire_ready(fence)?;
-        let stored: StoredTokens = serde_json::from_slice(lease.payload().expose_secret())
-            .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?;
-        stored.validate()?;
-        if stored.grant_binding != fence.account_binding().as_str() {
-            return Err(ClaudeNativeAuthError::InvalidStoredCredential);
-        }
-        Ok(stored)
+        super::decode_current_ready_payload(fence, lease.payload())
     }
 }

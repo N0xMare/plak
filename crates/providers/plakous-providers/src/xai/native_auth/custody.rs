@@ -6,8 +6,8 @@
 use crate::auth::PrivateCredentialStore;
 use crate::auth::custody::local::{LeaseSource, LocalCustody, Snapshot};
 use crate::auth::custody::{
-    AccountFacts, CredentialField, CredentialFields, CustodyError, CustodySlot, CustodyStatus,
-    ExpectedFence, IdentityDigest,
+    AccountFacts, CredentialFields, CustodyError, CustodySlot, CustodyStatus, ExpectedFence,
+    IdentityDigest,
 };
 use crate::auth::{PrivateStoreError, ReadyCredentialLease};
 #[cfg(test)]
@@ -116,16 +116,10 @@ impl LocalCustody for XaiNativeAuthManager {
         stored
             .validate(lease.fence().account_binding())
             .map_err(|_| CustodyError::AccountChanged)?;
-        let mut fields = CredentialFields::new();
-        fields.push(
-            "authorization",
-            CredentialField::bearer(stored.access_token.as_bytes()),
-        );
-        fields.push(
-            "x-userid",
-            CredentialField::exact(stored.subject.as_bytes().to_vec()),
-        );
-        Ok(fields)
+        Ok(CredentialFields::oauth(
+            &stored.access_token,
+            Some(("x-userid", &stored.subject)),
+        ))
     }
 
     async fn refresh_rejected(

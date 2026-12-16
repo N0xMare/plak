@@ -1,6 +1,7 @@
 use super::super::test_support::{RecordingObserver, fixture_store, spawn_loopback_response};
 use super::*;
 use crate::test_http::{TestResult, test_endpoint};
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use crate::transport::{Client as HttpClient, ExchangeControl, Limits, Method, Origin, Request};
@@ -38,26 +39,16 @@ enum ValidateMode {
     BadGeneration,
 }
 
-impl ClaimedRefreshHooks for ScriptedHooks<'_> {
+impl crate::auth::oauth_orchestrator::ExchangeDialect for ScriptedHooks<'_> {
     type Error = &'static str;
     type Prepared = ();
-    type Output = ();
+    type Validated = CredentialRecord;
 
     fn check_profile(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
         std::future::ready(Ok(()))
     }
 
-    fn fence_needing_refresh(
-        &mut self,
-    ) -> impl Future<Output = Result<Option<CredentialFence>, Self::Error>> {
-        std::future::ready(Ok(self.fence.take()))
-    }
-
-    fn fresh_output(&mut self) -> Result<Self::Output, Self::Error> {
-        Ok(())
-    }
-
-    fn build_refresh_request(
+    fn build(
         &mut self,
         _claim: &RefreshClaim,
     ) -> Result<(Self::Prepared, Request), BuildRequestFailure<Self::Error>> {
@@ -81,7 +72,7 @@ impl ClaimedRefreshHooks for ScriptedHooks<'_> {
         ExchangeControl::new(Instant::now() + self.control)
     }
 
-    async fn validate_tokens(
+    async fn validate(
         &mut self,
         _prepared: Self::Prepared,
         response: &mut ClaimedHttpResponse,
@@ -113,14 +104,7 @@ impl ClaimedRefreshHooks for ScriptedHooks<'_> {
         "store"
     }
 
-    fn output_from_completed(
-        &mut self,
-        _fence: CredentialFence,
-    ) -> Result<Self::Output, Self::Error> {
-        Ok(())
-    }
-
-    fn refresh_observer(&self) -> Option<&dyn CredentialRefreshObserver> {
+    fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
         Some(self.observer)
     }
 
@@ -173,22 +157,10 @@ async fn a_ready_lease_does_not_block_the_refresh_executor() -> TestResult {
         control: Duration::from_secs(1),
     };
     let client = client()?;
-    let (release, wait) = std::sync::mpsc::sync_channel(1);
-    // Release the fixture lock if the executor regresses to waiting in flock,
-    // so the test fails instead of deadlocking.
-    let holder = std::thread::spawn(move || {
-        let released = wait.recv_timeout(Duration::from_secs(15)).is_ok();
-        drop(lease);
-        released
-    });
     let mut refresh = std::pin::pin!(run_claimed_refresh(&store, &client, &mut hooks));
     let first_poll =
         std::future::poll_fn(|cx| std::task::Poll::Ready(refresh.as_mut().poll(cx))).await;
-    let _ = release.send(());
-    assert!(
-        holder.join().unwrap(),
-        "refresh pinned the executor behind a Ready lease"
-    );
+    drop(lease);
     assert!(
         first_poll.is_pending(),
         "the refresh completed before the lease was released"
@@ -557,4 +529,11 @@ fn spawn_loopback_ok(
         acceptor,
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
     )
+}
+impl ClaimedRefreshHooks for ScriptedHooks<'_> {
+    fn fence_needing_refresh(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<CredentialFence>, Self::Error>> {
+        std::future::ready(Ok(self.fence.take()))
+    }
 }

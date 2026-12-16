@@ -290,7 +290,8 @@ impl TryFrom<u64> for CredentialGeneration {
 }
 
 /// Credential-free authorization lifecycle state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum CredentialStatus {
     /// The payload may be used for an authorized request.
@@ -409,10 +410,7 @@ impl fmt::Debug for CredentialFence {
 /// The payload is never interpreted by this crate and is not cloneable.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct CredentialRecord {
-    profile_id: SubscriptionIntegrationProfileId,
-    account_binding: AccountBinding,
-    generation: CredentialGeneration,
-    status: CredentialStatus,
+    fence: CredentialFence,
     payload: SecretBytes,
 }
 
@@ -443,10 +441,7 @@ impl CredentialRecord {
             _ => {}
         }
         Ok(Self {
-            profile_id,
-            account_binding,
-            generation,
-            status,
+            fence: CredentialFence::new(profile_id, account_binding, generation, status),
             payload,
         })
     }
@@ -454,33 +449,28 @@ impl CredentialRecord {
     /// Returns the profile identity.
     #[must_use]
     pub const fn profile_id(&self) -> &SubscriptionIntegrationProfileId {
-        &self.profile_id
+        self.fence.profile_id()
     }
 
     /// Returns the opaque account identity.
     #[must_use]
     pub const fn account_binding(&self) -> &AccountBinding {
-        &self.account_binding
+        self.fence.account_binding()
     }
 
     /// Returns this record's generation.
     #[must_use]
     pub const fn generation(&self) -> CredentialGeneration {
-        self.generation
+        self.fence.generation()
     }
 
     /// Returns this record's credential-free lifecycle status.
     #[must_use]
     pub const fn status(&self) -> CredentialStatus {
-        self.status
+        self.fence.status()
     }
 
     /// Borrows the opaque payload inside the storage implementation.
-    ///
-    /// Public readers obtain Ready payloads only through a retained-lock
-    /// [`crate::auth::ReadyCredentialLease`], and refresh payloads only after
-    /// consuming a [`crate::auth::RefreshClaim`] into a
-    /// [`crate::auth::StartedRefreshClaim`].
     #[must_use]
     pub(in crate::auth) const fn payload(&self) -> &SecretBytes {
         &self.payload
@@ -489,34 +479,26 @@ impl CredentialRecord {
     /// Returns a credential-free fence for this exact record state.
     #[must_use]
     pub fn fence(&self) -> CredentialFence {
-        CredentialFence::new(
-            self.profile_id.clone(),
-            self.account_binding.clone(),
-            self.generation,
-            self.status,
-        )
+        self.fence.clone()
+    }
+
+    pub(in crate::auth) fn into_fence(self) -> CredentialFence {
+        self.fence
     }
 
     pub(in crate::auth) fn set_status(&mut self, status: CredentialStatus) {
-        self.status = status;
+        self.fence.status = status;
     }
 
     pub(in crate::auth) fn set_generation(&mut self, generation: CredentialGeneration) {
-        self.generation = generation;
+        self.fence.generation = generation;
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl fmt::Debug for CredentialRecord {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CredentialRecord")
-            .field("profile_id", &self.profile_id)
-            .field("account_binding", &self.account_binding)
-            .field("generation", &self.generation)
-            .field("status", &self.status)
-            .field("payload", &"<redacted>")
-            .finish()
+        formatter.write_str("CredentialRecord(<redacted>)")
     }
 }
 

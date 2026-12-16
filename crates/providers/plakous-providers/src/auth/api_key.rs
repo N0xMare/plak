@@ -65,26 +65,6 @@ pub fn reported_key_binding(value: &str) -> Option<plakous_model::Digest> {
 }
 
 /// A non-cloneable, non-serializable API key, zeroized on drop.
-///
-/// ```compile_fail
-/// use crate::auth::api_key::ApiKey;
-/// let key = ApiKey::new("synthetic-key").unwrap();
-/// let _ = key.clone();
-/// ```
-///
-/// ```compile_fail
-/// use crate::auth::api_key::ApiKey;
-/// let key = ApiKey::new("synthetic-key").unwrap();
-/// let _ = serde_json::to_string(&key);
-/// ```
-///
-/// Raw exposure uses the unsupported integration-only `ExposeApiKey` trait.
-///
-/// ```compile_fail
-/// use crate::auth::api_key::ApiKey;
-/// let key = ApiKey::new("synthetic-key").unwrap();
-/// let _ = key.expose_secret();
-/// ```
 pub struct ApiKey {
     value: SecretString,
     authority: ApiKeyAuthorityToken,

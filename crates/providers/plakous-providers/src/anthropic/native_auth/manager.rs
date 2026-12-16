@@ -13,14 +13,16 @@ use super::{
     CLAUDE_SUBSCRIPTION_USAGE_PATH, ClaudeOAuthLogin, ClaudeRefreshHooks, Client, CredentialFence,
     CredentialGeneration, CredentialRefreshDetail, CredentialRefreshObserver, CredentialSlotId,
     LOGIN_TIMEOUT, PathBuf, PkceS256, PrivateCredentialStore, PrivateStoreError, StoredTokens,
-    SubscriptionUsageCredentialState, SubscriptionUsageRead, SubscriptionUsageUnavailable,
-    Timestamp, attach_claude_profile, auth_profile_id, claude_authorize_url, credential_record,
-    network_failure, oauth_control_headers, oauth_control_headers_with, refuse_newer_record,
-    run_claimed_refresh, system_unix_seconds, usage_credential_refusal,
-    validate_current_ready_record,
+    SubscriptionUsageCredentialState, SubscriptionUsageRead,
+    SubscriptionUsageUnavailable as Reason, Timestamp, attach_claude_profile, auth_profile_id,
+    claude_authorize_url, credential_record, network_failure, oauth_control_headers,
+    oauth_control_headers_with, refuse_newer_record, run_claimed_refresh, system_unix_seconds,
+    usage_credential_refusal, validate_current_ready_record,
 };
 #[cfg(test)]
 use super::{Origin, parse_claude_oauth_token_grant};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::native_auth::oauth::{OAuthDialect, UsageReply, UsageRequest, usage_reply};
 
 #[cfg(not(target_arch = "wasm32"))]
 const CUSTODIED_PROFILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -83,8 +85,6 @@ impl ClaudeNativeAuthManager {
                 #[cfg(test)]
                 control_origin: None,
                 refresh_flight: AsyncMutex::new(()),
-                #[cfg(test)]
-                refresh_probe_pause: std::sync::Mutex::new(None),
                 clock: Arc::new(plakous_model::SystemClock),
             }),
             request_gate: None,
@@ -161,8 +161,6 @@ impl ClaudeNativeAuthManager {
                 #[cfg(test)]
                 control_origin: None,
                 refresh_flight: AsyncMutex::new(()),
-                #[cfg(test)]
-                refresh_probe_pause: std::sync::Mutex::new(None),
                 clock,
             }),
             request_gate: None,
@@ -296,172 +294,114 @@ impl ClaudeNativeAuthManager {
     /// the meters. This observation acquires no inference permit and grants
     /// no catalog, admission, retry, billing, or inference authority.
     pub async fn subscription_usage(&self) -> SubscriptionUsageRead {
-        let unavailable = |reason| SubscriptionUsageRead::Unavailable {
-            observed_at: Timestamp::new(system_unix_seconds().unwrap_or(0), 0)
-                .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp")),
-            reason,
-        };
-        if self.core.ensure_active().is_err() {
-            return unavailable(SubscriptionUsageUnavailable::Unqualified);
+        self.read_usage().await
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OAuthDialect for ClaudeNativeAuthManager {
+    type LoginError = ClaudeNativeAuthError;
+    type Supplement = Option<UsageReply>;
+
+    fn generation_error(error: crate::auth::CredentialValueError) -> Self::LoginError {
+        error.into()
+    }
+
+    fn persistence_error(error: PrivateStoreError) -> Self::LoginError {
+        error.into()
+    }
+
+    fn admit_usage(&self) -> Result<impl Send + '_, Reason> {
+        self.core.ensure_active().map_err(|_| Reason::Unqualified)?;
+        if self.custodied.is_some() {
+            return Ok(None);
         }
+        self.core.store().map_err(|_| Reason::LocalState)?;
+        self.core
+            .refresh_flight
+            .try_lock()
+            .map(Some)
+            .ok_or(Reason::Busy)
+    }
+
+    async fn prepare_usage(&self) -> Result<UsageRequest, Reason> {
         if let Some(login) = &self.custodied {
-            return self.custodied_usage(login).await;
-        }
-        let Ok(store) = self.core.store() else {
-            return unavailable(SubscriptionUsageUnavailable::LocalState);
-        };
-        // Usage never starts a refresh. Claude refresh tokens rotate and a
-        // claimed refresh cannot be restored once it may have reached the
-        // provider, so a usage read dropped by its caller's timeout mid-claim
-        // would leave a durable Unknown fence that only a new login clears.
-        // An expired access token is named `RefreshRequired` below; the next
-        // turn refreshes it.
-        let Some(_lifecycle) = self.core.refresh_flight.try_lock() else {
-            return unavailable(SubscriptionUsageUnavailable::Busy);
-        };
-        match validate_current_ready_record(store) {
-            Ok(()) => {}
-            Err(
-                ClaudeNativeAuthError::StoredCredentialWrittenByNewerBuild
-                | ClaudeNativeAuthError::Store(PrivateStoreError::WrittenByNewerBuild),
-            ) => {
-                return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                    SubscriptionUsageCredentialState::WrittenByNewerBuild,
-                ));
+            login.read().await.map_err(|error| match error {
+                ClaudeNativeAuthError::Transport(cause) => Reason::Transport(cause),
+                _ => Reason::LocalState,
+            })?;
+            let status = login.status().ok_or(Reason::NotConnected)?;
+            if let Some(reason) = usage_credential_refusal(status.status()) {
+                return Err(reason);
             }
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
+            let expires_at = login.access_expires_at().map_err(|_| Reason::LocalState)?;
+            let field = login.field().ok_or(Reason::LocalState)?;
+            let now = self.check_expiry(expires_at)?;
+            let headers = oauth_control_headers_with(
+                crate::auth::custody::CredentialField::exact(field.to_vec()),
+            )?;
+            return Ok(UsageRequest::custodied(headers, now));
         }
-        let (fence, lease) = match crate::auth::native_auth::usage_lease(store) {
-            Ok(ready) => ready,
-            Err(reason) => return unavailable(reason),
-        };
-        let stored: StoredTokens = match serde_json::from_slice(lease.payload().expose_secret()) {
-            Ok(stored) => stored,
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::InvalidResponse),
-        };
-        if stored.validate().is_err() {
-            return unavailable(SubscriptionUsageUnavailable::InvalidResponse);
-        }
-        let Ok(now) = system_unix_seconds() else {
-            return unavailable(SubscriptionUsageUnavailable::LocalState);
-        };
-        if stored.expires_at <= now {
-            return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::RefreshRequired,
-            ));
-        }
-        if lease.fence() != fence || stored.grant_binding != fence.account_binding().as_str() {
-            return unavailable(SubscriptionUsageUnavailable::AccountChanged);
-        }
-
-        let headers = match oauth_control_headers(&stored) {
-            Ok(headers) => headers,
-            Err(reason) => return unavailable(reason),
-        };
-        self.usage_exchange(headers, now, || lease.fence() == fence)
-            .await
+        let store = self.core.store().map_err(|_| Reason::LocalState)?;
+        validate_current_ready_record(store).map_err(|error| match error {
+            ClaudeNativeAuthError::StoredCredentialWrittenByNewerBuild
+            | ClaudeNativeAuthError::Store(PrivateStoreError::WrittenByNewerBuild) => {
+                Reason::CredentialState(SubscriptionUsageCredentialState::WrittenByNewerBuild)
+            }
+            _ => Reason::LocalState,
+        })?;
+        let lease = crate::auth::native_auth::usage_lease(store).await?;
+        let stored: StoredTokens = serde_json::from_slice(lease.payload().expose_secret())
+            .map_err(|_| Reason::InvalidResponse)?;
+        stored.validate().map_err(|_| Reason::InvalidResponse)?;
+        self.local_usage(lease, stored.expires_at, &stored.grant_binding, || {
+            oauth_control_headers(&stored)
+        })
     }
 
-    /// The pinned usage and optional profile GETs use the same custodied field.
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn custodied_usage(&self, login: &ClaudeCustodiedLogin) -> SubscriptionUsageRead {
-        let unavailable = |reason| SubscriptionUsageRead::Unavailable {
-            observed_at: Timestamp::new(system_unix_seconds().unwrap_or(0), 0)
-                .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp")),
-            reason,
-        };
-        match login.read().await {
-            Ok(_) => {}
-            Err(ClaudeNativeAuthError::Transport(cause)) => {
-                return unavailable(SubscriptionUsageUnavailable::Transport(cause));
-            }
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
-        }
-        let Some(status) = login.status() else {
-            return unavailable(SubscriptionUsageUnavailable::NotConnected);
-        };
-        if let Some(reason) = usage_credential_refusal(status.status()) {
-            return unavailable(reason);
-        }
-        let (Ok(expires_at), Ok(now), Some(field)) = (
-            login.access_expires_at(),
-            system_unix_seconds(),
-            login.field(),
-        ) else {
-            return unavailable(SubscriptionUsageUnavailable::LocalState);
-        };
-        if expires_at <= now {
-            return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::RefreshRequired,
-            ));
-        }
-        let headers = match oauth_control_headers_with(
-            crate::auth::custody::CredentialField::exact(field.to_vec()),
-        ) {
-            Ok(headers) => headers,
-            Err(reason) => return unavailable(reason),
-        };
-        self.usage_exchange(headers, now, || true).await
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn usage_exchange(
+    async fn send_usage(
         &self,
         headers: crate::transport::HeaderMap,
-        now: u64,
-        held: impl FnOnce() -> bool,
-    ) -> SubscriptionUsageRead {
-        let unavailable = |reason| SubscriptionUsageRead::Unavailable {
-            observed_at: Timestamp::new(system_unix_seconds().unwrap_or(0), 0)
-                .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp")),
-            reason,
-        };
-        let Ok(usage_request) = self
+        _started: std::time::Instant,
+    ) -> Result<(UsageReply, Self::Supplement), Reason> {
+        let usage_request = self
             .core
             .oauth_control_get(CLAUDE_SUBSCRIPTION_USAGE_PATH, headers.clone())
-        else {
-            return unavailable(SubscriptionUsageUnavailable::LocalState);
-        };
+            .map_err(|_| Reason::LocalState)?;
         let profile_request = self
             .core
             .oauth_control_get(CLAUDE_SUBSCRIPTION_PROFILE_PATH, headers)
             .ok();
-        let (usage_reply, profile_reply) =
-            tokio::join!(self.core.execute_usage(usage_request), async {
-                let request = profile_request?;
-                let profile = self.core.execute_usage(request);
-                if self.custodied.is_some() {
-                    tokio::time::timeout(CUSTODIED_PROFILE_TIMEOUT, profile)
-                        .await
-                        .ok()?
-                        .ok()
-                } else {
-                    profile.await.ok()
-                }
-            });
-        let (status, is_json, body) = match usage_reply {
-            Ok(reply) => reply,
-            Err(AuthBodyError::TooLarge) => {
-                return unavailable(SubscriptionUsageUnavailable::InvalidResponse);
+        let (usage, profile_reply) = tokio::join!(self.core.execute_usage(usage_request), async {
+            let request = profile_request?;
+            let profile = self.core.execute_usage(request);
+            if self.custodied.is_some() {
+                tokio::time::timeout(CUSTODIED_PROFILE_TIMEOUT, profile)
+                    .await
+                    .ok()?
+                    .ok()
+            } else {
+                profile.await.ok()
             }
-            Err(AuthBodyError::Failure(failure)) => {
-                return unavailable(SubscriptionUsageUnavailable::Transport(network_failure(
-                    failure,
-                )));
-            }
-        };
-        let observed_at = Timestamp::new(system_unix_seconds().unwrap_or(now), 0)
-            .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp"));
-        crate::auth::native_auth::usage_reply(observed_at, status.as_u16(), is_json, held, || {
-            let snapshot = crate::anthropic::decode_claude_subscription_usage(&body, observed_at)
-                .map_err(|_| SubscriptionUsageUnavailable::InvalidResponse)?;
-            if snapshot.contains_ended_window() {
-                return Err(SubscriptionUsageUnavailable::Stale);
-            }
-            Ok(attach_claude_profile(snapshot, profile_reply.as_ref()))
-        })
+        });
+        Ok((usage_reply(usage, network_failure)?, profile_reply))
     }
 
+    fn decode_usage(
+        body: &[u8],
+        observed_at: Timestamp,
+        profile: Self::Supplement,
+    ) -> Result<plakous_model::SubscriptionUsageSnapshot, Reason> {
+        let snapshot = crate::anthropic::decode_claude_subscription_usage(body, observed_at)
+            .map_err(|_| Reason::InvalidResponse)?;
+        if snapshot.contains_ended_window() {
+            return Err(Reason::Stale);
+        }
+        Ok(attach_claude_profile(snapshot, profile.as_ref()))
+    }
+}
+
+impl ClaudeNativeAuthManager {
     /// Begins PKCE Claude OAuth. Completion is always paste of code or callback URL.
     #[cfg(not(target_arch = "wasm32"))]
     ///

@@ -1,45 +1,294 @@
-//! The fixed cross-process lock helper entrypoint.
-
-use crate::auth::private_store::{
-    LOCK_HELPER_PATH, LOCK_HELPER_READY, LOCK_HELPER_RELEASE, LOCK_HELPER_SHARED_LEASE,
-    PrivateCredentialStore, platform,
+use super::*;
+use crate::auth::AccountBinding;
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink},
+    sync::Barrier,
+    thread,
 };
-use crate::auth::{CredentialSlotId, SubscriptionIntegrationProfileId};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
-
-#[test]
-fn cross_process_lock_helper() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(path) = std::env::var_os(LOCK_HELPER_PATH) else {
-        return Ok(());
-    };
-    let ready = std::env::var_os(LOCK_HELPER_READY).ok_or("missing ready path")?;
-    let release = std::env::var_os(LOCK_HELPER_RELEASE).ok_or("missing release path")?;
-    let store = PrivateCredentialStore::open_slot(
-        PathBuf::from(path),
-        SubscriptionIntegrationProfileId::new("profile")?,
-        CredentialSlotId::new("primary")?,
-    )?;
-    if std::env::var_os(LOCK_HELPER_SHARED_LEASE).is_some() {
-        let fence = store.load()?.ok_or("missing helper credential")?;
-        let _lease = store.acquire_ready(&fence)?;
-        fs::write(ready, b"ready")?;
-        wait_for_release(Path::new(&release))
-    } else {
-        let _guard = platform::lock(&store)?;
-        fs::write(ready, b"ready")?;
-        wait_for_release(Path::new(&release))
-    }
+use tempfile::TempDir;
+pub(super) struct Fixture {
+    directory: TempDir,
+    pub(super) path: PathBuf,
+    profile: SubscriptionIntegrationProfileId,
+    pub(super) slot: CredentialSlotId,
+    account: AccountBinding,
 }
 
-fn wait_for_release(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    for _ in 0..400 {
-        if path.exists() {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(5));
+impl Fixture {
+    pub(super) fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+        Ok(Self {
+            path: directory.path().join("credentials.json"),
+            directory,
+            profile: SubscriptionIntegrationProfileId::new("profile")?,
+            slot: CredentialSlotId::new("primary")?,
+            account: AccountBinding::new("opaque-account")?,
+        })
     }
-    Err("timed out waiting for lock release".into())
+
+    pub(super) fn store(&self) -> Result<PrivateCredentialStore, PrivateStoreError> {
+        PrivateCredentialStore::open_slot(&self.path, self.profile.clone(), self.slot.clone())
+    }
+
+    fn record(
+        &self,
+        generation: u64,
+        status: CredentialStatus,
+        payload: &[u8],
+    ) -> Result<CredentialRecord, Box<dyn std::error::Error>> {
+        Ok(CredentialRecord::new(
+            self.profile.clone(),
+            self.account.clone(),
+            CredentialGeneration::new(generation)?,
+            status,
+            SecretBytes::new(payload.to_vec()),
+        )?)
+    }
+}
+#[test]
+fn rejects_unsafe_permissions_symlinks_and_hardlinks() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    fs::set_permissions(fixture.directory.path(), fs::Permissions::from_mode(0o755))?;
+    assert!(matches!(
+        fixture.store(),
+        Err(PrivateStoreError::UnsafePermissions)
+    ));
+    fs::set_permissions(fixture.directory.path(), fs::Permissions::from_mode(0o700))?;
+
+    let outside = fixture.directory.path().join("outside");
+    fs::write(&outside, b"{}")?;
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o600))?;
+    symlink(&outside, &fixture.path)?;
+    assert!(matches!(
+        fixture.store()?.load(),
+        Err(PrivateStoreError::UnsafeRecord)
+    ));
+    fs::remove_file(&fixture.path)?;
+
+    let store = fixture.store()?;
+    store.initialize_selected(&fixture.record(1, CredentialStatus::Ready, b"payload")?)?;
+    let alias = fixture.directory.path().join("hardlink");
+    fs::hard_link(&fixture.path, &alias)?;
+    assert!(matches!(store.load(), Err(PrivateStoreError::UnsafeRecord)));
+    fs::remove_file(alias)?;
+
+    fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o644))?;
+    assert!(matches!(
+        store.load(),
+        Err(PrivateStoreError::UnsafePermissions)
+    ));
+    Ok(())
+}
+
+#[test]
+fn rejects_symlink_in_private_directory_path() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    let actual = root.path().join("actual");
+    fs::create_dir(&actual)?;
+    fs::set_permissions(&actual, fs::Permissions::from_mode(0o700))?;
+    let alias = root.path().join("alias");
+    symlink(&actual, &alias)?;
+    let result = PrivateCredentialStore::open_slot(
+        alias.join("credentials.json"),
+        SubscriptionIntegrationProfileId::new("profile")?,
+        CredentialSlotId::new("primary")?,
+    );
+    assert!(matches!(result, Err(PrivateStoreError::UnsafeDirectory)));
+    Ok(())
+}
+
+#[test]
+fn replacement_is_always_a_complete_document() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let store = fixture.store()?;
+    store.initialize_selected(&fixture.record(1, CredentialStatus::Ready, b"first")?)?;
+    let before_inode = fs::metadata(&fixture.path)?.ino();
+    store.replace(
+        CredentialGeneration::new(1)?,
+        &fixture.record(2, CredentialStatus::Ready, b"second")?,
+    )?;
+    let after_inode = fs::metadata(&fixture.path)?.ino();
+    assert_ne!(before_inode, after_inode);
+    assert_eq!(fs::metadata(&fixture.path)?.mode() & 0o7777, 0o600);
+    let loaded = store.load()?.ok_or("missing replacement")?;
+    assert_eq!(
+        store.acquire_ready(&loaded)?.payload().expose_secret(),
+        b"second"
+    );
+    let leftovers = fs::read_dir(fixture.directory.path())?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+        .count();
+    assert_eq!(leftovers, 0);
+    Ok(())
+}
+
+#[test]
+fn readers_and_claims_pin_only_their_path() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let store = fixture.store()?;
+    let peer = fixture.store()?;
+    let independent = Fixture::new()?;
+    let other = independent.store()?;
+    let record = fixture.record(1, CredentialStatus::Ready, b"initial")?;
+    let fence = record.fence();
+    store.initialize_selected(&record)?;
+    other.initialize_selected(&record)?;
+    let reader = store.acquire_ready(&fence)?;
+    assert!(matches!(
+        peer.begin_refresh(&fence),
+        Err(PrivateStoreError::StoreBusy)
+    ));
+    assert_eq!(other.logout(fence.generation())?.get(), 2);
+    assert_eq!(other.status()?, Some(CredentialStatus::Revoked));
+    assert_eq!(
+        other.inspect_payload(|bytes| bytes.expose_secret().len())?,
+        Some(0)
+    );
+    drop(reader);
+    let claim = peer.begin_refresh(&fence)?;
+    assert_eq!(
+        store.offline_lifecycle()?,
+        OfflineCredentialLifecycle::Refreshing
+    );
+    assert_eq!(store.logout_local(), Err(PrivateStoreError::StoreBusy));
+    let ready = store.restore_refresh_definitely_not_started(claim)?;
+    assert_eq!(ready.generation().get(), 3);
+    assert!(matches!(
+        peer.acquire_ready(&fence),
+        Err(PrivateStoreError::FenceMismatch)
+    ));
+    assert_eq!(
+        peer.acquire_ready(&ready)?.payload().expose_secret(),
+        b"initial"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_claim_cannot_publish_to_another_path_with_the_same_fence()
+-> Result<(), Box<dyn std::error::Error>> {
+    let a = Fixture::new()?;
+    let b = Fixture::new()?;
+    let (first, second) = (a.store()?, b.store()?);
+    let record = a.record(1, CredentialStatus::Ready, b"initial")?;
+    first.initialize_selected(&record)?;
+    second.initialize_selected(&record)?;
+    let left = first.begin_refresh(&record.fence())?;
+    let right = second.begin_refresh(&record.fence())?;
+    assert_eq!(left.fence(), right.fence());
+    assert!(matches!(
+        first.try_current_ready(),
+        Err(PrivateStoreError::StoreBusy)
+    ));
+    assert_eq!(
+        second.complete_refresh(left.start(), a.record(3, CredentialStatus::Ready, b"new")?),
+        Err(PrivateStoreError::RefreshClaimMismatch)
+    );
+    assert!(matches!(
+        first.try_current_ready(),
+        Err(PrivateStoreError::CredentialQuarantined)
+    ));
+    second.restore_refresh_definitely_not_started(right)?;
+    assert_eq!(
+        second.try_current_ready()?.payload().expose_secret(),
+        b"initial"
+    );
+    Ok(())
+}
+
+#[test]
+fn independent_handles_reject_a_cas_race() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    fixture.store()?.initialize_selected(&fixture.record(
+        1,
+        CredentialStatus::Ready,
+        b"initial",
+    )?)?;
+    let first = fixture.store()?;
+    let second = fixture.store()?;
+    let profile = fixture.profile.clone();
+    let account = fixture.account.clone();
+    let barrier = Arc::new(Barrier::new(3));
+    let mut workers = Vec::new();
+    for (store, payload) in [(first, b"first".as_slice()), (second, b"second".as_slice())] {
+        let barrier = Arc::clone(&barrier);
+        let profile = profile.clone();
+        let account = account.clone();
+        workers.push(thread::spawn(move || {
+            barrier.wait();
+            let record = CredentialRecord::new(
+                profile,
+                account,
+                CredentialGeneration::new(2).map_err(|_| PrivateStoreError::InvalidRecord)?,
+                CredentialStatus::Ready,
+                SecretBytes::new(payload.to_vec()),
+            )
+            .map_err(|_| PrivateStoreError::InvalidRecord)?;
+            store.replace(
+                CredentialGeneration::new(1).map_err(|_| PrivateStoreError::InvalidRecord)?,
+                &record,
+            )
+        }));
+    }
+    barrier.wait();
+    let results = workers
+        .into_iter()
+        .map(|worker| worker.join().map_err(|_| "CAS worker panicked"))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| **result == Err(PrivateStoreError::StaleWriter))
+            .count(),
+        1
+    );
+    assert_eq!(
+        fixture
+            .store()?
+            .load()?
+            .ok_or("missing winner")?
+            .generation(),
+        CredentialGeneration::new(2)?
+    );
+    Ok(())
+}
+
+#[test]
+fn a_same_account_login_refuses_another_account_before_writing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let slot = CredentialSlotId::new("primary")?;
+    let store = PrivateCredentialStore::open_slot(&fixture.path, fixture.profile.clone(), slot)?;
+    store.initialize_selected(&fixture.record(1, CredentialStatus::Ready, b"account-a")?)?;
+    let before = store.load()?.ok_or("missing selected account")?;
+    let other = CredentialRecord::new(
+        fixture.profile.clone(),
+        AccountBinding::new("another-account")?,
+        CredentialGeneration::new(2)?,
+        CredentialStatus::Ready,
+        SecretBytes::new(b"other".to_vec()),
+    )?;
+    assert_eq!(
+        store.save_login(Some(&before), other, LoginReplacement::SameAccount),
+        Err(PrivateStoreError::AccountReplacementRefused)
+    );
+    assert_eq!(store.load()?, Some(before.clone()), "nothing was written");
+    let same = fixture.record(2, CredentialStatus::Ready, b"account-a-again")?;
+    let relogged = store.save_login(Some(&before), same, LoginReplacement::SameAccount)?;
+    assert_eq!(relogged.account_binding(), &fixture.account);
+    let other = CredentialRecord::new(
+        fixture.profile.clone(),
+        AccountBinding::new("another-account")?,
+        CredentialGeneration::new(3)?,
+        CredentialStatus::Ready,
+        SecretBytes::new(b"other".to_vec()),
+    )?;
+    let replaced = store.save_login(Some(&relogged), other, LoginReplacement::AnyAccount)?;
+    assert_eq!(replaced.account_binding().as_str(), "another-account");
+    Ok(())
 }

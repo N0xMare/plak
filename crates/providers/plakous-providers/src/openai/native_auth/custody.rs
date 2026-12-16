@@ -5,8 +5,8 @@
 use crate::auth::ReadyCredentialLease;
 use crate::auth::custody::local::{LeaseSource, LocalCustody, Snapshot};
 use crate::auth::custody::{
-    AccountFacts, CredentialField, CredentialFields, CustodyError, CustodySlot, CustodyStatus,
-    ExpectedFence, IdentityDigest,
+    AccountFacts, CredentialFields, CustodyError, CustodySlot, CustodyStatus, ExpectedFence,
+    IdentityDigest,
 };
 #[cfg(test)]
 use crate::native_auth_fixture::custody::{LeaseRead, run_before_lease};
@@ -87,16 +87,10 @@ impl LocalCustody for CodexSubscriptionCredentialManager {
         if stored.account_id != fence.account_binding().as_str() {
             return Err(CustodyError::AccountChanged);
         }
-        let mut fields = CredentialFields::new();
-        fields.push(
-            "authorization",
-            CredentialField::bearer(stored.access_token.as_bytes()),
-        );
-        fields.push(
-            "chatgpt-account-id",
-            CredentialField::exact(stored.account_id.as_bytes().to_vec()),
-        );
-        Ok(fields)
+        Ok(CredentialFields::oauth(
+            &stored.access_token,
+            Some(("chatgpt-account-id", &stored.account_id)),
+        ))
     }
 
     async fn refresh_rejected(

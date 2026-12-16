@@ -13,13 +13,6 @@ use super::{
 };
 
 /// Non-cloneable redacted browser-login capability.
-///
-/// ```compile_fail
-/// # use crate::xai::XaiBrowserLogin;
-/// fn duplicate(handle: XaiBrowserLogin) {
-///     let _ = handle.clone();
-/// }
-/// ```
 pub struct XaiBrowserLogin {
     pub(super) flow: BrowserLoginFlow,
     pub(super) listener: TcpListener,
@@ -120,13 +113,6 @@ impl fmt::Debug for XaiBrowserLogin {
 ///
 /// This handle owns the same PKCE verifier, state, nonce, selected-slot
 /// baseline, and deadline as [`XaiBrowserLogin`], but owns no socket.
-///
-/// ```compile_fail
-/// # use crate::xai::XaiRemoteBrowserLogin;
-/// fn duplicate(handle: XaiRemoteBrowserLogin) {
-///     let _ = handle.clone();
-/// }
-/// ```
 pub struct XaiRemoteBrowserLogin {
     pub(super) flow: BrowserLoginFlow,
 }

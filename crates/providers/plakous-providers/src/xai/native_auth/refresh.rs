@@ -49,89 +49,16 @@ pub(super) struct XaiRefreshHooks<'a> {
     clippy::unused_async_trait_impl,
     reason = "hook methods implement the orchestrator's async trait; some bodies finish without awaiting, and async keeps them lazy until the orchestrator polls"
 )]
-impl ClaimedRefreshHooks for XaiRefreshHooks<'_> {
+impl crate::auth::oauth_orchestrator::ExchangeDialect for XaiRefreshHooks<'_> {
     type Error = XaiNativeAuthError;
     type Prepared = XaiRefreshPrepared;
-    type Output = ();
+    type Validated = CredentialRecord;
 
     async fn check_profile(&mut self) -> Result<(), Self::Error> {
         self.core.ensure_active()
     }
 
-    async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, Self::Error> {
-        self.request_permit = None;
-        let store = self.core.store()?;
-        let account = self.expected_account.cloned();
-        let selection_epoch = self.expected_selection_epoch.map(str::to_owned);
-        let authority_matches = self
-            .expected_authority
-            .is_some_and(|expected| self.core.authority_is(expected));
-        let (fence, ready_due) = store
-            .inspect_for_refresh(move |fence, payload| {
-                if account
-                    .as_ref()
-                    .is_some_and(|expected| expected != fence.account_binding())
-                {
-                    return Err(XaiNativeAuthError::AccountChanged);
-                }
-                let stored = ManagerCore::decode_stored(fence, payload)?;
-                if selection_epoch
-                    .is_some_and(|epoch| epoch != stored.selection_epoch || !authority_matches)
-                {
-                    return Err(XaiNativeAuthError::SelectionChanged);
-                }
-                Ok(access_needs_refresh(
-                    stored.expires_at,
-                    system_unix_seconds()?,
-                    ACCESS_REFRESH_LEAD_SECONDS,
-                ))
-            })
-            .await??
-            .ok_or(XaiNativeAuthError::NotLoggedIn)?;
-        #[cfg(test)]
-        if fence.status() == crate::auth::CredentialStatus::Ready {
-            let pause = self
-                .core
-                .refresh_probe_pause
-                .lock()
-                .map_err(|_| XaiNativeAuthError::NotReady)?
-                .take();
-            if let Some(pause) = pause {
-                pause.wait().await;
-            }
-        }
-        if self
-            .expected_account
-            .is_some_and(|account| account != fence.account_binding())
-        {
-            return Err(XaiNativeAuthError::AccountChanged);
-        }
-        let forced = self.force.forces(fence.generation());
-        let Some(fence) = select_refresh_fence(
-            fence,
-            ready_due,
-            forced,
-            self.reclaim_unknown_refresh(),
-            XaiNativeAuthError::NotLoggedIn,
-        )?
-        else {
-            return Ok(None);
-        };
-        self.request_permit = self
-            .core
-            .request_gate
-            .as_ref()
-            .map(|gate| gate.acquire(SubscriptionRequestClass::AuthRefresh))
-            .transpose()
-            .map_err(|_| XaiNativeAuthError::NotReady)?;
-        Ok(Some(fence))
-    }
-
-    fn fresh_output(&mut self) -> Result<Self::Output, Self::Error> {
-        Ok(())
-    }
-
-    fn build_refresh_request(
+    fn build(
         &mut self,
         claim: &RefreshClaim,
     ) -> Result<(Self::Prepared, Request), BuildRequestFailure<Self::Error>> {
@@ -188,7 +115,7 @@ impl ClaimedRefreshHooks for XaiRefreshHooks<'_> {
         ExchangeControl::new(Instant::now() + REQUEST_TIMEOUT)
     }
 
-    async fn validate_tokens(
+    async fn validate(
         &mut self,
         prepared: Self::Prepared,
         response: &mut ClaimedHttpResponse,
@@ -258,19 +185,8 @@ impl ClaimedRefreshHooks for XaiRefreshHooks<'_> {
         }
     }
 
-    fn output_from_completed(
-        &mut self,
-        _fence: CredentialFence,
-    ) -> Result<Self::Output, Self::Error> {
-        Ok(())
-    }
-
-    fn refresh_observer(&self) -> Option<&dyn CredentialRefreshObserver> {
+    fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
         self.core.refresh_observer.as_deref()
-    }
-
-    fn reclaim_unknown_refresh(&self) -> bool {
-        true
     }
 
     fn failure_detail(&mut self, error: &Self::Error) -> CredentialRefreshDetail {
@@ -348,39 +264,25 @@ pub(super) fn xai_failure_reason(
 pub(super) struct XaiRevokeHooks<'a> {
     pub(super) core: &'a ManagerCore,
     pub(super) _flight: futures_util::lock::MutexGuard<'a, ()>,
-    #[cfg(test)]
-    pub(super) after_fence_read: Option<&'a mut (dyn FnMut(&CredentialFence) + Send)>,
 }
 
 #[allow(
     clippy::unused_async_trait_impl,
     reason = "hook methods implement the orchestrator's async trait; some bodies finish without awaiting, and async keeps them lazy until the orchestrator polls"
 )]
-impl ClaimedRevokeHooks for XaiRevokeHooks<'_> {
+impl crate::auth::oauth_orchestrator::ExchangeDialect for XaiRevokeHooks<'_> {
     type Error = XaiNativeAuthError;
-    type Output = CredentialGeneration;
+    type Prepared = ();
+    type Validated = ();
 
     async fn check_profile(&mut self) -> Result<(), Self::Error> {
         self.core.ensure_active()
     }
 
-    async fn fence_to_revoke(&mut self) -> Result<CredentialFence, Self::Error> {
-        let current = self
-            .core
-            .store()?
-            .load()?
-            .ok_or(XaiNativeAuthError::NotLoggedIn)?;
-        #[cfg(test)]
-        if let Some(after_read) = &mut self.after_fence_read {
-            after_read(&current);
-        }
-        Ok(current)
-    }
-
-    fn build_revoke_request(
+    fn build(
         &mut self,
         claim: &RefreshClaim,
-    ) -> Result<Request, BuildRequestFailure<Self::Error>> {
+    ) -> Result<((), Request), BuildRequestFailure<Self::Error>> {
         let mut old: StoredTokens = match serde_json::from_slice(claim.payload().expose_secret()) {
             Ok(old) => old,
             Err(_) => {
@@ -400,6 +302,7 @@ impl ClaimedRevokeHooks for XaiRevokeHooks<'_> {
         ]);
         self.core
             .form_request(self.core.endpoints.revocation(), form)
+            .map(|request| ((), request))
             .map_err(BuildRequestFailure::Restore)
     }
 
@@ -407,8 +310,9 @@ impl ClaimedRevokeHooks for XaiRevokeHooks<'_> {
         ExchangeControl::new(Instant::now() + REQUEST_TIMEOUT)
     }
 
-    async fn accept_revoke_response(
+    async fn validate(
         &mut self,
+        (): (),
         response: &mut ClaimedHttpResponse,
     ) -> Result<(), Self::Error> {
         if !response.status().is_success() || !claimed_response_is_json(response) {
@@ -451,13 +355,6 @@ impl ClaimedRevokeHooks for XaiRevokeHooks<'_> {
         }
     }
 
-    fn output_from_revoked(
-        &mut self,
-        generation: CredentialGeneration,
-    ) -> Result<Self::Output, Self::Error> {
-        Ok(generation)
-    }
-
     fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
         self.core.refresh_observer.as_deref()
     }
@@ -472,12 +369,7 @@ pub(super) fn map_xai_claimed_http_error(
         | ClaimedHttpDisposition::QuarantinedMayHaveTransmitted => {
             XaiNativeAuthError::Transport(error.transport_failure().and_then(network_failure))
         }
-        ClaimedHttpDisposition::RestorationFailed | ClaimedHttpDisposition::ClaimRejected => {
-            XaiNativeAuthError::RefreshQuarantined
-        }
-        ClaimedHttpDisposition::QuarantineVerificationFailed => {
-            XaiNativeAuthError::RefreshQuarantined
-        }
+        ClaimedHttpDisposition::StoreFailure => XaiNativeAuthError::RefreshQuarantined,
     }
 }
 
@@ -613,10 +505,7 @@ impl Drop for XaiRefreshCancelGuard {
             Ok(handle) => drop(handle.spawn_blocking(move || {
                 finish_restore(store.restore_unknown_to_ready(&claimed).is_ok());
             })),
-            Err(_) => finish_restore(matches!(
-                store.try_restore_unknown_to_ready(&claimed),
-                Ok(Some(_))
-            )),
+            Err(_) => finish_restore(store.restore_unknown_to_ready(&claimed).is_ok()),
         }
     }
 }
@@ -627,5 +516,84 @@ pub(super) fn map_xai_pull_body_error(error: PullBodyError) -> XaiNativeAuthErro
         PullBodyError::TooLarge => XaiNativeAuthError::InvalidTokenResponse(
             CredentialRefreshFailureReason::ResponseTooLarge,
         ),
+    }
+}
+impl ClaimedRefreshHooks for XaiRefreshHooks<'_> {
+    async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, Self::Error> {
+        self.request_permit = None;
+        let store = self.core.store()?;
+        let account = self.expected_account.cloned();
+        let selection_epoch = self.expected_selection_epoch.map(str::to_owned);
+        let authority_matches = self
+            .expected_authority
+            .is_some_and(|expected| self.core.authority_is(expected));
+        let (fence, ready_due) = store
+            .inspect_for_refresh(move |fence, payload| {
+                if account
+                    .as_ref()
+                    .is_some_and(|expected| expected != fence.account_binding())
+                {
+                    return Err(XaiNativeAuthError::AccountChanged);
+                }
+                let stored = ManagerCore::decode_stored(fence, payload)?;
+                if selection_epoch
+                    .is_some_and(|epoch| epoch != stored.selection_epoch || !authority_matches)
+                {
+                    return Err(XaiNativeAuthError::SelectionChanged);
+                }
+                Ok(access_needs_refresh(
+                    stored.expires_at,
+                    system_unix_seconds()?,
+                    ACCESS_REFRESH_LEAD_SECONDS,
+                ))
+            })
+            .await??
+            .ok_or(XaiNativeAuthError::NotLoggedIn)?;
+        if self
+            .expected_account
+            .is_some_and(|account| account != fence.account_binding())
+        {
+            return Err(XaiNativeAuthError::AccountChanged);
+        }
+        let forced = self.force.forces(fence.generation());
+        let Some(fence) = select_refresh_fence(
+            fence,
+            ready_due,
+            forced,
+            self.reclaim_unknown_refresh(),
+            XaiNativeAuthError::NotLoggedIn,
+        )?
+        else {
+            return Ok(None);
+        };
+        self.request_permit = self
+            .core
+            .request_gate
+            .as_ref()
+            .map(|gate| gate.acquire(SubscriptionRequestClass::AuthRefresh))
+            .transpose()
+            .map_err(|_| XaiNativeAuthError::NotReady)?;
+        Ok(Some(fence))
+    }
+    fn reclaim_unknown_refresh(&self) -> bool {
+        true
+    }
+}
+impl ClaimedRevokeHooks for XaiRevokeHooks<'_> {
+    type Output = CredentialGeneration;
+    async fn fence_to_revoke(&mut self) -> Result<CredentialFence, Self::Error> {
+        let current = self
+            .core
+            .store()?
+            .on_disk(PrivateCredentialStore::load)
+            .await?
+            .ok_or(XaiNativeAuthError::NotLoggedIn)?;
+        Ok(current)
+    }
+    fn output_from_revoked(
+        &mut self,
+        generation: CredentialGeneration,
+    ) -> Result<Self::Output, Self::Error> {
+        Ok(generation)
     }
 }

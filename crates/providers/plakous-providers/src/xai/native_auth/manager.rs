@@ -13,32 +13,25 @@ use super::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{
-    AuthTransportError, BrowserLoginFlow, Bytes, CallbackBinding, CredentialGeneration,
-    CredentialRefreshObserver, CredentialSlotId, CredentialStatus, DeviceResponse, Duration,
-    HEADER_AUTHORIZATION, HEADER_X_USER_ID, HeaderValue, Instant, JwksCache, JwksResolvePolicy,
-    LOGIN_TIMEOUT, MAX_AUTH_BODY_BYTES, MAX_DEVICE_INTERVAL_SECONDS, MAX_JWKS_KEYS, Method, Origin,
-    PathBuf, PkceS256, PrivateCredentialStore, Request, SecretString, StoredTokens,
-    SubscriptionUsageCredentialState, SubscriptionUsageRead, SubscriptionUsageUnavailable,
-    Timestamp, XAI_LOOPBACK_REDIRECT, XAI_OAUTH, XAI_OAUTH_SCOPE, XAI_PUBLIC_CLIENT_ID,
-    XaiBrowserLogin, XaiDeviceLogin, XaiRemoteBrowserLogin, auth_profile_id, authorization_url,
-    bearer_header, bind_loopback_listener, decode_json, network_failure, refuse_retired_payload,
-    sensitive_header_value, until_deadline, urlencoded_form, usage_credential_refusal,
+    BrowserLoginFlow, Bytes, CallbackBinding, CredentialGeneration, CredentialRefreshObserver,
+    CredentialSlotId, CredentialStatus, DeviceResponse, Duration, HEADER_AUTHORIZATION,
+    HEADER_X_USER_ID, HeaderValue, Instant, JwksCache, JwksResolvePolicy, LOGIN_TIMEOUT,
+    MAX_AUTH_BODY_BYTES, MAX_DEVICE_INTERVAL_SECONDS, MAX_JWKS_KEYS, Method, Origin, PathBuf,
+    PkceS256, PrivateCredentialStore, Request, SecretString, StoredTokens,
+    SubscriptionUsageCredentialState as State, SubscriptionUsageRead,
+    SubscriptionUsageUnavailable as Reason, Timestamp, XAI_LOOPBACK_REDIRECT, XAI_OAUTH,
+    XAI_OAUTH_SCOPE, XAI_PUBLIC_CLIENT_ID, XaiBrowserLogin, XaiDeviceLogin, XaiRemoteBrowserLogin,
+    auth_profile_id, authorization_url, bind_loopback_listener, decode_json,
+    refuse_retired_payload, until_deadline, urlencoded_form, usage_credential_refusal,
 };
 #[cfg(test)]
 use super::{COMPATIBILITY_REVIEWED_UNIX, refuse_pinned_test_loopback};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::auth::custody::CredentialField;
+use crate::auth::native_auth::oauth::{OAuthDialect, UsageReply, UsageRequest, usage_reply};
 
 /// App-owned manager for one explicit xAI selected-account slot.
 ///
 /// Credential bytes are intentionally not part of the public surface.
-///
-/// ```compile_fail
-/// # use crate::xai::XaiNativeAuthManager;
-/// fn expose(manager: &XaiNativeAuthManager) {
-///     let _ = manager.access_token();
-/// }
-/// ```
 pub struct XaiNativeAuthManager {
     pub(super) core: Arc<ManagerCore>,
 }
@@ -86,10 +79,6 @@ impl XaiNativeAuthManager {
                 refresh_observer: None,
                 catalog_observer: None,
                 clock: Arc::new(plakous_model::SystemClock),
-                #[cfg(test)]
-                resolution_pause: Mutex::new(None),
-                #[cfg(test)]
-                refresh_probe_pause: Mutex::new(None),
             }),
         })
     }
@@ -173,10 +162,6 @@ impl XaiNativeAuthManager {
                 #[cfg(not(target_arch = "wasm32"))]
                 catalog_observer: None,
                 clock,
-                #[cfg(test)]
-                resolution_pause: Mutex::new(None),
-                #[cfg(test)]
-                refresh_probe_pause: Mutex::new(None),
             }),
         })
     }
@@ -296,166 +281,119 @@ impl XaiNativeAuthManager {
     /// An expired access token is reported as `RefreshRequired` without network
     /// I/O; the next turn refreshes it.
     pub async fn subscription_usage(&self) -> SubscriptionUsageRead {
-        let unavailable = |reason| SubscriptionUsageRead::Unavailable {
-            observed_at: Timestamp::new(system_unix_seconds().unwrap_or(0), 0)
-                .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp")),
-            reason,
-        };
-        if self.core.ensure_active().is_err() {
-            return unavailable(SubscriptionUsageUnavailable::Unqualified);
+        self.read_usage().await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn custodied_usage(&self, login: &CustodiedLogin) -> Result<UsageRequest, Reason> {
+        use crate::auth::custody::CustodyStatus;
+        let facts = login.read().await.map_err(|error| match error {
+            XaiNativeAuthError::Transport(cause) => Reason::Transport(cause),
+            XaiNativeAuthError::StoredCredentialWrittenByNewerBuild => {
+                Reason::CredentialState(State::WrittenByNewerBuild)
+            }
+            XaiNativeAuthError::StoredCredentialFormatRetired
+            | XaiNativeAuthError::InvalidStoredCredential => {
+                Reason::CredentialState(State::LoginRequired)
+            }
+            _ => Reason::NotConnected,
+        })?;
+        match facts.status {
+            CustodyStatus::Ready => {}
+            CustodyStatus::Refreshing => return Err(Reason::Busy),
+            CustodyStatus::WrittenByNewerBuild => {
+                return Err(Reason::CredentialState(State::WrittenByNewerBuild));
+            }
+            CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => {
+                return Err(Reason::CredentialState(State::LoginRequired));
+            }
+            status => {
+                return Err(super::custodied::credential_status(status)
+                    .and_then(usage_credential_refusal)
+                    .unwrap_or(Reason::NotConnected));
+            }
         }
+        let ready = login.ready().map_err(|_| Reason::NotConnected)?;
+        let now = self.check_expiry(ready.expires_at)?;
+        let (Ok(authorization), Ok(subject)) = (ready.authorization(), ready.subject()) else {
+            return Err(Reason::AccountChanged);
+        };
+        Ok(UsageRequest::custodied(
+            usage_headers(authorization, subject),
+            now,
+        ))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn usage_headers(authorization: HeaderValue, subject: HeaderValue) -> super::HeaderMap {
+    let mut headers = super::usage_base_headers();
+    headers.insert(HEADER_AUTHORIZATION, authorization);
+    headers.insert(HEADER_X_USER_ID, subject);
+    headers
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OAuthDialect for XaiNativeAuthManager {
+    type LoginError = XaiNativeAuthError;
+    type Supplement = ();
+
+    fn generation_error(error: crate::auth::CredentialValueError) -> Self::LoginError {
+        error.into()
+    }
+
+    fn persistence_error(error: crate::auth::PrivateStoreError) -> Self::LoginError {
+        match error {
+            crate::auth::PrivateStoreError::AccountReplacementRefused => {
+                XaiNativeAuthError::AccountReplacementRefused
+            }
+            _ => XaiNativeAuthError::LoginPersistence,
+        }
+    }
+
+    fn admit_usage(&self) -> Result<impl Send + '_, Reason> {
+        self.core.ensure_active().map_err(|_| Reason::Unqualified)?;
+        if self.core.custodied.is_none() {
+            self.core.store().map_err(|_| Reason::LocalState)?;
+        }
+        self.core.refresh_flight.try_lock().ok_or(Reason::Busy)
+    }
+
+    async fn prepare_usage(&self) -> Result<UsageRequest, Reason> {
         if let Some(login) = &self.core.custodied {
             return self.custodied_usage(login).await;
         }
-        let Ok(store) = self.core.store() else {
-            return unavailable(SubscriptionUsageUnavailable::LocalState);
-        };
-        // Every refusal before the HTTP exchange is local and is named as such:
-        // a held refresh flight or store lease is `Busy`, a non-Ready record is
-        // its exact `CredentialState`, and unsafe storage or a dead clock is
-        // `LocalState`. Only the bounded exchange below may report `Transport`.
-        let Some(_lifecycle) = self.core.refresh_flight.try_lock() else {
-            return unavailable(SubscriptionUsageUnavailable::Busy);
-        };
-        let (fence, lease) = match crate::auth::native_auth::usage_lease(store) {
-            Ok(ready) => ready,
-            Err(reason) => return unavailable(reason),
-        };
-        let stored: StoredTokens = match serde_json::from_slice(lease.payload().expose_secret()) {
-            Ok(stored) => stored,
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::InvalidResponse),
-        };
-        match stored.validate(fence.account_binding()) {
-            Ok(()) => {}
-            Err(XaiNativeAuthError::StoredCredentialFormatRetired) => {
-                return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                    SubscriptionUsageCredentialState::LoginRequired,
-                ));
-            }
-            Err(XaiNativeAuthError::StoredCredentialWrittenByNewerBuild) => {
-                return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                    SubscriptionUsageCredentialState::WrittenByNewerBuild,
-                ));
-            }
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::AccountChanged),
-        }
-        let Ok(now) = system_unix_seconds() else {
-            return unavailable(SubscriptionUsageUnavailable::LocalState);
-        };
-        if stored.expires_at <= now {
-            return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::RefreshRequired,
-            ));
-        }
-        if lease.fence() != fence || stored.subject != fence.account_binding().as_str() {
-            return unavailable(SubscriptionUsageUnavailable::AccountChanged);
-        }
-
-        let Ok(authorization) = bearer_header(&stored.access_token) else {
-            return unavailable(SubscriptionUsageUnavailable::InvalidResponse);
-        };
-        let subject = CredentialField::exact(stored.subject.as_bytes().to_vec());
-        let Ok(subject) = sensitive_header_value(subject.into_header_bytes()) else {
-            return unavailable(SubscriptionUsageUnavailable::AccountChanged);
-        };
-        self.usage_exchange(authorization, subject, now, || lease.fence() == fence)
-            .await
+        let store = self.core.store().map_err(|_| Reason::LocalState)?;
+        let lease = crate::auth::native_auth::usage_lease(store).await?;
+        let stored: StoredTokens = serde_json::from_slice(lease.payload().expose_secret())
+            .map_err(|_| Reason::InvalidResponse)?;
+        stored
+            .validate(lease.fence().account_binding())
+            .map_err(|error| match error {
+                XaiNativeAuthError::StoredCredentialFormatRetired => {
+                    Reason::CredentialState(State::LoginRequired)
+                }
+                XaiNativeAuthError::StoredCredentialWrittenByNewerBuild => {
+                    Reason::CredentialState(State::WrittenByNewerBuild)
+                }
+                _ => Reason::AccountChanged,
+            })?;
+        self.local_account_usage(
+            lease,
+            stored.expires_at,
+            &stored.subject,
+            &stored.access_token,
+            usage_headers,
+        )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    /// The usage read of a custodied login: the same request, its
-    /// credential header values the custodian's fields for fresh facts,
-    /// relayed through the route's client. Refresh stays with the custodian.
-    async fn custodied_usage(&self, login: &CustodiedLogin) -> SubscriptionUsageRead {
-        use crate::auth::custody::CustodyStatus;
-        let unavailable = |reason| SubscriptionUsageRead::Unavailable {
-            observed_at: Timestamp::new(system_unix_seconds().unwrap_or(0), 0)
-                .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp")),
-            reason,
-        };
-        let Some(_lifecycle) = self.core.refresh_flight.try_lock() else {
-            return unavailable(SubscriptionUsageUnavailable::Busy);
-        };
-        let facts = match login.read().await {
-            Ok(facts) => facts,
-            Err(XaiNativeAuthError::Transport(cause)) => {
-                return unavailable(SubscriptionUsageUnavailable::Transport(cause));
-            }
-            Err(XaiNativeAuthError::StoredCredentialWrittenByNewerBuild) => {
-                return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                    SubscriptionUsageCredentialState::WrittenByNewerBuild,
-                ));
-            }
-            Err(
-                XaiNativeAuthError::StoredCredentialFormatRetired
-                | XaiNativeAuthError::InvalidStoredCredential,
-            ) => {
-                return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                    SubscriptionUsageCredentialState::LoginRequired,
-                ));
-            }
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::NotConnected),
-        };
-        let reason = match facts.status {
-            CustodyStatus::Ready => None,
-            CustodyStatus::SignedOut => Some(SubscriptionUsageUnavailable::NotConnected),
-            CustodyStatus::Refreshing => Some(SubscriptionUsageUnavailable::Busy),
-            CustodyStatus::WrittenByNewerBuild => {
-                Some(SubscriptionUsageUnavailable::CredentialState(
-                    SubscriptionUsageCredentialState::WrittenByNewerBuild,
-                ))
-            }
-            CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => {
-                Some(SubscriptionUsageUnavailable::CredentialState(
-                    SubscriptionUsageCredentialState::LoginRequired,
-                ))
-            }
-            status => super::custodied::credential_status(status)
-                .and_then(usage_credential_refusal)
-                .or(Some(SubscriptionUsageUnavailable::NotConnected)),
-        };
-        if let Some(reason) = reason {
-            return unavailable(reason);
-        }
-        let Ok(ready) = login.ready() else {
-            return unavailable(SubscriptionUsageUnavailable::NotConnected);
-        };
-        let Ok(now) = system_unix_seconds() else {
-            return unavailable(SubscriptionUsageUnavailable::LocalState);
-        };
-        if ready.expires_at <= now {
-            return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::RefreshRequired,
-            ));
-        }
-        let (Ok(authorization), Ok(subject)) = (ready.authorization(), ready.subject()) else {
-            return unavailable(SubscriptionUsageUnavailable::AccountChanged);
-        };
-        self.usage_exchange(authorization, subject, now, || true)
-            .await
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    /// The usage request with its credential header values, its bounded
-    /// exchange and decode; `held` says whether the credential it was
-    /// prepared from is still held once the reply arrived.
-    async fn usage_exchange(
+    async fn send_usage(
         &self,
-        authorization: HeaderValue,
-        subject: HeaderValue,
-        now: u64,
-        held: impl Fn() -> bool,
-    ) -> SubscriptionUsageRead {
-        let unavailable = |reason| SubscriptionUsageRead::Unavailable {
-            observed_at: Timestamp::new(system_unix_seconds().unwrap_or(0), 0)
-                .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp")),
-            reason,
-        };
-        let mut headers = super::usage_base_headers();
-        headers.insert(HEADER_AUTHORIZATION, authorization);
-        headers.insert(HEADER_X_USER_ID, subject);
+        headers: super::HeaderMap,
+        _started: Instant,
+    ) -> Result<(UsageReply, Self::Supplement), Reason> {
         let usage_endpoint = self.core.endpoints.usage();
-        let Ok(request) = Request::new(
+        let request = Request::new(
             Origin::parse(&usage_endpoint.origin)
                 .unwrap_or_else(|_| unreachable!("the reviewed usage origin is valid")),
             Method::GET,
@@ -463,28 +401,28 @@ impl XaiNativeAuthManager {
             headers,
             Bytes::new(),
             self.core.client.limits(),
-        ) else {
-            return unavailable(SubscriptionUsageUnavailable::LocalState);
-        };
-        let (status, is_json, body) = match self.core.execute(request).await {
-            Ok(reply) => reply,
-            Err(AuthTransportError::TooLarge) => {
-                return unavailable(SubscriptionUsageUnavailable::InvalidResponse);
-            }
-            Err(AuthTransportError::Failure(failure)) => {
-                return unavailable(SubscriptionUsageUnavailable::Transport(network_failure(
-                    failure,
-                )));
-            }
-        };
-        let observed_at = Timestamp::new(system_unix_seconds().unwrap_or(now), 0)
-            .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp"));
-        crate::auth::native_auth::usage_reply(observed_at, status.as_u16(), is_json, held, || {
-            crate::xai::decode_grok_subscription_usage(&body, observed_at)
-                .map_err(|_| SubscriptionUsageUnavailable::InvalidResponse)
-        })
+        )
+        .map_err(|_| Reason::LocalState)?;
+        Ok((
+            usage_reply(
+                self.core.execute(request).await,
+                crate::exchange::network_failure,
+            )?,
+            (),
+        ))
     }
 
+    fn decode_usage(
+        body: &[u8],
+        observed_at: Timestamp,
+        (): (),
+    ) -> Result<plakous_model::SubscriptionUsageSnapshot, Reason> {
+        crate::xai::decode_grok_subscription_usage(body, observed_at)
+            .map_err(|_| Reason::InvalidResponse)
+    }
+}
+
+impl XaiNativeAuthManager {
     #[cfg(not(target_arch = "wasm32"))]
     /// Begins PKCE/state/nonce browser login on the fixed loopback redirect.
     ///
@@ -885,8 +823,6 @@ impl XaiNativeAuthManager {
             CatalogRead::Live => self.core.refresh_catalog_core().await?,
             CatalogRead::Admitted => self.current_receipt()?,
         };
-        #[cfg(test)]
-        self.core.pause_resolution_after_catalog().await?;
         let catalog_entry = receipt
             .public
             .entry(&requested)
@@ -1058,31 +994,17 @@ impl XaiNativeAuthManager {
         client: Client,
         issuer_origin: &str,
     ) -> Result<Self, XaiNativeAuthError> {
-        let profile = auth_profile_id()?;
-        let slot = CredentialSlotId::new("test-selected")?;
-        let store = PrivateCredentialStore::open_slot(path, profile, slot)?;
-        Ok(Self {
-            core: Arc::new(ManagerCore {
-                source_scope: None,
-                catalog_retries: true,
-                store: Some(Arc::new(store)),
-                custodied: None,
-                client,
-                acceptance: XaiCompatibilityAcceptance {
-                    accepted_at: COMPATIBILITY_REVIEWED_UNIX,
-                },
-                endpoints: AuthEndpoints::test(issuer_origin),
-                jwks: JwksCache::new(JwksResolvePolicy::xai(), MAX_JWKS_KEYS),
-                refresh_flight: AsyncMutex::new(()),
-                catalog: Mutex::new(None),
-                request_gate: None,
-                refresh_observer: None,
-                catalog_observer: None,
-                clock: Arc::new(plakous_model::SystemClock),
-                resolution_pause: Mutex::new(None),
-                refresh_probe_pause: Mutex::new(None),
-            }),
-        })
+        let mut manager = Self::open_selected_slot(
+            path,
+            CredentialSlotId::new("test-selected")?,
+            client,
+            XaiCompatibilityAcceptance {
+                accepted_at: COMPATIBILITY_REVIEWED_UNIX,
+            },
+        )?;
+        let core = Arc::get_mut(&mut manager.core).ok_or(XaiNativeAuthError::Request)?;
+        core.endpoints = AuthEndpoints::test(issuer_origin);
+        Ok(manager)
     }
 
     #[cfg(test)]

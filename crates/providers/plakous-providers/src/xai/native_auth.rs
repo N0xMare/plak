@@ -447,21 +447,6 @@ struct CatalogReceiptCore {
     document: Arc<[u8]>,
 }
 
-#[cfg(test)]
-#[derive(Clone)]
-struct ManagerPause {
-    reached: Arc<tokio::sync::Notify>,
-    resume: Arc<tokio::sync::Notify>,
-}
-
-#[cfg(test)]
-impl ManagerPause {
-    async fn wait(self) {
-        self.reached.notify_one();
-        self.resume.notified().await;
-    }
-}
-
 struct ManagerCore {
     source_scope: Option<String>,
     catalog_retries: bool,
@@ -484,10 +469,6 @@ struct ManagerCore {
     refresh_observer: Option<Arc<dyn CredentialRefreshObserver>>,
     /// The UTC clock admission, catalog freshness and grants read.
     clock: Arc<dyn plakous_model::Clock>,
-    #[cfg(test)]
-    resolution_pause: Mutex<Option<ManagerPause>>,
-    #[cfg(test)]
-    refresh_probe_pause: Mutex<Option<ManagerPause>>,
 }
 
 fn headers_are_json(headers: &Headers) -> bool {

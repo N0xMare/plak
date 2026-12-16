@@ -6,8 +6,8 @@
 use crate::auth::PrivateCredentialStore;
 use crate::auth::custody::local::{self, LeaseSource, LocalCustody, Snapshot};
 use crate::auth::custody::{
-    AccountFacts, CredentialField, CredentialFields, CustodyError, CustodySlot, CustodyStatus,
-    ExpectedFence, IdentityDigest,
+    AccountFacts, CredentialFields, CustodyError, CustodySlot, CustodyStatus, ExpectedFence,
+    IdentityDigest,
 };
 use crate::auth::{PrivateStoreError, ReadyCredentialLease};
 #[cfg(test)]
@@ -159,12 +159,7 @@ impl LocalCustody for ClaudeNativeAuthManager {
         if stored.grant_binding != lease.fence().account_binding().as_str() {
             return Err(CustodyError::AccountChanged);
         }
-        let mut fields = CredentialFields::new();
-        fields.push(
-            "authorization",
-            CredentialField::bearer(stored.access_token.as_bytes()),
-        );
-        Ok(fields)
+        Ok(CredentialFields::oauth(&stored.access_token, None))
     }
 
     async fn refresh_rejected(

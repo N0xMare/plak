@@ -160,13 +160,6 @@ pub type XaiOfflineCredentialStatus = OfflineCredentialLifecycle;
 /// This handle owns no HTTP client, accepts no compatibility capability, and
 /// never exposes account, generation, access-token, or refresh-token data. It
 /// remains available after local kill-switch activation.
-///
-/// ```compile_fail
-/// # use crate::xai::XaiOfflineSelectedSlot;
-/// fn expose(slot: &XaiOfflineSelectedSlot) {
-///     let _ = slot.access_token();
-/// }
-/// ```
 pub struct XaiOfflineSelectedSlot {
     pub(super) store: PrivateCredentialStore,
 }

@@ -4,12 +4,9 @@ use std::time::Instant;
 
 use crate::transport::Client as HttpClient;
 
+use super::ClaimBackoff;
 use super::hooks::ClaimedRevokeHooks;
-use super::{BuildRequestFailure, ClaimBackoff, CredentialRefreshObserver};
-use crate::auth::{
-    ClaimedHttpError, ClaimedHttpResponse, PrivateCredentialStore, PrivateStoreError, RefreshClaim,
-};
-use std::future::Future;
+use crate::auth::{PrivateCredentialStore, PrivateStoreError};
 
 /// Run the shared claimed-revoke ladder for one dialect.
 ///
@@ -38,7 +35,7 @@ where
     let claim = loop {
         match store.try_begin_claim(&fence, false).await {
             Ok(claim) => break claim,
-            Err(PrivateStoreError::FenceMismatch) if !reread && hooks.can_reread_revoke_fence() => {
+            Err(PrivateStoreError::FenceMismatch) if !reread => {
                 if !backoff.retry().await {
                     return Err(hooks.map_store_error(PrivateStoreError::StoreBusy));
                 }
@@ -56,50 +53,16 @@ where
             Err(error) => return Err(hooks.map_store_error(error)),
         }
     };
-    super::operation::run(store, client, claim, &mut Revoke(hooks), started).await
-}
-
-struct Revoke<'a, H>(&'a mut H);
-
-impl<H: ClaimedRevokeHooks> super::operation::Operation for Revoke<'_, H> {
-    type Error = H::Error;
-    type Prepared = ();
-    type Validated = ();
-    type Receipt = crate::auth::CredentialGeneration;
-    type Output = H::Output;
-
-    super::operation::delegate_operation!();
-
-    fn build(
-        &mut self,
-        claim: &RefreshClaim,
-    ) -> Result<((), crate::transport::Request), BuildRequestFailure<Self::Error>> {
-        self.0
-            .build_revoke_request(claim)
-            .map(|request| ((), request))
-    }
-    fn validate(
-        &mut self,
-        (): (),
-        response: &mut ClaimedHttpResponse,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        self.0.accept_revoke_response(response)
-    }
-    async fn commit(
-        store: &PrivateCredentialStore,
-        response: ClaimedHttpResponse,
-        (): (),
-    ) -> Result<Self::Receipt, PrivateStoreError> {
-        store
-            .on_disk(move |store| store.logout_claimed_http(response))
-            .await
-    }
-    fn output(&mut self, generation: Self::Receipt) -> Result<Self::Output, Self::Error> {
-        self.0.output_from_revoked(generation)
-    }
-    fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
-        self.0.observer()
-    }
+    let generation = super::operation::run(
+        store,
+        client,
+        claim,
+        hooks,
+        started,
+        |store, response, ()| store.logout_claimed_http(response),
+    )
+    .await?;
+    hooks.output_from_revoked(generation)
 }
 
 #[cfg(test)]

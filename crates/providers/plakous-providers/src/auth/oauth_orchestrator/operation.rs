@@ -1,150 +1,65 @@
-//! The claimed HTTP ladder shared by refresh and revoke.
+//! One exchange for rotating a token or revoking it. Only the caller chooses
+//! the terminal write, so a revoke can never publish a Ready credential.
 
-use std::future::Future;
 use std::time::Instant;
 
 use super::{
-    BuildRequestFailure, CredentialRefreshDetail, CredentialRefreshFailureClass,
-    CredentialRefreshObserver, CredentialRefreshPhase, RefreshAttempt, emit_claimed_http_failure,
-    emit_refresh, emit_refresh_detailed, handle_build_failure, http_status_class,
-    quarantine_or_map, restore_or_map, transport_failure_class,
+    BuildRequestFailure, CredentialRefreshFailureClass as Class, CredentialRefreshPhase as Phase,
+    ExchangeDialect, RefreshAttempt, emit_refresh, emit_refresh_detailed, http_status_class,
+    transport_failure_class,
 };
 use crate::auth::{
-    ClaimedHttpError, ClaimedHttpResponse, PrivateCredentialStore, PrivateStoreError, RefreshClaim,
+    ClaimedHttpDisposition, ClaimedHttpResponse, PrivateCredentialStore, PrivateStoreError,
+    RefreshClaim,
 };
-use crate::transport::{Client, ExchangeControl, Request};
+use crate::transport::{Client, Failure};
 
-pub(super) trait Operation {
-    type Error;
-    type Prepared: Send;
-    type Validated;
-    type Receipt;
-    type Output;
-
-    fn build(
-        &mut self,
-        claim: &RefreshClaim,
-    ) -> Result<(Self::Prepared, Request), BuildRequestFailure<Self::Error>>;
-    fn authorize_dispatch(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send;
-    fn exchange_control(&mut self) -> ExchangeControl;
-    fn execute_claimed(
-        &mut self,
-        store: &PrivateCredentialStore,
-        client: &Client,
-        claim: RefreshClaim,
-        request: Request,
-        control: ExchangeControl,
-    ) -> impl Future<Output = Result<ClaimedHttpResponse, ClaimedHttpError>> + Send;
-    fn validate(
-        &mut self,
-        prepared: Self::Prepared,
-        response: &mut ClaimedHttpResponse,
-    ) -> impl Future<Output = Result<Self::Validated, Self::Error>> + Send;
-    fn recheck_profile_before_complete(
-        &mut self,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
-    fn commit(
-        store: &PrivateCredentialStore,
-        response: ClaimedHttpResponse,
-        validated: Self::Validated,
-    ) -> impl Future<Output = Result<Self::Receipt, PrivateStoreError>> + Send;
-    fn output(&mut self, receipt: Self::Receipt) -> Result<Self::Output, Self::Error>;
-    fn map_claimed_http_error(
-        &mut self,
-        store: &PrivateCredentialStore,
-        error: ClaimedHttpError,
-    ) -> impl Future<Output = Self::Error> + Send;
-    fn map_store_error(&mut self, error: PrivateStoreError) -> Self::Error;
-    fn observer(&self) -> Option<&dyn CredentialRefreshObserver>;
-    fn failure_detail(&mut self, _error: &Self::Error) -> CredentialRefreshDetail {
-        CredentialRefreshDetail::default()
-    }
-    fn after_post_start_failure(
-        &mut self,
-        _store: &PrivateCredentialStore,
-        _error: &Self::Error,
-    ) -> impl Future<Output = ()> + Send {
-        std::future::ready(())
-    }
-}
-
-// These hooks have identical contracts on both public dialect traits. Keep the
-// operation-specific build, validation and durable terminal outside this list.
-macro_rules! delegate_operation {
-    () => {
-        fn authorize_dispatch(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
-            self.0.authorize_dispatch()
-        }
-        fn exchange_control(&mut self) -> crate::transport::ExchangeControl {
-            self.0.exchange_control()
-        }
-        fn execute_claimed(
-            &mut self,
-            store: &PrivateCredentialStore,
-            client: &crate::transport::Client,
-            claim: RefreshClaim,
-            request: crate::transport::Request,
-            control: crate::transport::ExchangeControl,
-        ) -> impl Future<Output = Result<ClaimedHttpResponse, ClaimedHttpError>> + Send {
-            self.0
-                .execute_claimed(store, client, claim, request, control)
-        }
-        fn recheck_profile_before_complete(
-            &mut self,
-        ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-            self.0.recheck_profile_before_complete()
-        }
-        fn map_claimed_http_error(
-            &mut self,
-            store: &PrivateCredentialStore,
-            error: ClaimedHttpError,
-        ) -> impl Future<Output = Self::Error> + Send {
-            self.0.map_claimed_http_error(store, error)
-        }
-        fn map_store_error(&mut self, error: PrivateStoreError) -> Self::Error {
-            self.0.map_store_error(error)
-        }
-    };
-}
-pub(super) use delegate_operation;
-
-pub(super) async fn run<H>(
+pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
     store: &PrivateCredentialStore,
     client: &Client,
     claim: RefreshClaim,
     hooks: &mut H,
     started: Instant,
-) -> Result<H::Output, H::Error>
-where
-    H: Operation,
-{
+    commit: fn(
+        &PrivateCredentialStore,
+        ClaimedHttpResponse,
+        H::Validated,
+    ) -> Result<T, PrivateStoreError>,
+) -> Result<T, H::Error> {
     let attempt = RefreshAttempt::new(claim.fence().generation().get(), started);
-    emit_refresh(
-        hooks.observer(),
-        &attempt,
-        CredentialRefreshPhase::Began,
-        None,
-        None,
-        None,
-    );
+    emit_refresh(hooks.observer(), &attempt, Phase::Began, None, None, None);
 
-    let (prepared, request) = match hooks.build(&claim) {
-        Ok(value) => value,
-        Err(failure) => {
-            let detail = match &failure {
-                BuildRequestFailure::LeaveQuarantined(error)
-                | BuildRequestFailure::Restore(error) => hooks.failure_detail(error),
+    let built = match hooks.build(&claim) {
+        Ok(request) => hooks
+            .authorize_dispatch()
+            .await
+            .map(|()| request)
+            .map_err(|e| (BuildRequestFailure::Restore(e), Class::NotReady)),
+        Err(error) => Err((error, Class::Validation)),
+    };
+    let (prepared, request) = match built {
+        Ok(request) => request,
+        Err((failure, class)) => {
+            let (error, phase, class) = match failure {
+                BuildRequestFailure::LeaveQuarantined(e) => (e, Phase::Quarantined, class),
+                BuildRequestFailure::Restore(e) => match store
+                    .on_disk(move |s| s.restore_refresh_definitely_not_started(claim))
+                    .await
+                {
+                    Ok(_) => (e, Phase::Restored, class),
+                    Err(error) => (
+                        hooks.map_store_error(error),
+                        Phase::OutcomeUnknown,
+                        Class::Store,
+                    ),
+                },
             };
-            let (error, phase, failure_class) =
-                handle_build_failure(store, claim, failure, attempt.deadline, |error| {
-                    hooks.map_store_error(error)
-                })
-                .await;
+            let detail = hooks.failure_detail(&error);
             emit_refresh_detailed(
                 hooks.observer(),
                 &attempt,
                 phase,
-                failure_class,
+                Some(class),
                 None,
                 None,
                 detail,
@@ -153,134 +68,91 @@ where
         }
     };
 
-    if let Err(error) = hooks.authorize_dispatch().await {
-        let (error, restored) = restore_or_map(store, claim, error, attempt.deadline, |e| {
-            hooks.map_store_error(e)
-        })
-        .await;
-        emit_refresh(
-            hooks.observer(),
-            &attempt,
-            if restored {
-                CredentialRefreshPhase::Restored
-            } else {
-                CredentialRefreshPhase::OutcomeUnknown
-            },
-            Some(if restored {
-                CredentialRefreshFailureClass::NotReady
-            } else {
-                CredentialRefreshFailureClass::Store
-            }),
-            None,
-            None,
-        );
-        return Err(error);
-    }
-
     let control = hooks.exchange_control();
-    let exchange_deadline = control.deadline();
     let mut response = match hooks
         .execute_claimed(store, client, claim, request, control)
         .await
     {
         Ok(response) => response,
-        Err(mut error) => {
-            emit_claimed_http_failure(
-                store,
+        Err(error) => {
+            let phase = if error.disposition() == ClaimedHttpDisposition::RestoredNotStarted {
+                Phase::Restored
+            } else {
+                Phase::OutcomeUnknown
+            };
+            let cause = error.transport_failure();
+            emit_refresh(
                 hooks.observer(),
                 &attempt,
-                &mut error,
-                exchange_deadline,
-            )
-            .await;
-            let mapped = hooks.map_claimed_http_error(store, error).await;
-            hooks.after_post_start_failure(store, &mapped).await;
-            return Err(mapped);
+                phase,
+                transport_failure_class(cause).or(Some(Class::Store)),
+                None,
+                cause.map(Failure::phase),
+            );
+            let error = hooks.map_claimed_http_error(store, error).await;
+            hooks.after_post_start_failure(store, &error).await;
+            return Err(error);
         }
     };
-
-    let http_status = Some(response.status().as_u16());
-    let record = match hooks.validate(prepared, &mut response).await {
-        Ok(record) => record,
+    let status = response.status();
+    let http = Some(status.as_u16());
+    let validated = match hooks.validate(prepared, &mut response).await {
+        Ok(value) => hooks
+            .recheck_profile_before_complete()
+            .await
+            .map(|()| value),
+        Err(error) => Err(error),
+    };
+    let value = match validated {
+        Ok(value) => value,
         Err(error) => {
+            let cause = response.transport_failure();
+            drop(response);
+            let class = transport_failure_class(cause).unwrap_or_else(|| {
+                if status.is_success() {
+                    Class::Validation
+                } else {
+                    http_status_class(status)
+                }
+            });
             let detail = hooks.failure_detail(&error);
-            let transport_failure = response.transport_failure();
-            let failure_class = if let Some(class) = transport_failure_class(transport_failure) {
-                class
-            } else if response.status().is_success() {
-                CredentialRefreshFailureClass::Validation
-            } else {
-                http_status_class(response.status())
-            };
-            let (error, quarantined) =
-                quarantine_or_map(store, response, error, |e| hooks.map_store_error(e)).await;
             emit_refresh_detailed(
                 hooks.observer(),
                 &attempt,
-                if quarantined {
-                    CredentialRefreshPhase::Quarantined
-                } else {
-                    CredentialRefreshPhase::OutcomeUnknown
-                },
-                Some(if quarantined {
-                    failure_class
-                } else {
-                    CredentialRefreshFailureClass::Store
-                }),
-                http_status,
-                transport_failure.map(crate::transport::Failure::phase),
+                Phase::Quarantined,
+                Some(class),
+                http,
+                cause.map(Failure::phase),
                 detail,
             );
             hooks.after_post_start_failure(store, &error).await;
             return Err(error);
         }
     };
-    if let Err(error) = hooks.recheck_profile_before_complete().await {
-        let (error, quarantined) =
-            quarantine_or_map(store, response, error, |e| hooks.map_store_error(e)).await;
-        emit_refresh(
-            hooks.observer(),
-            &attempt,
-            if quarantined {
-                CredentialRefreshPhase::Quarantined
-            } else {
-                CredentialRefreshPhase::OutcomeUnknown
-            },
-            Some(if quarantined {
-                CredentialRefreshFailureClass::Validation
-            } else {
-                CredentialRefreshFailureClass::Store
-            }),
-            http_status,
-            None,
-        );
-        hooks.after_post_start_failure(store, &error).await;
-        return Err(error);
-    }
-    match H::commit(store, response, record).await {
-        Ok(fence) => {
+    match store.on_disk(move |s| commit(s, response, value)).await {
+        Ok(receipt) => {
             emit_refresh(
                 hooks.observer(),
                 &attempt,
-                CredentialRefreshPhase::Completed,
+                Phase::Completed,
                 None,
-                http_status,
+                http,
                 None,
             );
-            hooks.output(fence)
+            Ok(receipt)
         }
-        Err(store_error) => {
+        Err(error) => {
             emit_refresh(
                 hooks.observer(),
                 &attempt,
-                CredentialRefreshPhase::OutcomeUnknown,
-                Some(CredentialRefreshFailureClass::Store),
-                http_status,
+                Phase::OutcomeUnknown,
+                Some(Class::Store),
+                http,
                 None,
             );
-            let mapped = hooks.map_store_error(store_error);
-            hooks.after_post_start_failure(store, &mapped).await;
-            Err(mapped)
+            let error = hooks.map_store_error(error);
+            hooks.after_post_start_failure(store, &error).await;
+            Err(error)
         }
     }
 }

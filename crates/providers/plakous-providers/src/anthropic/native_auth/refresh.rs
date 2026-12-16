@@ -28,12 +28,6 @@ pub(super) struct ClaudeRefreshHooks<'a> {
     pub(super) detail: CredentialRefreshDetail,
 }
 
-#[cfg(test)]
-pub(super) struct RefreshProbePause {
-    pub(super) reached: Arc<tokio::sync::Notify>,
-    pub(super) resume: Arc<tokio::sync::Notify>,
-}
-
 use super::RefreshForce;
 
 pub(super) struct ClaudeRefreshPrepared {
@@ -45,68 +39,16 @@ pub(super) struct ClaudeRefreshPrepared {
     clippy::unused_async_trait_impl,
     reason = "hook methods implement the orchestrator's async trait; some bodies finish without awaiting, and async keeps them lazy until the orchestrator polls"
 )]
-impl ClaimedRefreshHooks for ClaudeRefreshHooks<'_> {
+impl crate::auth::oauth_orchestrator::ExchangeDialect for ClaudeRefreshHooks<'_> {
     type Error = ClaudeNativeAuthError;
     type Prepared = ClaudeRefreshPrepared;
-    type Output = ();
+    type Validated = CredentialRecord;
 
     async fn check_profile(&mut self) -> Result<(), Self::Error> {
         self.core.ensure_active()
     }
 
-    async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, Self::Error> {
-        self.request_permit = None;
-        let store = self.core.store()?;
-        let (fence, ready_due) = store
-            .inspect_for_refresh(move |fence, payload| {
-                let stored = decode_current_ready_payload(fence, payload)?;
-                Ok::<_, ClaudeNativeAuthError>(access_needs_refresh(
-                    stored.expires_at,
-                    system_unix_seconds()?,
-                    REFRESH_SKEW_SECONDS,
-                ))
-            })
-            .await??
-            .ok_or(ClaudeNativeAuthError::NotLoggedIn)?;
-        #[cfg(test)]
-        if fence.status() == crate::auth::CredentialStatus::Ready {
-            let pause = self
-                .core
-                .refresh_probe_pause
-                .lock()
-                .map_err(|_| ClaudeNativeAuthError::NotReady)?
-                .take();
-            if let Some(pause) = pause {
-                pause.reached.notify_one();
-                pause.resume.notified().await;
-            }
-        }
-        if self
-            .expected_grant
-            .is_some_and(|grant| grant != fence.account_binding())
-        {
-            return Err(ClaudeNativeAuthError::NotReady);
-        }
-        let forced = self.force.forces(fence.generation());
-        let Some(fence) = select_refresh_fence(
-            fence,
-            ready_due,
-            forced,
-            false,
-            ClaudeNativeAuthError::NotReady,
-        )?
-        else {
-            return Ok(None);
-        };
-        self.request_permit = acquire_refresh_permit(self.request_gate)?;
-        Ok(Some(fence))
-    }
-
-    fn fresh_output(&mut self) -> Result<Self::Output, Self::Error> {
-        Ok(())
-    }
-
-    fn build_refresh_request(
+    fn build(
         &mut self,
         claim: &RefreshClaim,
     ) -> Result<(Self::Prepared, Request), BuildRequestFailure<Self::Error>> {
@@ -156,7 +98,7 @@ impl ClaimedRefreshHooks for ClaudeRefreshHooks<'_> {
         ExchangeControl::new(Instant::now() + REQUEST_TIMEOUT)
     }
 
-    async fn validate_tokens(
+    async fn validate(
         &mut self,
         prepared: Self::Prepared,
         response: &mut ClaimedHttpResponse,
@@ -225,9 +167,6 @@ impl ClaimedRefreshHooks for ClaudeRefreshHooks<'_> {
             ClaimedHttpDisposition::RestoredNotStarted => ClaudeNativeAuthError::Transport(
                 error.transport_failure().and_then(network_failure),
             ),
-            ClaimedHttpDisposition::RestorationFailed | ClaimedHttpDisposition::ClaimRejected => {
-                ClaudeNativeAuthError::RefreshQuarantined
-            }
             _ => ClaudeNativeAuthError::RefreshQuarantined,
         }
     }
@@ -244,14 +183,7 @@ impl ClaimedRefreshHooks for ClaudeRefreshHooks<'_> {
         }
     }
 
-    fn output_from_completed(
-        &mut self,
-        _fence: CredentialFence,
-    ) -> Result<Self::Output, Self::Error> {
-        Ok(())
-    }
-
-    fn refresh_observer(&self) -> Option<&dyn CredentialRefreshObserver> {
+    fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
         self.observer
     }
 
@@ -270,5 +202,41 @@ impl ClaimedRefreshHooks for ClaudeRefreshHooks<'_> {
         };
         let reason = self.detail.reason.or(fallback);
         self.detail.clone().with_reason(reason)
+    }
+}
+impl ClaimedRefreshHooks for ClaudeRefreshHooks<'_> {
+    async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, Self::Error> {
+        self.request_permit = None;
+        let store = self.core.store()?;
+        let (fence, ready_due) = store
+            .inspect_for_refresh(move |fence, payload| {
+                let stored = decode_current_ready_payload(fence, payload)?;
+                Ok::<_, ClaudeNativeAuthError>(access_needs_refresh(
+                    stored.expires_at,
+                    system_unix_seconds()?,
+                    REFRESH_SKEW_SECONDS,
+                ))
+            })
+            .await??
+            .ok_or(ClaudeNativeAuthError::NotLoggedIn)?;
+        if self
+            .expected_grant
+            .is_some_and(|grant| grant != fence.account_binding())
+        {
+            return Err(ClaudeNativeAuthError::NotReady);
+        }
+        let forced = self.force.forces(fence.generation());
+        let Some(fence) = select_refresh_fence(
+            fence,
+            ready_due,
+            forced,
+            false,
+            ClaudeNativeAuthError::NotReady,
+        )?
+        else {
+            return Ok(None);
+        };
+        self.request_permit = acquire_refresh_permit(self.request_gate)?;
+        Ok(Some(fence))
     }
 }

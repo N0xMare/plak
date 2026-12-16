@@ -27,10 +27,7 @@ use std::time::{Duration, Instant};
 
 use crate::transport::{ErrorKind, Failure as HttpFailure, StatusCode};
 
-use crate::auth::{
-    ClaimedHttpDisposition, ClaimedHttpError, ClaimedHttpResponse, PrivateCredentialStore,
-    PrivateStoreError, RefreshClaim,
-};
+use crate::auth::ClaimedHttpResponse;
 
 mod body;
 mod browser;
@@ -58,7 +55,7 @@ pub use browser::{
 pub use hooks::{
     BuildRequestFailure, ClaimedRefreshHooks, ClaimedRevokeHooks, CredentialRefreshDetail,
     CredentialRefreshEvent, CredentialRefreshFailureClass, CredentialRefreshFailureReason,
-    CredentialRefreshObserver, CredentialRefreshPhase, HttpStatusClass,
+    CredentialRefreshObserver, CredentialRefreshPhase, ExchangeDialect, HttpStatusClass,
 };
 pub use jwks::{FetchedJwks, JwksCache, JwksResolvePolicy, parse_cache_control_max_age};
 pub use refresh::run_claimed_refresh;
@@ -67,7 +64,7 @@ pub use revoke::run_claimed_revoke;
 pub use crate::auth::oauth_workflow::RefreshForce;
 
 /// Decide whether to claim the fence returned by the store's single
-/// shared-lock inspection. A non-Ready payload must not be read to decide:
+/// inspection. A non-Ready payload must not be read to decide:
 /// only the exact claim may open it.
 ///
 /// # Errors
@@ -95,7 +92,6 @@ pub fn select_refresh_fence<E>(
 struct RefreshAttempt {
     generation: u64,
     started: Instant,
-    deadline: Instant,
 }
 
 impl RefreshAttempt {
@@ -103,7 +99,6 @@ impl RefreshAttempt {
         Self {
             generation,
             started,
-            deadline: started + Duration::from_secs(30),
         }
     }
 }
@@ -164,79 +159,8 @@ fn http_status_class(status: StatusCode) -> CredentialRefreshFailureClass {
     CredentialRefreshFailureClass::HttpStatus(HttpStatusClass::from_status(status.as_u16()))
 }
 
-fn claimed_http_phase(
-    error: &ClaimedHttpError,
-) -> (
-    CredentialRefreshPhase,
-    Option<CredentialRefreshFailureClass>,
-) {
-    let failure = transport_failure_class(error.transport_failure());
-    #[allow(
-        unreachable_patterns,
-        reason = "ClaimedHttpDisposition is non-exhaustive"
-    )]
-    match error.disposition() {
-        ClaimedHttpDisposition::RestoredNotStarted => (
-            CredentialRefreshPhase::Restored,
-            failure.or(Some(CredentialRefreshFailureClass::Transport)),
-        ),
-        ClaimedHttpDisposition::ClaimRejected
-        | ClaimedHttpDisposition::QuarantinedMayHaveTransmitted
-        | ClaimedHttpDisposition::RestorationFailed
-        | ClaimedHttpDisposition::QuarantineVerificationFailed => (
-            CredentialRefreshPhase::OutcomeUnknown,
-            failure.or(Some(CredentialRefreshFailureClass::Store)),
-        ),
-        _ => (
-            CredentialRefreshPhase::OutcomeUnknown,
-            Some(CredentialRefreshFailureClass::Store),
-        ),
-    }
-}
-
-/// Restores a `ClaimRejected` unstarted claim, then emits from the real durable result.
-///
-/// Polls [`PrivateCredentialStore::try_restore_refresh_definitely_not_started`]
-/// with async backoff until `deadline`. Never blocks the runtime thread. A
-/// never-sent claim is restored when the sibling releases the directory lock;
-/// `OutcomeUnknown` is recorded only if the deadline passes still busy.
-async fn emit_claimed_http_failure(
-    store: &PrivateCredentialStore,
-    observer: Option<&dyn CredentialRefreshObserver>,
-    attempt: &RefreshAttempt,
-    error: &mut ClaimedHttpError,
-    deadline: Instant,
-) {
-    let (phase, failure_class) = if let Some(claim) = error.take_unstarted_claim() {
-        if let Ok(true) = restore_unstarted_until(store, claim, deadline).await {
-            error.set_disposition(ClaimedHttpDisposition::RestoredNotStarted);
-            (
-                CredentialRefreshPhase::Restored,
-                transport_failure_class(error.transport_failure())
-                    .or(Some(CredentialRefreshFailureClass::Transport)),
-            )
-        } else {
-            error.set_disposition(ClaimedHttpDisposition::RestorationFailed);
-            (
-                CredentialRefreshPhase::OutcomeUnknown,
-                Some(CredentialRefreshFailureClass::Store),
-            )
-        }
-    } else {
-        claimed_http_phase(error)
-    };
-    emit_refresh(
-        observer,
-        attempt,
-        phase,
-        failure_class,
-        None,
-        error.transport_failure().map(HttpFailure::phase),
-    );
-}
-
-const RESTORE_POLL_INITIAL: Duration = Duration::from_millis(2);
-const RESTORE_POLL_MAX: Duration = Duration::from_millis(50);
+const CLAIM_POLL_INITIAL: Duration = Duration::from_millis(2);
+const CLAIM_POLL_MAX: Duration = Duration::from_millis(50);
 
 const CLAIM_WAIT: Duration = Duration::from_secs(30);
 
@@ -249,7 +173,7 @@ impl ClaimBackoff {
     fn new() -> Self {
         Self {
             deadline: tokio::time::Instant::now() + CLAIM_WAIT,
-            delay: RESTORE_POLL_INITIAL,
+            delay: CLAIM_POLL_INITIAL,
         }
     }
 
@@ -259,48 +183,8 @@ impl ClaimBackoff {
             return false;
         }
         tokio::time::sleep_until((now + self.delay).min(self.deadline)).await;
-        self.delay = self.delay.saturating_mul(2).min(RESTORE_POLL_MAX);
+        self.delay = self.delay.saturating_mul(2).min(CLAIM_POLL_MAX);
         tokio::time::Instant::now() < self.deadline
-    }
-}
-
-/// Polls a non-blocking restore until success, a non-busy failure, or `deadline`.
-///
-/// Returns `Ok(true)` when the pre-claim record was restored.
-async fn restore_unstarted_until(
-    store: &PrivateCredentialStore,
-    mut claim: RefreshClaim,
-    deadline: Instant,
-) -> Result<bool, PrivateStoreError> {
-    let mut backoff = RESTORE_POLL_INITIAL;
-    loop {
-        let (returned, result) = store
-            .on_disk(move |store| {
-                let result = store.try_restore_refresh_definitely_not_started(&mut claim);
-                Ok((claim, result))
-            })
-            .await?;
-        claim = returned;
-        match result {
-            Ok(Some(_)) => {
-                drop(claim);
-                return Ok(true);
-            }
-            Ok(None) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    drop(claim);
-                    return Ok(false);
-                }
-                let sleep_for = backoff.min(deadline.saturating_duration_since(now));
-                tokio::time::sleep(sleep_for).await;
-                backoff = backoff.saturating_mul(2).min(RESTORE_POLL_MAX);
-            }
-            Err(error) => {
-                drop(claim);
-                return Err(error);
-            }
-        }
     }
 }
 
@@ -358,82 +242,6 @@ pub enum PullBodyError {
     Transport,
     /// Body would exceed the dialect byte bound.
     TooLarge,
-}
-
-/// Restores an unstarted claim with bounded async polling, or maps a store failure.
-///
-/// The bool is `true` when the pre-claim record was restored. A still-busy
-/// store at `deadline` is mapped as [`PrivateStoreError::StoreBusy`].
-async fn restore_or_map<E>(
-    store: &PrivateCredentialStore,
-    claim: RefreshClaim,
-    error: E,
-    deadline: Instant,
-    map_store: impl FnOnce(PrivateStoreError) -> E,
-) -> (E, bool) {
-    match restore_unstarted_until(store, claim, deadline).await {
-        Ok(true) => (error, true),
-        Ok(false) => (map_store(PrivateStoreError::StoreBusy), false),
-        Err(store_error) => (map_store(store_error), false),
-    }
-}
-
-/// Quarantines a claimed response; store failure replaces the original error.
-///
-/// The bool is `true` when quarantine verification succeeded.
-async fn quarantine_or_map<E>(
-    store: &PrivateCredentialStore,
-    response: ClaimedHttpResponse,
-    error: E,
-    map_store: impl FnOnce(PrivateStoreError) -> E,
-) -> (E, bool) {
-    match store
-        .on_disk(move |store| store.quarantine_claimed_http(response))
-        .await
-    {
-        Ok(_) => (error, true),
-        Err(store_error) => (map_store(store_error), false),
-    }
-}
-
-/// Handles a pre-start build failure against an unstarted claim.
-async fn handle_build_failure<E>(
-    store: &PrivateCredentialStore,
-    claim: RefreshClaim,
-    failure: BuildRequestFailure<E>,
-    deadline: Instant,
-    map_store: impl FnOnce(PrivateStoreError) -> E,
-) -> (
-    E,
-    CredentialRefreshPhase,
-    Option<CredentialRefreshFailureClass>,
-) {
-    match failure {
-        BuildRequestFailure::LeaveQuarantined(error) => {
-            drop(claim);
-            (
-                error,
-                CredentialRefreshPhase::Quarantined,
-                Some(CredentialRefreshFailureClass::Validation),
-            )
-        }
-        BuildRequestFailure::Restore(error) => {
-            let (error, restored) = restore_or_map(store, claim, error, deadline, map_store).await;
-            if restored {
-                (
-                    error,
-                    CredentialRefreshPhase::Restored,
-                    Some(CredentialRefreshFailureClass::Validation),
-                )
-            } else {
-                (
-                    error,
-                    CredentialRefreshPhase::OutcomeUnknown,
-                    Some(CredentialRefreshFailureClass::Store),
-                )
-            }
-        }
-    }
 }
 
 #[cfg(test)]

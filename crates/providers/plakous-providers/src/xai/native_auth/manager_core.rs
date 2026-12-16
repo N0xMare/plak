@@ -5,9 +5,9 @@ use super::{
     ACCESS_REFRESH_LEAD_SECONDS, AuthTransportError, CredentialGeneration, CredentialRefreshDetail,
     ExchangeControl, LoginHttpStage, MAX_TOKEN_BYTES, PkceS256, PrivateCredentialStore,
     ReadyCredentialLease, SecretBytes, SecretString, SensitiveBytes, StoredTokens, TokenResponse,
-    XAI_PUBLIC_CLIENT_ID, XaiRefreshCancelGuard, XaiRefreshHooks, XaiRevokeHooks,
-    XaiSubscriptionStatus, access_needs_refresh, authorization_code_token_form, credential_record,
-    run_claimed_refresh, run_claimed_revoke, urlencoded_form,
+    XAI_PUBLIC_CLIENT_ID, XaiNativeAuthManager, XaiRefreshCancelGuard, XaiRefreshHooks,
+    XaiRevokeHooks, XaiSubscriptionStatus, access_needs_refresh, authorization_code_token_form,
+    credential_record, run_claimed_refresh, run_claimed_revoke, urlencoded_form,
 };
 use super::{
     AccountBinding, Arc, Bytes, CATALOG_PATH, CATALOG_TTL_SECONDS, CatalogReceiptCore,
@@ -20,6 +20,8 @@ use super::{
     valid_login_selection_epoch, validate_acceptance,
 };
 use super::{RefreshForce, bearer_header};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::native_auth::oauth::OAuthDialect;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::pull_auth_body;
 
@@ -326,19 +328,6 @@ impl ManagerCore {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) async fn pause_resolution_after_catalog(&self) -> Result<(), XaiNativeAuthError> {
-        let pause = self
-            .resolution_pause
-            .lock()
-            .map_err(|_| XaiNativeAuthError::CatalogUnavailable)?
-            .clone();
-        if let Some(pause) = pause {
-            pause.wait().await;
-        }
-        Ok(())
-    }
-
     pub(super) fn active_catalog_receipt(
         &self,
         fence: &CredentialFence,
@@ -380,31 +369,16 @@ impl ManagerCore {
     ) -> Result<XaiSubscriptionStatus, XaiNativeAuthError> {
         self.ensure_login_validation_active(flow_deadline)?;
         let account = AccountBinding::new(stored.subject.clone())?;
-        let generation = match baseline {
-            Some(fence) => fence.generation().next()?,
-            None => CredentialGeneration::new(1)?,
-        };
-        let record = credential_record(account.clone(), generation, stored)?;
-        self.ensure_login_validation_active(flow_deadline)?;
-        let fence = if let Some(expected) = baseline {
-            self.store()?
-                .replace_selected_login_with(expected, record, replacement)
-                .map_err(|error| match error {
-                    crate::auth::PrivateStoreError::AccountReplacementRefused => {
-                        XaiNativeAuthError::AccountReplacementRefused
-                    }
-                    _ => XaiNativeAuthError::LoginPersistence,
-                })?
-        } else {
-            self.store()?
-                .initialize_selected(&record)
-                .map_err(|_| XaiNativeAuthError::LoginPersistence)?;
-            record.fence()
-        };
+        let fence =
+            XaiNativeAuthManager::save_login(self.store()?, baseline, replacement, |generation| {
+                let record = credential_record(account, generation, stored)?;
+                self.ensure_login_validation_active(flow_deadline)?;
+                Ok(record)
+            })?;
         Ok(XaiSubscriptionStatus {
             generation: fence.generation(),
             status: fence.status(),
-            account,
+            account: fence.account_binding().clone(),
         })
     }
 
@@ -594,11 +568,7 @@ impl ManagerCore {
         &self,
         expected_receipt: &CatalogReceiptCore,
     ) -> Result<(), XaiNativeAuthError> {
-        // The caller retains the exact ReadyCredentialLease acquired for the
-        // authorization header. Reopening the selected-slot file here would
-        // recursively contend on that same inode and is unnecessary: the
-        // shared lease itself fences relogin/rotation. Revalidate the complete
-        // receipt identity and its live time bounds under the catalog lock.
+        // The local lease pins the login, but the catalog can still expire.
         self.ensure_resolution_receipt_current(expected_receipt)?;
         let catalog = self
             .catalog
@@ -708,8 +678,6 @@ impl ManagerCore {
         let mut hooks = XaiRevokeHooks {
             core: self,
             _flight: flight,
-            #[cfg(test)]
-            after_fence_read: None,
         };
         run_claimed_revoke(self.store()?, &self.client, &mut hooks).await
     }
