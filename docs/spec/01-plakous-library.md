@@ -807,8 +807,8 @@ and checkpoint digests, not decoded records or recovery semantics.
 The runtime schema is independent of SQLite and portable export versions
 (chapter 00). The merged product store holds product session and tree state,
 not canonical runtime authority (chapter 02, Section 2.2). The product key
-is `r28.e39.p40`, derived from schema, format cut and product generation in
-`bin/plakd/src/home/state.rs`; an in-place encoding bump does not move it.
+is `r28.e39.p40`, derived from schema, format cut and product generation; an
+in-place encoding bump does not move it.
 
 Native runtime uses one blocking actor/connection, never async-worker SQLite.
 `SessionBackend::memory` runs the same engine on a private `:memory:`
@@ -4589,7 +4589,7 @@ completion is reported automatically. Daemons retain work across quit
 (including escalated quit), same-build restart and upgrade; otherwise release
 stops it. Explicit stop, attempt end and hard cap also stop it. `process_wait`
 and `process_stop` do not repeat that sentence. Compilation and admission use the bound JobConfig; reconstruction
-uses the restored values. 
+uses the restored values.
 
 Literal processes keep their 300-second execution duration. A session keeps a
 bounded window of its newest output (the environment's combined output limit,

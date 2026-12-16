@@ -103,13 +103,14 @@ and checks retained attach, gap repair, and draft replay.
 
 `Line` admits through one storage admission (app `line`) that covers the line
 tables and the object protocol kernel, then takes its session store over.
-Its storage is revision 3, which adds the runner tables (rev 2) and mid-turn
-steer queue (`line_steer`, rev 3); revision-1 and revision-2 stores migrate in
-place at admission. Revision 3 is a rollback barrier for builds that read only
-revision 2 or earlier; Home storage is revision 3 (adding `home_session_override`,
-`home_usage_event`, and `home_blob` in place from rev 1, then `home_history_turn`,
-its FTS5 index `home_history_fts` and the read-only views `sessions_v`,
-`history_turns_v` and `usage_events_v` from rev 2). The session store keeps
+Its storage is revision 8 (`LINE_STORE_REVISION`, whose comment lists what
+each revision adds); earlier stores migrate in place at admission, and each
+revision is a rollback barrier for builds that read only older ones. Home
+storage is revision 5: revision 2 adds `home_session_override`,
+`home_usage_event` and `home_blob`; revision 3 adds `home_history_turn`, its
+FTS5 index `home_history_fts` and the read-only views `sessions_v`,
+`history_turns_v` and `usage_events_v`; revision 4 records when a control
+request settled; revision 5 keeps the lines' MCP tool listings. The session store keeps
 its own lease admission. Admission fails closed without the
 `GATEWAY_KEY` secret. Its runner host instance is `<object key>:<generation>`.
 The object is named `line:<line id>`, where the line id is the genesis branch
@@ -535,10 +536,9 @@ trial. The offline proof does not qualify any VPC deployment.
 
 ## Schema migrations
 
-`Home` durable object storage upgrades in place from revision `2` to revision
-`3` to add the `home_history_turn` table, `home_history_fts` FTS5 index, and
-read-only history views (`sessions_v`, `history_turns_v`, `usage_events_v`).
-Revision `3` is **forward-only**: once a `Home` object activates on a revision-3
-Worker, older revision-2 Workers refuse to open its storage until rolled forward
-again. Keep a settings export before deploying a schema bump.
+`Home` durable object storage upgrades in place from any earlier revision to
+revision `5`; `Line` storage, to revision `8`. Each bump is **forward-only**:
+once an object activates on a newer Worker, an older Worker that reads only an
+earlier revision refuses to open its storage until rolled forward again. Keep
+a settings export before deploying a schema bump.
 

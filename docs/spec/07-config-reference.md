@@ -1,9 +1,7 @@
 # Configuration reference
 
-Code owns the schema and rendering: see `CONFIG_KEYS` and `CONFIG_SECTION_DOCS`
-in `bin/plakd/src/product_config/keys.rs` and `TEMPLATE_FIELD_DOCS` in
-`bin/plakd/src/product_config/templates.rs`. The pinned tables below match
-code. Usage belongs in the [configuration guide](../user-guide/configuration.md).
+The pinned tables below are the schema. A hosted home reads its settings
+document through `crates/hosting/plakd-wire-types/src/hosted_settings.rs`. Usage belongs in the [configuration guide](../user-guide/configuration.md).
 
 ## 1. Files and discovery
 
@@ -37,8 +35,9 @@ credential and budget, never a sibling slot; bare defaults keep their stored
 spelling. See chapter 02 §§2, 4.6 for backup, host install and startup, and
 chapter 04 §§2.9, 4.6–4.7 for distinct runner and host authority.
 
-Host auto-start uses only the curated `INPUTS` in
-`bin/plakd/src/environment.rs` and the selected public home. It never
+Runner auto-start uses only the variables
+`crates/hosting/plakd-runner/src/environment.rs` reads and the selected
+public home. It never
 forwards API-key or proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
 `NO_PROXY`, `ALL_PROXY`, including lowercase), which can carry credentials.
 `SYSTEMD_UNIT_PATH` is only for unit lookup; test-hooks builds add only
@@ -484,7 +483,7 @@ create a commented defaults-following template only if absent.
 
 ## 8. Shipped presets
 
-`bin/plakd/presets/` owns the embedded profiles. Each has a root, worker,
+`docs/reference-config/agents/` records the shipped profiles. Each has a root, worker,
 reviewer and researcher; only the root delegates by default. Reviewers use
 `read-execute`: no dedicated file-edit tools, but no process sandbox.
 Researcher tools use the route's enabled retrieval plus `fetch_url`

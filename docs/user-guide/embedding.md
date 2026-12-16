@@ -2,6 +2,9 @@
 
 Plakous is an embeddable single-agent library. The Plak host, `plak-gateway` and
 `plak-runner` are built on it. Depend on `plakous` from crates.io, or on a source checkout by path.
+The `codemode` engines, djs and micro-monty, are Git pins in this release, so
+until crates.io publication resumes a program that enables `codemode` (or
+`full`) depends on `plakous` by path or Git.
 Use Rust **1.100.0** or later and edition **2024**. Supported platforms are Linux
 x86_64 musl and Apple Silicon macOS.
 

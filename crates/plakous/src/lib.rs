@@ -1613,35 +1613,28 @@ pub mod openrouter {
 /// driver. Consumers may describe, register, and implement tools, but cannot
 /// mint an admitted invocation or participate in durable effect arbitration.
 ///
-/// ```compile_fail
+/// The process tools' dispatch is private: a consumer cannot start a
+/// process as `bash` does, nor poll or stop one as `process_wait` and
+/// `process_stop` do.
+///
+/// ```compile_fail,E0624
 /// # use plakous::tools::{ExecutionEnvironment, OperationContext, ProcessSessionTools};
 /// # let environment: &ExecutionEnvironment = todo!();
 /// # let control: OperationContext = todo!();
-/// ProcessSessionTools::posix_sh().unwrap().exec_command(
-///     environment,
-///     r#"{"cmd":"true"}"#,
-///     control,
-/// );
+/// let _ = ProcessSessionTools::posix_sh().unwrap().start_canonical(environment, todo!(), control);
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0624
+/// # use plakous::tools::{ExecutionEnvironment, OperationContext, ProcessSessionTools};
+/// # let environment: &ExecutionEnvironment = todo!();
+/// # let control: &OperationContext = todo!();
+/// let _ = ProcessSessionTools::poll_canonical(environment, todo!(), control);
+/// ```
+///
+/// ```compile_fail,E0624
 /// # use plakous::tools::{ExecutionEnvironment, ProcessSessionTools};
 /// # let environment: &ExecutionEnvironment = todo!();
-/// ProcessSessionTools::posix_sh().unwrap().write_stdin(
-///     environment,
-///     r#"{"session_id":1}"#,
-/// );
-/// ```
-///
-/// ```compile_fail
-/// # use plakous::tools::{ExecutionEnvironment, OperationContext, ProcessSessionTools};
-/// # let environment: &ExecutionEnvironment = todo!();
-/// # let control: OperationContext = todo!();
-/// ProcessSessionTools::posix_sh().unwrap().run_terminal_cmd(
-///     environment,
-///     r#"{"command":"true"}"#,
-///     control,
-/// );
+/// let _ = ProcessSessionTools::terminate_canonical(environment, todo!());
 /// ```
 pub mod tools {
     #[cfg(feature = "coding-tools")]

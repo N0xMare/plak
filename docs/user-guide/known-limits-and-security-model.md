@@ -75,5 +75,6 @@ values matter in a long session, write them to a file the later steps read.
 
 ## Home storage upgrades are forward-only
 
-Home storage revision 3 cannot be read by an older Worker. A deploy that
+Home storage revision 5 and Line storage revision 8 cannot be read by an
+older Worker. A deploy that
 upgrades it cannot be rolled back; keep a settings export before deploying.

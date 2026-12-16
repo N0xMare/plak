@@ -302,7 +302,7 @@ AUTHORITY_NEGATIVE_BINS = (
 AUTHORITY_NEGATIVE_IMPORTS = {
     "tools_runtime": "use plakous_tools::{ToolRuntime, ToolScheduler};",
     "tools_internal_process_dispatch": (
-        "use plakous_tools::internal::{exec_command, run_terminal_cmd, write_stdin};"
+        "use plakous_tools::internal::{bash, process_stop, process_wait};"
     ),
     "facade_tools_runtime": "use plakous::tools::{ToolRuntime, ToolScheduler};",
     "agent_tool_runtime": "use plakous_agent::{ToolRuntime, ToolScheduler};",

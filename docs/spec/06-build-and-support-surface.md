@@ -370,9 +370,12 @@ reflect the exact built protocol.
 
 ### 7.1 Rules
 
-Build locked. crates.io is the only registry; no Git source is approved.
-A future exception requires immutable revision, provenance and §7.3
-review. Deny yanked/vulnerable versions and wildcards except versionless
+Build locked. crates.io is the only registry. The one approved Git
+exception is the Code Mode engines, `djs-core`, `djs-prelude` and
+`micro-monty`, pinned to immutable revisions in the workspace manifest; while
+they stay Git pins, `plakous` with `codemode` builds only as a path or Git
+dependency, and crates.io publication waits until the engines publish. Any
+other exception requires immutable revision, provenance and §7.3 review. Deny yanked/vulnerable versions and wildcards except versionless
 repository-only path edges. Material duplicate-version costs need release
 justification. Run the dependency audit for dependency changes. Provider
 SDKs are references/oracles, not production dependencies. The hosted

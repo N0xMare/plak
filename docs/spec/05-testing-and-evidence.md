@@ -726,11 +726,10 @@ same name.
 
 The shipped default — an empty `[roster] working_set` and no `[root] agent` —
 remains in force when no config file exists, so these scenarios never change
-default behavior. `bin/plakd/tests/integration/product_config_fixtures.rs` loads
-every scenario directory offline, so a schema change breaks the examples rather
-than silently rotting them. Each scenario's `config.toml` opens with a comment
-that names it and describes the configuration; the same test requires that
-name and refuses a scenario pinning `gpt-5.3-codex-spark` or `gpt-5.4-mini`.
+default behavior. Each scenario's `config.toml` opens with a comment that names
+it and describes the configuration, and no scenario pins
+`gpt-5.3-codex-spark` or `gpt-5.4-mini`. No offline test loads them since the
+native loader was retired, so a schema change must update them by hand.
 
 ## 5. Known flaky classes
 

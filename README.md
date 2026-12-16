@@ -98,8 +98,8 @@ the versioned export document, not another build's native stores.
   [security policy](.github/SECURITY.md).
 
 The host lives in [`deploy/cloudflare/host/`](deploy/cloudflare/host/) over
-[`crates/hosting/plakd-core/`](crates/hosting/plakd-core/); the gateway and
-runner binaries in [`bin/`](bin/); libraries in [`crates/`](crates/), with the
+[`crates/hosting/plakd-core/`](crates/hosting/plakd-core/); the `plak` CLI,
+gateway and runner binaries in [`bin/`](bin/); libraries in [`crates/`](crates/), with the
 public facade in
 [`crates/plakous/`](crates/plakous/). [`tests/`](tests/) contains offline
 integration and consumer contracts. [`tools/`](tools/) supplies build, gate,
