@@ -44,7 +44,9 @@ the optional preview environment uses the same names with `PLAK_PREVIEW_`:
                          session in memory for the next turn: 600000 when
                          unset, at most 840000, 0 releases it at once
     HOME_TEST_HOOKS      preview only: `enabled` allows staged runner pins
-    ACCESS_BROWSER_SERVICE_CLIENT_ID  preview only: one scripted wire client
+    ACCESS_BROWSER_SERVICE_CLIENT_ID  optional Access service-token client ID
+                         admitted as the browser principal service:<id>,
+                         for the `plak` CLI and other scripted wire clients
 
 `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` come from the process
 environment, as Wrangler reads them.
@@ -101,9 +103,8 @@ def settings(values: dict[str, str], environment: str) -> dict[str, str] | None:
     if not found.get("NAME"):
         sys.exit(f"{prefix}NAME is required")
     if environment == "production":
-        for name in ("HOME_TEST_HOOKS", "ACCESS_BROWSER_SERVICE_CLIENT_ID"):
-            if name in found:
-                sys.exit(f"{prefix}{name} is allowed only in the preview environment")
+        if "HOME_TEST_HOOKS" in found:
+            sys.exit(f"{prefix}HOME_TEST_HOOKS is allowed only in the preview environment")
     return found
 
 

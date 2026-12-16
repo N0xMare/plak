@@ -51,8 +51,8 @@ async function assertAccess(request, env, admin, fetchKeys) {
     const otherAudience = admin ? browserAudience : adminAudience;
     let principal;
     const claims = await verifyAccess(request, env.ACCESS_ISSUER, (claims, audiences) => {
-        // A preview deployment may name one service token that acts as a browser
-        // principal, for scripted wire clients. Production leaves it unset.
+        // A deployment may name one service token that acts as a browser
+        // principal, for the `plak` CLI and other scripted wire clients.
         const serviceBrowser = !admin && !!env.ACCESS_BROWSER_SERVICE_CLIENT_ID
             && claims.common_name === env.ACCESS_BROWSER_SERVICE_CLIENT_ID && !claims.email;
         principal = admin ? claims.common_name

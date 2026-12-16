@@ -18,7 +18,7 @@ def check_assets(config: dict) -> None:
         raise ValueError('every assets block requires not_found_handling = "single-page-application"')
 
 
-PREVIEW_ONLY = ("HOME_TEST_HOOKS", "ACCESS_BROWSER_SERVICE_CLIENT_ID")
+PREVIEW_ONLY = ("HOME_TEST_HOOKS",)
 # The self-hosted local host's bindings (local/plak-local.capnp). No Cloudflare
 # environment may name them, even though its entry ignores them.
 LOCAL_ONLY = ("PLAK_LOCAL_MODE", "LOCAL_PRINCIPAL", "LOCAL_ADMIN_TOKEN", "LOCAL_BROWSER_TOKEN")

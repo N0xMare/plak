@@ -71,6 +71,9 @@ class HostConfigTests(unittest.TestCase):
         self.assertEqual(self.check('[env.preview.vars]\nHOME_TEST_HOOKS = "1"\n').returncode, 0)
         refused = self.check('[env.production.vars]\nHOME_TEST_HOOKS = "1"\n')
         self.assertIn("allowed only in the preview environment", refused.stderr)
+        # Production admits the `plak` CLI's Access service token.
+        cli = self.check('[env.production.vars]\nACCESS_BROWSER_SERVICE_CLIENT_ID = "svc"\n')
+        self.assertEqual(cli.returncode, 0, cli.stderr)
         with self.assertRaisesRegex(ValueError, "LOCAL_BROWSER_TOKEN"):
             CONFIG.check_vars({"vars": {"LOCAL_BROWSER_TOKEN": "x"}}, preview=True)
 

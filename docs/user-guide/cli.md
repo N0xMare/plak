@@ -37,7 +37,7 @@ For a Cloudflare host, use an Access service token: its client ID and secret
 on two lines of a `0600` file given with `--access-file`, or, for a host added
 with `--access-env`, in `PLAK_ACCESS_CLIENT_ID` and `PLAK_ACCESS_CLIENT_SECRET`. The host admits a
 service token as a browser principal only when the deployment names it in
-`ACCESS_BROWSER_SERVICE_CLIENT_ID`, which only a preview deployment may do
+`ACCESS_BROWSER_SERVICE_CLIENT_ID`
 (see [Configuration](configuration.md#deployment-variables)). The principal is
 then `service:<client id>`, and the settings document must list it.
 

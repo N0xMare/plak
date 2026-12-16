@@ -262,13 +262,14 @@ updates; the tool has no immediate option.
     python3 deploy/cloudflare/host/deploy.py secrets ~/host.env ~/host/wrangler.toml --env preview
     python3 deploy/cloudflare/host/deploy.py deploy  ~/host.env ~/host/wrangler.toml --env preview
 
-The `preview` environment may set two test-only knobs that `check-config.py`
+The `preview` environment may set one test-only knob that `check-config.py`
 refuses elsewhere: `HOME_TEST_HOOKS=enabled` lets the owner stage a runner
 pin without pairing proof (`PUT /admin/test/runner-pins/<name>`), for
-sessions that never reach a runner; `ACCESS_BROWSER_SERVICE_CLIENT_ID`
-lets one Access service token act as the browser principal
-`service:<client id>` for a scripted wire client. Both still require the
-Access assertion and, for the wire, the Home allowlist.
+sessions that never reach a runner. Any environment may set
+`ACCESS_BROWSER_SERVICE_CLIENT_ID`, which lets one Access service token act
+as the browser principal `service:<client id>` for the `plak` CLI or another
+scripted wire client. It still requires the Access assertion and, for the
+wire, the Home allowlist.
 
 ## Self-hosted local mode
 
