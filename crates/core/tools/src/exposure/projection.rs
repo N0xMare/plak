@@ -872,27 +872,34 @@ impl ToolProjectionMap {
                 let input_schema = entry.input_schema().ok_or_else(|| {
                     registration_error("structured projection is missing its input schema")
                 })?;
-                input_schema
-                    .parse_instance(request.raw_arguments())
-                    .map_err(|error| {
-                        if let Some(fields) =
-                            missing_required_fields(input_schema, request.raw_arguments())
-                        {
-                            return ToolRuntimeError::new(
+                let parsed = match input_schema.parse_instance(request.raw_arguments()) {
+                    Ok(valid) => valid,
+                    Err(error) => {
+                        if let Some(coerced) = crate::schema::try_coerce_instance(
+                            input_schema,
+                            request.raw_arguments(),
+                        ) {
+                            coerced
+                        } else {
+                            if let Some(fields) =
+                                missing_required_fields(input_schema, request.raw_arguments())
+                            {
+                                return Err(ToolRuntimeError::new(
+                                    ToolRuntimeErrorKind::InvalidArguments,
+                                    format!(
+                                        "projected tool input is missing required fields: {fields}"
+                                    ),
+                                ));
+                            }
+                            return Err(ToolRuntimeError::from_sensitive_source(
                                 ToolRuntimeErrorKind::InvalidArguments,
-                                format!(
-                                    "projected tool input is missing required fields: {fields}"
-                                ),
-                            );
+                                "projected tool input violates its V2 contract",
+                                &error,
+                            ));
                         }
-                        ToolRuntimeError::from_sensitive_source(
-                            ToolRuntimeErrorKind::InvalidArguments,
-                            "projected tool input violates its V2 contract",
-                            &error,
-                        )
-                    })?
-                    .value()
-                    .clone()
+                    }
+                };
+                parsed.value().clone()
             }
             ProjectedToolPresentationV2::CustomUtf8 { input, .. } => {
                 input.validate(request.raw_arguments()).map_err(|error| {

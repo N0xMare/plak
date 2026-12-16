@@ -4621,7 +4621,12 @@ preemption, not repeat holds. A canonical
 single-id `wait_for_exit=true` selects exit observation even when
 `read_so_far=false`: it waits for exit, preemption or its requested ceiling,
 then reports a bounded output tail. This is an intended canonical projection
-change for every host, including hosts without completion notices. Output
+change for every host, including hosts without completion notices. When
+`ProcessPackConfig::minimize_output` is enabled (off by default), finished,
+unpiped foreground starts on a host with a jobs root compress noisy dev-tool
+output (`cargo`, `pytest`, `git`, `npm`/`vitest`/`eslint`) while spilling the
+full un-minimized output through `JoinedProcessSessions::spill_output` and
+appending a `full output:` path notice. Output
 (including cursor progress in another observation), nonempty writes, stdin Close
 or exit reset the per-process counter. A preempted first poll does not earn a
 repeat hold: quiet counts advance only at the deadline, ceiling or another
@@ -5632,9 +5637,12 @@ the mask is sized by and owns the turn's one recovery; never on capacity or
 segment pressure; and never for a manual compaction, which asks for a summary.
 It runs only when anchored occupancy, with any pending prompt, has reached the
 trigger. Across the whole history, oldest first, it masks completed text-only
-tool results of at least 1 KiB outside the ten newest results and the
-unanswered batch, choosing the shallowest depth that lands the successor and
-pending prompt at or below 75% of the trigger. It adds no harness note; each
+tool results of at least 1 KiB — plus smaller superseded cold file reads
+(subsumed by a later read or invalidated by a later edit/write of the same
+path) when the call-ID placeholder shrinks them — outside the ten newest
+results and the unanswered batch, choosing the shallowest depth that lands the
+successor and pending prompt at or below 75% of the trigger. It adds no harness
+note; each
 placeholder names the call ID and says the original may be inspected by call ID
 where session history tools exist. When it lands it commits as a placeholder
 pass and nothing is paid; otherwise it publishes nothing and the paid rungs

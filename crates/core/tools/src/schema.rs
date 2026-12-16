@@ -298,6 +298,24 @@ fn coerced(
     Ok(coerced)
 }
 
+/// Attempts unambiguous schema-guided coercion for a V2-projected tool payload
+/// that failed exact `parse_instance` validation, returning `None` if the input
+/// is not valid `SemanticJsonV1` or still fails `schema` after coercion.
+pub(crate) fn try_coerce_instance(
+    schema: &PortableToolSchemaV2,
+    raw: &str,
+) -> Option<SemanticJsonV1> {
+    let semantic = SemanticJsonV1::parse(raw).ok()?;
+    let document = schema.document().value();
+    let mut value = semantic.value().as_ref().clone();
+    if !coerce(document, &mut value) {
+        return None;
+    }
+    let coerced = SemanticJsonV1::from_value(value).ok()?;
+    schema.validate(&coerced).ok()?;
+    Some(coerced)
+}
+
 fn rejection(schema: &Value, input: &Value) -> ToolRuntimeError {
     arguments(
         numeric_bound_hint(schema, input)
