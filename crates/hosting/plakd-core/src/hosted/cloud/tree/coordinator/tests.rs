@@ -2300,6 +2300,108 @@ fn start_prompts_name_the_childs_composition_and_machine() {
     );
 }
 
+/// A `plakous-default` card on an OpenAI API row its line binds to
+/// JavaScript Code Mode is told to submit from a cell in its first Start,
+/// before its line has reported a presentation; a Direct row is not.
+#[test]
+fn a_first_start_follows_the_api_rows_tool_mode() {
+    use crate::orchestration::epoch::BindHints;
+    use plakd_wire_types::selection::CompositionSelection;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    let mut roster = RosterInput::test_working_set("fixture-tuple");
+    roster.bind_hints = BindHints::from_names(&[RosterInput::TEST_ACCOUNT, "openai"], &[]);
+    for (template, model) in [("review", "gpt-6.2-sol"), ("explore", "gpt-5.5")] {
+        let name = crate::orchestration::protocol::TemplateName::parse(template).unwrap();
+        let card = roster.templates.get_mut(&name).unwrap();
+        card.account = "openai".to_owned();
+        card.tuple_id = model.to_owned();
+        card.composition = Some(CompositionSelection::FollowCatalog);
+    }
+    create_with(&tree, None, roster);
+    drain(&tree, dir, 10);
+    for (seq, template, agent, code_mode) in
+        [(1, "review", "c1", true), (2, "explore", "c2", false)]
+    {
+        let request = SpawnAgentRequest::test_named(template, Tier::ReadOnly, "read", "read it");
+        let spawned = tool(&tree, seq, template, TopologyTool::SpawnAgent(request));
+        assert_eq!(refusal(&spawned), "", "{spawned:?}");
+        drain(&tree, dir, 100);
+        let line = line_for_node(ID, agent).unwrap();
+        let start = effects(&tree, 100)
+            .into_iter()
+            .find(|effect| effect.line_id == line && effect.command.kind == AgentCommandKind::Start)
+            .unwrap_or_else(|| panic!("{agent} has a Start"))
+            .command
+            .text;
+        assert_eq!(
+            start.contains("await tools.submit_result("),
+            code_mode,
+            "{start}"
+        );
+        assert_eq!(
+            start.contains("call submit_result with"),
+            !code_mode,
+            "{start}"
+        );
+    }
+}
+
+/// A Codex row's tool mode is its live catalog's, which only a line reads:
+/// a `plakous-default` child's first Start follows what another line on
+/// the row reported presenting, and is Direct before any has.
+#[test]
+fn a_first_start_follows_what_a_line_on_its_row_presented() {
+    use crate::orchestration::epoch::BindHints;
+    use plakd_wire_types::selection::CompositionSelection;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    let mut roster = RosterInput::test_working_set("fixture-tuple");
+    roster.bind_hints = BindHints::from_names(&[RosterInput::TEST_ACCOUNT, "codex"], &[]);
+    for template in ["review", "explore"] {
+        let name = crate::orchestration::protocol::TemplateName::parse(template).unwrap();
+        let card = roster.templates.get_mut(&name).unwrap();
+        card.account = "codex".to_owned();
+        card.tuple_id = "gpt-6.2-sol".to_owned();
+        card.composition = Some(CompositionSelection::FollowCatalog);
+    }
+    create_with(&tree, None, roster);
+    drain(&tree, dir, 10);
+    let read = SpawnAgentRequest::test_named("review", Tier::ReadOnly, "read", "read it");
+    tool(&tree, 1, "review", TopologyTool::SpawnAgent(read));
+    drain(&tree, dir, 100);
+    let start = tree.alarm(100).unwrap().remove(0);
+    let first: CommandEffect = decode(&start.envelope.body).unwrap();
+    assert!(
+        first.command.text.contains("call submit_result with"),
+        "{}",
+        first.command.text
+    );
+    tree.acknowledge(&fake_line(dir, &start, true, false), 100)
+        .unwrap();
+    let mut reported = facts("c1", 1, vec![accepted(&first.command.command_id, turn(1))]);
+    if let TreeRequest::Facts(facts) = &mut reported {
+        facts.presentation = Some("code-mode-js".to_owned());
+    }
+    send(&tree, &line_object(&first.line_id), 1, reported, 100);
+    let explore = SpawnAgentRequest::test_named("explore", Tier::ReadOnly, "look", "look");
+    let spawned = tool(&tree, 2, "explore", TopologyTool::SpawnAgent(explore));
+    assert_eq!(refusal(&spawned), "", "{spawned:?}");
+    drain(&tree, dir, 100);
+    let line = line_for_node(ID, "c2").unwrap();
+    let second = effects(&tree, 100)
+        .into_iter()
+        .find(|effect| effect.line_id == line && effect.command.kind == AgentCommandKind::Start)
+        .unwrap()
+        .command
+        .text;
+    assert!(second.contains("await tools.submit_result("), "{second}");
+}
+
 fn status(
     tree: &TreeCoordinator<NativeDatabase>,
     id: &str,

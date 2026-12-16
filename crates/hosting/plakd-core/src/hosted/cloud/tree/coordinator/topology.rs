@@ -1104,7 +1104,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// The composition a child's line presents: its card's choice when the
     /// card names one, otherwise what its line reported resolving
-    /// `plakous-default` to, otherwise Direct.
+    /// `plakous-default` to. Before the line reports, as for a child's
+    /// first Start, a `plakous-default` card resolves as another line on
+    /// the same account and row that follows the catalog reported, which
+    /// covers a Codex row whose mode only its live catalog holds; failing
+    /// that, by the API row's tool mode, as a line on a route that reads no
+    /// authenticated catalog resolves it.
     fn child_composition(
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
@@ -1112,26 +1117,74 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     ) -> Result<crate::hosted::binding::CompositionSelection> {
         use crate::hosted::binding::CompositionSelection;
         let node = tree.node(id).map_err(topology_error)?;
-        let card = node.template.as_ref().and_then(|template| {
-            tree.epoch_of(id)
-                .and_then(|epoch| epoch.binding(template))
-                .and_then(|card| card.composition)
-                .map(CompositionSelection::from)
-        });
+        let card = Self::card_composition(tree, id);
         if let Some(chosen) = card.filter(|chosen| *chosen != CompositionSelection::FollowCatalog) {
             return Ok(chosen);
         }
-        let presented = match Self::conversation(tx, tree, id)? {
-            Some(conversation) => ProductTransaction::new(tx, tree)
-                .views(&conversation)?
-                .and_then(|views| views.state.effective_presentation)
-                .and_then(|presentation| {
-                    plakd_wire_types::CompositionSelection::parse(&presentation)
-                })
-                .map(CompositionSelection::from),
-            None => None,
+        if let Some(presented) = Self::presented(tx, tree, id)? {
+            return Ok(presented);
+        }
+        if card != Some(CompositionSelection::FollowCatalog) {
+            return Ok(CompositionSelection::Direct);
+        }
+        for (peer, row) in tree.nodes() {
+            if peer == id || row.account != node.account || row.tuple_id != node.tuple_id {
+                continue;
+            }
+            let follows = if *peer == tree.root_agent_id {
+                let session = ProductTransaction::new(tx, tree).root_session_id()?;
+                ProductTransaction::new(tx, tree)
+                    .session(&session)?
+                    .is_some_and(|session| {
+                        session.composition == CompositionSelection::FollowCatalog
+                    })
+            } else {
+                Self::card_composition(tree, peer) == Some(CompositionSelection::FollowCatalog)
+            };
+            if follows && let Some(presented) = Self::presented(tx, tree, peer)? {
+                return Ok(presented);
+            }
+        }
+        let code_mode = node
+            .account
+            .parse::<crate::hosted::account::AccountRef>()
+            .is_ok_and(|account| {
+                crate::hosted::line_settings::api_row_mode(account.vertical(), &node.tuple_id)
+                    == plakous::subscriptions::NativeToolMode::CodeModeOnly
+            });
+        Ok(if code_mode {
+            CompositionSelection::CodeModeJs
+        } else {
+            CompositionSelection::Direct
+        })
+    }
+
+    /// The composition `id`'s template card names, if any.
+    fn card_composition(
+        tree: &ProductAgentTree,
+        id: &str,
+    ) -> Option<crate::hosted::binding::CompositionSelection> {
+        let template = tree.nodes().get(id)?.template.as_ref()?;
+        tree.epoch_of(id)
+            .and_then(|epoch| epoch.binding(template))
+            .and_then(|card| card.composition)
+            .map(crate::hosted::binding::CompositionSelection::from)
+    }
+
+    /// The composition `id`'s line reported presenting, once it has.
+    fn presented(
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        id: &str,
+    ) -> Result<Option<crate::hosted::binding::CompositionSelection>> {
+        let Some(conversation) = Self::conversation(tx, tree, id)? else {
+            return Ok(None);
         };
-        Ok(presented.unwrap_or(CompositionSelection::Direct))
+        Ok(ProductTransaction::new(tx, tree)
+            .views(&conversation)?
+            .and_then(|views| views.state.effective_presentation)
+            .and_then(|presentation| plakd_wire_types::CompositionSelection::parse(&presentation))
+            .map(crate::hosted::binding::CompositionSelection::from))
     }
 
     pub(super) fn dispatch_child_start(
