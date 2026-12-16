@@ -2126,6 +2126,65 @@ fn a_schema_child_submits_its_object_without_a_token_once() {
     assert_eq!(output_json(&tree, "c1"), r#"{"ok":true}"#);
 }
 
+/// A closed child's receipts are pruned, but its submitted object is the
+/// attempt's result and survives the prune and a reopen.
+#[test]
+fn a_submitted_result_survives_pruning_and_reopen() {
+    use super::waits::prune_closed_receipts;
+    use crate::orchestration::protocol::{NodeStatus, SubmitResultRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let request = SpawnAgentRequest::test_named("review", Tier::ReadOnly, "read", "read it");
+    let (child, start) = running(&tree, dir, 110, TopologyTool::SpawnAgent(request));
+    let submitted = send(
+        &tree,
+        &child,
+        2,
+        child_call(
+            1,
+            "submit",
+            TopologyTool::SubmitResult(SubmitResultRequest {
+                output: json!({"ok": true}),
+            }),
+        ),
+        120,
+    )
+    .settlement;
+    assert_eq!(refusal(&submitted), "", "{submitted:?}");
+    send(
+        &tree,
+        &child,
+        3,
+        says_and_ends("c1", 2, &start.command.command_id, turn(1), "submitted"),
+        121,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Completed);
+    tool(&tree, 2, "close", stop(StopMode::Close));
+    drain(&tree, dir, 130);
+    assert_eq!(status(&tree, "c1"), NodeStatus::Closed);
+    let kinds = |tree: &TreeCoordinator<NativeDatabase>| {
+        tree.store
+            .update_with(|_, rows| {
+                prune_closed_receipts(rows);
+                Ok(rows
+                    .operations()
+                    .values()
+                    .filter(|record| record.caller_agent_id == "c1")
+                    .map(|record| record.tool_name.clone())
+                    .collect::<Vec<_>>())
+            })
+            .unwrap()
+    };
+    assert_eq!(kinds(&tree), ["submitted"]);
+    let tree = reopen(dir, 140);
+    assert_eq!(kinds(&tree), ["submitted"]);
+    assert_eq!(output_json(&tree, "c1"), r#"{"ok":true}"#);
+}
+
 #[test]
 fn a_settled_child_closes_the_work_it_left_running() {
     use crate::orchestration::protocol::NodeStatus;

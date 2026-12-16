@@ -298,6 +298,25 @@ impl Fixture {
 
     /// A tree over `repo`, its root line created.
     fn over(repo: tempfile::TempDir) -> (Self, TreeCoordinator<NativeDatabase>) {
+        Self::with_roster(repo, RosterInput::test_working_set("fixture-tuple"))
+    }
+
+    /// A tree whose orchestrator may fork mutating children of its own.
+    fn deep() -> (Self, TreeCoordinator<NativeDatabase>) {
+        let mut roster = RosterInput::test_working_set("fixture-tuple");
+        roster.bounds.max_depth = 2;
+        for binding in roster.templates.values_mut() {
+            if binding.template == "orchestrate" {
+                binding.max_tier = Tier::Mutate;
+            }
+        }
+        Self::with_roster(git_repo(), roster)
+    }
+
+    fn with_roster(
+        repo: tempfile::TempDir,
+        roster: RosterInput,
+    ) -> (Self, TreeCoordinator<NativeDatabase>) {
         let dir = tempfile::tempdir().unwrap();
         let path = repo.path().canonicalize().unwrap();
         let effects = Arc::new(Mutex::new(Vec::new()));
@@ -324,9 +343,7 @@ impl Fixture {
             settings_revision: 1,
             profile: TreeProfile {
                 name: None,
-                epoch: OrchestrationSnapshot::freeze(RosterInput::test_working_set(
-                    "fixture-tuple",
-                )),
+                epoch: OrchestrationSnapshot::freeze(roster),
                 composition: crate::hosted::binding::CompositionSelection::default(),
             },
             runner: RunnerDisplay {
@@ -1019,6 +1036,76 @@ fn interrupting_a_sealing_child_keeps_its_result() {
                 .any(|body| body.contains(sealed.as_str())),
             "the result names its candidate"
         );
+    });
+}
+
+/// A child that settles while a child it forked is still sealing closes
+/// that child: the seal still records the candidate, and nothing is left
+/// open.
+#[test]
+fn a_settled_parent_closes_a_sealing_child_cleanly() {
+    local(async {
+        let (fixture, tree) = Fixture::deep();
+        let host = fixture.host(&tree, 100);
+        let lead = SpawnAgentRequest::test_named("orchestrate", Tier::Mutate, "lead", "split it")
+            .freeform();
+        let body = fixture.call(&tree, "lead", TopologyTool::SpawnAgent(lead));
+        let lead = body["result"]["agent_id"].as_str().unwrap().to_owned();
+        drain(&tree, &fixture.dir, 100);
+        drain(&tree, &fixture.dir, 100);
+        let start = rows(&tree, |rows| {
+            rows.commands()
+                .values()
+                .find(|command| {
+                    command.recipient == lead && command.kind == AgentCommandKind::Start
+                })
+                .unwrap()
+                .command_id
+                .clone()
+        });
+        let line = line_object(&line_for_node(ID, &lead).unwrap());
+        send(
+            &tree,
+            &line,
+            1,
+            facts(&lead, 1, vec![accepted(&start, turn(1))]),
+            100,
+        );
+        let mut request =
+            SpawnAgentRequest::test_named("implement", Tier::Mutate, "one", "edit SEED.txt as one");
+        request.workspace = SpawnWorkspace::Fork;
+        let spawned = send(
+            &tree,
+            &line,
+            2,
+            child_call(1, "fork", TopologyTool::SpawnAgent(request)),
+            100,
+        )
+        .settlement;
+        let Settlement::Applied(body) = &spawned else {
+            panic!("{spawned:?}")
+        };
+        let child = body["result"]["agent_id"].as_str().unwrap().to_owned();
+        settle_stages(&tree, &host).await;
+        assert_eq!(
+            run_child(&fixture, &tree, &child, 2, "one\n", 100),
+            NodeStatus::Sealing
+        );
+        send(
+            &tree,
+            &line,
+            3,
+            says_and_ends(&lead, 2, &start, turn(1), "done early"),
+            100,
+        );
+        assert_eq!(status(&tree, &lead), NodeStatus::Completed);
+        assert_eq!(status(&tree, &child), NodeStatus::Closed);
+        assert_eq!(open_stages(&tree).len(), 1, "the seal is still open");
+        settle_stages(&tree, &host).await;
+        drain(&tree, &fixture.dir, 200);
+        assert_eq!(status(&tree, &child), NodeStatus::Closed);
+        assert_eq!(status(&tree, &lead), NodeStatus::Completed);
+        candidate(&tree, &child);
     });
 }
 
