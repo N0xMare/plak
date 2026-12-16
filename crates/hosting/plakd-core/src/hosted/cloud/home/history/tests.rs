@@ -191,7 +191,7 @@ fn revision_two_home_migrates_in_place_without_losing_data() {
         ] {
             sql.run(statement, &[])?;
         }
-        super::super::tests::undo_revision_four(sql)?;
+        super::super::tests::undo_since_revision_four(sql)?;
         sql.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(2)])?;
         Ok(())
     });
@@ -199,7 +199,7 @@ fn revision_two_home_migrates_in_place_without_losing_data() {
     let migrated = Home::open(&db, "ignored", 10).unwrap();
     assert_eq!(
         (migrated.id(), migrated.schema_revision()),
-        ("prod-home", 4)
+        ("prod-home", 5)
     );
     let listed = ok(call(&db, &migrated, "sessions_list", json!({})));
     assert_eq!(listed["sessions"][0]["session_id"], "old");
@@ -225,7 +225,7 @@ fn revision_two_home_migrates_in_place_without_losing_data() {
     ));
     assert_eq!(found["matches"][0]["session_id"], "old");
     // A reopen validates the migrated catalog, FTS5 shadow tables included.
-    assert_eq!(Home::open(&db, "ignored", 11).unwrap().schema_revision(), 4);
+    assert_eq!(Home::open(&db, "ignored", 11).unwrap().schema_revision(), 5);
 }
 
 #[test]

@@ -27,6 +27,7 @@ mod admission;
 mod capabilities;
 mod composition_markers;
 mod context;
+pub mod deferred;
 mod durable;
 mod environment;
 mod error;
@@ -52,6 +53,10 @@ pub use admission::*;
 pub use capabilities::*;
 pub use composition_markers::*;
 pub use context::*;
+pub use deferred::{
+    DeferredCatalog, DeferredReturns, DeferredTool, TOOL_CALL_NAME, TOOL_SEARCH_NAME,
+    mcp_namespace, partition_by_exposure,
+};
 pub use durable::*;
 pub use environment::*;
 pub use error::*;

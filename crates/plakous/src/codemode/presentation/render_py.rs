@@ -135,12 +135,21 @@ fn return_type(returns: &CatalogReturns) -> String {
         CatalogReturns::Text => "str".to_owned(),
         CatalogReturns::Json(Some(schema)) => render_python_type(schema),
         CatalogReturns::Json(None) => "object".to_owned(),
-        CatalogReturns::Content => "str | dict".to_owned(),
+        CatalogReturns::Content | CatalogReturns::Framed => "str | dict".to_owned(),
     }
 }
 
 fn tool_signature(tool: &CatalogTool) -> String {
     let result = return_type(&tool.returns);
+    match tool.input {
+        CatalogInput::Search => {
+            return format!("async def tools.search(query: str = \"\") -> {result}");
+        }
+        CatalogInput::Call => {
+            return format!("async def tools.call(name: str, args: dict = {{}}) -> {result}");
+        }
+        CatalogInput::Text | CatalogInput::Structured(_) => {}
+    }
     let parameters = if let CatalogInput::Structured(schema) = &tool.input {
         let schema = Some(schema);
         let required = schema
@@ -234,7 +243,7 @@ fn bootstrap_bindings(
         if !valid_start
             || !bytes.all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
             || KEYWORDS.contains(&name.as_str())
-            || matches!(name.as_str(), "asyncio" | "help" | "ToolError")
+            || matches!(name.as_str(), "asyncio" | "help" | "ToolError" | "tools")
             || name.starts_with(HOST_PREFIX)
         {
             return Err("Python tool name must be a non-reserved ASCII identifier".into());
@@ -276,6 +285,9 @@ fn bootstrap_bindings(
 pub fn python_bootstrap(tools: &[CatalogTool]) -> Result<Option<PythonBootstrap>, String> {
     let mut bindings = BTreeMap::new();
     for tool in tools {
+        if matches!(tool.input, CatalogInput::Search | CatalogInput::Call) {
+            continue;
+        }
         let name = normalize_python_identifier(&tool.name);
         if let Some(earlier) = bindings
             .get(&name)
@@ -299,7 +311,61 @@ pub fn python_bootstrap(tools: &[CatalogTool]) -> Result<Option<PythonBootstrap>
             },
         );
     }
-    bootstrap_bindings(bindings)
+    let namespace = python_tools_namespace(tools.iter().filter_map(|tool| match tool.input {
+        CatalogInput::Search | CatalogInput::Call => Some((&tool.input, tool.name.as_str())),
+        CatalogInput::Text | CatalogInput::Structured(_) => None,
+    }));
+    let bootstrap = bootstrap_bindings(bindings)?;
+    Ok(match (bootstrap, namespace) {
+        (bootstrap, None) => bootstrap,
+        (None, Some(namespace)) => Some(namespace),
+        (Some(mut bootstrap), Some(namespace)) => {
+            bootstrap.source.push_str(&namespace.source);
+            bootstrap.bindings.extend(namespace.bindings);
+            Some(bootstrap)
+        }
+    })
+}
+
+/// The Python `tools` namespace over the deferred catalog's nested tools,
+/// given as `(input, tool name)`: `await tools.search(query)` and
+/// `await tools.call(name, args)`, whose `args` dictionary goes as JSON text.
+/// `None` when neither is nested.
+pub(crate) fn python_tools_namespace<'a>(
+    tools: impl Iterator<Item = (&'a CatalogInput, &'a str)>,
+) -> Option<PythonBootstrap> {
+    use std::fmt::Write as _;
+
+    let mut source = String::new();
+    let mut bindings = Vec::new();
+    for (input, tool) in tools {
+        let (method, call) = match input {
+            CatalogInput::Search => (
+                "search(self, query=\"\")",
+                "_plakous_host_search(query=query)",
+            ),
+            CatalogInput::Call => (
+                "call(self, name, args=None)",
+                "_plakous_host_call(name=name, arguments=_plakous_host_json.dumps({} if args is None else args))",
+            ),
+            CatalogInput::Text | CatalogInput::Structured(_) => continue,
+        };
+        let _ = write!(
+            source,
+            "    async def {method}:\n        return await {call}\n"
+        );
+        bindings.push(PythonBinding {
+            function: call.split('(').next().unwrap_or_default().to_owned(),
+            tool: tool.to_owned(),
+            input: PythonInput::Dictionary,
+        });
+    }
+    (!bindings.is_empty()).then(|| PythonBootstrap {
+        source: format!(
+            "import json as _plakous_host_json\nclass _plakous_host_Tools:\n{source}tools = _plakous_host_Tools()\n"
+        ),
+        bindings,
+    })
 }
 
 #[cfg(test)]

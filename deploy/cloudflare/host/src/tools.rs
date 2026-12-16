@@ -14,15 +14,36 @@
 //! `bearer_secret` names a deployment secret; `tools` is an allowlist.
 //! Neither may name one of the platform's own bindings, secrets or variables.
 //! Secret values stay in the deployment, never in settings.
+//!
+//! Each server's tools are deferred unless the server or the template sets
+//! its `exposure` to `eager` (spec 01 §8.5). A line builds a server's tools
+//! from the listing Home keeps for its definition without contacting it,
+//! and refreshes a stale one in the background; a server Home has no
+//! listing for is listed live, every such server at once. A server that
+//! cannot be listed is recorded degraded and left out; it never holds up
+//! the line or the other servers.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use plakd_core::hosted::line_settings::DEPLOYMENT_NAMES;
-use plakd_wire_types::hosted_settings::{HostedLineTools, HostedTemplateTools};
-use plakous::mcp::{McpClient, McpHttpEndpoint, McpToolPack, McpToolSelection};
-use plakous::tools::{McpServerName, ToolPack as _, ToolRegistryBuilder};
+use futures_util::future::{LocalBoxFuture, join_all};
+use plakd_core::hosted::cloud::home::{McpListingEntry, McpListingReport};
+use plakd_core::hosted::line_settings::{DEPLOYMENT_NAMES, admit_exposure, admit_gateway};
+use plakd_core::hosted::sessions::digest_parts;
+use plakd_wire_types::hosted_settings::{
+    HostedLineTools, HostedMcpServer, HostedTemplateTools, HostedToolExposure,
+};
+use plakous::gateway::{GatewayCustody, GatewayHttpTransport, mcp_account, mcp_pin_binding};
+use plakous::mcp::MAX_RESPONSE_BYTES;
+use plakous::mcp::{
+    FrozenMcpListing, McpClient, McpError, McpErrorKind, McpHttpEndpoint, McpTool, McpToolPack,
+    McpToolSelection,
+};
+use plakous::runtime::HttpTransport;
+use plakous::tools::deferred::ToolExposure;
+use plakous::tools::{DeferredTool, McpServerName, ToolPack as _};
 use wasm_bindgen::prelude::*;
 
 use plakd_core::hosted::cloud::line::cell_heap::{self, CellHeap};
@@ -34,6 +55,8 @@ use crate::gateway::McpFetchTransport;
 const STARTUP: Duration = Duration::from_secs(15);
 /// Bound on each later request, a listing or a tool call.
 const CALL: Duration = Duration::from_secs(30);
+/// Bound on one relayed request's body.
+const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
 /// Why a line tools document did not resolve.
 #[derive(Debug)]
@@ -57,6 +80,100 @@ struct Server {
     endpoint: McpHttpEndpoint,
     binding: String,
     allowlist: Option<Vec<String>>,
+    exposure: HostedToolExposure,
+    /// Whether the credential gateway holds the bearer, under the server's
+    /// `mcp-<id>` account, and relays every request to its one URL.
+    gateway: bool,
+    /// Home's key of the server's listing: its id and a digest of its
+    /// definition, which names secrets and never holds their values.
+    key: String,
+}
+
+/// How one server's requests leave the line.
+type Transport = Arc<dyn HttpTransport + Send + Sync>;
+
+impl Server {
+    /// A client that connects at its first call.
+    fn lazy(&self, transport: &Transport) -> McpClient {
+        McpClient::lazy_http(
+            self.name.clone(),
+            self.endpoint.clone(),
+            Arc::clone(transport),
+            STARTUP,
+        )
+        .with_call_timeout(CALL)
+    }
+
+    /// Connects and lists the server's tools.
+    async fn list(&self, transport: &Transport) -> Result<(McpClient, Vec<McpTool>), McpError> {
+        let client = McpClient::connect_http(
+            self.name.clone(),
+            self.endpoint.clone(),
+            Arc::clone(transport),
+            STARTUP,
+        )
+        .await?
+        .with_call_timeout(CALL);
+        let tools = client.list_tools().await;
+        match tools {
+            Ok(tools) => Ok((client, tools)),
+            Err(error) => {
+                client.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// The server's transport: the gateway's relay of its `mcp-<id>`
+    /// account, pinned to its URL, or Fetch over its binding.
+    fn transport(&self, gateway: &GatewayCustody) -> Result<Transport, String> {
+        if !self.gateway {
+            return Ok(Arc::new(McpFetchTransport {
+                binding: self.binding.clone(),
+            }));
+        }
+        let url = self.endpoint.url();
+        let path = url
+            .find("://")
+            .and_then(|scheme| url[scheme + 3..].find('/').map(|at| scheme + 3 + at))
+            .unwrap_or(url.len());
+        let relay = GatewayHttpTransport::new(
+            gateway,
+            &mcp_account(self.name.as_str()),
+            &url[..path],
+            MAX_REQUEST_BYTES,
+            MAX_RESPONSE_BYTES,
+        )
+        .map_err(|error| format!("mcp server {}: {error}", self.name))?
+        .pinned_to(&mcp_pin_binding(url))
+        .with_remedy(&format!(
+            "add [mcp.{}] with this url to gateway.toml and run `plak-gateway key set {}`",
+            self.name,
+            mcp_account(self.name.as_str())
+        ));
+        Ok(Arc::new(relay))
+    }
+}
+
+/// Home's record of its lines' MCP listings.
+pub(crate) trait ListingHome {
+    /// The listing and health Home keeps under `key`; `None` on a miss or
+    /// a failed read.
+    fn read<'a>(&'a self, key: &'a str) -> LocalBoxFuture<'a, Option<McpListingEntry>>;
+    /// Offers Home a listing or a failure under `key`, best effort.
+    fn record(&self, key: &str, report: &McpListingReport);
+    /// Reports a degraded server to the operator.
+    fn degraded(&self, message: &str);
+}
+
+/// Runs work after the configure returns, best effort.
+pub(crate) type Background<'a> = dyn Fn(LocalBoxFuture<'static, ()>) + 'a;
+
+/// One enabled MCP tool: a deferred candidate and the nested tool a cell
+/// calls it by when it is presented eagerly.
+pub(crate) struct McpCandidate {
+    pub(crate) tool: DeferredTool,
+    pub(crate) nested: NestedTool,
 }
 
 /// One activation's line tools: the deployment's `LINE_TOOLS`, read once,
@@ -168,11 +285,16 @@ impl LineTools {
                     })?;
                 endpoint = endpoint.with_bearer(&token).map_err(|e| invalid(&e))?;
             }
+            admit_gateway(&name, &server).map_err(Unresolved::Invalid)?;
+            let key = listing_key(&name, &server)?;
             let server = Server {
                 name: McpServerName::new(&name).map_err(|e| invalid(&e))?,
                 endpoint,
                 binding: server.binding,
                 allowlist: server.tools,
+                exposure: server.exposure,
+                gateway: server.gateway,
+                key,
             };
             servers.insert(name, Arc::new(server));
         }
@@ -185,6 +307,9 @@ impl LineTools {
             return Err(Unresolved::Invalid(format!(
                 "mcp server {missing} is not configured"
             )));
+        }
+        for (name, enabled) in &document.templates {
+            admit_exposure(name, enabled).map_err(Unresolved::Invalid)?;
         }
         let external_agent_default_mode = document
             .external_agent_default_mode
@@ -220,48 +345,161 @@ impl LineTools {
         self.external_agent_default_mode.as_deref()
     }
 
-    /// Connects to the MCP servers `template` enables and registers their
-    /// frozen tools. A server that does not answer fails the configuration;
-    /// a retry may succeed. `nested` holds the line's other tools a cell may
-    /// call. Returns `nested` with the MCP tools added.
-    pub(crate) async fn register(
-        &self,
-        template: Option<&str>,
-        mut nested: Vec<NestedTool>,
-        tools: &mut ToolRegistryBuilder,
-    ) -> Result<Vec<NestedTool>, Box<dyn std::error::Error>> {
-        let servers = template
-            .and_then(|template| self.templates.get(template))
-            .map_or(&[][..], |enabled| enabled.mcp.as_slice());
-        for name in servers {
-            let server = self
-                .servers
-                .get(name)
-                .ok_or_else(|| format!("mcp server {name} is not configured"))?;
-            let client = Arc::new(
-                McpClient::connect_http(
-                    server.name.clone(),
-                    server.endpoint.clone(),
-                    Arc::new(McpFetchTransport {
-                        binding: server.binding.clone(),
-                    }),
-                    STARTUP,
-                )
-                .await?
-                .with_call_timeout(CALL),
-            );
-            let listing = client
-                .freeze(server.allowlist.as_deref(), &McpToolSelection::All)
-                .await?;
-            for record in listing.records() {
-                nested.push(NestedTool::mcp(&client, record)?);
-            }
-            let pack = McpToolPack::new(client, listing.records().to_vec())?;
-            // Code Mode nests them; the line's menu presents nested-eligible tools.
-            for registration in pack.registrations()? {
-                tools.register(registration.nested_eligible())?;
+    /// How `template`'s lines present each deferred namespace: each enabled
+    /// server's own exposure, then the template's, over the default
+    /// deferred.
+    pub(crate) fn exposure(&self, template: Option<&str>) -> BTreeMap<String, ToolExposure> {
+        let Some(enabled) = template.and_then(|template| self.templates.get(template)) else {
+            return BTreeMap::new();
+        };
+        let mut exposure = BTreeMap::new();
+        for name in &enabled.mcp {
+            if let Some(server) = self.servers.get(name) {
+                exposure.insert(
+                    plakous::tools::deferred::mcp_namespace(name),
+                    server.exposure,
+                );
             }
         }
-        Ok(nested)
+        exposure.extend(enabled.exposure.clone());
+        exposure
+            .into_iter()
+            .map(|(namespace, exposure)| {
+                let exposure = match exposure {
+                    HostedToolExposure::Deferred => ToolExposure::Deferred,
+                    HostedToolExposure::Eager => ToolExposure::Eager,
+                };
+                (namespace, exposure)
+            })
+            .collect()
+    }
+
+    /// The tools of the MCP servers `template` enables, from the listings
+    /// `home` keeps or, for a server it keeps none for, listed live, every
+    /// such server at once. A stale listing is used and refreshed through
+    /// `background`. A server that cannot be listed is recorded degraded
+    /// and left out.
+    ///
+    /// # Errors
+    /// Refuses a server definition no request can fix, or a listing whose
+    /// tools do not freeze.
+    pub(crate) async fn mcp_tools(
+        &self,
+        template: Option<&str>,
+        gateway: &GatewayCustody,
+        home: &Rc<dyn ListingHome>,
+        background: &Background<'_>,
+    ) -> Result<Vec<McpCandidate>, Box<dyn std::error::Error>> {
+        let servers = template
+            .and_then(|template| self.templates.get(template))
+            .map_or(&[][..], |enabled| enabled.mcp.as_slice())
+            .iter()
+            .map(|name| {
+                self.servers
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("mcp server {name} is not configured"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let transports = servers
+            .iter()
+            .map(|server| server.transport(gateway))
+            .collect::<Result<Vec<_>, _>>()?;
+        let listed = join_all(
+            servers
+                .iter()
+                .zip(&transports)
+                .map(|(server, transport)| listed_tools(server, transport, home, background)),
+        )
+        .await;
+        let mut candidates = Vec::new();
+        for (server, listed) in servers.iter().zip(listed) {
+            let Some((client, tools)) = listed? else {
+                continue;
+            };
+            let client = Arc::new(client);
+            let listing = FrozenMcpListing::freeze(
+                &server.name,
+                &tools,
+                server.allowlist.as_deref(),
+                &McpToolSelection::All,
+            )?;
+            let namespace = plakous::tools::deferred::mcp_namespace(server.name.as_str());
+            let pack = McpToolPack::new(Arc::clone(&client), listing.records().to_vec())?;
+            for (record, registration) in listing.records().iter().zip(pack.registrations()?) {
+                candidates.push(McpCandidate {
+                    // A Direct line's menu presents nested-eligible tools.
+                    tool: DeferredTool::new(namespace.clone(), registration.nested_eligible()),
+                    nested: NestedTool::mcp(&client, record)?,
+                });
+            }
+        }
+        Ok(candidates)
+    }
+}
+
+/// Home's key of one server's listing.
+fn listing_key(name: &str, server: &HostedMcpServer) -> Result<String, Unresolved> {
+    let definition = serde_json::to_string(server)
+        .map_err(|error| Unresolved::Invalid(format!("mcp server {name}: {error}")))?;
+    let digest = digest_parts(&["plak.mcp-listing.v1", name, &definition]);
+    Ok(format!("{name}:{}", &digest[..32]))
+}
+
+/// One server's client and listed tools: the listing Home keeps, behind a
+/// client that connects at its first call, else a live listing. `None` for
+/// a server that could not be listed, which is recorded degraded.
+async fn listed_tools(
+    server: &Arc<Server>,
+    transport: &Transport,
+    home: &Rc<dyn ListingHome>,
+    background: &Background<'_>,
+) -> Result<Option<(McpClient, Vec<McpTool>)>, McpError> {
+    let entry = home.read(&server.key).await;
+    let fresh = entry.as_ref().is_some_and(|entry| entry.fresh);
+    let kept = entry
+        .and_then(|entry| entry.listing)
+        .and_then(|listing| serde_json::from_value::<Vec<McpTool>>(listing).ok());
+    if let Some(tools) = kept {
+        if !fresh {
+            let (server, home) = (Arc::clone(server), Rc::clone(home));
+            let transport = Arc::clone(transport);
+            background(Box::pin(async move {
+                let outcome = server.list(&transport).await;
+                if let Some((client, _)) = record(&server, &home, outcome) {
+                    client.close().await;
+                }
+            }));
+        }
+        return Ok(Some((server.lazy(transport), tools)));
+    }
+    match server.list(transport).await {
+        Err(error) if error.kind() == McpErrorKind::Definition => Err(error),
+        outcome => Ok(record(server, home, outcome)),
+    }
+}
+
+/// Records a live listing, or why there is none, with Home.
+fn record(
+    server: &Server,
+    home: &Rc<dyn ListingHome>,
+    outcome: Result<(McpClient, Vec<McpTool>), McpError>,
+) -> Option<(McpClient, Vec<McpTool>)> {
+    match outcome {
+        Ok((client, tools)) => {
+            if let Ok(listing) = serde_json::to_value(&tools) {
+                home.record(&server.key, &McpListingReport::Listed { listing });
+            }
+            Some((client, tools))
+        }
+        Err(error) => {
+            let failure = error.to_string();
+            home.degraded(&format!(
+                "mcp server {} is degraded: {failure}",
+                server.name
+            ));
+            home.record(&server.key, &McpListingReport::Failed { failure });
+            None
+        }
     }
 }

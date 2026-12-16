@@ -199,7 +199,7 @@ struct QueryArgs {
 }
 
 /// The longest prefix of `text` within `max` bytes, on a character boundary.
-fn truncate(text: &str, max: usize) -> &str {
+pub(super) fn truncate(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }

@@ -217,6 +217,31 @@ pub struct HostedLineTools {
     pub mcp: BTreeMap<String, HostedMcpServer>,
 }
 
+/// How a line presents one optional pack's or MCP server's tools: found
+/// through the deferred catalog (`tool_search` and `tool_call`, or
+/// `tools.search` and `tools.call` in a Code Mode cell), or up front.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostedToolExposure {
+    /// Listed by namespace in the prompt and found on demand.
+    #[default]
+    Deferred,
+    /// Presented to the model like the coding tools.
+    Eager,
+}
+
+impl HostedToolExposure {
+    /// Whether this is the default, deferred exposure.
+    #[must_use]
+    pub const fn is_deferred(&self) -> bool {
+        matches!(self, Self::Deferred)
+    }
+}
+
+/// The deferred namespaces of the optional packs a template may present
+/// eagerly; an MCP server's is `mcp:<id>`.
+pub const PACK_NAMESPACES: [&str; 4] = ["sessions", "web", "image", "amp"];
+
 /// The line tools one template enables.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(from = "TemplateToolsDocument")]
@@ -227,6 +252,11 @@ pub struct HostedTemplateTools {
     /// MCP server ids, each one configured under `mcp`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<String>,
+    /// Exposure by deferred namespace (one of [`PACK_NAMESPACES`] or
+    /// `mcp:<id>` of an enabled server), over each server's own; every
+    /// other namespace is deferred.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exposure: BTreeMap<String, HostedToolExposure>,
 }
 
 /// [`HostedTemplateTools`] as a document spells it. The retired `code_mode`
@@ -242,6 +272,8 @@ struct TemplateToolsDocument {
     external_agents: Option<bool>,
     #[serde(default)]
     mcp: Vec<String>,
+    #[serde(default)]
+    exposure: BTreeMap<String, HostedToolExposure>,
 }
 
 impl From<TemplateToolsDocument> for HostedTemplateTools {
@@ -249,6 +281,7 @@ impl From<TemplateToolsDocument> for HostedTemplateTools {
         Self {
             external_agents: document.external_agents,
             mcp: document.mcp,
+            exposure: document.exposure,
         }
     }
 }
@@ -271,6 +304,14 @@ pub struct HostedMcpServer {
     /// Allowlist of the server's tool names; every tool when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
+    /// Whether the home's credential gateway holds the bearer, under the
+    /// `mcp-<id>` account its `gateway.toml` pins to this URL; it then names
+    /// no `bearer_secret` and no `binding`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gateway: bool,
+    /// How lines present the server's tools; deferred when omitted.
+    #[serde(default, skip_serializing_if = "HostedToolExposure::is_deferred")]
+    pub exposure: HostedToolExposure,
 }
 
 /// One OpenAI-compatible Chat Completions server (`llama.cpp`, vLLM,

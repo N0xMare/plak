@@ -278,10 +278,12 @@ fn new_sections_default_when_absent_and_round_trip_when_set()
     configured["orchestration"] = serde_json::json!({"max_depth": 3, "workspace_budget_mib": 512});
     // The deployment's `LINE_TOOLS` document, verbatim.
     configured["line_tools"] = serde_json::json!({
-        "templates": {"lead": {"code_mode": true, "external_agents": true, "mcp": ["lebop"]}},
+        "templates": {"lead": {"code_mode": true, "external_agents": true, "mcp": ["lebop"],
+            "exposure": {"web": "eager", "mcp:lebop": "deferred"}}},
         "mcp": {"lebop": {"url": "https://lebop.example/mcp", "binding": "LEBOP",
             "bearer_secret": "LEBOP_TOKEN", "headers": {"X-Lebop-Workspace": "ws-1"},
-            "tools": ["search"]}}
+            "tools": ["search"], "exposure": "eager"},
+            "wiki": {"url": "https://wiki.example/mcp", "gateway": true}}
     });
     let settings: HostedSettings = serde_json::from_value(configured.clone())?;
     assert!(settings.api.full_window);
@@ -298,6 +300,12 @@ fn new_sections_default_when_absent_and_round_trip_when_set()
         Some("LEBOP_TOKEN")
     );
     assert_eq!(tools.templates["lead"].external_agents, Some(true));
+    assert_eq!(tools.mcp["lebop"].exposure, HostedToolExposure::Eager);
+    assert!(tools.mcp["wiki"].gateway && !tools.mcp["lebop"].gateway);
+    assert_eq!(
+        tools.templates["lead"].exposure["web"],
+        HostedToolExposure::Eager
+    );
     let encoded = serde_json::to_value(&settings)?;
     assert_eq!(encoded["api"], configured["api"]);
     // The retired `code_mode` switch decodes and is never written back.
@@ -324,6 +332,14 @@ fn new_sections_default_when_absent_and_round_trip_when_set()
         (
             "line_tools",
             serde_json::json!({"templates": {"lead": {"code_js": true}}}),
+        ),
+        (
+            "line_tools",
+            serde_json::json!({"templates": {"lead": {"exposure": {"web": "lazy"}}}}),
+        ),
+        (
+            "line_tools",
+            serde_json::json!({"mcp": {"x": {"url": "https://x", "exposure": "always"}}}),
         ),
     ] {
         let mut document = document();

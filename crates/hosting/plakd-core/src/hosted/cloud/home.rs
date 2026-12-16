@@ -4,6 +4,7 @@ mod diagnostics;
 mod export;
 mod history;
 mod lifecycle;
+mod mcp;
 mod sessions;
 mod settings;
 /// Portable v14 session dispatch for the hosted browser transport.
@@ -29,6 +30,9 @@ pub use lifecycle::{
     AccountUsageTotals, BLOB_CHUNK_BYTES, LifecycleResult, MAX_IMAGE_BYTES, MAX_IMAGES_PER_SUBMIT,
     StagedImageInput, StoredImage, UsageEvent, UsageRollups, valid_image_bytes,
 };
+pub use mcp::{
+    MAX_MCP_LISTING_BYTES, MAX_MCP_LISTINGS, MCP_LISTING_TTL_MS, McpListingEntry, McpListingReport,
+};
 pub use sessions::{
     CloseNode, ForkSession, NewSession, SessionCreation, SessionStop, StopSession, SubmitMode,
     SubmitSession,
@@ -41,10 +45,10 @@ const KEY: &str = "home";
 /// Revision 2 adds session lifecycle overrides, usage events and staged
 /// image blobs; revision 3 adds the session history, its full-text index and
 /// the read-only views of `sessions_query`; revision 4 records when a control
-/// request settled, so settled replay fences age out. Earlier stores migrate
-/// in place.
-const WRITE_REVISION: u64 = 4;
-const READABLE_REVISION: u64 = 4;
+/// request settled, so settled replay fences age out; revision 5 keeps the
+/// lines' MCP tool listings. Earlier stores migrate in place.
+const WRITE_REVISION: u64 = 5;
+const READABLE_REVISION: u64 = 5;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
 const SCHEMA: &[(&str, &str)] = &[
     (
@@ -166,6 +170,11 @@ impl Home {
                         migrate_to_3(tx)?;
                     }
                     SchemaStep::MigrateTo(4) => lifecycle::migrate_to_4(tx, now)?,
+                    SchemaStep::MigrateTo(5) => {
+                        for (_, ddl) in mcp::V5_SCHEMA {
+                            tx.run(ddl, &[])?;
+                        }
+                    }
                     SchemaStep::Validate(revision) => validate_schema(tx, revision)?,
                     SchemaStep::MigrateTo(_) => {
                         return Err(Error::Protocol("unsupported home schema migration"));
@@ -229,29 +238,19 @@ fn migrate_to_3(tx: &impl Sql) -> Result<()> {
 }
 
 fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, &'static str)>> {
-    let (v2, v3, v4) = match revision {
-        1 => (
-            &lifecycle::V2_SCHEMA[..0],
-            &history::V3_SCHEMA[..0],
-            &lifecycle::V4_SCHEMA[..0],
-        ),
-        2 => (
-            lifecycle::V2_SCHEMA,
-            &history::V3_SCHEMA[..0],
-            &lifecycle::V4_SCHEMA[..0],
-        ),
-        3 => (
-            lifecycle::V2_SCHEMA,
-            history::V3_SCHEMA,
-            &lifecycle::V4_SCHEMA[..0],
-        ),
-        4 => (
-            lifecycle::V2_SCHEMA,
-            history::V3_SCHEMA,
-            lifecycle::V4_SCHEMA,
-        ),
-        _ => return Err(Error::Protocol("unsupported home schema")),
+    if !(1..=WRITE_REVISION).contains(&revision) {
+        return Err(Error::Protocol("unsupported home schema"));
+    }
+    // Each revision's added tables, kept from that revision on.
+    let since = |added: u64, tables: &'static [(&'static str, &'static str)]| {
+        if revision >= added { tables } else { &[] }
     };
+    let (v2, v3, v4, v5) = (
+        since(2, lifecycle::V2_SCHEMA),
+        since(3, history::V3_SCHEMA),
+        since(4, lifecycle::V4_SCHEMA),
+        since(5, mcp::V5_SCHEMA),
+    );
     // Revision 4 altered a revision-1 table in place.
     Ok(SCHEMA
         .iter()
@@ -261,7 +260,8 @@ fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, 
         })
         .chain(v2)
         .chain(v3)
-        .chain(v4))
+        .chain(v4)
+        .chain(v5))
 }
 
 fn views(revision: u64) -> &'static [(&'static str, &'static str)] {

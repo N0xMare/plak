@@ -53,6 +53,37 @@ pub fn pin<D: Database>(
     pinned(database)?.ok_or(Error::Shape)
 }
 
+const DISCOVERY: &str = "CREATE TABLE IF NOT EXISTS line_discovery(\
+    singleton TEXT PRIMARY KEY NOT NULL CHECK(singleton='line'), \
+    exposure TEXT NOT NULL CHECK(exposure IN ('deferred','eager'))) STRICT";
+
+/// Whether this line finds its optional tools through the deferred catalog,
+/// recorded at its first configure that asks. A `first` configure (one that
+/// records the line's composition) defers them; a line that recorded its
+/// composition before it recorded this was built when every tool was
+/// presented up front, and keeps them so for life, since a changed
+/// presentation would refuse its session's reopen.
+///
+/// # Errors
+/// Returns a failed SQL operation, or a shape error for a record this build
+/// cannot read.
+pub fn pin_discovery<D: Database>(database: &D, first: bool) -> Result<bool, Error> {
+    let exposure = if first { "deferred" } else { "eager" };
+    let stored = database.transaction(|tx| {
+        tx.run(DISCOVERY, &[])?;
+        tx.run(
+            "INSERT OR IGNORE INTO line_discovery VALUES('line',?1)",
+            &[Bind::Text(exposure)],
+        )?;
+        tx.optional(
+            "SELECT exposure FROM line_discovery WHERE singleton='line'",
+            &[],
+            |row| Ok(row.text(0)? == "deferred"),
+        )
+    })?;
+    stored.ok_or(Error::Shape)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +104,19 @@ mod tests {
             CompositionSelection::Direct
         );
         assert_eq!(pinned(&database)?, Some(CompositionSelection::Direct));
+        Ok(())
+    }
+
+    /// A new line defers its optional tools for life; a line built before
+    /// it recorded discovery keeps them eager for life.
+    #[test]
+    fn a_line_keeps_the_first_discovery_it_records() -> Result<(), Box<dyn std::error::Error>> {
+        let fresh = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
+        assert!(pin_discovery(&fresh, true)?);
+        assert!(pin_discovery(&fresh, false)?);
+        let older = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
+        assert!(!pin_discovery(&older, false)?);
+        assert!(!pin_discovery(&older, true)?);
         Ok(())
     }
 }

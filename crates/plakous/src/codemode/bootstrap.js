@@ -95,11 +95,20 @@
     return nativeTool(name, encodedInput)
       .then(jsonParse, (payload) => Promise.reject(jsonParse(payload)));
   };
+  // The deferred catalog's `tools.search(query)` and `tools.call(name, args)`.
+  const shaped = {
+    search: (query) =>
+      query !== null && typeof query === "object" ? query : { query: query === undefined ? "" : query },
+    call: (name, args) => ({ name, arguments: jsonStringify(args === undefined || args === null ? {} : args) }),
+  };
   for (const definition of definitions) {
-    declaredTools[definition.name] = (input) => invokeTool(
-      definition.tool_name,
-      input === undefined && definition.kind === "function" ? {} : input,
-    );
+    const shape = shaped[definition.kind];
+    declaredTools[definition.name] = shape
+      ? (...args) => invokeTool(definition.tool_name, shape(...args))
+      : (input) => invokeTool(
+        definition.tool_name,
+        input === undefined && definition.kind === "function" ? {} : input,
+      );
   }
   const tools = new Proxy(declaredTools, {
     get(target, property) {

@@ -43,6 +43,7 @@ pub fn provider_key_binding(
         )
         .ok(),
         CredentialProviderTag::Amp
+        | CredentialProviderTag::Mcp
         | CredentialProviderTag::OpenAiPlatform
         | CredentialProviderTag::OpenAiCompat
         | CredentialProviderTag::OpenRouterPlatform

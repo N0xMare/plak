@@ -3,9 +3,9 @@ use js_sys::Function;
 use plakd_core::hosted::cloud::home::wire;
 use plakd_core::hosted::cloud::home::{
     CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch, HistoryToolCall,
-    Home, HomeTransaction, IngressIdentity, NewSession, PairingChange, PairingProof, RunnerPin,
-    SessionExport, SettingsUpdate, StagedImageInput, StopSession, SubmitMode, SubmitSession,
-    UsageEvent,
+    Home, HomeTransaction, IngressIdentity, McpListingReport, NewSession, PairingChange,
+    PairingProof, RunnerPin, SessionExport, SettingsUpdate, StagedImageInput, StopSession,
+    SubmitMode, SubmitSession, UsageEvent,
 };
 use plakd_core::hosted::cloud::runner::workspace::WorkspaceVerdict;
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
@@ -597,6 +597,24 @@ impl HomeActivation {
             .as_ref()
             .map_err(|_| JsError::new("home is not admitted"))?;
         encode(&home.history_tool(&self.database, &call)?)
+    }
+
+    /// The MCP listing a line offered under `key`, judged at `now`, as JSON
+    /// text: `null` when Home keeps none.
+    pub fn mcp_listing(&self, key: &str, now: i64) -> std::result::Result<String, JsError> {
+        encode(&self.run(|home| home.mcp_listing(key, now))?)
+    }
+
+    /// Records a line's report on one MCP server's listing; returns whether
+    /// Home kept it.
+    pub fn record_mcp_listing(
+        &self,
+        key: &str,
+        report: &str,
+        now: i64,
+    ) -> std::result::Result<bool, JsError> {
+        let report: McpListingReport = serde_json::from_str(report)?;
+        Ok(self.run(|home| home.record_mcp_listing(key, &report, now))?)
     }
 
     pub fn usage_rollups(&self, now: i64) -> std::result::Result<String, JsError> {

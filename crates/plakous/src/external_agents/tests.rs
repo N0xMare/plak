@@ -716,7 +716,22 @@ async fn call(
     let outcome = executor.execute(invocation, context).await.unwrap();
     let text = outcome.joined_text();
     assert!(text.len() <= MAX_TOOL_OUTPUT_BYTES, "{}", text.len());
-    (outcome.kind(), serde_json::from_str(&text).unwrap())
+    // A successful read or wait carries a remote agent's text, so it opens
+    // with the untrusted line; nothing else does.
+    let framed = outcome.kind() == ToolOutcomeKind::Success
+        && matches!(tool, "external_agent_read" | "external_agent_wait");
+    let header = pack::untrusted_header("amp", tool);
+    let body = match text.split_once('\n') {
+        Some((first, body)) if first == header => {
+            assert!(framed, "{tool} is framed: {text}");
+            body
+        }
+        _ => {
+            assert!(!framed, "{tool} is not framed: {text}");
+            text.as_str()
+        }
+    };
+    (outcome.kind(), serde_json::from_str(body).unwrap())
 }
 
 #[test]
@@ -1425,4 +1440,146 @@ async fn external_agent_wait_supports_any_and_read_latest_and_default_mode() {
     .await;
     assert_eq!(kind, ToolOutcomeKind::Failure);
     assert_eq!(bad["error"]["code"], "invalid_request");
+}
+
+#[test]
+fn spawn_names_no_fixed_model() {
+    let fake = Fake::new(Vec::new());
+    let registry = registry(&fake);
+    let spawn = registry
+        .definition(&ToolName::new("external_agent_spawn").unwrap())
+        .unwrap();
+    let schema = match spawn.input() {
+        plakous_model::ToolInputContract::Structured(schema) => schema.wire_document().to_string(),
+        _ => String::new(),
+    };
+    for text in [spawn.description(), schema.as_str()] {
+        let lower = text.to_lowercase();
+        assert!(
+            !lower.contains("opus") && !lower.contains("medium") && !lower.contains("claude"),
+            "{text}"
+        );
+    }
+    assert!(spawn.description().contains("configured default"));
+}
+
+/// Counts concurrent status polls; each takes a while and settles idle on
+/// its second poll, with no messages.
+struct Slow {
+    in_flight: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+    polls: Mutex<std::collections::HashMap<String, usize>>,
+}
+
+impl ExternalAgentProvider for Slow {
+    fn id(&self) -> &'static str {
+        "amp"
+    }
+
+    fn spawn(&self, _: SpawnRequest) -> ExternalAgentFuture<'_, ExternalThreadSummary> {
+        unreachable!()
+    }
+
+    fn list(&self, _: ListRequest) -> ExternalAgentFuture<'_, ExternalThreadPage> {
+        unreachable!()
+    }
+
+    fn status(&self, thread: ExternalThreadId) -> ExternalAgentFuture<'_, ExternalThreadStatus> {
+        use std::sync::atomic::Ordering;
+        Box::pin(async move {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            let seen = {
+                let mut polls = self.polls.lock().unwrap();
+                let seen = polls.entry(thread.as_str().to_owned()).or_default();
+                *seen += 1;
+                *seen
+            };
+            Ok(ExternalThreadStatus {
+                thread: ExternalThreadSummary {
+                    url: String::new(),
+                    id: thread,
+                    title: None,
+                    state: if seen >= 2 {
+                        ExternalAgentState::Idle
+                    } else {
+                        ExternalAgentState::Working
+                    },
+                    archived: false,
+                    labels: Vec::new(),
+                    agent_mode: None,
+                    updated_at: None,
+                },
+                state_updated_at: None,
+                message_count: None,
+                sub_threads: Vec::new(),
+                sub_thread_count: 0,
+                sub_threads_truncated: false,
+            })
+        })
+    }
+
+    fn read(&self, request: ReadRequest) -> ExternalAgentFuture<'_, ExternalMessagePage> {
+        Box::pin(async move {
+            Ok(ExternalMessagePage {
+                messages: vec![ExternalMessage {
+                    id: None,
+                    role: "assistant".to_owned(),
+                    created_at: None,
+                    text: format!("done {}", request.thread.as_str()),
+                    truncated: false,
+                }],
+                thread: request.thread,
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn send(&self, _: SendMessageRequest) -> ExternalAgentFuture<'_, SendMessageReceipt> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn wait_polls_every_thread_at_once_and_frames_their_replies() {
+    use std::sync::atomic::Ordering;
+    const FAST: &[std::time::Duration] = &[std::time::Duration::from_millis(1)];
+    let slow = Arc::new(Slow {
+        in_flight: std::sync::atomic::AtomicUsize::default(),
+        peak: std::sync::atomic::AtomicUsize::default(),
+        polls: Mutex::default(),
+    });
+    let pack = ExternalAgentsPack::new(vec![Arc::clone(&slow) as Arc<dyn ExternalAgentProvider>])
+        .unwrap()
+        .with_wait_schedule(FAST);
+    let mut builder = ToolRegistryBuilder::default();
+    for registration in pack.registrations().unwrap() {
+        builder.register(registration).unwrap();
+    }
+    let registry = builder.freeze();
+    let threads = (1..=4)
+        .map(|index| format!("T-00000000-0000-4000-8000-00000000000{index}"))
+        .collect::<Vec<_>>();
+    let started = std::time::Instant::now();
+    let (kind, out) = call(
+        &registry,
+        "external_agent_wait",
+        json!({ "thread_ids": threads, "wait_for": "all", "timeout_seconds": 10 }),
+    )
+    .await;
+    assert_eq!(kind, ToolOutcomeKind::Success, "{out}");
+    assert_eq!(out["settled"].as_array().unwrap().len(), 4, "{out}");
+    assert_eq!(
+        slow.peak.load(Ordering::SeqCst),
+        4,
+        "every thread polled at once"
+    );
+    // Two rounds of 30 ms each; serial polling of four threads takes 240 ms.
+    assert!(started.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(
+        out["settled"][0]["last_reply"],
+        format!("done {}", threads[0])
+    );
 }

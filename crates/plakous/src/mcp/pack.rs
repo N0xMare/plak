@@ -26,12 +26,14 @@ const OUTPUT_MAX_BYTES: u32 = 1_048_576;
 const TOOL_CHANGED: &str =
     "mcp tool changed since this session started; start a new session to pick up the change";
 
-/// The frozen tools of one MCP server, registered as mutating tools owned by
-/// that server and exposed as `mcp__<server>__<tool>`.
+/// The frozen tools of one MCP server, registered as tools owned by that
+/// server and exposed as `mcp__<server>__<tool>`.
 ///
-/// Every tool is [`ToolEffect::Mutating`] whatever its annotations claim:
-/// the server is untrusted, and a call that may have acted is never
-/// replayed. Live dispatch excludes other calls to the same server.
+/// A tool is [`ToolEffect::Mutating`] unless its listing annotates it
+/// `readOnlyHint: true` and not `destructiveHint: true` ([`effect`]): an
+/// unknown or unannotated tool stays mutating, and a call that may have
+/// acted is never replayed. Live dispatch excludes other calls to the same
+/// server whatever the hints say.
 pub struct McpToolPack {
     server: McpServerName,
     client: Option<Arc<McpClient>>,
@@ -140,9 +142,28 @@ pub(crate) fn definition(record: &McpToolRecord) -> Result<ToolDefinition, ToolR
         ToolOutputContract::model_content(OUTPUT_MAX_PARTS, OUTPUT_MAX_BYTES)
             .map_err(|error| invalid(&error))?,
         ToolConcurrency::Serial,
-        ToolEffect::Mutating,
+        effect(record),
     )
     .map_err(|error| invalid(&error))
+}
+
+/// The effect class `record` registers with: read-only only when the
+/// server's listing says `readOnlyHint: true` and does not also say
+/// `destructiveHint: true`; anything else, a missing or malformed hint
+/// included, is mutating, so a read-only node is never offered it.
+#[must_use]
+pub fn effect(record: &McpToolRecord) -> ToolEffect {
+    let hint = |name: &str| {
+        record
+            .annotations()
+            .and_then(|annotations| annotations.get(name))
+            .and_then(Value::as_bool)
+    };
+    if hint("readOnlyHint") == Some(true) && hint("destructiveHint") != Some(true) {
+        ToolEffect::ReadOnly
+    } else {
+        ToolEffect::Mutating
+    }
 }
 
 fn registration(

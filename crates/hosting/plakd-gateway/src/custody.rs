@@ -40,15 +40,19 @@ struct CustodiedKeyKind {
 pub(crate) const OPENAI_COMPAT: &str = "openai-compat";
 /// The one credential header a compatible Chat relay names.
 const OPENAI_COMPAT_HEADERS: &[&str] = &["authorization"];
+/// The one credential header an MCP relay names.
+const MCP_HEADERS: &[&str] = &["authorization"];
 
 /// API-key custody over `home`'s key files and environment, for gateway
 /// process `instance`. `openai_compat`, when `gateway.toml` names one,
-/// custodies the `openai-compat` account on that endpoint's exact POST URL.
+/// custodies the `openai-compat` account on that endpoint's exact POST URL;
+/// each of `mcp`'s accounts custodies an MCP server's bearer on its URL.
 pub(crate) fn local_custody(
     home: &AccountHome,
     instance: plakous::gateway::protocol::UuidText,
     state_root: &std::path::Path,
     openai_compat: Option<&plakous::openai_compat::Endpoint>,
+    mcp: &std::collections::BTreeMap<String, String>,
     extension: Option<&dyn CustodyExtension>,
 ) -> LocalCustody {
     let store = Arc::new(HomeKeyStore { home: home.clone() });
@@ -65,7 +69,7 @@ pub(crate) fn local_custody(
         // for one endpoint or key is never sent to another.
         let binding = endpoint.pin_binding();
         let scope = IdentityDigest::derive(b"plak.configured-chat-key.v1", &[binding.as_bytes()]);
-        let custodian = LocalKeyCustodian::new(store, openai_compat_injection)
+        let custodian = LocalKeyCustodian::new(Arc::clone(&store) as _, openai_compat_injection)
             .with_key_binding_scope(scope)
             .with_optional_key();
         custody = custody.with_exact_post(
@@ -74,6 +78,22 @@ pub(crate) fn local_custody(
             endpoint.request_url(),
             binding,
             OPENAI_COMPAT_HEADERS,
+        );
+    }
+    for (account, url) in mcp {
+        // The bearer is required, and the key and the URL both bind the
+        // account fence: a request prepared for one URL or key is never
+        // sent under another, and the relay reaches only this URL by POST.
+        let binding = plakous::gateway::mcp_pin_binding(url);
+        let scope = IdentityDigest::derive(b"plak.mcp-key.v1", &[binding.as_bytes()]);
+        let custodian = LocalKeyCustodian::new(Arc::clone(&store) as _, mcp_injection)
+            .with_key_binding_scope(scope);
+        custody = custody.with_exact_post(
+            account.clone(),
+            Arc::new(custodian),
+            url.clone(),
+            binding,
+            MCP_HEADERS,
         );
     }
     if let Some(extension) = extension {
@@ -87,10 +107,12 @@ pub(crate) fn local_custody(
 pub(crate) fn custodied(
     account: &GatewayAccount,
     openai_compat: bool,
+    mcp: &std::collections::BTreeMap<String, String>,
     extension: Option<&dyn CustodyExtension>,
 ) -> bool {
     extension.is_some_and(|extension| extension.custodies(account))
         || (openai_compat && account.as_str() == OPENAI_COMPAT)
+        || mcp.contains_key(account.as_str())
         || custodied_api_key(account)
         || subscription_enabled(account.kind())
 }
@@ -148,6 +170,14 @@ fn openai_compat_injection(kind: &str) -> Option<KeyInjection> {
     (kind == OPENAI_COMPAT).then_some(KeyInjection {
         provider: CredentialProviderTag::OpenAiCompat,
         header: OPENAI_COMPAT_HEADERS[0],
+        form: KeyHeaderForm::Bearer,
+    })
+}
+
+fn mcp_injection(kind: &str) -> Option<KeyInjection> {
+    secrets::is_mcp_key_account(kind).then_some(KeyInjection {
+        provider: CredentialProviderTag::Mcp,
+        header: MCP_HEADERS[0],
         form: KeyHeaderForm::Bearer,
     })
 }

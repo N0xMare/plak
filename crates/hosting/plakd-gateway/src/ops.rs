@@ -63,6 +63,8 @@ pub(crate) struct OpsBridge {
     instance: UuidText,
     /// Whether `gateway.toml` names a compatible Chat endpoint.
     openai_compat: bool,
+    /// The MCP bearer accounts `gateway.toml` configures.
+    mcp: Vec<String>,
 }
 
 impl OpsBridge {
@@ -72,6 +74,7 @@ impl OpsBridge {
             attempts: AttemptBook::new(),
             instance,
             openai_compat: false,
+            mcp: Vec::new(),
         }
     }
 
@@ -82,6 +85,12 @@ impl OpsBridge {
         self
     }
 
+    /// Lists the MCP bearer accounts `gateway.toml` configures.
+    pub(crate) fn with_mcp(mut self, accounts: impl IntoIterator<Item = String>) -> Self {
+        self.mcp = accounts.into_iter().collect();
+        self
+    }
+
     fn account(text: &GatewayAccount) -> Result<AccountRef, AdminRefusal> {
         text.as_str()
             .parse()
@@ -89,7 +98,7 @@ impl OpsBridge {
     }
 
     fn facts_for(&mut self, account: &GatewayAccount) -> Result<AccountFacts, GatewayRefusal> {
-        let service = ServiceKey::parse(account.as_str()).is_some();
+        let service = is_service_key(account);
         let parsed = if service {
             None
         } else {
@@ -146,6 +155,7 @@ impl OpsBridge {
                     .then(|| super::custody::OPENAI_COMPAT.to_owned()),
             )
             .chain(ServiceKey::ALL.map(|key| key.as_str().to_owned()))
+            .chain(self.mcp.iter().cloned())
             .map(|account| GatewayAccount::new(account).map_err(|_| AdminRefusal::Unavailable {}))
             .collect()
     }
@@ -340,7 +350,7 @@ impl OpsBridge {
     }
 
     fn remove(&mut self, account: &GatewayAccount) -> AdminResponse {
-        if ServiceKey::parse(account.as_str()).is_some() {
+        if is_service_key(account) {
             return refused(AdminRefusal::DefaultNotRemovable {});
         }
         let Ok(parsed) = Self::account(account) else {
@@ -516,7 +526,7 @@ impl OpsBridge {
     }
 
     fn allowance(&mut self, account: &GatewayAccount) -> AdminResponse {
-        if ServiceKey::parse(account.as_str()).is_some() {
+        if is_service_key(account) {
             return super::allowance::not_observed(account);
         }
         let Ok(parsed) = Self::account(account) else {
@@ -530,6 +540,13 @@ impl OpsBridge {
             |observation| super::allowance::subscription(account, observation),
         )
     }
+}
+
+/// Whether `account` is a service's one key account: a [`ServiceKey`] or an
+/// MCP server's bearer, with no login and no named accounts.
+fn is_service_key(account: &GatewayAccount) -> bool {
+    ServiceKey::parse(account.as_str()).is_some()
+        || plakd_accounts::secrets::is_mcp_key_account(account.as_str())
 }
 
 /// `None` is a record this build refuses as another profile's.

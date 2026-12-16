@@ -1,6 +1,7 @@
 //! `<home>/gateway.toml`, the service file. It is separate from `config.toml`
 //! so a host config edit never reaches the listener.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,16 @@ pub struct ServerConfig {
     /// The one compatible Chat endpoint the `openai-compat` account relays
     /// to, when `[openai_compat]` names one.
     pub openai_compat: Option<plakous::openai_compat::Endpoint>,
+    /// The MCP servers whose bearer the gateway holds, by gateway account
+    /// (`mcp-<id>`): each account relays only to its one URL, by POST.
+    pub mcp: BTreeMap<String, String>,
+}
+
+/// `[mcp.<id>]`: one MCP server whose bearer the gateway holds.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpFile {
+    url: String,
 }
 
 /// `[openai_compat]`: the operator's compatible Chat server.
@@ -52,6 +63,7 @@ struct File {
     max_request_body_bytes: Option<u64>,
     allow_non_tailnet: Option<bool>,
     openai_compat: Option<OpenAiCompatFile>,
+    mcp: Option<BTreeMap<String, McpFile>>,
 }
 
 impl ServerConfig {
@@ -95,6 +107,7 @@ impl ServerConfig {
                 max_request_body_bytes: None,
                 allow_non_tailnet: None,
                 openai_compat: None,
+                mcp: None,
             }
         } else {
             toml::from_str(text).map_err(|error| format!("gateway.toml: {error}"))?
@@ -154,6 +167,25 @@ impl ServerConfig {
                     .map_err(|error| format!("openai_compat.{error}"))
             })
             .transpose()?;
+        let mcp = file
+            .mcp
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, table)| {
+                let account = plakous::gateway::mcp_account(&id);
+                if !plakd_accounts::secrets::is_mcp_key_account(&account)
+                    || id.contains('-')
+                    || id.ends_with('_')
+                {
+                    return Err(format!(
+                        "mcp.{id}: the server id must be the line tools' id, \
+                         [a-z][a-z0-9_]*, at most 28 bytes"
+                    ));
+                }
+                admit_mcp_url(&table.url).map_err(|reason| format!("mcp.{id}.url {reason}"))?;
+                Ok((account, table.url))
+            })
+            .collect::<Result<_, String>>()?;
         Ok(Self {
             socket,
             listen_tcp,
@@ -165,6 +197,7 @@ impl ServerConfig {
             max_request_body_bytes,
             allow_non_tailnet,
             openai_compat,
+            mcp,
         })
     }
 
@@ -227,7 +260,37 @@ fn render(config: &ServerConfig) -> String {
         let base = url.strip_suffix("/chat/completions").unwrap_or(&url);
         body.push_str(&format!("\n[openai_compat]\nbase_url = \"{base}\"\n"));
     }
+    for (account, url) in &config.mcp {
+        let id = account.trim_start_matches("mcp-").replace('-', "_");
+        body.push_str(&format!("\n[mcp.{id}]\nurl = \"{url}\"\n"));
+    }
     body
+}
+
+/// Refuses an MCP URL other than `https://`, or `http://` to exactly
+/// `127.0.0.1` or `[::1]`, with a host and no credentials, fragment,
+/// whitespace or control characters: the relay pins it byte for byte.
+fn admit_mcp_url(url: &str) -> Result<(), &'static str> {
+    let (rest, plain) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (rest, false),
+        (None, Some(rest)) => (rest, true),
+        (None, None) => return Err("must be https://, or http:// to a loopback host"),
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || url.contains('#')
+        || url.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err("is not an exact URL without credentials or fragment");
+    }
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host);
+    if plain && !matches!(host, "127.0.0.1" | "[::1]") {
+        return Err("must be https://, or http:// to a loopback host");
+    }
+    Ok(())
 }
 
 pub fn default_socket(home: &dyn SecretHome) -> PathBuf {

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use plakous_model::{Digest, HttpTransport};
@@ -38,7 +38,8 @@ enum Link {
     Stdio(StdioLink),
 }
 
-/// One initialized connection to an MCP server.
+/// One connection to an MCP server, initialized when it connects or, for
+/// [`Self::lazy_http`], at its first request.
 ///
 /// Requests are bounded by the call timeout; nothing is retried, because a
 /// call that may have reached the server may have acted.
@@ -47,8 +48,12 @@ pub struct McpClient {
     link: Link,
     next_id: AtomicU64,
     call_timeout: Duration,
-    protocol_version: String,
-    server_info: McpServerInfo,
+    startup: Duration,
+    /// The negotiated revision and the server's self-description, once
+    /// `initialize` completed.
+    session: OnceLock<(String, McpServerInfo)>,
+    /// Serializes a lazy client's first `initialize`.
+    opening: futures_util::lock::Mutex<()>,
     /// Digests of the last listing, by tool name.
     listed: Mutex<Option<BTreeMap<String, Digest>>>,
 }
@@ -58,7 +63,7 @@ impl std::fmt::Debug for McpClient {
         formatter
             .debug_struct("McpClient")
             .field("server", &self.server)
-            .field("protocol_version", &self.protocol_version)
+            .field("protocol_version", &self.protocol_version())
             .finish_non_exhaustive()
     }
 }
@@ -79,6 +84,22 @@ impl McpClient {
     ) -> Result<Self, McpError> {
         let link = Link::Http(Arc::new(HttpLink::new(endpoint, transport)));
         Self::initialize(server, link, startup).await
+    }
+
+    /// A Streamable HTTP client that sends nothing until its first request,
+    /// which completes `initialize` within `startup` first. A host that
+    /// already holds the server's listing, such as a cached one, builds its
+    /// tools without waiting on the server; an unreachable server fails
+    /// each call until one connects.
+    #[must_use]
+    pub fn lazy_http(
+        server: McpServerName,
+        endpoint: McpHttpEndpoint,
+        transport: Arc<dyn HttpTransport + Send + Sync>,
+        startup: Duration,
+    ) -> Self {
+        let link = Link::Http(Arc::new(HttpLink::new(endpoint, transport)));
+        Self::unopened(server, link, startup)
     }
 
     /// Starts a local stdio server in `environment` and completes
@@ -107,30 +128,51 @@ impl McpClient {
         link: Link,
         startup: Duration,
     ) -> Result<Self, McpError> {
-        let mut client = Self {
-            server,
-            link,
-            next_id: AtomicU64::new(1),
-            call_timeout: DEFAULT_CALL_TIMEOUT,
-            protocol_version: String::new(),
-            server_info: McpServerInfo::default(),
-            listed: Mutex::new(None),
-        };
-        match client.handshake(startup).await {
+        let client = Self::unopened(server, link, startup);
+        match client.open().await {
             Ok(()) => Ok(client),
             Err(error) => {
                 client.close().await;
-                Err(error
-                    .during_startup()
-                    .prefixed(&format!("mcp server {} initialize", client.server)))
+                Err(error)
             }
         }
     }
 
-    async fn handshake(&mut self, startup: Duration) -> Result<(), McpError> {
-        let result = self.initialize_exchange(startup).await?;
-        self.protocol_version = result.protocol_version;
-        self.server_info = result.server_info.unwrap_or_default();
+    fn unopened(server: McpServerName, link: Link, startup: Duration) -> Self {
+        Self {
+            server,
+            link,
+            next_id: AtomicU64::new(1),
+            call_timeout: DEFAULT_CALL_TIMEOUT,
+            startup,
+            session: OnceLock::new(),
+            opening: futures_util::lock::Mutex::new(()),
+            listed: Mutex::new(None),
+        }
+    }
+
+    /// Completes `initialize` once; a failed attempt leaves the next
+    /// request to try again.
+    async fn open(&self) -> Result<(), McpError> {
+        if self.session.get().is_some() {
+            return Ok(());
+        }
+        let _opening = self.opening.lock().await;
+        if self.session.get().is_some() {
+            return Ok(());
+        }
+        let result = self
+            .initialize_exchange(self.startup)
+            .await
+            .map_err(|error| {
+                error
+                    .during_startup()
+                    .prefixed(&format!("mcp server {} initialize", self.server))
+            })?;
+        let _ = self.session.set((
+            result.protocol_version,
+            result.server_info.unwrap_or_default(),
+        ));
         Ok(())
     }
 
@@ -189,14 +231,15 @@ impl McpClient {
         }
         *lock(&self.listed) = None;
         let resumed = self.initialize_exchange(limit).await.and_then(|result| {
-            if result.protocol_version == self.protocol_version {
+            if result.protocol_version == self.protocol_version() {
                 Ok(())
             } else {
                 Err(McpError::new(
                     McpErrorKind::Closed,
                     format!(
                         "the new session speaks protocol {:?}, not {:?}",
-                        result.protocol_version, self.protocol_version
+                        result.protocol_version,
+                        self.protocol_version()
                     ),
                 ))
             }
@@ -220,16 +263,24 @@ impl McpClient {
         &self.server
     }
 
-    /// Returns the negotiated protocol revision.
+    /// Returns the negotiated protocol revision, empty until `initialize`
+    /// completed.
     #[must_use]
     pub fn protocol_version(&self) -> &str {
-        &self.protocol_version
+        self.session
+            .get()
+            .map_or("", |(version, _)| version.as_str())
     }
 
-    /// Returns the server's self-description.
+    /// Returns the server's self-description, empty until `initialize`
+    /// completed.
     #[must_use]
-    pub const fn server_info(&self) -> &McpServerInfo {
-        &self.server_info
+    pub fn server_info(&self) -> &McpServerInfo {
+        static UNOPENED: McpServerInfo = McpServerInfo {
+            name: String::new(),
+            version: String::new(),
+        };
+        self.session.get().map_or(&UNOPENED, |(_, info)| info)
     }
 
     /// Whether a stdio server's process has exited; an HTTP connection is
@@ -393,6 +444,7 @@ impl McpClient {
         params: Option<Value>,
         limit: Duration,
     ) -> Result<Value, McpError> {
+        self.open().await?;
         self.resume(limit).await?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         answer(

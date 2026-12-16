@@ -45,10 +45,14 @@ fn is_process_presentation_tool(name: &str) -> bool {
 pub const CELL_TOOL_ID_PREFIX: &str = "plak.hosted.code-mode.";
 
 /// Whether a non-`mutate` tier may run the registered tool `id`, presented
-/// as `name` with `effect`.
+/// as `name` with `effect`. The deferred catalog's `tool_call` runs: its
+/// catalog holds only the node's read-only tools and admits each inner call
+/// under this same fence.
 #[must_use]
 pub fn occupancy_allows(id: &str, name: &str, effect: ToolEffect) -> bool {
-    id.starts_with(CELL_TOOL_ID_PREFIX) || occupancy_read_only_allows(name, effect)
+    id.starts_with(CELL_TOOL_ID_PREFIX)
+        || plakous::tools::deferred::is_tool_call(id, name)
+        || occupancy_read_only_allows(name, effect)
 }
 
 /// Whether a non-`mutate` tier may run the tool `name` with `effect`.
@@ -206,6 +210,23 @@ mod tests {
         assert!(!occupancy_allows(
             "plak.hosted.code-modes.exec_js.v1",
             "exec_js",
+            ToolEffect::Mutating
+        ));
+    }
+
+    /// A fenced tier runs the deferred catalog's `tool_call`, from its
+    /// registry or a cell, by registered id: the catalog fences each inner
+    /// call. A tool of another owner named `tool_call` keeps the fence.
+    #[test]
+    fn every_tier_runs_tool_call_by_registered_id_not_by_name() {
+        use plakous::tools::deferred::{NESTED_CALL_ID, TOOL_CALL_ID};
+        for id in [TOOL_CALL_ID, NESTED_CALL_ID] {
+            assert!(occupancy_allows(id, "tool_call", ToolEffect::Mutating));
+            assert!(!occupancy_allows(id, "write", ToolEffect::Mutating));
+        }
+        assert!(!occupancy_allows(
+            "plakous.mcp.lebop.tool_call",
+            "tool_call",
             ToolEffect::Mutating
         ));
     }

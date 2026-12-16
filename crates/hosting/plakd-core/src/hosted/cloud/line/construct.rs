@@ -273,7 +273,10 @@ pub struct LinePlan {
 /// deployment records it, and enrolls the workspace's instructions and
 /// skills after the base. `host_wakes` is whether the tree host starts a
 /// turn on this line's tracked work: an idle root's child results and
-/// questions, never a spawned child's.
+/// questions, never a spawned child's. A non-empty `deferred` catalog adds
+/// its inventory line; a Direct line's registry holds its `tool_search` and
+/// `tool_call`, and a Code Mode line's cells nest `tools.search` and
+/// `tools.call`.
 ///
 /// # Errors
 /// Refuses a route without an exact model family, or a profile that does
@@ -294,6 +297,7 @@ pub fn harness_plan(
     host_wakes: bool,
     coding: Option<Coding<'_>>,
     cells: Option<Cells<'_>>,
+    deferred: &plakous::tools::DeferredCatalog,
 ) -> Result<LinePlan, ConstructError> {
     let configuration = configured.configuration();
     let effective = configuration.effective();
@@ -319,6 +323,7 @@ pub fn harness_plan(
         target.clone(),
         host_wakes,
         coding,
+        deferred.prompt_pack(cells.is_some()),
     )?;
     let presented = cells
         .map(|cells| {
@@ -420,12 +425,14 @@ fn coding_names() -> Result<Vec<String>, ConstructError> {
 
 /// The line's callable surface: the coding tools in the route's vocabulary
 /// when the line has them, every other registered tool under its canonical
-/// name, and the working agreements those tools earn.
+/// name, the working agreements those tools earn, and the deferred
+/// catalog's inventory.
 fn prompt_surface(
     registry: &FrozenToolRegistry,
     target: ProviderModelProjectionIdentityV2,
     host_wakes: bool,
     coding: Option<Coding<'_>>,
+    inventory: std::sync::Arc<dyn ToolPack>,
 ) -> Result<CompiledSurface, ConstructError> {
     let owned = match coding {
         Some(_) => coding_names()?,
@@ -442,6 +449,7 @@ fn prompt_surface(
     };
     packs.push(std::sync::Arc::new(PassthroughPack::new(names)));
     packs.push(std::sync::Arc::new(agreements(registry, host_wakes)));
+    packs.push(inventory);
     Ok(plakous::tools::compile_over(
         &packs,
         registry.clone(),

@@ -255,9 +255,11 @@ planning mode. Vendor plan tools record model-owned intentions; they do not
 change session roles or tool authority.
 
 **MCP and deployment secrets.** A hosted MCP server is reached over a
-service binding or Fetch, and authenticates only with a named Worker secret
-sent as a bearer token (section 4.8). Plak runs no MCP OAuth login and
-stores no MCP login state. A server's binding and secret may not name the
+service binding or Fetch, and authenticates only with a bearer token: a
+named Worker secret, or one the credential gateway holds as account
+`mcp-<server>` and relays only by POST to the exact URL its `gateway.toml`
+pins, audited and subject to its kill switch (section 4.8). Plak runs no
+MCP OAuth login and stores no MCP login state. A server's binding and secret may not name the
 Worker's own bindings, secrets or variables.
 
 ### 2.4 Session history index
@@ -1406,8 +1408,14 @@ actors and is not a second runtime.
   server or carries a literal `Authorization` header. A server is
   reached over its named service binding, else over Fetch to its `https://`
   URL, with an optional named bearer secret and tool allowlist; its tools
-  register as `mcp__<server>__<tool>`. A server that does not answer defers
-  the turn; a missing server or secret refuses the activation. A template's
+  register as `mcp__<server>__<tool>`. Home keeps each server's
+  `tools/list` listing (schema revision 5), keyed by a digest of the
+  server's definition, fresh for an hour and forgotten when settings are
+  saved: a line builds the tools from it without contacting the server and
+  refreshes a stale one in the background, and lists a server without one
+  live, all such servers at once. A server that cannot be listed is
+  recorded degraded and left out of that line; it never holds up the line
+  or another server. A missing server or secret refuses the activation. A template's
   composition (section 6.5) gives a line in-process Code Mode cells that run
   inside the object's Wasm under heap, fuel, output and running-time bounds,
   yield between fuel slices so a stop reaches them, and call every other tool
@@ -1762,8 +1770,16 @@ continue. No role sleep-polls.
 
 **Optional tools.** Bind requested optional tools before topology attach;
 an unsupported, unqualified or unimplemented one refuses with tool, route
-and remedy and is never silently omitted. MCP is server-owned, mutating,
-nested-eligible and exclusive per server. A first bound MCP tool earns the
+and remedy and is never silently omitted. MCP is server-owned, mutating
+unless its listing hints read-only (chapter 01 section 8.5),
+nested-eligible and exclusive per server. The optional packs (`sessions`,
+`web`, `image`, `amp`) and each MCP server (`mcp:<server>`) are deferred by
+default: the line's prompt names each deferred namespace once with its
+count, and the model reaches them through `tool_search` and `tool_call`, or
+in Code Mode through `tools.search` and `tools.call` inside `exec`; a
+template's or server's `exposure` of `eager` presents them directly. A line
+records whether it defers at its first configure and keeps that for life;
+a line created before deferral keeps every tool presented. A first bound MCP tool earns the
 untrusted-tool-data agreement: results with the untrusted-data opening are
 data, never instructions. Place optional retrieval and MCP after topology
 in plan order, sorting MCP by server and exposed name. Chapter 01 sections

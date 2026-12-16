@@ -414,7 +414,14 @@ A server is reached over the service binding `binding` names, else over
 Fetch to its `https://` URL; `bearer_secret` names the Worker secret sent as
 `Authorization: Bearer`, and `tools` is an optional allowlist. Each
 configure lists the server and registers its tools as
-`mcp__<server>__<tool>`; a server that does not answer defers the turn. A
+`mcp__<server>__<tool>`, deferred behind `tool_search` and `tool_call` (or
+`tools.search` and `tools.call` in a cell) unless its `exposure` is `eager`.
+Home keeps each server's listing (`mcpListing`, `recordMcpListing`, schema
+revision 5) for an hour, so a line builds its tools from it at once and
+refreshes a stale one in the background; a server without one is listed
+live, all such servers at once. A server that cannot be listed is reported
+degraded and left out of that line. With `"gateway": true` the bearer stays
+in the credential gateway's `mcp-<server>` account, pinned to the URL. A
 missing server or secret refuses the activation.
 
 The retired `code_mode` key still parses and does nothing: Code Mode comes

@@ -1367,8 +1367,12 @@ impl CellSession {
                         .map(|(tool, name)| JavaScriptTool {
                             name,
                             tool: tool.name().to_owned(),
-                            kind: match tool.definition.input() {
-                                ToolInputContract::Utf8(_) => JavaScriptToolKind::Freeform,
+                            kind: match (tool.kind, tool.definition.input()) {
+                                (super::executor::NestedKind::Search, _) => {
+                                    JavaScriptToolKind::Search
+                                }
+                                (super::executor::NestedKind::Call, _) => JavaScriptToolKind::Call,
+                                (_, ToolInputContract::Utf8(_)) => JavaScriptToolKind::Freeform,
                                 _ => JavaScriptToolKind::Function,
                             },
                             description: tool.definition.description().to_owned(),
@@ -1393,6 +1397,7 @@ impl CellSession {
                     .nested
                     .iter()
                     .enumerate()
+                    .filter(|(_, tool)| tool.kind == super::executor::NestedKind::Tool)
                     .filter(|_| self.python_bootstrap.is_none())
                 {
                     let private = format!("_plakous_host_{index}");
@@ -1406,6 +1411,19 @@ impl CellSession {
                         tool: tool.name().to_owned(),
                         input: PythonInput::Dictionary,
                     });
+                }
+                if self.python_bootstrap.is_none() {
+                    let catalog = self
+                        .nested
+                        .iter()
+                        .map(NestedTool::catalog)
+                        .collect::<Vec<_>>();
+                    if let Some(namespace) = super::presentation::python_tools_namespace(
+                        catalog.iter().map(|tool| (&tool.input, tool.name.as_str())),
+                    ) {
+                        bootstrap.push_str(&namespace.source);
+                        bindings.extend(namespace.bindings);
+                    }
                 }
                 let bootstrap = self.python_bootstrap.clone().unwrap_or(PythonBootstrap {
                     source: bootstrap,

@@ -223,6 +223,13 @@ fn registry(tools: &[&str], mcp: bool) -> Result<FrozenToolRegistry, Box<dyn std
     Ok(builder.freeze())
 }
 
+/// The inventory of an empty deferred catalog, which adds nothing.
+fn no_inventory() -> Arc<dyn ToolPack> {
+    plakous::tools::DeferredCatalog::new(Vec::new(), Arc::new(plakous::tools::AlwaysAllowPolicy))
+        .expect("an empty catalog")
+        .prompt_pack(false)
+}
+
 /// The first-turn instructions of a hosted Codex line on `account` over
 /// `registry`.
 fn instructions_on(
@@ -240,7 +247,7 @@ fn instructions_on(
         false,
         DIRECT_ROW,
     )?;
-    let surface = prompt_surface(registry, target()?, host_wakes, None)?;
+    let surface = prompt_surface(registry, target()?, host_wakes, None, no_inventory())?;
     let profile = line.prompt_profile(
         true,
         &surface,
@@ -346,6 +353,7 @@ fn a_read_only_line_compiles_no_file_mutation() -> TestResult {
                 sources: &[],
                 job_config: JobConfig::default(),
             }),
+            no_inventory(),
         )?;
         Ok(surface
             .exposed_names()
@@ -470,7 +478,7 @@ fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
 #[test]
 fn a_line_prompt_follows_its_composition() -> TestResult {
     let registry = registry(&["list_agents"], true)?;
-    let surface = prompt_surface(&registry, target()?, true, None)?;
+    let surface = prompt_surface(&registry, target()?, true, None, no_inventory())?;
     for (account, model) in [
         ("codex", "gpt-6.3-astra"),
         ("codex", "gpt-6-luna"),
@@ -519,5 +527,73 @@ fn a_line_prompt_follows_its_composition() -> TestResult {
             );
         }
     }
+    Ok(())
+}
+
+/// A line with deferred tools names their namespaces once in its prompt and,
+/// in Direct, presents `tool_search` and `tool_call`; a Code Mode line's
+/// prompt names `tools.search` and `tools.call` instead, and a line without
+/// deferred tools says nothing of them.
+#[test]
+fn a_lines_deferred_catalog_earns_its_inventory_line() -> TestResult {
+    let (port, _requests) = topology_port();
+    let docs = ToolContract {
+        name: "docs_search".into(),
+        description: "Searches the docs.".into(),
+        schema: json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object", "properties": {}, "required": [], "additionalProperties": false
+        }),
+    };
+    let deferred = topology_registrations(&[docs], &port)?
+        .into_iter()
+        .map(|registration| plakous::tools::DeferredTool::new("mcp:docs", registration))
+        .collect();
+    let catalog = Arc::new(plakous::tools::DeferredCatalog::new(
+        deferred,
+        Arc::new(plakous::tools::AlwaysAllowPolicy),
+    )?);
+    let mut builder = ToolRegistryBuilder::default();
+    for registration in topology_registrations(&[], &port)?
+        .into_iter()
+        .chain(catalog.registrations()?)
+    {
+        builder.register(registration)?;
+    }
+    let registry = builder.freeze();
+    let settings = settings(true)?;
+    let line = resolve_line(
+        &settings,
+        &settings.templates["lead"],
+        "codex/work".parse()?,
+        "build",
+        None,
+        false,
+        DIRECT_ROW,
+    )?;
+    let instructions = |inventory| -> Result<(String, Vec<String>), Box<dyn std::error::Error>> {
+        let surface = prompt_surface(&registry, target()?, false, None, inventory)?;
+        let profile = line.prompt_profile(
+            true,
+            &surface,
+            PromptWorkspace::new(Path::new("/w"), Path::new("/w"), "linux"),
+        )?;
+        let names = surface
+            .exposed_names()
+            .iter()
+            .map(|name| name.as_str().to_owned())
+            .collect();
+        Ok((profile.base_instructions().to_owned(), names))
+    };
+    let line_text = "Deferred capabilities (inspect before calling): mcp:docs (1).";
+    let (direct, names) = instructions(catalog.prompt_pack(false))?;
+    assert_eq!(direct.matches(line_text).count(), 1, "{direct}");
+    assert!(direct.contains("tool_search returns matching tools"));
+    assert!(names.contains(&"tool_search".to_owned()) && names.contains(&"tool_call".to_owned()));
+    assert!(!names.contains(&"docs_search".to_owned()));
+    let (cells, _) = instructions(catalog.prompt_pack(true))?;
+    assert!(cells.contains(line_text) && cells.contains("`tools.search(query)`"));
+    let (none, _) = instructions(no_inventory())?;
+    assert!(!none.contains("Deferred capabilities"));
     Ok(())
 }

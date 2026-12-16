@@ -567,6 +567,14 @@ impl ToolContext {
         self
     }
 
+    /// The same context with `grant` authorizing a different invocation, such
+    /// as the deferred tool a `tool_call` runs.
+    #[must_use]
+    pub(crate) fn with_authorization_grant(mut self, grant: EffectAuthorizationGrant) -> Self {
+        self.authorization_grant = grant;
+        self
+    }
+
     /// Whether a keyed effect of this call may only be looked up, never
     /// sent as new: it was sent before under its key.
     #[must_use]

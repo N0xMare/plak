@@ -4,7 +4,8 @@
 use crate::hosted::account::VerticalRoute as _;
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::hosted_settings::{
-    HostedLineTools, HostedOpenAiCompat, HostedTemplate, HostedToolPolicy,
+    HostedLineTools, HostedMcpServer, HostedOpenAiCompat, HostedTemplate, HostedTemplateTools,
+    HostedToolPolicy,
 };
 use plakd_wire_types::topology::{TemplateName, WorkingSet};
 use plakous::agent::HarnessProfileSpec;
@@ -274,6 +275,52 @@ fn admit_mcp_url(id: &str, url: &str) -> Result<(), HostedSettingsError> {
     Ok(())
 }
 
+/// Refuses an exposure key of template `name` that names neither an
+/// optional pack's namespace nor `mcp:<id>` of a server the template
+/// enables.
+///
+/// # Errors
+/// Names the template and the key.
+pub fn admit_exposure(name: &str, enabled: &HostedTemplateTools) -> Result<(), String> {
+    let known = |key: &str| {
+        plakd_wire_types::hosted_settings::PACK_NAMESPACES.contains(&key)
+            || key
+                .strip_prefix("mcp:")
+                .is_some_and(|server| enabled.mcp.iter().any(|enabled| enabled == server))
+    };
+    match enabled.exposure.keys().find(|key| !known(key)) {
+        Some(key) => Err(format!(
+            "line_tools template `{name}` exposure names `{key}`, which is no optional pack \
+             and no mcp server it enables"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a server `id` whose bearer the credential gateway holds
+/// (`gateway`) when it also names its own `bearer_secret` or `binding`, or
+/// when its id is too long for a gateway account (`mcp-<id>`, 32 bytes).
+///
+/// # Errors
+/// Names the server and the conflict.
+pub fn admit_gateway(id: &str, server: &HostedMcpServer) -> Result<(), String> {
+    if !server.gateway {
+        return Ok(());
+    }
+    if server.bearer_secret.is_some() || !server.binding.is_empty() {
+        return Err(format!(
+            "line_tools mcp server `{id}` has a gateway bearer and its own bearer_secret or binding"
+        ));
+    }
+    // The account is `mcp-` and the id, `_` spelled `-`.
+    if id.len() > 28 {
+        return Err(format!(
+            "line_tools mcp server `{id}` is too long for a gateway account; use at most 28 bytes"
+        ));
+    }
+    Ok(())
+}
+
 /// The settings' line tools name only settings templates and configured
 /// servers, reach each server over HTTPS, and carry no credential value or
 /// deployment name.
@@ -306,11 +353,13 @@ fn admit_line_tools(
                 "line_tools template `{name}` names unconfigured mcp server `{server}`"
             )));
         }
+        admit_exposure(name, enabled).map_err(InvalidInput)?;
     }
     for (id, server) in &tools.mcp {
         plakous::tools::McpServerName::new(id)
             .map_err(|_| InvalidInput(format!("line_tools mcp server id `{id}` is invalid")))?;
         admit_mcp_url(id, &server.url)?;
+        admit_gateway(id, server).map_err(InvalidInput)?;
         if server.bearer_secret.as_deref().is_some_and(str::is_empty) {
             return Err(InvalidInput(format!(
                 "line_tools mcp server `{id}` bearer_secret must name a secret"

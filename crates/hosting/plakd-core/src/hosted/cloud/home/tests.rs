@@ -47,8 +47,8 @@ fn settings(principals: &[&str]) -> HostedSettings {
     .unwrap()
 }
 
-/// Undoes revision 4's tables, for simulating older stores.
-pub(super) fn undo_revision_four(sql: &impl Sql) -> Result<()> {
+/// Undoes the tables of revisions 4 and 5, for simulating older stores.
+pub(super) fn undo_since_revision_four(sql: &impl Sql) -> Result<()> {
     let stop = SCHEMA
         .iter()
         .find(|(table, _)| *table == "home_stop_session")
@@ -59,6 +59,7 @@ pub(super) fn undo_revision_four(sql: &impl Sql) -> Result<()> {
         stop,
         "DROP TABLE home_wire_ticket",
         "DROP TABLE home_wire_upload",
+        "DROP TABLE home_mcp_listing",
     ] {
         sql.run(statement, &[])?;
     }
@@ -755,7 +756,7 @@ fn revision_one_home_migrates_in_place_and_keeps_existing_data() {
         tx.protocol()
             .sql()
             .run("DROP TABLE home_session_override", &[])?;
-        undo_revision_four(tx.protocol().sql())?;
+        undo_since_revision_four(tx.protocol().sql())?;
         tx.protocol()
             .sql()
             .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(1)])?;
@@ -763,7 +764,7 @@ fn revision_one_home_migrates_in_place_and_keeps_existing_data() {
     });
     let migrated = Home::open(&db, "ignored-id", 10).unwrap();
     assert_eq!(migrated.id(), "prod-home-id");
-    assert_eq!(migrated.schema_revision(), 4);
+    assert_eq!(migrated.schema_revision(), 5);
     operation(&db, &migrated, |tx| {
         let rows = tx.directory()?;
         assert_eq!(rows.len(), 1);
@@ -1133,7 +1134,7 @@ fn revision_three_home_migrates_to_aged_fences_and_purges_deleted_sessions() {
         let sql = tx.protocol().sql();
         // A revision-3 store: the original control table, a settled and a
         // pending control, and a session deleted by the revision-3 rules.
-        undo_revision_four(sql)?;
+        undo_since_revision_four(sql)?;
         sql.run(
             "INSERT INTO home_stop_session VALUES('settled','r','{\"kind\":\"refused\"}')",
             &[],
@@ -1151,7 +1152,7 @@ fn revision_three_home_migrates_to_aged_fences_and_purges_deleted_sessions() {
     });
     let now = 1_000;
     let migrated = Home::open(&db, "ignored", now).unwrap();
-    assert_eq!(migrated.schema_revision(), 4);
+    assert_eq!(migrated.schema_revision(), 5);
     operation(&db, &migrated, |tx| {
         let sql = tx.protocol().sql();
         let rows = tx.directory()?;
@@ -1192,7 +1193,7 @@ fn revision_three_home_migrates_to_aged_fences_and_purges_deleted_sessions() {
         Home::open(&db, "ignored", now + 1)
             .unwrap()
             .schema_revision(),
-        4
+        5
     );
 }
 
@@ -1991,4 +1992,114 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
         );
         Ok(())
     });
+}
+
+/// A line's MCP listing is kept and served fresh, then stale past its TTL;
+/// a failure marks the server degraded without dropping the listing; a
+/// settings save forgets every listing; a revision-4 store gains the table
+/// in place.
+#[test]
+fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let listing = json!([{ "name": "search", "inputSchema": { "type": "object" } }]);
+    operation(&db, &home, |tx| {
+        assert_eq!(tx.mcp_listing("lebop:abc", 0)?, None);
+        assert!(tx.record_mcp_listing(
+            "lebop:abc",
+            &McpListingReport::Listed {
+                listing: listing.clone()
+            },
+            1_000,
+        )?);
+        let entry = tx.mcp_listing("lebop:abc", 1_000 + MCP_LISTING_TTL_MS - 1)?;
+        assert_eq!(
+            entry,
+            Some(McpListingEntry {
+                listing: Some(listing.clone()),
+                fetched_at: Some(1_000),
+                fresh: true,
+                failure: None,
+                failed_at: None,
+            })
+        );
+        let stale = tx
+            .mcp_listing("lebop:abc", 1_000 + MCP_LISTING_TTL_MS)?
+            .unwrap();
+        assert!(!stale.fresh);
+        // A failed refresh keeps the last listing and redacts the reason.
+        let token = "sk-proj-0123456789abcdefghijklmnop0123456789";
+        assert!(tx.record_mcp_listing(
+            "lebop:abc",
+            &McpListingReport::Failed {
+                failure: format!("connect refused for {token}")
+            },
+            2_000,
+        )?);
+        let degraded = tx.mcp_listing("lebop:abc", 2_000)?.unwrap();
+        assert_eq!(degraded.listing, Some(listing.clone()));
+        assert_eq!(degraded.failed_at, Some(2_000));
+        assert!(!degraded.failure.as_deref().unwrap().contains(token));
+        // A server never listed is degraded with no listing.
+        tx.record_mcp_listing(
+            "down:def",
+            &McpListingReport::Failed {
+                failure: "timed out".into(),
+            },
+            2_000,
+        )?;
+        let down = tx.mcp_listing("down:def", 2_000)?.unwrap();
+        assert_eq!((down.listing, down.fresh), (None, false));
+        // A later listing clears the failure.
+        tx.record_mcp_listing(
+            "lebop:abc",
+            &McpListingReport::Listed {
+                listing: listing.clone(),
+            },
+            3_000,
+        )?;
+        assert_eq!(tx.mcp_listing("lebop:abc", 3_000)?.unwrap().failure, None);
+        // A listing that is no array or is over its bound is not kept.
+        assert!(!tx.record_mcp_listing(
+            "odd:1",
+            &McpListingReport::Listed { listing: json!({}) },
+            3_000
+        )?);
+        let huge = json!(["x".repeat(MAX_MCP_LISTING_BYTES)]);
+        assert!(!tx.record_mcp_listing(
+            "odd:1",
+            &McpListingReport::Listed { listing: huge },
+            3_000
+        )?);
+        assert_eq!(tx.mcp_listing("odd:1", 3_000)?, None);
+        assert!(tx.mcp_listing("", 0).is_err());
+        // Only the most recently recorded listings are kept.
+        for index in 0..MAX_MCP_LISTINGS {
+            tx.record_mcp_listing(
+                &format!("bulk:{index}"),
+                &McpListingReport::Listed { listing: json!([]) },
+                4_000 + index,
+            )?;
+        }
+        assert_eq!(tx.mcp_listing("lebop:abc", 5_000)?, None);
+        assert!(tx.mcp_listing("bulk:0", 5_000)?.is_some());
+        tx.put_settings(0, &settings(&["browser"]))?;
+        assert_eq!(tx.mcp_listing("bulk:0", 5_000)?, None);
+        // A revision-4 store, before the listings.
+        let sql = tx.protocol().sql();
+        sql.run("DROP TABLE home_mcp_listing", &[])?;
+        sql.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(4)])?;
+        Ok(())
+    });
+    let migrated = Home::open(&db, "ignored", 6_000).unwrap();
+    assert_eq!(migrated.schema_revision(), 5);
+    operation(&db, &migrated, |tx| {
+        tx.record_mcp_listing("lebop:abc", &McpListingReport::Listed { listing }, 6_000)?;
+        assert!(tx.mcp_listing("lebop:abc", 6_000)?.unwrap().fresh);
+        Ok(())
+    });
+    assert_eq!(
+        Home::open(&db, "ignored", 6_001).unwrap().schema_revision(),
+        5
+    );
 }

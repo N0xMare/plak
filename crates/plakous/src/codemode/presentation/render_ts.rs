@@ -197,6 +197,12 @@ pub(super) fn return_type(returns: &CatalogReturns) -> String {
         CatalogReturns::Json(Some(schema)) => render_schema_type(schema),
         CatalogReturns::Json(None) => "unknown".to_owned(),
         CatalogReturns::Content => format!("string | {IMAGE_RESULT_TYPE}"),
+        CatalogReturns::Framed => {
+            format!(
+                "string | {{ untrusted_data: string; [key: string]: unknown }} | \
+                 {{ text: string; images: Array<{IMAGE_RESULT_TYPE}> }}"
+            )
+        }
     }
 }
 
@@ -218,6 +224,10 @@ pub fn javascript_exec_description(tools: &[CatalogTool], custom: bool) -> Strin
                 CatalogInput::Text => format!("{member}(input: string)"),
                 CatalogInput::Structured(schema) => {
                     format!("{member}(args: {})", render_schema_type(schema))
+                }
+                CatalogInput::Search => format!("{member}(query?: string)"),
+                CatalogInput::Call => {
+                    format!("{member}(name: string, args?: Record<string, unknown>)")
                 }
             };
             format!(

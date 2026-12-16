@@ -199,8 +199,26 @@ server the document lacks, or that sets an `Authorization` header instead of
   Fetch to its `https://` URL. `bearer_secret` names the Worker secret sent as
   `Authorization: Bearer`; put it with `wrangler secret put`. `tools` is an
   optional allowlist. Tools register as `mcp__<server>__<tool>`.
+- `"gateway": true` keeps the bearer in the credential gateway instead of
+  a Worker secret: add `[mcp.<server>]` with the same `url` to
+  `gateway.toml` and run `plak-gateway key set mcp-<server>` (`_` in the
+  server id is spelled `-`). The gateway relays only POST requests to that
+  exact URL, audits each one and honors `plak-gateway disable`. Such a server
+  names no `bearer_secret` or `binding`.
 - `binding` and `bearer_secret` may not name the Worker's own bindings,
   secrets or variables.
+- Optional tools are deferred by default: the prompt lists each namespace
+  (`sessions`, `web`, `image`, `amp`, `mcp:<server>`) with its count, and the
+  model finds them with `tool_search` and runs them with `tool_call`, or in
+  Code Mode with `tools.search` and `tools.call` inside `exec`. Set a
+  server's `"exposure": "eager"`, or a template's
+  `"exposure": { "web": "eager" }`, to present those tools up front. A line
+  keeps the exposure it was created with.
+- Home keeps each server's tool listing for an hour, so a line builds its
+  tools without waiting on the server and refreshes a stale listing in the
+  background; saving settings forgets every listing. A server that cannot be
+  listed is left out of that line and reported degraded; it never holds up
+  the line or the other servers.
 - `code_mode` is retired: it still parses and does nothing. Choose Code Mode
   with the template's `composition`. A session that had `code_js` and
   `code_py` no longer reopens; `plak fork` continues its work in a new
@@ -226,6 +244,7 @@ secrets in it.
 | `max_inflight_per_account` | `16` | Model requests one account may have in flight, 1 to 64, across every session and agent using it. Further requests wait their turn inside the gateway and do not fail. |
 | `max_request_body_bytes` | the server default | The largest request body accepted. |
 | `allow_non_tailnet` | `false` | Admits a TCP address outside loopback and the tailnet. A wildcard address is never admitted. |
+| `[mcp.<server>]` `url` | none | One MCP server whose bearer the gateway holds as account `mcp-<server>` and relays only to this exact URL by POST. A `line_tools` server with `"gateway": true` uses it. |
 | `[openai_compat]` `base_url` | none | The OpenAI-compatible server the gateway relays the `openai-compat` account to, under the same rules as the settings document's [`openai_compat`](#openai_compat) `base_url`. Unset, the gateway has no such account. |
 
 API keys stay in `$PLAK_HOME/secrets/`, not in this file.

@@ -174,14 +174,17 @@ function script(input) {
     }
     if (users.at(-1)?.startsWith("recall")) {
         // Session history: search past turns, then report what came back.
+        // The history tools are deferred, so the model calls one through
+        // `tool_call`.
         if (last?.type !== "function_call_output") {
-            return { call: { name: "sessions_search", args: { query: "hello" } } };
+            return { call: { name: "tool_call", args: { name: "sessions_search",
+                arguments: JSON.stringify({ query: "hello" }) } } };
         }
         let found = [];
         try {
-            found = JSON.parse(outputOf("sessions_search") ?? "{}").matches ?? [];
+            found = JSON.parse(outputOf("tool_call") ?? "{}").matches ?? [];
         } catch {
-            return { text: "recall failed: " + outputOf("sessions_search") };
+            return { text: "recall failed: " + outputOf("tool_call") };
         }
         return { text: "recalled " + found.length + ": " + found.map(match => match.snippet).join(" | ") };
     }
@@ -190,7 +193,10 @@ function script(input) {
         const round = input.slice(input.findLastIndex(item => item.role === "user") + 1)
             .filter(item => item.type === "function_call").length;
         if (round === 0) return { text: "Looking around.", call: { name: "list_agents", args: {} } };
-        if (round === 1) return { text: "Second look.", call: { name: "sessions_search", args: { query: "hello" } } };
+        if (round === 1) {
+            return { text: "Second look.", call: { name: "tool_call", args: { name: "sessions_search",
+                arguments: JSON.stringify({ query: "hello" }) } } };
+        }
         return { text: "all tools done" };
     }
     if (prompt.startsWith("history")) {

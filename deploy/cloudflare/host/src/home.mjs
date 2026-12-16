@@ -811,6 +811,24 @@ export class Home extends DurableObject {
         if (admission.kind === "admitted") this.#catalogs.put("codex", key, snapshot);
     }
 
+    /** Internal Line RPC: the MCP listing kept under `key` with its health, as JSON text, or null. */
+    async mcpListing(key) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted" || typeof key !== "string") return null;
+        return this.#activation.mcp_listing(key, now());
+    }
+
+    /** Internal Line RPC: records one line's listing of an MCP server, or why it could not list it. */
+    async recordMcpListing(key, report) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted" || typeof key !== "string" || typeof report !== "string") return false;
+        try {
+            return this.#activation.record_mcp_listing(key, report, now());
+        } catch {
+            return false;
+        }
+    }
+
     /** Internal Line RPC: the SuperGrok catalog another line of the same login shared under `key`, or null. */
     async grokCatalog(key) {
         const admission = await this.#ready;

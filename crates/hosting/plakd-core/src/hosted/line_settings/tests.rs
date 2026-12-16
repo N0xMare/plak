@@ -116,7 +116,7 @@ fn admission_refuses_out_of_range_orchestration_naming_the_key() {
 #[test]
 fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() {
     use plakd_wire_types::hosted_settings::{
-        HostedLineTools, HostedMcpServer, HostedTemplateTools,
+        HostedLineTools, HostedMcpServer, HostedTemplateTools, HostedToolExposure,
     };
     let tools =
         |template: &str, server: &str, header: &str, secret: Option<&str>| HostedLineTools {
@@ -125,6 +125,11 @@ fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() 
                 HostedTemplateTools {
                     external_agents: None,
                     mcp: vec![server.to_owned()],
+                    exposure: [
+                        ("web".to_owned(), HostedToolExposure::Eager),
+                        (format!("mcp:{server}"), HostedToolExposure::Eager),
+                    ]
+                    .into(),
                 },
             )]
             .into(),
@@ -159,6 +164,28 @@ fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() 
         (
             tools("lead", "docs", "X-Workspace", Some("")),
             "must name a secret",
+        ),
+        (
+            {
+                let mut tools = tools("lead", "docs", "X-Workspace", None);
+                let template = tools.templates.get_mut("lead").expect("lead");
+                template
+                    .exposure
+                    .insert("mcp:wiki".into(), HostedToolExposure::Eager);
+                tools
+            },
+            "exposure names `mcp:wiki`",
+        ),
+        (
+            {
+                let mut tools = tools("lead", "docs", "X-Workspace", None);
+                let template = tools.templates.get_mut("lead").expect("lead");
+                template
+                    .exposure
+                    .insert("browser".into(), HostedToolExposure::Eager);
+                tools
+            },
+            "exposure names `browser`",
         ),
     ] {
         settings.line_tools = Some(wrong);
@@ -236,6 +263,25 @@ fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() 
         assert!(
             admit_hosted_settings(&settings).is_err(),
             "admitted binding {binding}"
+        );
+    }
+
+    // A gateway-held bearer names no secret or binding of its own.
+    settings.line_tools = Some(server(&|server| server.gateway = true));
+    assert_eq!(admit_hosted_settings(&settings), Ok(()));
+    for (secret, binding) in [(Some("DOCS_TOKEN"), ""), (None, "DOCS")] {
+        let edit = |server: &mut HostedMcpServer| {
+            server.gateway = true;
+            server.bearer_secret = secret.map(str::to_owned);
+            server.binding = binding.into();
+        };
+        settings.line_tools = Some(server(&edit));
+        assert!(
+            matches!(
+                admit_hosted_settings(&settings),
+                Err(HostedSettingsError::InvalidInput(message)) if message.contains("gateway bearer")
+            ),
+            "admitted a gateway bearer beside its own"
         );
     }
 }

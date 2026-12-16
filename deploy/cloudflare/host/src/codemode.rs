@@ -274,6 +274,9 @@ pub(crate) struct CodeModeLine {
     /// The line's nested tools a cell calls under their own names: the
     /// topology and MCP tools.
     direct: Mutex<Vec<NestedTool>>,
+    /// The deferred catalog's `tools.search` and `tools.call`, which no
+    /// surface names.
+    deferred: Mutex<Vec<NestedTool>>,
 }
 
 impl CodeModeLine {
@@ -311,7 +314,15 @@ impl CodeModeLine {
             options,
             replay_safe,
             direct: Mutex::new(direct),
+            deferred: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Lets the cells reach the deferred catalog through `tools`, the
+    /// catalog's [`NestedTool::deferred`].
+    pub(crate) fn with_deferred(self, tools: Vec<NestedTool>) -> Self {
+        *self.deferred.lock().unwrap_or_else(PoisonError::into_inner) = tools;
+        self
     }
 
     /// The line's `exec` and `wait` registrations, whose binding identity
@@ -354,6 +365,11 @@ impl CodeModeLine {
                 });
                 Ok(if replayed { tool.replay_safe() } else { tool })
             })
+            .chain(
+                std::mem::take(&mut *self.deferred.lock().unwrap_or_else(PoisonError::into_inner))
+                    .into_iter()
+                    .map(Ok),
+            )
             .collect::<Result<Vec<_>, ToolRuntimeError>>()?;
         let catalog = tools.iter().map(NestedTool::catalog).collect::<Vec<_>>();
         let mut session = CellSession::new(

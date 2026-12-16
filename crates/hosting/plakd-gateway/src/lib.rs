@@ -102,7 +102,8 @@ pub fn serve(home: &AccountHome, composition: Composition) -> std::result::Resul
     let accounts = accounts::NativeAccounts::open(config.state_root.clone(), home.clone())?
         .with_before_refresh(composition.before_refresh);
     let bridge = ops::OpsBridge::new(accounts, fresh_instance()?)
-        .with_openai_compat(config.openai_compat.is_some());
+        .with_openai_compat(config.openai_compat.is_some())
+        .with_mcp(config.mcp.keys().cloned());
     let gateway = service::Gateway::open_with(home, config, Box::new(bridge), composition.custody)?;
     gateway.serve_foreground()
 }

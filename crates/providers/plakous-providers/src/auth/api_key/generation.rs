@@ -25,6 +25,8 @@ pub enum CredentialProviderTag {
     AnthropicPlatform,
     /// `OpenAI` Platform and Codex credential authority.
     OpenAiPlatform,
+    /// An operator-configured MCP server's bearer token.
+    Mcp,
     /// An operator-configured Chat Completions endpoint.
     OpenAiCompat,
     /// `OpenRouter` Platform credential authority.
@@ -39,6 +41,7 @@ impl CredentialProviderTag {
             Self::Amp => b"amp",
             Self::AnthropicPlatform => b"anthropic-platform",
             Self::OpenAiPlatform => b"openai-platform",
+            Self::Mcp => b"mcp",
             Self::OpenAiCompat => b"openai-compat",
             Self::OpenRouterPlatform => b"openrouter-platform",
             Self::XaiPlatform => b"xai-platform",

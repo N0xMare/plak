@@ -67,6 +67,7 @@ impl ProductGateway {
             state.instance.clone(),
             &state.config.state_root,
             state.config.openai_compat.as_ref(),
+            &state.config.mcp,
             extension.as_deref(),
         ));
         Self {
@@ -81,6 +82,7 @@ impl ProductGateway {
         custody::custodied(
             account,
             self.state.config.openai_compat.is_some(),
+            &self.state.config.mcp,
             self.extension.as_deref(),
         )
     }

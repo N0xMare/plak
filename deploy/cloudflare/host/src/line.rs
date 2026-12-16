@@ -80,11 +80,14 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::codemode::CellJournal;
+use crate::codemode::NestedTool;
 use crate::database::DoDatabase;
 use crate::gateway::{GatewayBindingTransport, PublicFetchTransport};
 use crate::runner::RunnerConfig;
 use crate::runtime::{UtcClock, WorkerRuntime};
-use crate::tools::{LineTools, Unresolved};
+use crate::tools::{LineTools, ListingHome, Unresolved};
+use plakd_core::hosted::cloud::home::{McpListingEntry, McpListingReport};
+use plakous::tools::{DeferredCatalog, DeferredTool, deferred_for_role, partition_by_exposure};
 
 #[wasm_bindgen]
 extern "C" {
@@ -127,6 +130,14 @@ extern "C" {
     /// Offers Home a Codex catalog to share under `key`, in the background.
     #[wasm_bindgen(method, js_name = shareCodexCatalog)]
     fn share_codex_catalog(this: &LinePlatform, key: &str, snapshot: &str);
+    /// The MCP listing Home keeps under `key`, with its health, as JSON
+    /// text or null.
+    #[wasm_bindgen(method, catch, js_name = mcpListing)]
+    fn mcp_listing(this: &LinePlatform, key: &str) -> Result<Promise, JsValue>;
+    /// Reports one server's listing, or why it could not list, to Home in
+    /// the background.
+    #[wasm_bindgen(method, js_name = recordMcpListing)]
+    fn record_mcp_listing(this: &LinePlatform, key: &str, report: &str);
     /// The SuperGrok catalog Home shares under `key`, as JSON text or null.
     #[wasm_bindgen(method, catch, js_name = grokCatalog)]
     fn grok_catalog(this: &LinePlatform, key: &str) -> Result<Promise, JsValue>;
@@ -262,6 +273,31 @@ impl HomeCatalogShare<'_> {
             offer(self.0, &key, &snapshot);
         }
         Box::pin(async {})
+    }
+}
+
+/// Home's MCP listings, read and recorded over the line's platform.
+struct HomeListings(LinePlatform);
+
+impl ListingHome for HomeListings {
+    fn read<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> futures_util::future::LocalBoxFuture<'a, Option<McpListingEntry>> {
+        Box::pin(async move {
+            let reply = JsFuture::from(self.0.mcp_listing(key).ok()?).await.ok()?;
+            serde_json::from_str::<Option<McpListingEntry>>(&reply.as_string()?).ok()?
+        })
+    }
+
+    fn record(&self, key: &str, report: &McpListingReport) {
+        if let Ok(report) = serde_json::to_string(report) {
+            self.0.record_mcp_listing(key, &report);
+        }
+    }
+
+    fn degraded(&self, message: &str) {
+        self.0.report(message);
     }
 }
 
@@ -758,6 +794,10 @@ async fn configure(
     if let Followed::Row(_) = followed {
         composition::pin(database, line.composition).map_err(transient)?;
     }
+    // A line first configured now finds its optional tools through the
+    // deferred catalog; an older line keeps presenting them up front.
+    let deferring = composition::pin_discovery(database, matches!(followed, Followed::Row(_)))
+        .map_err(transient)?;
     if let Some(efforts) = efforts
         && !line.effort.is_some_and(|effort| efforts.contains(&effort))
     {
@@ -801,11 +841,16 @@ async fn configure(
         replay_safe.insert(registration.name().as_str().to_owned());
         line_registry.register(registration).map_err(refused)?;
     }
+    // The optional packs' and MCP servers' tools, each under its deferred
+    // namespace; the line's exposure decides which it presents.
+    let mut candidates = Vec::new();
+    // The external agent tools' names.
+    let mut amp_names = std::collections::BTreeSet::new();
     // Root lines may read the home's session history; spawned children stay
     // scoped to their delegated task without cross-session history exposure.
     if !binding.spawned_child {
         for registration in history::history_registrations(history).map_err(refused)? {
-            line_registry.register(registration).map_err(refused)?;
+            candidates.push(DeferredTool::new("sessions", registration).returning_json());
         }
     }
     // A root line whose template opts in may hand work to Amp with the
@@ -819,13 +864,10 @@ async fn configure(
             pack = pack.with_default_agent_mode(mode);
         }
         for registration in pack.registrations().map_err(refused)? {
-            // The line's menu presents nested-eligible tools. A PTC line's
-            // cells call all six, `spawn` and `send` included.
+            // The line's menu presents nested-eligible tools.
             let registration = registration.nested_eligible();
-            if ptc.is_some() {
-                agents.push(crate::codemode::external_agent_tool(&registration).map_err(refused)?);
-            }
-            line_registry.register(registration).map_err(refused)?;
+            amp_names.insert(registration.name().as_str().to_owned());
+            candidates.push(DeferredTool::new("amp", registration).returning_json());
         }
     }
     // A line created before its runner facts were frozen keeps the shell
@@ -851,7 +893,7 @@ async fn configure(
             nested.push(crate::codemode::runner_tool(&registration).map_err(refused)?);
         }
     }
-    let ports = register_optional_tools(optional, account.vertical(), settings, line_registry)?;
+    let ports = register_optional_tools(optional, account.vertical(), settings, &mut candidates)?;
     // The tree enforces each topology call's grant; a fenced child's tier
     // keeps it from writing files.
     // A cell's nested calls are admitted under the same policy.
@@ -863,17 +905,83 @@ async fn configure(
     };
     // Each nested call a cell makes shows as its own row in the tree.
     let cell_rows = crate::codemode::cell_rows(topology, &utc);
-    // MCP servers answer over the network, so their listing may recover; a
-    // server definition no request can fix refuses the line.
-    let (since, before) = (now(), nested.len());
-    let nested = line_tools.register(template, nested, line_registry).await;
-    if nested.as_ref().is_ok_and(|nested| nested.len() > before) {
+    // A server Home keeps a listing for builds its tools at once; any other
+    // is listed live, all at once. A server that cannot be listed is left
+    // out degraded; a definition no request can fix refuses the line.
+    let since = now();
+    let listings: Rc<dyn ListingHome> = Rc::new(HomeListings(JsCast::unchecked_into(
+        JsValue::clone(catalog_share.0),
+    )));
+    let refresh_runtime = runtime.clone();
+    let mcp = line_tools
+        .mcp_tools(template, &gateway, &listings, &move |work| {
+            wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+                refresh_runtime.clone(),
+                Arc::new(UtcClock),
+                work,
+            ));
+        })
+        .await
+        .map_err(|error| match error.downcast_ref::<McpError>() {
+            Some(mcp) if mcp.kind() == McpErrorKind::Definition => refused(&error),
+            _ => transient(&error),
+        })?;
+    if !mcp.is_empty() {
         setup.add("mcp", since, now());
     }
-    let nested = nested.map_err(|error| match error.downcast_ref::<McpError>() {
-        Some(mcp) if mcp.kind() == McpErrorKind::Definition => refused(&error),
-        _ => transient(&error),
-    })?;
+    let mut mcp_nested = std::collections::BTreeMap::new();
+    for candidate in mcp {
+        mcp_nested.insert(
+            candidate.tool.registration().name().as_str().to_owned(),
+            candidate.nested,
+        );
+        candidates.push(candidate.tool);
+    }
+    // A line that defers splits its candidates by the template's exposure;
+    // an older line presents them all, as it always did.
+    let (eager, deferred) = if deferring {
+        partition_by_exposure(candidates, &line_tools.exposure(template))
+    } else {
+        let all = candidates
+            .into_iter()
+            .map(|tool| tool.registration().clone());
+        (all.collect(), Vec::new())
+    };
+    for registration in eager {
+        let name = registration.name().as_str().to_owned();
+        if let Some(tool) = mcp_nested.remove(&name) {
+            nested.push(tool);
+        } else if ptc.is_some() && amp_names.contains(&name) {
+            // A PTC line's cells call the external agent tools by their own
+            // names, `spawn` and `send` included.
+            agents.push(crate::codemode::external_agent_tool(&registration).map_err(refused)?);
+        }
+        line_registry.register(registration).map_err(refused)?;
+    }
+    // A fenced child's catalog keeps only its read-only tools, so neither a
+    // search nor a call ever names a mutating one.
+    let role = if binding.spawned_child && !legacy {
+        policy::coding_role(binding.tier)
+    } else {
+        plakous::tools::CodingRole::Mutate
+    };
+    let deferred = Arc::new(
+        deferred_for_role(
+            DeferredCatalog::new(deferred, tool_policy.clone()).map_err(refused)?,
+            role,
+        )
+        .map_err(refused)?,
+    );
+    let deferred_cells = if ptc.is_some() {
+        NestedTool::deferred(&deferred).map_err(refused)?
+    } else {
+        if !deferred.is_empty() {
+            for registration in deferred.registrations().map_err(refused)? {
+                tools.register(registration).map_err(refused)?;
+            }
+        }
+        Vec::new()
+    };
     // The cells bind once their tools' surface compiles with the route.
     let cells = if let Some(ptc) = ptc {
         // A cell calls the topology, MCP and external agent tools by their
@@ -893,7 +1001,8 @@ async fn configure(
             line_tools.cell_heap(),
             replay_safe,
             direct,
-        );
+        )
+        .with_deferred(deferred_cells);
         let cell_registry = cell_tools.freeze();
         for registration in cells.registrations(&cell_registry).map_err(refused)? {
             tools.register(registration).map_err(refused)?;
@@ -1006,6 +1115,7 @@ async fn configure(
             .as_ref()
             .zip(bind_cells.as_ref())
             .map(|((_, registry), bind)| construct::Cells { registry, bind }),
+        &deferred,
     )
     .map_err(refused)?;
     let effective = configured.configuration().effective();
@@ -1101,7 +1211,7 @@ fn register_optional_tools(
     optional: &[OptionalTool],
     vertical: Vertical,
     settings: &HostedSettings,
-    tools: &mut ToolRegistryBuilder,
+    tools: &mut Vec<DeferredTool>,
 ) -> Result<DeferredPorts, ConfigureFailure> {
     let mut wrappers = Vec::new();
     let mut fetch_url = false;
@@ -1131,7 +1241,7 @@ fn register_optional_tools(
             .map_err(refused)?
             .with_options(options);
         for registration in pack.registrations().map_err(refused)? {
-            tools.register(registration).map_err(refused)?;
+            tools.push(DeferredTool::new("web", registration));
         }
         ports.retrieval = Some(port);
     }
@@ -1143,7 +1253,7 @@ fn register_optional_tools(
         )
         .map_err(refused)?;
         for registration in pack.registrations().map_err(refused)? {
-            tools.register(registration).map_err(refused)?;
+            tools.push(DeferredTool::new("web", registration));
         }
     }
     if image_gen {
@@ -1155,7 +1265,7 @@ fn register_optional_tools(
             .registrations()
             .map_err(refused)?
         {
-            tools.register(registration).map_err(refused)?;
+            tools.push(DeferredTool::new("image", registration));
         }
         ports.image_gen = Some(port);
     }

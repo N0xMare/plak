@@ -4,6 +4,13 @@
 //! compiles no file mutation, Code Mode presents exactly `exec` and `wait`
 //! with nested return types that match each tool's output contract, and
 //! the base prompt and core schemas stay inside an explicit token budget.
+//!
+//! Each compilation runs with no deferred capability, with the default
+//! deferred catalog, and with one pack (`web`) opted in as eager: optional
+//! tools stay out of the Turn-0 catalog behind one inventory line, Direct
+//! adds `tool_search` and `tool_call` only when something is deferred, Code
+//! Mode stays exactly `exec` and `wait`, and a read-only role's catalog names
+//! no mutating tool.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -12,7 +19,10 @@ use plakous_model::{
     Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass, ToolEffect,
     ToolOutputContract,
 };
-use plakous_tools::{CompiledSurface, ToolRegistryBuilder, ToolRuntimeError};
+use plakous_tools::deferred::ToolExposure;
+use plakous_tools::{
+    CompiledSurface, DeferredCatalog, DeferredTool, ToolRegistryBuilder, ToolRuntimeError,
+};
 use serde_json::Value;
 
 use super::*;
@@ -78,6 +88,140 @@ const PROCESS_TOOLS: [&str; 3] = ["bash", "process_wait", "process_stop"];
 const BASE_PROMPT_TOKENS: usize = 350;
 /// Base prompt plus every derived line and the core Direct schemas.
 const DIRECT_CORE_TOKENS: usize = 1_600;
+/// [`DIRECT_CORE_TOKENS`] plus the inventory line and the two discovery
+/// tools: deferring is cheaper than presenting even one optional pack.
+const DIRECT_DEFERRED_TOKENS: usize = 1_900;
+
+/// Which optional capabilities a node has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Optional {
+    /// None at all.
+    None,
+    /// Every optional pack and MCP server, deferred by default.
+    Deferred,
+    /// The same with `web` opted in as eager.
+    WebEager,
+}
+
+const OPTIONAL: [Optional; 3] = [Optional::None, Optional::Deferred, Optional::WebEager];
+
+/// Echoes its arguments; the matrix never runs it.
+struct Echo;
+
+impl plakous_tools::ToolExecutor for Echo {
+    fn execute(
+        self: Arc<Self>,
+        invocation: plakous_tools::ToolInvocation,
+        _context: plakous_tools::ToolContext,
+    ) -> plakous_tools::ToolFuture {
+        Box::pin(async move {
+            plakous_tools::ToolOutcome::success_text(invocation.arguments().value().to_string())
+        })
+    }
+}
+
+/// The optional tools, by namespace: two of each kind a line composes.
+fn optional_tools() -> Result<Vec<DeferredTool>, Box<dyn std::error::Error>> {
+    [
+        (
+            "sessions",
+            "sessions_search",
+            "Search earlier sessions.",
+            ToolEffect::ReadOnly,
+        ),
+        (
+            "sessions",
+            "sessions_read",
+            "Read one earlier session.",
+            ToolEffect::ReadOnly,
+        ),
+        ("web", "web_search", "Search the web.", ToolEffect::ReadOnly),
+        ("web", "fetch_url", "Fetch one page.", ToolEffect::ReadOnly),
+        (
+            "amp",
+            "external_agent_spawn",
+            "Start a cloud sub-agent.",
+            ToolEffect::Mutating,
+        ),
+        (
+            "amp",
+            "external_agent_wait",
+            "Wait on cloud sub-agents.",
+            ToolEffect::ReadOnly,
+        ),
+        (
+            "mcp:linear",
+            "mcp__linear__list_issues",
+            "List issues.",
+            ToolEffect::ReadOnly,
+        ),
+        (
+            "mcp:linear",
+            "mcp__linear__create_issue",
+            "Create an issue.",
+            ToolEffect::Mutating,
+        ),
+    ]
+    .into_iter()
+    .map(|(namespace, name, description, effect)| {
+        let definition = plakous_model::ToolDefinition::new(
+            ToolName::new(name)?,
+            "matrix.v1",
+            description,
+            plakous_model::ToolInputContract::structured(plakous_tools::object_schema(
+                serde_json::json!({ "q": { "type": "string" } }),
+                &["q"],
+            ))?,
+            ToolOutputContract::portable_model_content(),
+            plakous_model::ToolConcurrency::Serial,
+            effect,
+        )?;
+        let mut registration = plakous_tools::ToolRegistration::new(
+            plakous_tools::RegisteredToolId::new(format!("matrix.{name}.v1"))?,
+            plakous_tools::ToolExecutorId::new(format!("matrix.{name}.executor.v1"))?,
+            plakous_tools::ToolExecutorBindingIdentity::new(1, &[name.as_bytes()])?,
+            definition,
+            Arc::new(Echo),
+        )
+        .nested_eligible();
+        if let Some(server) = namespace.strip_prefix("mcp:") {
+            registration = registration.with_owner(plakous_tools::ToolOwnerClass::Mcp(
+                plakous_tools::McpServerName::new(server)?,
+            ));
+        }
+        Ok(DeferredTool::new(namespace, registration))
+    })
+    .collect()
+}
+
+/// A node's optional tools for `role`: the eager registrations it presents
+/// and the deferred catalog it reaches on demand.
+fn optional(
+    optional: Optional,
+    role: CodingRole,
+) -> Result<(Vec<plakous_tools::ToolRegistration>, Arc<DeferredCatalog>), Box<dyn std::error::Error>>
+{
+    let tools = match optional {
+        Optional::None => Vec::new(),
+        Optional::Deferred | Optional::WebEager => optional_tools()?,
+    };
+    let exposure = match optional {
+        Optional::WebEager => [("web".to_owned(), ToolExposure::Eager)].into(),
+        Optional::None | Optional::Deferred => std::collections::BTreeMap::new(),
+    };
+    let (eager, deferred) = plakous_tools::partition_by_exposure(tools, &exposure);
+    let eager = eager
+        .into_iter()
+        .filter(|registration| {
+            role == CodingRole::Mutate || registration.definition().effect() == ToolEffect::ReadOnly
+        })
+        .collect();
+    let catalog = deferred_for_role(
+        DeferredCatalog::new(deferred, Arc::new(plakous_tools::AlwaysAllowPolicy))?,
+        role,
+    )?;
+    Ok((eager, Arc::new(catalog)))
+}
 
 fn tokens(text: &str) -> usize {
     text.len().div_ceil(4)
@@ -104,23 +248,56 @@ fn target(protocol: &str) -> Result<ProviderModelProjectionIdentityV2, Box<dyn s
 }
 
 /// Every standard coding tool registered, as a session's registry holds
-/// them whatever role a node compiles.
-fn registry() -> Result<FrozenToolRegistry, ToolRuntimeError> {
+/// them whatever role a node compiles, with `extra` beside them.
+fn registry(
+    extra: Vec<plakous_tools::ToolRegistration>,
+) -> Result<FrozenToolRegistry, ToolRuntimeError> {
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(&standard_coding_packs_in_memory()?, &mut builder)?;
+    for registration in extra {
+        builder.register(registration)?;
+    }
     Ok(builder.freeze())
 }
 
-/// The node's callable surface for `role`: the coding menus and the product
-/// agreements, whose paragraphs the presented tools earn.
+/// The node's callable surface for `role`: the coding menus, its eager
+/// optional tools, its deferred catalog's discovery (Direct only) and
+/// inventory, and the product agreements, whose paragraphs the presented
+/// tools earn.
+fn surface_with(
+    role: CodingRole,
+    protocol: &str,
+    optional: Optional,
+    code_mode: bool,
+) -> Result<(CompiledSurface, FrozenToolRegistry, Arc<DeferredCatalog>), Box<dyn std::error::Error>>
+{
+    let (eager, catalog) = self::optional(optional, role)?;
+    let names = eager
+        .iter()
+        .map(|registration| registration.name().clone())
+        .collect::<Vec<_>>();
+    let mut extra = eager;
+    if !code_mode && !catalog.is_empty() {
+        extra.extend(catalog.registrations()?);
+    }
+    let registry = registry(extra)?;
+    let mut packs = surface_packs(
+        plakous_tools::JobConfig::default(),
+        role,
+        &names,
+        &catalog,
+        code_mode,
+    )?;
+    packs.push(Arc::new(ProductAgreementPack::new()));
+    let surface = compile_over(&packs, registry.clone(), target(protocol)?)?;
+    Ok((surface, registry, catalog))
+}
+
 fn surface(
     role: CodingRole,
     protocol: &str,
 ) -> Result<(CompiledSurface, FrozenToolRegistry), Box<dyn std::error::Error>> {
-    let registry = registry()?;
-    let mut packs = standard_coding_menus(plakous_tools::JobConfig::default(), role);
-    packs.push(Arc::new(ProductAgreementPack::new()));
-    let surface = compile_over(&packs, registry.clone(), target(protocol)?)?;
+    let (surface, registry, _) = surface_with(role, protocol, Optional::None, false)?;
     Ok((surface, registry))
 }
 
@@ -258,10 +435,15 @@ fn assert_prompt_names_only(prompt: &str, callable: &BTreeSet<String>, label: &s
             "{label}: the prompt names the retired tool {name}"
         );
     }
-    for name in PROCESS_TOOLS
-        .into_iter()
-        .chain(["read", "edit", "write", "exec", "wait"])
-    {
+    for name in PROCESS_TOOLS.into_iter().chain([
+        "read",
+        "edit",
+        "write",
+        "exec",
+        "wait",
+        "tool_search",
+        "tool_call",
+    ]) {
         if references(prompt, name) {
             assert!(
                 callable.contains(name),
@@ -271,72 +453,136 @@ fn assert_prompt_names_only(prompt: &str, callable: &BTreeSet<String>, label: &s
     }
 }
 
+/// The inventory line a node with every optional tool deferred shows.
+fn inventory(role: CodingRole, optional: Optional) -> Option<&'static str> {
+    match (optional, role) {
+        (Optional::None, _) => None,
+        (Optional::Deferred, CodingRole::Mutate) => Some(
+            "Deferred capabilities (inspect before calling): sessions (2), web (2), amp (2), mcp:linear (2)",
+        ),
+        (Optional::Deferred, CodingRole::ReadOnly) => Some(
+            "Deferred capabilities (inspect before calling): sessions (2), web (2), amp (1), mcp:linear (1)",
+        ),
+        (Optional::WebEager, CodingRole::Mutate) => Some(
+            "Deferred capabilities (inspect before calling): sessions (2), amp (2), mcp:linear (2)",
+        ),
+        (Optional::WebEager, CodingRole::ReadOnly) => Some(
+            "Deferred capabilities (inspect before calling): sessions (2), amp (1), mcp:linear (1)",
+        ),
+    }
+}
+
 #[test]
 fn direct_matrix_holds_every_invariant() -> TestResult {
     let universe = parameter_universe()?;
     for (protocol, _) in PROVIDERS {
         for role in ROLES {
-            let label = format!("{protocol} direct {role:?}");
-            let (surface, registry) = surface(role, protocol)?;
-            let tools = presented(&surface)?;
-            let callable = tools
-                .iter()
-                .map(|(name, _, _)| name.clone())
-                .collect::<BTreeSet<_>>();
-            let expected: &[&str] = match role {
-                CodingRole::Mutate => &[
-                    "bash",
-                    "edit",
-                    "process_stop",
-                    "process_wait",
-                    "read",
-                    "write",
-                ],
-                CodingRole::ReadOnly => &["bash", "process_stop", "process_wait", "read"],
-            };
-            assert_eq!(
-                surface
-                    .exposed_names()
+            for optional in OPTIONAL {
+                let label = format!("{protocol} direct {role:?} {optional:?}");
+                let (surface, registry, catalog) = surface_with(role, protocol, optional, false)?;
+                let tools = presented(&surface)?;
+                let callable = tools
                     .iter()
-                    .map(ToolName::as_str)
-                    .collect::<Vec<_>>(),
-                expected,
-                "{label}"
-            );
-
-            // 1. The prompt names only callable tools.
-            let prompt = prompt(Composition::Direct, &surface);
-            assert_prompt_names_only(&prompt, &callable, &label);
-            assert!(prompt.starts_with(PLAK_BASE_INSTRUCTIONS), "{label}");
-
-            // 2. Descriptions name only their own parameters.
-            for (name, description, schema) in &tools {
-                assert_parameters_exist(name, description, schema, &universe);
-            }
-
-            // 3. A read-only role compiles no mutation but its process tools.
-            for name in surface.exposed_names() {
-                for definition in canonical(&surface, &registry, name) {
-                    if role == CodingRole::ReadOnly && definition.effect() == ToolEffect::Mutating {
-                        assert!(
-                            PROCESS_TOOLS.contains(&name.as_str()),
-                            "{label}: {name} lowers to mutating {}",
-                            definition.name()
-                        );
+                    .map(|(name, _, _)| name.clone())
+                    .collect::<BTreeSet<_>>();
+                let mut expected: Vec<&str> = match role {
+                    CodingRole::Mutate => vec![
+                        "bash",
+                        "edit",
+                        "process_stop",
+                        "process_wait",
+                        "read",
+                        "write",
+                    ],
+                    CodingRole::ReadOnly => vec!["bash", "process_stop", "process_wait", "read"],
+                };
+                match optional {
+                    Optional::None => {}
+                    Optional::Deferred => expected.extend(["tool_search", "tool_call"]),
+                    Optional::WebEager => {
+                        expected.extend(["web_search", "fetch_url", "tool_search", "tool_call"]);
                     }
                 }
-            }
+                assert_eq!(
+                    surface
+                        .exposed_names()
+                        .iter()
+                        .map(ToolName::as_str)
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{label}"
+                );
 
-            // 5. The base and the core Direct schemas stay inside the budget.
-            assert!(tokens(PLAK_BASE_INSTRUCTIONS) <= BASE_PROMPT_TOKENS);
-            let schemas = tools
-                .iter()
-                .map(|(name, description, schema)| {
-                    name.len() + description.len() + schema.to_string().len()
-                })
-                .sum::<usize>();
-            let total = tokens(&prompt) + schemas.div_ceil(4);
-            assert!(total <= DIRECT_CORE_TOKENS, "{label}: {total} tokens");
+                // 1. The prompt names only callable tools, and lists the
+                // deferred namespaces in one line only when there are any.
+                let prompt = prompt(Composition::Direct, &surface);
+                assert_prompt_names_only(&prompt, &callable, &label);
+                assert!(prompt.starts_with(PLAK_BASE_INSTRUCTIONS), "{label}");
+                match inventory(role, optional) {
+                    Some(line) => {
+                        assert_eq!(prompt.matches(line).count(), 1, "{label}: {prompt}");
+                        assert!(whole_word(&prompt, "tool_search"), "{label}");
+                    }
+                    None => assert!(!prompt.contains("Deferred capabilities"), "{label}"),
+                }
+
+                // 2. Descriptions name only their own parameters.
+                for (name, description, schema) in &tools {
+                    assert_parameters_exist(name, description, schema, &universe);
+                }
+
+                // 3. A read-only role compiles no mutation but its process
+                // tools and `tool_call`, whose catalog holds none.
+                for name in surface.exposed_names() {
+                    for definition in canonical(&surface, &registry, name) {
+                        if role == CodingRole::ReadOnly
+                            && definition.effect() == ToolEffect::Mutating
+                        {
+                            assert!(
+                                PROCESS_TOOLS.contains(&name.as_str())
+                                    || name.as_str() == "tool_call",
+                                "{label}: {name} lowers to mutating {}",
+                                definition.name()
+                            );
+                        }
+                    }
+                }
+                let listed = catalog.search("").to_string();
+                for mutating in ["external_agent_spawn", "mcp__linear__create_issue"] {
+                    assert_eq!(
+                        listed.contains(mutating),
+                        role == CodingRole::Mutate && optional != Optional::None,
+                        "{label}: {mutating}"
+                    );
+                    assert_eq!(
+                        catalog.tool(mutating).is_some(),
+                        role == CodingRole::Mutate && optional != Optional::None,
+                        "{label}: tool_call reaches {mutating}"
+                    );
+                }
+
+                // 5. The base and the Turn-0 Direct schemas stay inside the budget.
+                assert!(tokens(PLAK_BASE_INSTRUCTIONS) <= BASE_PROMPT_TOKENS);
+                let schemas = tools
+                    .iter()
+                    .map(|(name, description, schema)| {
+                        name.len() + description.len() + schema.to_string().len()
+                    })
+                    .sum::<usize>();
+                let total = tokens(&prompt) + schemas.div_ceil(4);
+                let budget = match optional {
+                    Optional::None => DIRECT_CORE_TOKENS,
+                    Optional::Deferred | Optional::WebEager => {
+                        DIRECT_DEFERRED_TOKENS
+                            + match optional {
+                                // The eager pack pays its own schemas.
+                                Optional::WebEager => 200,
+                                _ => 0,
+                            }
+                    }
+                };
+                assert!(total <= budget, "{label}: {total} tokens");
+            }
         }
     }
     Ok(())
@@ -373,14 +619,20 @@ fn code_mode_matrix_holds_every_invariant() -> TestResult {
             (CodeMode::Js, Composition::CodeModeJs),
             (CodeMode::Py, Composition::CodeModePy),
         ] {
-            for role in ROLES {
-                let label = format!("{protocol} {mode:?} {role:?}");
-                let (nested, registry) = surface(role, protocol)?;
-                let tools = nested
+            for (role, optional) in ROLES
+                .into_iter()
+                .flat_map(|role| OPTIONAL.map(|optional| (role, optional)))
+            {
+                let label = format!("{protocol} {mode:?} {role:?} {optional:?}");
+                let (nested, registry, deferred) = surface_with(role, protocol, optional, true)?;
+                let mut tools = nested
                     .exposed_names()
                     .iter()
                     .map(|name| NestedTool::projected(nested.projection(), name, &registry))
                     .collect::<Result<Vec<_>, _>>()?;
+                // The cells reach the deferred catalog as `tools.search` and
+                // `tools.call`, appended after the surface.
+                tools.extend(NestedTool::deferred(&deferred)?);
                 let catalog = tools.iter().map(NestedTool::catalog).collect::<Vec<_>>();
 
                 // 4. The top level is exactly exec and wait.
@@ -418,6 +670,23 @@ fn code_mode_matrix_holds_every_invariant() -> TestResult {
                     "{label}: exec's encoding is the provider wire switch"
                 );
                 let exec_description = &top_tools[0].1;
+                let (search, call) = match mode {
+                    CodeMode::Js => (
+                        "tools.search(query?: string): Promise<{",
+                        "tools.call(name: string, args?: Record<string, unknown>): Promise<unknown>",
+                    ),
+                    CodeMode::Py => (
+                        "async def tools.search(query: str = \"\") -> {",
+                        "async def tools.call(name: str, args: dict = {}) -> object",
+                    ),
+                };
+                for declaration in [search, call] {
+                    assert_eq!(
+                        exec_description.contains(declaration),
+                        !deferred.is_empty(),
+                        "{label}: {declaration}"
+                    );
+                }
                 let (_, wait_description, wait_schema) = &top_tools[1];
                 assert_parameters_exist("wait", wait_description, wait_schema, &universe);
 
@@ -433,8 +702,22 @@ fn code_mode_matrix_holds_every_invariant() -> TestResult {
                     references(&prompt, "exec") && references(&prompt, "wait"),
                     "{label}"
                 );
+                match inventory(role, optional) {
+                    Some(line) => {
+                        assert_eq!(prompt.matches(line).count(), 1, "{label}");
+                        assert!(prompt.contains("`tools.search(query)`"), "{label}");
+                    }
+                    None => assert!(!prompt.contains("Deferred capabilities"), "{label}"),
+                }
 
                 for tool in &catalog {
+                    if matches!(
+                        tool.input,
+                        crate::codemode::presentation::CatalogInput::Search
+                            | crate::codemode::presentation::CatalogInput::Call
+                    ) {
+                        continue;
+                    }
                     let name = ToolName::new(tool.name.clone())?;
                     let definitions = canonical(&nested, &registry, &name);
 
@@ -443,7 +726,9 @@ fn code_mode_matrix_holds_every_invariant() -> TestResult {
                         crate::codemode::presentation::CatalogInput::Structured(schema) => {
                             schema.clone()
                         }
-                        crate::codemode::presentation::CatalogInput::Text => Value::Null,
+                        crate::codemode::presentation::CatalogInput::Text
+                        | crate::codemode::presentation::CatalogInput::Search
+                        | crate::codemode::presentation::CatalogInput::Call => Value::Null,
                     };
                     assert_parameters_exist(&tool.name, &tool.description, &schema, &universe);
 

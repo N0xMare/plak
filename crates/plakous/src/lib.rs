@@ -1646,8 +1646,9 @@ pub mod openrouter {
 pub mod tools {
     #[cfg(feature = "coding-tools")]
     pub use crate::coding::{
-        CodingRole, compile_surface, standard_coding_menus, standard_coding_packs,
-        standard_coding_packs_in_memory, standard_coding_packs_with_files,
+        CodingRole, compile_surface, compile_surface_with_deferred, deferred_for_role,
+        standard_coding_menus, standard_coding_packs, standard_coding_packs_in_memory,
+        standard_coding_packs_with_files, surface_packs,
     };
     #[cfg(feature = "image-decode")]
     pub use crate::image_decode::ToolImageDecoder;
@@ -1702,6 +1703,9 @@ pub mod tools {
             RetrievalUsage,
         };
     }
+    /// Deferred capabilities: the catalog behind `tool_search` and
+    /// `tool_call`, and each optional pack's or MCP server's exposure.
+    pub use plakous_tools::deferred;
     /// Unsupported hosting seam: what a job's output tail cut inside its
     /// only line starts with.
     #[doc(hidden)]
@@ -1762,6 +1766,10 @@ pub mod tools {
         WorkspaceMutationTransactionResult, WorkspacePolicy, WorkspaceProbe, WorkspaceReadCursor,
         WorkspaceReadSlice, WorkspaceReadSliceRequest, WorkspaceReplacement, compile, compile_over,
         drifted_pins, menu_names, operation_context, register_packs,
+    };
+    pub use plakous_tools::{
+        DeferredCatalog, DeferredReturns, DeferredTool, TOOL_CALL_NAME, TOOL_SEARCH_NAME,
+        mcp_namespace, partition_by_exposure,
     };
     pub use plakous_tools::{
         ImageHeader, ImageNormalizationError, ImageNormalizer, ImageSniffError, PreparedImage,

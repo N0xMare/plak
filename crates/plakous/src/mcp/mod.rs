@@ -48,10 +48,10 @@ pub use listing::{FrozenMcpListing, McpToolSelection};
 pub use lowering::SchemaRefusal;
 #[cfg(feature = "mcp")]
 pub use naming::{MAX_EXPOSED_NAME_BYTES, exposed_tool_name};
-#[cfg(feature = "mcp")]
-pub use pack::McpToolPack;
 #[cfg(all(feature = "mcp", feature = "codemode"))]
 pub(crate) use pack::definition as tool_definition;
+#[cfg(feature = "mcp")]
+pub use pack::{McpToolPack, effect as tool_effect};
 #[cfg(feature = "mcp")]
 pub use protocol::{
     McpCallResult, McpContent, McpServerInfo, McpTool, OFFERED_PROTOCOL_VERSION,
@@ -59,6 +59,8 @@ pub use protocol::{
 };
 #[cfg(feature = "mcp")]
 pub use record::MAX_DESCRIPTION_BYTES;
+#[cfg(all(feature = "mcp", feature = "codemode"))]
+pub(crate) use result::map_call_result;
 #[cfg(feature = "mcp")]
 pub use result::{MAX_INLINE_TEXT_BYTES, untrusted_header};
 #[cfg(all(feature = "mcp", not(target_arch = "wasm32")))]

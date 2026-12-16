@@ -743,7 +743,7 @@ async function midTurnTools(env, client, prompt, node) {
         await seen(assistant("Looking around."), "round one prose mid-turn");
         await seen(settledTool("list_agents"), "round one tool row mid-turn");
         await seen(assistant("Second look."), "round two prose mid-turn");
-        await seen(settledTool("sessions_search"), "round two tool row mid-turn");
+        await seen(settledTool("tool_call"), "round two tool row mid-turn");
         // The held round's first chunk streams as its own live row: a
         // seeded baseline or a stream event, never appended to round two.
         await seen(frame => (frame.frame === "snapshot" && (frame.live_rows ?? []).length > 0
@@ -769,7 +769,7 @@ async function midTurnTools(env, client, prompt, node) {
     check((last.live_rows ?? []).length === 0, "no live row survives the turn", last.live_rows);
     const tools = rowsOf(last).filter(item => item.row?.kind === "tool").map(item => item.row.name);
     check(tools.filter(name => name === "list_agents").length === 1
-        && tools.filter(name => name === "sessions_search").length >= 1, "one row per tool call", tools);
+        && tools.filter(name => name === "tool_call").length >= 1, "one row per tool call", tools);
     for (const joined of ["Looking around.Second", "Second look.all", "Looking around.all"]) {
         check(!frames.some(frame => JSON.stringify(frame).includes(joined)), "rounds never share a live row: " + joined);
     }
@@ -1059,9 +1059,13 @@ export const e2e = {
         await client.read(hasText("[hello]"), "model searched its session history", 60_000);
         await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
             "recall turn idle");
-        check((await counts(env)).rounds.some(round => round.call === "sessions_search"
-            && ["sessions_list", "sessions_read", "sessions_query"].every(name => round.tools.includes(name))),
-        "the root line offers the history tools");
+        // The history tools are deferred: the root offers `tool_search`
+        // and `tool_call`, and the model reached `sessions_search` through
+        // `tool_call`.
+        check((await counts(env)).rounds.some(round => round.call === "tool_call"
+            && ["tool_search", "tool_call"].every(name => round.tools.includes(name))
+            && !round.tools.some(name => name.startsWith("sessions_"))),
+        "the root line offers its history tools through discovery");
         console.log("e2e: session history indexed and searched by the model");
 
         // A three-round turn with a tool call in each of its first two

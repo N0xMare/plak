@@ -691,6 +691,10 @@ export class Line extends DurableObject {
             // failure only means the line reads its catalog live.
             codexCatalog: key => sharedCatalog(env, "codexCatalog", key),
             shareCodexCatalog: (key, snapshot) => shareCatalog(this.ctx, env, "shareCodexCatalog", key, snapshot),
+            // Home's MCP listings: a miss or a failure only means the line
+            // lists the server live.
+            mcpListing: key => sharedCatalog(env, "mcpListing", key),
+            recordMcpListing: (key, report) => shareCatalog(this.ctx, env, "recordMcpListing", key, report),
             grokCatalog: key => sharedCatalog(env, "grokCatalog", key),
             shareGrokCatalog: (key, snapshot) => shareCatalog(this.ctx, env, "shareGrokCatalog", key, snapshot),
             historyTool: async call => {

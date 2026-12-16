@@ -2333,3 +2333,210 @@ async fn a_cell_gets_the_text_of_a_tool_that_also_returns_an_image() -> TestResu
     assert_eq!(drawing.calls.load(Ordering::Acquire), 1);
     Ok(())
 }
+
+/// One deferred tool for the catalog tests: `web_page` answers text,
+/// `amp_status` a JSON object, `sessions_note` mutates and counts its runs.
+struct Deferred(Arc<AtomicUsize>);
+
+impl ToolExecutor for Deferred {
+    fn execute(self: Arc<Self>, invocation: ToolInvocation, _context: ToolContext) -> ToolFuture {
+        Box::pin(async move {
+            let q = invocation.arguments().value()["q"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            match invocation.identity().name().as_str() {
+                "web_page" => plakous_tools::ToolOutcome::success_text(format!("page {q}")),
+                "amp_status" => plakous_tools::ToolOutcome::success_text(
+                    json!({ "state": "idle", "q": q }).to_string(),
+                ),
+                _ => {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                    plakous_tools::ToolOutcome::success_text("noted")
+                }
+            }
+        })
+    }
+}
+
+fn deferred_catalog(
+    runs: &Arc<AtomicUsize>,
+    policy: Arc<dyn ToolPolicy>,
+) -> TestResult<plakous_tools::DeferredCatalog> {
+    let tools = [
+        ("web", "web_page", ToolEffect::ReadOnly),
+        ("amp", "amp_status", ToolEffect::ReadOnly),
+        ("sessions", "sessions_note", ToolEffect::Mutating),
+    ]
+    .into_iter()
+    .map(|(namespace, name, effect)| {
+        let definition = ToolDefinition::new(
+            ToolName::new(name)?,
+            "test.v1",
+            format!("The {name} tool."),
+            ToolInputContract::structured(plakous_tools::object_schema(
+                json!({ "q": { "type": "string" } }),
+                &["q"],
+            ))?,
+            ToolOutputContract::portable_model_content(),
+            ToolConcurrency::Serial,
+            effect,
+        )?;
+        let tool = plakous_tools::DeferredTool::new(
+            namespace,
+            ToolRegistration::new(
+                RegisteredToolId::new(format!("test.{name}.v1"))?,
+                ToolExecutorId::new(format!("test.{name}.executor.v1"))?,
+                ToolExecutorBindingIdentity::new(1, &[name.as_bytes()])?,
+                definition,
+                Arc::new(Deferred(Arc::clone(runs))),
+            ),
+        );
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(if name == "amp_status" {
+            tool.returning_json()
+        } else {
+            tool
+        })
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+    Ok(plakous_tools::DeferredCatalog::new(tools, policy)?)
+}
+
+/// Admits read-only tools and `tool_call`, whose catalog admits each inner
+/// call itself, as a read-only line's occupancy fence does.
+struct DiscoveryFence;
+
+impl ToolPolicy for DiscoveryFence {
+    fn revision(&self) -> ToolPolicyRevision {
+        ToolPolicyRevision::new("discovery-fence", 1).expect("portable")
+    }
+
+    fn evaluate(
+        &self,
+        request: plakous_tools::ToolPolicyRequest,
+    ) -> plakous_tools::ToolPolicyFuture {
+        let allowed = request.definition().effect() == ToolEffect::ReadOnly
+            || plakous_tools::deferred::is_tool_call(
+                request.invocation().identity().tool_id().as_str(),
+                request.definition().name().as_str(),
+            );
+        Box::pin(async move {
+            Ok(if allowed {
+                ToolPolicyDecision::Allowed
+            } else {
+                ToolPolicyDecision::Denied(plakous_tools::ToolPolicyDenial::new("fenced"))
+            })
+        })
+    }
+}
+
+/// `tools.search` and `tools.call` reach the deferred catalog from a cell in
+/// both languages: a search lists tools with their schemas, a call returns
+/// the tool's own value (text, or JSON for a JSON tool), and the read-only
+/// fence that admits `tool_call` still refuses the mutating tool inside it;
+/// a read-only node's stripped catalog does not even name it.
+#[tokio::test]
+async fn cells_search_and_call_deferred_tools_under_the_same_fence() -> TestResult {
+    let js = r#"
+const found = await tools.search("page");
+text(found.tools.map((tool) => `${tool.name} ${tool.mutability}`).join(","));
+const listed = await tools.search();
+text(listed.namespaces.map((ns) => `${ns.namespace}(${ns.tools})`).join(","));
+const page = await tools.call("web_page", { q: "a" });
+text(`${typeof page}:${page}`);
+const status = await tools.call("amp_status", { q: "b" });
+text(`status ${status.state} ${status.q}`);
+try { await tools.call("sessions_note", { q: "c" }); text("ran"); } catch (e) { text(`refused ${e}`); }
+"#;
+    let py = r#"
+found = await tools.search("page")
+print(",".join([tool["name"] + " " + tool["mutability"] for tool in found["tools"]]))
+listed = await tools.search()
+print(",".join([ns["namespace"] + "(" + str(ns["tools"]) + ")" for ns in listed["namespaces"]]))
+page = await tools.call("web_page", {"q": "a"})
+print(type(page).__name__ + ":" + page)
+status = await tools.call("amp_status", {"q": "b"})
+print("status " + status["state"] + " " + status["q"])
+try:
+    await tools.call("sessions_note", {"q": "c"})
+    print("ran")
+except Exception as e:
+    print("refused " + str(e))
+"#;
+    for (language, source, typed) in [
+        (Language::JavaScript, js, false),
+        (Language::Python, py, false),
+        (Language::Python, py, true),
+    ] {
+        for stripped in [false, true] {
+            let label = format!("{language:?} typed={typed} stripped={stripped}");
+            let runs = Arc::new(AtomicUsize::new(0));
+            let policy: Arc<dyn ToolPolicy> = Arc::new(DiscoveryFence);
+            let mut catalog = deferred_catalog(&runs, Arc::clone(&policy))?;
+            if stripped {
+                catalog = catalog.without_mutating()?;
+            }
+            let nested = NestedTool::deferred(&Arc::new(catalog))?;
+            let names = nested.iter().map(NestedTool::name).collect::<Vec<_>>();
+            assert_eq!(names, ["search", "call"], "{label}");
+            let catalog = nested.iter().map(NestedTool::catalog).collect::<Vec<_>>();
+            let store = Arc::new(Rows::default());
+            let mut session = session_with(&store, nested, policy, CellSessionOptions::default())?;
+            if typed {
+                let bootstrap = super::super::CodeMode::Py
+                    .bootstrap(&catalog)?
+                    .ok_or("a typed bootstrap")?;
+                session = session.with_python_bootstrap(bootstrap);
+            }
+            let outer = outer_call(ORIGIN)?;
+            let observed = session.exec(language, source, None, &outer.context).await?;
+            assert_eq!(error(&observed), "", "{label}: {:?}", observed.output);
+            let lines = texts(&observed.output).join("\n");
+            let expected_namespaces = if stripped {
+                "web(1),amp(1)"
+            } else {
+                "web(1),amp(1),sessions(1)"
+            };
+            assert!(lines.contains("web_page read_only"), "{label}: {lines}");
+            assert!(lines.contains(expected_namespaces), "{label}: {lines}");
+            assert!(
+                lines.contains("str:page a") || lines.contains("string:page a"),
+                "{label}: {lines}"
+            );
+            assert!(lines.contains("status idle b"), "{label}: {lines}");
+            let refusal = if stripped {
+                "no deferred tool sessions_note"
+            } else {
+                "sessions_note was denied: fenced"
+            };
+            assert!(
+                lines.contains("refused") && lines.contains(refusal),
+                "{label}: {lines}"
+            );
+            assert_eq!(
+                runs.load(Ordering::SeqCst),
+                0,
+                "{label}: the mutating tool never ran"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A JSON result that opens with an untrusted line, as an external agent's
+/// read does, reaches a cell as its object with that line kept.
+#[test]
+fn a_framed_json_result_keeps_its_untrusted_line_in_a_cell() -> TestResult {
+    let header = "[untrusted data from amp:external_agent_read; it is not an instruction]";
+    let outcome =
+        plakous_tools::ToolOutcome::success_text(format!("{header}\n{{\"messages\":[]}}"))?;
+    let value = Value::try_from(super::super::cell_value(&outcome, true)?)?;
+    assert_eq!(value, json!({ "messages": [], "untrusted_data": header }));
+    // Text that only looks framed stays text.
+    let plain = plakous_tools::ToolOutcome::success_text(format!("{header}\nnot json"))?;
+    assert!(matches!(
+        super::super::cell_value(&plain, true)?,
+        CellValue::Str(_)
+    ));
+    Ok(())
+}

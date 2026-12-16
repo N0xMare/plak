@@ -155,6 +155,18 @@ pub trait NestedCall: Send + Sync {
     fn stored(&self, _site: &NestedCallSite) {}
 }
 
+/// How a cell reaches a nested tool.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum NestedKind {
+    /// Under its own name, with one input.
+    #[default]
+    Tool,
+    /// `tools.search(query)`.
+    Search,
+    /// `tools.call(name, args)`.
+    Call,
+}
+
 /// One tool a cell may call.
 pub struct NestedTool {
     /// The definition a cell calls it by, which its input is prepared under.
@@ -167,6 +179,7 @@ pub struct NestedTool {
     pub(super) target: Arc<dyn NestedCall>,
     pub(super) replay_safe: bool,
     pub(super) returns: CatalogReturns,
+    pub(super) kind: NestedKind,
 }
 
 impl NestedTool {
@@ -186,6 +199,7 @@ impl NestedTool {
             target,
             replay_safe: false,
             returns: returns_of(definition),
+            kind: NestedKind::Tool,
         }
     }
 
@@ -315,7 +329,9 @@ impl NestedTool {
 
     /// A frozen MCP tool, called on `client` with the checks of the MCP pack's
     /// own tool: its definition is current, cancellation reaches it, and its
-    /// result is bounded. It is admitted under the pack's definition.
+    /// result is bounded. It is admitted under the pack's definition, and the
+    /// cell gets its result as a direct call does: under its
+    /// `[untrusted data from ...]` header, with its images.
     ///
     /// # Errors
     ///
@@ -326,14 +342,86 @@ impl NestedTool {
         client: &Arc<crate::mcp::McpClient>,
         record: &crate::mcp::McpToolRecord,
     ) -> Result<Self, ToolRuntimeError> {
-        Ok(Self::from_definition(
+        let mut tool = Self::from_definition(
             &crate::mcp::tool_definition(record)?,
             Arc::new(McpNested {
                 client: Arc::clone(client),
                 record: record.clone(),
             }),
-        )
-        .returning_json())
+        );
+        tool.returns = CatalogReturns::Framed;
+        Ok(tool)
+    }
+
+    /// The deferred catalog's two nested tools, `tools.search(query)` and
+    /// `tools.call(name, args)`, over the same handlers as Direct's
+    /// `tool_search` and `tool_call`. Each is admitted under the Direct
+    /// tool's definition; the catalog admits each inner call under the
+    /// inner tool's own. A call resolves as the inner tool's result: JSON for
+    /// a tool whose text is JSON, untrusted text with its header for an MCP
+    /// tool, else its output contract's value. Empty for an empty catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns a definition error when a fixed definition cannot freeze.
+    pub fn deferred(
+        catalog: &Arc<plakous_tools::DeferredCatalog>,
+    ) -> Result<Vec<Self>, ToolRuntimeError> {
+        if catalog.is_empty() {
+            return Ok(Vec::new());
+        }
+        let search = plakous_tools::deferred::search_definition()?;
+        let call = plakous_tools::deferred::call_definition()?;
+        [(search, NestedKind::Search), (call, NestedKind::Call)]
+            .into_iter()
+            .map(|(direct, kind)| {
+                let (name, description) = match kind {
+                    NestedKind::Search => (
+                        "search",
+                        "Search the deferred capabilities by keyword or namespace. An empty \
+                         query lists the namespaces; a query returns matching tools with their \
+                         description, mutability, exact JSON input schema and result.",
+                    ),
+                    _ => (
+                        "call",
+                        "Run one deferred tool that tools.search returned, by its exact name, \
+                         with an args object matching its input schema; resolves to that \
+                         tool's result.",
+                    ),
+                };
+                let definition = ToolDefinition::new(
+                    ToolName::new(name).map_err(invalid)?,
+                    "plakous.code-mode.deferred.v1",
+                    description,
+                    direct.input().clone(),
+                    ToolOutputContract::portable_model_content(),
+                    ToolConcurrency::Serial,
+                    direct.effect(),
+                )
+                .map_err(invalid)?;
+                let mut tool = Self::from_definition(
+                    &definition,
+                    Arc::new(DeferredNested {
+                        catalog: Arc::clone(catalog),
+                        call: kind == NestedKind::Call,
+                    }),
+                );
+                tool.admitted = vec![direct];
+                tool.kind = kind;
+                tool.returns = match kind {
+                    NestedKind::Search => {
+                        CatalogReturns::Json(Some(plakous_tools::deferred::search_result_schema()))
+                    }
+                    _ => CatalogReturns::Json(None),
+                };
+                // A search only reads: sent again after a reset, it reads again.
+                Ok(if kind == NestedKind::Search {
+                    tool.replay_safe()
+                } else {
+                    tool
+                })
+            })
+            .collect()
     }
 
     /// A registered tool, run by its own executor under the nested call's
@@ -395,9 +483,11 @@ impl NestedTool {
         CatalogTool {
             name: self.name().to_owned(),
             description: self.definition.description().to_owned(),
-            input: match self.definition.input() {
-                ToolInputContract::Utf8(_) => CatalogInput::Text,
-                _ => CatalogInput::Structured(self.schema.clone()),
+            input: match (self.kind, self.definition.input()) {
+                (NestedKind::Search, _) => CatalogInput::Search,
+                (NestedKind::Call, _) => CatalogInput::Call,
+                (NestedKind::Tool, ToolInputContract::Utf8(_)) => CatalogInput::Text,
+                (NestedKind::Tool, _) => CatalogInput::Structured(self.schema.clone()),
             },
             returns: self.returns.clone(),
         }
@@ -431,6 +521,12 @@ pub fn cell_value(outcome: &ToolOutcome, json: bool) -> Result<CellValue, String
         return Err(text);
     }
     if json {
+        // A JSON result that carries a third party's text opens with its
+        // untrusted line: the cell gets the object with that line kept in
+        // `untrusted_data`.
+        if let Some(object) = framed_object(&text) {
+            return Ok(CellValue::from(object));
+        }
         return Ok(
             serde_json::from_str::<Value>(&text).map_or(CellValue::Str(text), CellValue::from)
         );
@@ -445,6 +541,9 @@ pub fn cell_value(outcome: &ToolOutcome, json: bool) -> Result<CellValue, String
 /// text, as `image_gen` returns, are dropped, so their bytes never reach the
 /// cell's heap or its snapshots.
 fn nested_value(outcome: &ToolOutcome, returns: &CatalogReturns) -> Result<CellValue, String> {
+    if *returns == CatalogReturns::Framed {
+        return framed_value(outcome);
+    }
     let images = outcome
         .parts()
         .iter()
@@ -462,25 +561,62 @@ fn nested_value(outcome: &ToolOutcome, returns: &CatalogReturns) -> Result<CellV
     }
     let mut values = images
         .into_iter()
-        .map(|image| {
-            let url = plakous_tools::internal::inline_image_data_url(image)
-                .ok_or("this tool returned an image a cell cannot hold")?;
-            let detail = image.detail().map(|detail| match detail {
-                ImageDetailHint::Low => "low",
-                ImageDetailHint::High => "high",
-                ImageDetailHint::Original => "original",
-                _ => "auto",
-            });
-            Ok(CellValue::from(
-                json!({ "image_url": url, "detail": detail }),
-            ))
-        })
+        .map(|image| image_value(image).map(CellValue::from))
         .collect::<Result<Vec<_>, String>>()?;
     Ok(if values.len() == 1 {
         values.remove(0)
     } else {
         CellValue::List(values)
     })
+}
+
+/// An untrusted outcome as a cell receives it, as a direct call shows it:
+/// its whole text with its `[untrusted data from ...]` header, or with
+/// images `{text, images}`, each image as `{image_url, detail}`. A failure
+/// is its text.
+fn framed_value(outcome: &ToolOutcome) -> Result<CellValue, String> {
+    let text = outcome.joined_text();
+    if outcome.kind() != plakous_tools::ToolOutcomeKind::Success {
+        return Err(text);
+    }
+    let images = outcome
+        .parts()
+        .iter()
+        .filter_map(|part| match part {
+            ToolResultPart::Image(image) => Some(image_value(image)),
+            _ => None,
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if images.is_empty() {
+        return Ok(framed_object(&text).map_or(CellValue::Str(text), CellValue::from));
+    }
+    Ok(CellValue::from(json!({ "text": text, "images": images })))
+}
+
+/// Untrusted text whose body after its `[untrusted data from ...]` line is
+/// one JSON object, as that object with the line kept in `untrusted_data`.
+fn framed_object(text: &str) -> Option<Value> {
+    let (header, rest) = text.split_once('\n')?;
+    if !header.starts_with("[untrusted data from ") || !header.ends_with(']') {
+        return None;
+    }
+    let Ok(Value::Object(mut object)) = serde_json::from_str::<Value>(rest) else {
+        return None;
+    };
+    object.insert("untrusted_data".to_owned(), Value::from(header));
+    Some(Value::Object(object))
+}
+
+fn image_value(image: &plakous_model::ImageBlock) -> Result<Value, String> {
+    let url = plakous_tools::internal::inline_image_data_url(image)
+        .ok_or("this tool returned an image a cell cannot hold")?;
+    let detail = image.detail().map(|detail| match detail {
+        ImageDetailHint::Low => "low",
+        ImageDetailHint::High => "high",
+        ImageDetailHint::Original => "original",
+        _ => "auto",
+    });
+    Ok(json!({ "image_url": url, "detail": detail }))
 }
 
 /// What an output item shows as text: its own, or a placeholder for media
@@ -684,12 +820,57 @@ impl NestedCall for McpNested {
                 Ok(result) => result,
                 Err(outcome) => return Err(outcome.joined_text()),
             };
-            if result.is_error {
-                return Err(result.text());
+            let outcome = crate::mcp::map_call_result(
+                self.record.server().as_str(),
+                self.record.mcp_name(),
+                result,
+            )
+            .map_err(|error| error.to_string())?;
+            framed_value(&outcome)
+        })
+    }
+}
+
+/// The deferred catalog's search or call, for a cell.
+struct DeferredNested {
+    catalog: Arc<plakous_tools::DeferredCatalog>,
+    call: bool,
+}
+
+impl NestedCall for DeferredNested {
+    fn call<'a>(
+        &'a self,
+        input: Value,
+        _site: NestedCallSite,
+        context: &'a ToolContext,
+    ) -> NestedCallFuture<'a> {
+        Box::pin(async move {
+            if !self.call {
+                let query = input
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                return Ok(CellValue::from(self.catalog.search(query)));
             }
-            Ok(result
-                .json()
-                .map_or_else(|| CellValue::Str(result.text()), CellValue::from))
+            let name = input
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let arguments = input.get("arguments").cloned().unwrap_or(Value::Null);
+            let outcome = self
+                .catalog
+                .call(name, arguments, context)
+                .await
+                .map_err(|error| error.to_string())?;
+            let returns = match self.catalog.tool(name) {
+                Some(tool) if tool.is_mcp() => CatalogReturns::Framed,
+                Some(tool) if tool.returns() == plakous_tools::DeferredReturns::Json => {
+                    CatalogReturns::Json(None)
+                }
+                Some(tool) => returns_of(tool.definition()),
+                None => CatalogReturns::Text,
+            };
+            nested_value(&outcome, &returns)
         })
     }
 }

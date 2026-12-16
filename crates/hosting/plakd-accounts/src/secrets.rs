@@ -40,9 +40,27 @@ impl std::error::Error for ApiKeyWriteError {}
 #[must_use]
 pub fn is_api_key_account(account: &str) -> bool {
     ServiceKey::parse(account).is_some()
+        || is_mcp_key_account(account)
         || account
             .parse::<AccountRef>()
             .is_ok_and(|account| account.vertical().is_api())
+}
+
+/// Whether `account` is an MCP server's bearer account, `mcp-<id>`, which
+/// the credential gateway relays to that server's one pinned URL. Its key
+/// lives in the file store only; no environment variable overrides it.
+#[must_use]
+pub fn is_mcp_key_account(account: &str) -> bool {
+    account.len() <= 32
+        && account.strip_prefix("mcp-").is_some_and(|server| {
+            server
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_lowercase)
+                && server
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
 }
 
 #[must_use]
@@ -235,7 +253,7 @@ pub fn key_status(paths: &dyn SecretHome, account: &str) -> Result<KeyStatus, St
 /// The shelf and name of a named route account's key; `None` for a default
 /// account or a service key, whose key is the home's key file.
 fn named_shelf(account: &str) -> Result<Option<(SecretShelf, String)>, String> {
-    if ServiceKey::parse(account).is_some() {
+    if ServiceKey::parse(account).is_some() || is_mcp_key_account(account) {
         return Ok(None);
     }
     let selected: AccountRef = account

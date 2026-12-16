@@ -51,6 +51,11 @@ pub enum JavaScriptToolKind {
     Function,
     /// One raw string.
     Freeform,
+    /// `tools.search(query)`: a string becomes `{query}`.
+    Search,
+    /// `tools.call(name, args)`: becomes `{name, arguments}`, the object as
+    /// JSON text.
+    Call,
 }
 
 /// One tool a cell may call as `tools.<name>(input)`.
@@ -208,6 +213,8 @@ impl JavaScriptCell {
                         "kind": match tool.kind {
                             JavaScriptToolKind::Function => "function",
                             JavaScriptToolKind::Freeform => "freeform",
+                            JavaScriptToolKind::Search => "search",
+                            JavaScriptToolKind::Call => "call",
                         },
                         "description": tool.description,
                         "input_schema": tool.input_schema,

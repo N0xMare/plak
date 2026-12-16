@@ -22,6 +22,7 @@ pub use exec::{
     ContentItem, ImageDetail, MAX_OUTPUT_TOKENS, MAX_SOURCE_BYTES, MAX_YIELD_TIME_MS,
     ParsedExecSource, parse_exec_source, truncate_content_items,
 };
+pub(crate) use render_py::python_tools_namespace;
 pub use render_py::{normalize_python_identifier, python_bootstrap, python_exec_description};
 pub use render_ts::{
     javascript_exec_description, javascript_globals, normalize_javascript_identifier,
@@ -35,6 +36,10 @@ pub enum CatalogInput {
     Text,
     /// A JSON object described by this JSON Schema.
     Structured(Value),
+    /// `tools.search(query)`: the deferred catalog's search.
+    Search,
+    /// `tools.call(name, args)`: one deferred tool, by name, with an object.
+    Call,
 }
 
 /// What a nested call resolves to in a cell. The declaration a cell is shown
@@ -50,6 +55,10 @@ pub enum CatalogReturns {
     /// The tool's text as a string, or for an image result each image as
     /// `{image_url, detail}`: a `ModelContent` output contract.
     Content,
+    /// Untrusted text that keeps its `[untrusted data from ...]` header, as an
+    /// MCP tool returns it: the text; a JSON object body as that object with
+    /// the header in `untrusted_data`; or with images `{text, images}`.
+    Framed,
 }
 
 /// One nested tool as `exec` names and describes it.

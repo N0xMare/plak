@@ -76,7 +76,8 @@ impl GatewayFixture {
                     .with_before_refresh(composition.before_refresh);
             let instance = plakous::gateway::server::new_instance().unwrap();
             let bridge = super::ops::OpsBridge::new(accounts, instance)
-                .with_openai_compat(config.openai_compat.is_some());
+                .with_openai_compat(config.openai_compat.is_some())
+                .with_mcp(config.mcp.keys().cloned());
             let gateway = super::service::Gateway::open_with(
                 &paths,
                 config,

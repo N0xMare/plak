@@ -23,6 +23,7 @@ use plakd_accounts::home::{AccountHome, SecretHome as _};
 mod account_limit;
 mod adoption;
 pub(crate) mod gateway_seed;
+mod mcp_custody;
 mod openai_compat;
 mod resume;
 

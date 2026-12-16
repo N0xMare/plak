@@ -22,6 +22,7 @@ mod api_canary;
 mod client;
 #[cfg(all(feature = "gateway", not(target_arch = "wasm32")))]
 mod credential_probe;
+mod http;
 #[cfg(all(feature = "gateway", not(target_arch = "wasm32")))]
 pub mod server;
 #[cfg(all(test, feature = "gateway", feature = "codex"))]
@@ -30,7 +31,7 @@ pub(crate) mod test_upstream;
 #[cfg(all(feature = "gateway", not(target_arch = "wasm32")))]
 pub use api_canary::{ApiCanaryFailure, PreparedApiCanary};
 pub use client::{CustodiedKeySource, GatewayCustody};
-#[cfg(any(feature = "gateway", feature = "openai-compat"))]
+pub use http::{GatewayHttpTransport, MCP_ACCOUNT_PREFIX, mcp_account, mcp_pin_binding};
 pub(crate) const CONFIGURED_POST_BINDING: &str = "configured_post_binding";
 #[cfg(all(feature = "gateway", not(target_arch = "wasm32")))]
 pub use credential_probe::CredentialProbeFailure;

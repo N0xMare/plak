@@ -147,6 +147,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
         )?;
         // Leave a queued or created tree's exact revision available to its lines.
         super::lifecycle::prune_settings(tx)?;
+        // Saving settings is the manual refresh of the lines' MCP listings.
+        self.forget_mcp_listings()?;
         Ok(SettingsUpdate::Updated { revision, removed })
     }
 
