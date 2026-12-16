@@ -117,6 +117,7 @@ all-features = true
 
 [dependencies]
 base64 = { workspace = true, optional = true }
+futures-core.workspace = true
 futures-util = { workspace = true, features = ["std"], optional = true }
 getrandom = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }

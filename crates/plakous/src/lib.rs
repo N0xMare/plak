@@ -388,6 +388,11 @@ pub mod hosted_retrieval {
 /// credential, select a provider default, or fall back across routes.
 pub mod construction;
 
+/// A scriptable offline model for tests, examples and embedder demos: text,
+/// reasoning and tool-call replies, chunked streaming, usage, deterministic
+/// errors and captured requests, with no provider feature or credential.
+pub mod faux;
+
 /// Unsupported runner ends for official hosting (spec 01 §8.4): the runner
 /// service and its daemon, the host's link, and the wire protocol.
 #[doc(hidden)]

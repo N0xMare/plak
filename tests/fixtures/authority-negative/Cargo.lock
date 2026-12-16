@@ -1135,6 +1135,7 @@ dependencies = [
  "djs-core",
  "djs-prelude",
  "futures-channel",
+ "futures-core",
  "futures-util",
  "getrandom 0.4.3",
  "htmd",

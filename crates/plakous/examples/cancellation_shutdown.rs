@@ -11,48 +11,34 @@
 //! refuses every later prompt. Neither is a best-effort signal.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
-use plakous::agent::{AgentBuilder, TurnResultOutcome};
-use plakous::model::{ConfiguredLanguageModel, LocalDurabilityDisposition, ToolPresentationMode};
+use plakous::agent::TurnResultOutcome;
+use plakous::faux::{self, FauxModel, FauxReply};
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
 
-#[path = "common/scripted.rs"]
-mod scripted;
-
-use scripted::{Fallible, ScriptedModel, Turn, Vocabulary};
-
 #[tokio::main]
-async fn main() -> Fallible<()> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     // Stores and workspaces refuse symlinked ancestors, and macOS temp paths
     // start at the /var and /tmp symlinks.
     let root = std::fs::canonicalize(directory.path())?;
-    let model = Arc::new(ScriptedModel::new(
-        &Vocabulary::direct(),
-        vec![
-            Turn::AwaitCancellation,
-            Turn::Text("settled after cancellation"),
-            Turn::AwaitCancellation,
-        ],
-    )?);
-    let configuration = model.provider_configuration(
-        ToolPresentationMode::Direct,
-        LocalDurabilityDisposition::Ephemeral,
-        &[],
-    )?;
-    let configured =
-        ConfiguredLanguageModel::custom(model.clone(), configuration, model.authority.clone())?;
-    let agent = AgentBuilder::new(
-        configured,
-        ToolRegistryBuilder::default().freeze(),
-        Arc::new(WorkspacePolicy::host(&root, ".")?),
-    )
-    .build()?;
+    // The faux model streams scripted replies; a parked reply waits for
+    // cancellation.
+    let model = FauxModel::new([
+        FauxReply::await_cancellation(),
+        faux::text("settled after cancellation").into(),
+        FauxReply::await_cancellation(),
+    ])?;
+    let agent = model
+        .agent_builder(
+            ToolRegistryBuilder::default().freeze(),
+            Arc::new(WorkspacePolicy::host(&root, ".")?),
+        )?
+        .build()?;
 
     // Cancelling one turn settles it as cancelled and leaves the agent live.
     let turn = agent.prompt("start a long turn").await?;
-    model.parked.notified().await;
+    model.parked().await;
     turn.control().cancel().await?;
     let cancelled = turn.result().await?;
     assert!(matches!(
@@ -73,14 +59,14 @@ async fn main() -> Fallible<()> {
     // Shutdown is terminal: it cancels the active turn, joins it, and refuses
     // every later prompt.
     let active = agent.prompt("start another long turn").await?;
-    model.parked.notified().await;
+    model.parked().await;
     agent.shutdown().await?;
     assert!(matches!(
         active.result().await?.outcome(),
         TurnResultOutcome::Cancelled(_)
     ));
     assert!(agent.prompt("after shutdown").await.is_err());
-    assert_eq!(model.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(model.requests().len(), 3);
     println!("cancellation settled one turn; shutdown joined the next and closed the agent");
     Ok(())
 }

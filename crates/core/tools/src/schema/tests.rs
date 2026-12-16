@@ -285,3 +285,159 @@ fn key_definition(key: &str) -> Value {
         "additionalProperties":false
     })
 }
+
+fn coercion_schema() -> TestResult<ValidatedToolSchema> {
+    Ok(ValidatedToolSchema::compile(
+        &definition_with_schema(json!({
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "properties":{
+                "count":{"type":"integer","maximum":10},
+                "ratio":{"type":"number"},
+                "flag":{"type":"boolean"},
+                "label":{"type":"string"},
+                "tags":{"type":"array","items":{"type":"string"}},
+                "points":{"type":"array","items":{
+                    "type":"object",
+                    "properties":{"x":{"type":"integer"}},
+                    "required":["x"],
+                    "additionalProperties":false
+                }}
+            },
+            "required":["count"],
+            "additionalProperties":false
+        }))?,
+        SchemaLimits::default(),
+        ArgumentLimits::default(),
+    )?)
+}
+
+/// Coerced input carries the same value, bytes and digest as input the model
+/// should have sent.
+fn assert_coerces_to(schema: &ValidatedToolSchema, sent: &str, expected: &str) -> TestResult {
+    let coerced = schema.validate_arguments(sent)?;
+    let exact = schema.validate_arguments(expected)?;
+    assert_eq!(coerced.value(), exact.value(), "{sent}");
+    assert_eq!(coerced.canonical(), exact.canonical(), "{sent}");
+    assert_eq!(coerced.digest(), exact.digest(), "{sent}");
+    assert_eq!(coerced.raw_bytes(), sent.len());
+    Ok(())
+}
+
+#[test]
+fn common_model_argument_shapes_coerce_to_the_declared_types() -> TestResult {
+    let schema = coercion_schema()?;
+    for (sent, expected) in [
+        // An optional property sent as null is omitted, at any depth.
+        (r#"{"count":1,"label":null,"flag":null}"#, r#"{"count":1}"#),
+        (
+            r#"{"count":1,"points":[{"x":"2"}]}"#,
+            r#"{"count":1,"points":[{"x":2}]}"#,
+        ),
+        // Exact JSON scalar literals become the declared scalar type.
+        (r#"{"count":"7"}"#, r#"{"count":7}"#),
+        (r#"{"count":"-3"}"#, r#"{"count":-3}"#),
+        (r#"{"count":1,"ratio":"2.5"}"#, r#"{"count":1,"ratio":2.5}"#),
+        (r#"{"count":1,"ratio":"1e2"}"#, r#"{"count":1,"ratio":100}"#),
+        (r#"{"count":1,"flag":"true"}"#, r#"{"count":1,"flag":true}"#),
+        (
+            r#"{"count":1,"flag":"false"}"#,
+            r#"{"count":1,"flag":false}"#,
+        ),
+        // A single value where an array is declared becomes one element,
+        // and that element is coerced too.
+        (r#"{"count":1,"tags":"a"}"#, r#"{"count":1,"tags":["a"]}"#),
+        (
+            r#"{"count":1,"points":{"x":"4"}}"#,
+            r#"{"count":1,"points":[{"x":4}]}"#,
+        ),
+    ] {
+        assert_coerces_to(&schema, sent, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn coercion_refuses_every_ambiguous_or_contract_breaking_shape() -> TestResult {
+    let schema = coercion_schema()?;
+    for sent in [
+        // Required properties stay required; null never stands in for them.
+        r#"{"count":null}"#,
+        r#"{"label":"x"}"#,
+        // A null for an undeclared property still breaks the closed object.
+        r#"{"count":1,"other":null}"#,
+        r#"{"count":1,"other":"7"}"#,
+        // Only an exact literal of the declared type converts.
+        r#"{"count":"4.5"}"#,
+        r#"{"count":" 7"}"#,
+        r#"{"count":"7 "}"#,
+        r#"{"count":""}"#,
+        r#"{"count":"0x07"}"#,
+        r#"{"count":"07"}"#,
+        r#"{"count":"+7"}"#,
+        r#"{"count":"7abc"}"#,
+        r#"{"count":"NaN"}"#,
+        r#"{"count":1,"ratio":"Infinity"}"#,
+        r#"{"count":1,"flag":"True"}"#,
+        r#"{"count":1,"flag":"1"}"#,
+        r#"{"count":1,"flag":1}"#,
+        // A string is never produced from another type.
+        r#"{"count":1,"label":42}"#,
+        // A wrapped element must still match its items; a stringified array
+        // is not one element, and null is not an element.
+        r#"{"count":1,"tags":5}"#,
+        r#"{"count":1,"tags":"[\"a\"]"}"#,
+        r#"{"count":1,"tags":null,"label":7}"#,
+        r#"{"count":1,"points":{"x":1,"y":2}}"#,
+        // Duplicate keys are refused before any coercion.
+        r#"{"count":"1","count":"2"}"#,
+    ] {
+        let error = schema
+            .validate_arguments(sent)
+            .err()
+            .ok_or_else(|| format!("{sent} must be rejected"))?;
+        assert_eq!(
+            error.kind(),
+            ToolRuntimeErrorKind::InvalidArguments,
+            "{sent}"
+        );
+    }
+    // Input that already validates is used byte for byte, not normalized.
+    let exact = schema.validate_arguments(r#"{"count":1,"label":"7"}"#)?;
+    assert_eq!(exact.value().as_ref(), &json!({"count":1,"label":"7"}));
+    Ok(())
+}
+
+#[test]
+fn coerced_input_keeps_bound_diagnostics_and_structural_limits() -> TestResult {
+    let error = coercion_schema()?
+        .validate_arguments(r#"{"count":"11","label":"private-sentinel"}"#)
+        .err()
+        .ok_or("a coerced value above its maximum must fail")?;
+    assert_eq!(error.kind(), ToolRuntimeErrorKind::InvalidArguments);
+    assert!(
+        error
+            .message()
+            .as_str()
+            .contains("count must be at most 10")
+    );
+    assert!(!error.message().as_str().contains("private-sentinel"));
+
+    // Wrapping adds a level: the depth limit binds the coerced value.
+    let shallow = ValidatedToolSchema::compile(
+        &definition_with_schema(array_definition(1))?,
+        SchemaLimits::default(),
+        ArgumentLimits {
+            max_depth: 1,
+            ..ArgumentLimits::default()
+        },
+    )?;
+    assert_eq!(
+        shallow
+            .validate_arguments(r#"{"value":1}"#)
+            .err()
+            .map(|error| error.kind()),
+        Some(ToolRuntimeErrorKind::ResourceLimit)
+    );
+    Ok(())
+}

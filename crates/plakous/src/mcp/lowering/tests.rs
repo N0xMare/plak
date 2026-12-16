@@ -230,11 +230,17 @@ fn limits_beyond_v2_are_refused() {
         refusal(&json!({"type": "object", "properties": wide}))
             .starts_with("outside the portable schema limits")
     );
+    // Lowering refuses depth itself, at the same bound V2 enforces.
     let mut deep = json!({"type": "string"});
-    for _ in 0..9 {
+    for _ in 0..8 {
         deep = json!({"type": "object", "properties": {"d": deep}});
     }
-    assert!(refusal(&deep).starts_with("outside the portable schema limits"));
+    assert!(lower(&deep).is_ok());
+    let deep = json!({"type": "object", "properties": {"d": deep}});
+    assert_eq!(
+        refusal(&deep),
+        "schema deeper than 8 at /properties/d/properties/d/properties/d/properties/d/properties/d/properties/d/properties/d/properties/d/properties/d"
+    );
     let many = (0..129)
         .map(|index| json!(format!("v{index}")))
         .collect::<Vec<_>>();
@@ -282,5 +288,124 @@ fn vendor_extension_keywords_are_dropped_like_annotations() -> TestResult {
         refusal(&json!({"type": "object", "properties": {"a": {"type": "string", "xmcp": 1}}})),
         "xmcp at /properties/a"
     );
+    Ok(())
+}
+
+/// `$defs` where each definition holds two references to the next. Inlining
+/// doubles per level, so this is 2^levels nodes without a work bound.
+fn doubling_definitions(levels: usize) -> Value {
+    let mut definitions = Map::new();
+    for level in 0..levels {
+        let next = json!({"$ref": format!("#/$defs/d{}", level + 1)});
+        definitions.insert(
+            format!("d{level}"),
+            json!({"type": "object", "properties": {"a": next, "b": next}}),
+        );
+    }
+    definitions.insert(format!("d{levels}"), json!({"type": "string"}));
+    json!({
+        "type": "object",
+        "$defs": definitions,
+        "properties": {"root": {"$ref": "#/$defs/d0"}}
+    })
+}
+
+#[test]
+fn reference_expansion_beyond_v2_bounds_is_refused_without_expanding_it() {
+    // 2^40 inlined nodes: this returns only because expansion stops at the
+    // first node past the V2 depth bound.
+    assert_eq!(
+        refusal(&doubling_definitions(40)),
+        "schema deeper than 8 at /properties/root/properties/a/properties/a/properties/a/properties/a/properties/a/properties/a/properties/a/properties/a"
+    );
+    // Shallow but wide: 7 levels of 8 references each stays within depth
+    // and still inlines past the V2 node budget.
+    let mut definitions = Map::new();
+    for level in 0..7 {
+        let next = json!({"$ref": format!("#/$defs/d{}", level + 1)});
+        let properties = (0..8)
+            .map(|index| (format!("p{index}"), next.clone()))
+            .collect::<Map<_, _>>();
+        definitions.insert(
+            format!("d{level}"),
+            json!({"type": "object", "properties": properties}),
+        );
+    }
+    definitions.insert("d7".into(), json!({"type": "string"}));
+    let wide = json!({
+        "type": "object",
+        "$defs": definitions,
+        "properties": {"root": {"$ref": "#/$defs/d0"}}
+    });
+    assert!(refusal(&wide).starts_with("schema larger than 4096 nodes at /properties/root/"));
+}
+
+#[test]
+fn a_long_reference_chain_is_refused_without_exhausting_the_stack() {
+    let mut definitions = Map::new();
+    for level in 0..20_000 {
+        definitions.insert(
+            format!("d{level}"),
+            json!({"$ref": format!("#/$defs/d{}", level + 1)}),
+        );
+    }
+    definitions.insert("d20000".into(), json!({"type": "string"}));
+    let schema = json!({
+        "type": "object",
+        "$defs": definitions,
+        "properties": {"p": {"$ref": "#/$defs/d0"}}
+    });
+    assert_eq!(
+        refusal(&schema),
+        "$ref chain longer than 64 at /properties/p"
+    );
+}
+
+#[test]
+fn a_tool_with_a_broken_ref_is_omitted_and_its_siblings_still_list() -> TestResult {
+    use crate::mcp::{FrozenMcpListing, McpTool, McpToolSelection};
+    use plakous_tools::McpServerName;
+
+    let tool = |name: &str, schema: Value| -> Result<McpTool, serde_json::Error> {
+        serde_json::from_value(json!({"name": name, "inputSchema": schema}))
+    };
+    let tools = [
+        tool(
+            "dangling",
+            json!({"type": "object", "properties": {"p": {"$ref": "#/$defs/Missing"}}}),
+        )?,
+        tool("exploding", doubling_definitions(40))?,
+        tool(
+            "fine",
+            json!({"type": "object", "properties": {"q": {"type": "string"}}}),
+        )?,
+    ];
+    let server = McpServerName::new("srv")?;
+    let listing = FrozenMcpListing::freeze(&server, &tools, None, &McpToolSelection::All)?;
+    let listed = listing
+        .records()
+        .iter()
+        .map(crate::mcp::McpToolRecord::mcp_name)
+        .collect::<Vec<_>>();
+    assert_eq!(listed, ["fine"]);
+    assert_eq!(listing.notices().len(), 2);
+    assert_eq!(
+        listing.notices()[0],
+        "mcp tool srv/dangling: input schema is not lowerable: \
+         $ref #/$defs/Missing at /properties/p is not a local definition; omitted"
+    );
+    assert!(listing.notices()[1].starts_with(
+        "mcp tool srv/exploding: input schema is not lowerable: schema deeper than 8 at "
+    ));
+    // Naming the broken tool explicitly still refuses the bind, by name.
+    let named = FrozenMcpListing::freeze(
+        &server,
+        &tools,
+        None,
+        &McpToolSelection::Named(vec!["dangling".into()]),
+    )
+    .err()
+    .ok_or("a named unlowerable tool must refuse")?;
+    assert!(named.to_string().contains("mcp tool srv/dangling"));
     Ok(())
 }

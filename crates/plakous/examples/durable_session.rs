@@ -14,32 +14,21 @@ use std::sync::Arc;
 
 use plakous::agent::AgentBuilder;
 use plakous::construction::AgentBuilderSessionExt;
-use plakous::model::{ConfiguredLanguageModel, LocalDurabilityDisposition, ToolPresentationMode};
+use plakous::faux::{self, FauxModel};
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest, SessionBackend,
     SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
 
-#[path = "common/scripted.rs"]
-mod scripted;
-
-use scripted::{Fallible, ScriptedModel, Turn, Vocabulary};
+type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Configures the same model, tools and workspace for create and reopen.
-fn builder(model: &Arc<ScriptedModel>, root: &std::path::Path) -> Fallible<AgentBuilder> {
-    let configuration = model.provider_configuration(
-        ToolPresentationMode::Direct,
-        LocalDurabilityDisposition::DurableRequired,
-        &[],
-    )?;
-    let configured =
-        ConfiguredLanguageModel::custom(model.clone(), configuration, model.authority.clone())?;
-    Ok(AgentBuilder::new(
-        configured,
+fn builder(model: &FauxModel, root: &std::path::Path) -> Fallible<AgentBuilder> {
+    Ok(model.agent_builder(
         ToolRegistryBuilder::default().freeze(),
         Arc::new(WorkspacePolicy::host(root, ".")?),
-    ))
+    )?)
 }
 
 #[tokio::main]
@@ -49,10 +38,9 @@ async fn main() -> Fallible<()> {
     // start at the /var and /tmp symlinks.
     let root = std::fs::canonicalize(directory.path())?;
     let database = root.join("sessions.sqlite3");
-    let model = Arc::new(ScriptedModel::new(
-        &Vocabulary::direct(),
-        vec![Turn::Text("first answer"), Turn::Text("second answer")],
-    )?);
+    // A session-backed agent requires durable checkpoints.
+    let model =
+        FauxModel::new([faux::text("first answer"), faux::text("second answer")])?.durable();
 
     let sessions = AgentSessions::new(SessionBackend::sqlite(&database)?)?;
     let CreateSessionOutcome::Created { session, .. } = builder(&model, &root)?

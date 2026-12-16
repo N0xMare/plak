@@ -52,8 +52,8 @@ secrets; those are product adapters.
 
 ## Your manifest
 
-This complete manifest supports copying a scripted example and
-`examples/common/scripted.rs` into a consumer crate:
+This complete manifest supports copying any offline example (backed by the
+always-on `plakous::faux` scripted provider) into a consumer crate:
 
 ```toml
 [package]
@@ -66,8 +66,6 @@ rust-version = "1.100.0"
 plakous = { git = "https://github.com/N0xMare/plak", tag = "v0.0.7", features = ["sessions-sqlite"] }
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde_json = "1.0"
-uuid = { version = "1.18", features = ["v4"] }
-futures-util = "0.3"
 tempfile = "3.23"
 ```
 
@@ -84,9 +82,9 @@ executable to build, ship or locate.
 
 ## Examples
 
-The repository examples use only the public facade plus the utility crates
-above. Their shared scripted model is a deterministic Custom adapter, not a
-repository test-support dependency. Run from the checkout root:
+The repository examples use only the public facade (including `plakous::faux`
+for deterministic offline streaming, tool calls, and errors) plus the utility
+crates above. Run from the checkout root:
 
 ```sh
 cargo run --locked -p plakous --example cancellation_shutdown

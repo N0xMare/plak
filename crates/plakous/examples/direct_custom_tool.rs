@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use plakous::agent::{AgentBuilder, AgentEventKind};
 use plakous::construction::AgentBuilderSessionExt;
+use plakous::faux::{self, FauxModel};
 use plakous::model::{
-    ConfiguredLanguageModel, LocalDurabilityDisposition, ToolConcurrency, ToolDefinition,
-    ToolEffect, ToolInputContract, ToolName, ToolOutputContract, ToolPresentationMode,
+    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
 };
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest, SessionBackend,
@@ -32,10 +32,7 @@ use plakous::tools::{
     WorkspacePolicy,
 };
 
-#[path = "common/scripted.rs"]
-mod scripted;
-
-use scripted::{Fallible, ScriptedModel, Turn, Vocabulary};
+type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// The embedder's own tool, called by the model under its exact name.
 #[derive(Default)]
@@ -79,22 +76,11 @@ fn registry(lookup: Arc<Lookup>) -> Fallible<FrozenToolRegistry> {
 
 /// The registry's definitions are the model's tools.
 fn builder(
-    model: &Arc<ScriptedModel>,
+    model: &FauxModel,
     registry: FrozenToolRegistry,
     root: &std::path::Path,
 ) -> Fallible<AgentBuilder> {
-    let configuration = model.provider_configuration(
-        ToolPresentationMode::Direct,
-        LocalDurabilityDisposition::DurableRequired,
-        registry.definitions(),
-    )?;
-    let configured =
-        ConfiguredLanguageModel::custom(model.clone(), configuration, model.authority.clone())?;
-    Ok(AgentBuilder::new(
-        configured,
-        registry,
-        Arc::new(WorkspacePolicy::host(root, ".")?),
-    ))
+    Ok(model.agent_builder(registry, Arc::new(WorkspacePolicy::host(root, ".")?))?)
 }
 
 #[tokio::main]
@@ -106,16 +92,11 @@ async fn main() -> Fallible<()> {
     let database = root.join("sessions.sqlite3");
     let lookup = Arc::new(Lookup::default());
 
-    let model = Arc::new(ScriptedModel::new(
-        &Vocabulary::direct(),
-        vec![
-            Turn::Call {
-                name: "lookup",
-                input: serde_json::json!({"key": "answer"}).to_string(),
-            },
-            Turn::Text("the answer is forty-two"),
-        ],
-    )?);
+    let model = FauxModel::new([
+        faux::tool_call("lookup", &serde_json::json!({"key": "answer"})),
+        faux::text("the answer is forty-two"),
+    ])?
+    .durable();
     let sessions = AgentSessions::new(SessionBackend::sqlite(&database)?)?;
     let CreateSessionOutcome::Created { session, .. } =
         builder(&model, registry(lookup.clone())?, &root)?
@@ -153,10 +134,7 @@ async fn main() -> Fallible<()> {
     drop(sessions);
     drop(model);
 
-    let model = Arc::new(ScriptedModel::new(
-        &Vocabulary::direct(),
-        vec![Turn::Text("still forty-two")],
-    )?);
+    let model = FauxModel::new([faux::text("still forty-two")])?.durable();
     let sessions = AgentSessions::new(SessionBackend::sqlite(&database)?)?;
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(

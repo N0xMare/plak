@@ -15,6 +15,12 @@
 //! Refused: recursive or non-local `$ref`, `additionalProperties` with a
 //! schema, `allOf`, other unions, multi-type `type`, `const`, tuple `items`,
 //! any other keyword, and anything outside the V2 limits.
+//!
+//! Inlining is bounded while it runs, not only by the V2 check afterwards: a
+//! server's definitions can reference each other in long chains or fan out
+//! exponentially. Lowering stops at the first node past the V2 depth or node
+//! bound, or past [`MAX_REFERENCE_CHAIN`] nested references, so one hostile
+//! tool costs bounded work and is refused alone.
 
 use std::fmt;
 
@@ -22,6 +28,14 @@ use plakous_model::PortableToolSchemaV2;
 use serde_json::{Map, Value};
 
 const DRAFT_2020_12_URI: &str = "https://json-schema.org/draft/2020-12/schema";
+
+// The V2 depth and node bounds (`plakous_model::PortableToolSchemaV2`). A
+// lowered schema past either fails V2, so stopping there refuses nothing V2
+// would accept.
+const MAX_DEPTH: usize = 8;
+const MAX_NODES: usize = 4_096;
+/// Nested `$ref`s one lowered path may follow.
+const MAX_REFERENCE_CHAIN: usize = 64;
 
 const DROPPED: &[&str] = &[
     "$schema",
@@ -104,8 +118,9 @@ pub fn lower_input_schema(
     let mut lowering = Lowering {
         definitions,
         expanding: Vec::new(),
+        nodes: 0,
     };
-    let lowered = lowering.node(&Value::Object(root), "")?;
+    let lowered = lowering.node(&Value::Object(root), "", 0)?;
     if lowered.nullable {
         return Err(SchemaRefusal::new("the root schema is nullable"));
     }
@@ -127,10 +142,13 @@ struct Lowered {
 struct Lowering<'a> {
     definitions: Option<(&'static str, &'a Map<String, Value>)>,
     expanding: Vec<String>,
+    /// Lowered nodes so far, against [`MAX_NODES`].
+    nodes: usize,
 }
 
 impl Lowering<'_> {
-    fn node(&mut self, node: &Value, path: &str) -> Result<Lowered, SchemaRefusal> {
+    /// Lowers the schema at `path` into a node `depth` levels below the root.
+    fn node(&mut self, node: &Value, path: &str, depth: usize) -> Result<Lowered, SchemaRefusal> {
         let Value::Object(object) = node else {
             return Err(SchemaRefusal::new(format!(
                 "non-object schema at {}",
@@ -138,14 +156,14 @@ impl Lowering<'_> {
             )));
         };
         if let Some(reference) = object.get("$ref") {
-            return self.reference(object, reference, path);
+            return self.reference(object, reference, path, depth);
         }
         for union in ["anyOf", "oneOf"] {
             if let Some(branches) = object.get(union) {
-                return self.nullable_union(object, union, branches, path);
+                return self.nullable_union(object, union, branches, path, depth);
             }
         }
-        self.plain(object, path)
+        self.plain(object, path, depth)
     }
 
     fn reference(
@@ -153,6 +171,7 @@ impl Lowering<'_> {
         object: &Map<String, Value>,
         reference: &Value,
         path: &str,
+        depth: usize,
     ) -> Result<Lowered, SchemaRefusal> {
         let reference = reference
             .as_str()
@@ -174,8 +193,14 @@ impl Lowering<'_> {
         if self.expanding.iter().any(|expanding| expanding == name) {
             return Err(SchemaRefusal::new(format!("recursive $ref {reference}")));
         }
+        if self.expanding.len() >= MAX_REFERENCE_CHAIN {
+            return Err(SchemaRefusal::new(format!(
+                "$ref chain longer than {MAX_REFERENCE_CHAIN} at {}",
+                at(path)
+            )));
+        }
         self.expanding.push(name.to_owned());
-        let lowered = self.node(target, path);
+        let lowered = self.node(target, path, depth);
         self.expanding.pop();
         let mut lowered = lowered?;
         merge_annotations(object, &["$ref"], &mut lowered.schema, path)?;
@@ -188,6 +213,7 @@ impl Lowering<'_> {
         union: &str,
         branches: &Value,
         path: &str,
+        depth: usize,
     ) -> Result<Lowered, SchemaRefusal> {
         let refused = || SchemaRefusal::new(format!("{union} at {}", at(path)));
         let Some([first, second]) = branches.as_array().map(Vec::as_slice) else {
@@ -198,13 +224,31 @@ impl Lowering<'_> {
             (true, false) => second,
             _ => return Err(refused()),
         };
-        let mut lowered = self.node(value, path)?;
+        let mut lowered = self.node(value, path, depth)?;
         merge_annotations(object, &[union], &mut lowered.schema, path)?;
         lowered.nullable = true;
         Ok(lowered)
     }
 
-    fn plain(&mut self, object: &Map<String, Value>, path: &str) -> Result<Lowered, SchemaRefusal> {
+    fn plain(
+        &mut self,
+        object: &Map<String, Value>,
+        path: &str,
+        depth: usize,
+    ) -> Result<Lowered, SchemaRefusal> {
+        if depth > MAX_DEPTH {
+            return Err(SchemaRefusal::new(format!(
+                "schema deeper than {MAX_DEPTH} at {}",
+                at(path)
+            )));
+        }
+        self.nodes += 1;
+        if self.nodes > MAX_NODES {
+            return Err(SchemaRefusal::new(format!(
+                "schema larger than {MAX_NODES} nodes at {}",
+                at(path)
+            )));
+        }
         let mut lowered = Map::new();
         let mut nullable = false;
         for (key, value) in object {
@@ -234,7 +278,7 @@ impl Lowering<'_> {
             lowered.insert("type".into(), Value::String(kind.into()));
         }
         match lowered.get("type").and_then(Value::as_str) {
-            Some("object") => self.object(object, &mut lowered, path)?,
+            Some("object") => self.object(object, &mut lowered, path, depth)?,
             Some("array") => {
                 let items = match object.get("items") {
                     Some(items @ Value::Object(_)) => items,
@@ -248,7 +292,7 @@ impl Lowering<'_> {
                         )));
                     }
                 };
-                let items = self.node(items, &pointer(path, &["items"]))?;
+                let items = self.node(items, &pointer(path, &["items"]), depth + 1)?;
                 if items.nullable {
                     return Err(SchemaRefusal::new(format!(
                         "nullable items at {}",
@@ -276,6 +320,7 @@ impl Lowering<'_> {
         object: &Map<String, Value>,
         lowered: &mut Map<String, Value>,
         path: &str,
+        depth: usize,
     ) -> Result<(), SchemaRefusal> {
         match object.get("additionalProperties") {
             None | Some(Value::Bool(_)) => {}
@@ -287,9 +332,10 @@ impl Lowering<'_> {
                 )));
             }
         }
+        let none = Map::new();
         let properties = match object.get("properties") {
-            None => Map::new(),
-            Some(Value::Object(properties)) => properties.clone(),
+            None => &none,
+            Some(Value::Object(properties)) => properties,
             Some(_) => return Err(SchemaRefusal::new(format!("properties at {}", at(path)))),
         };
         let mut required = match object.get("required") {
@@ -302,8 +348,8 @@ impl Lowering<'_> {
             Some(_) => return Err(SchemaRefusal::new(format!("required at {}", at(path)))),
         };
         let mut lowered_properties = Map::new();
-        for (name, property) in &properties {
-            let child = self.node(property, &pointer(path, &["properties", name]))?;
+        for (name, property) in properties {
+            let child = self.node(property, &pointer(path, &["properties", name]), depth + 1)?;
             if child.nullable {
                 required.retain(|required| required != name);
             }

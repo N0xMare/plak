@@ -153,10 +153,20 @@ impl ValidatedToolSchema {
 
     /// Validates one exact provider/tool-call payload before policy or execution.
     ///
+    /// Structured input that satisfies the contract is used exactly. Input
+    /// that does not is validated once more after a schema-guided coercion of
+    /// the shapes models commonly emit: `null` for an optional property is
+    /// dropped, an exact JSON scalar string such as `"42"` or `"true"`
+    /// becomes the declared number, integer or boolean, and a single value
+    /// becomes a one-element array where an array is declared. The executor
+    /// and the input digest then see the coerced value. Strict parsing,
+    /// duplicate-key rejection, closed objects, required fields and every
+    /// limit still apply.
+    ///
     /// # Errors
     ///
     /// Returns an error when the payload exceeds local limits or does not
-    /// satisfy the registered input contract exactly.
+    /// satisfy the registered input contract, before or after coercion.
     pub fn validate_arguments(&self, raw: &str) -> Result<ValidatedArguments, ToolRuntimeError> {
         if raw.len() > self.limits.max_bytes {
             return Err(resource("tool input exceeds its byte limit"));
@@ -166,14 +176,10 @@ impl ValidatedToolSchema {
                 let semantic = SemanticJsonV1::parse(raw)
                     .map_err(|_| arguments("tool input is not valid structured semantic JSON"))?;
                 validate_structured_limits(semantic.value(), self.limits)?;
-                schema.validate(&semantic).map_err(|_| {
-                    arguments(
-                        numeric_bound_hint(schema.document().value(), semantic.value())
-                            .unwrap_or_else(|| {
-                                "tool input does not satisfy its structured contract".to_owned()
-                            }),
-                    )
-                })?;
+                let semantic = match schema.validate(&semantic) {
+                    Ok(()) => semantic,
+                    Err(_) => coerced(schema, &semantic, self.limits)?,
+                };
                 (
                     Arc::clone(semantic.value()),
                     Arc::clone(semantic.canonical_bytes()),
@@ -269,6 +275,105 @@ fn validate_structured_limits(
     }
 
     walk(value, 0, &mut 0, limits)
+}
+
+/// Coerces input that failed `schema`, then validates it again.
+fn coerced(
+    schema: &PortableToolSchemaV2,
+    semantic: &SemanticJsonV1,
+    limits: ArgumentLimits,
+) -> Result<SemanticJsonV1, ToolRuntimeError> {
+    let document = schema.document().value();
+    let mut value = semantic.value().as_ref().clone();
+    if !coerce(document, &mut value) {
+        return Err(rejection(document, semantic.value()));
+    }
+    let coerced = SemanticJsonV1::from_value(value)
+        .map_err(|_| arguments("tool input is not valid structured semantic JSON"))?;
+    // Wrapping adds one level and one node; the limits bind the coerced value.
+    validate_structured_limits(coerced.value(), limits)?;
+    schema
+        .validate(&coerced)
+        .map_err(|_| rejection(document, coerced.value()))?;
+    Ok(coerced)
+}
+
+fn rejection(schema: &Value, input: &Value) -> ToolRuntimeError {
+    arguments(
+        numeric_bound_hint(schema, input)
+            .unwrap_or_else(|| "tool input does not satisfy its structured contract".to_owned()),
+    )
+}
+
+/// Rewrites `value` toward the V2 `schema` node it should satisfy and
+/// reports whether anything changed. Each rewrite has exactly one reading;
+/// anything else is left for validation to reject.
+///
+/// V2 has no `null` type, so a `null` property is never valid input: one
+/// that is optional is dropped, one that is required stays and fails.
+/// Strings become numbers or booleans only when they are exactly one JSON
+/// literal of the declared type, with no surrounding whitespace. A string
+/// that looks like a JSON array is never wrapped, since it may be a
+/// stringified array rather than one element.
+fn coerce(schema: &Value, value: &mut Value) -> bool {
+    let kind = schema.get("type").and_then(Value::as_str);
+    let replacement = match (kind, &mut *value) {
+        (Some("object"), Value::Object(object)) => {
+            let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+                return false;
+            };
+            let required = schema.get("required").and_then(Value::as_array);
+            let before = object.len();
+            object.retain(|name, child| {
+                !child.is_null()
+                    || !properties.contains_key(name)
+                    || required.is_some_and(|names| names.iter().any(|known| known == name))
+            });
+            let mut changed = object.len() != before;
+            for (name, child) in object.iter_mut() {
+                if let Some(property) = properties.get(name) {
+                    changed |= coerce(property, child);
+                }
+            }
+            return changed;
+        }
+        (Some("array"), Value::Array(values)) => {
+            let Some(items) = schema.get("items") else {
+                return false;
+            };
+            return values
+                .iter_mut()
+                .fold(false, |changed, item| coerce(items, item) | changed);
+        }
+        (Some("array"), Value::Null) => return false,
+        (Some("array"), Value::String(text)) if text.trim_start().starts_with('[') => {
+            return false;
+        }
+        (Some("array"), single) => {
+            let Some(items) = schema.get("items") else {
+                return false;
+            };
+            let mut item = single.take();
+            coerce(items, &mut item);
+            Value::Array(vec![item])
+        }
+        (Some("number" | "integer"), Value::String(text))
+            if !text.is_empty() && text.trim() == text =>
+        {
+            match serde_json::from_str::<serde_json::Number>(text) {
+                Ok(number) => Value::Number(number),
+                Err(_) => return false,
+            }
+        }
+        (Some("boolean"), Value::String(text)) => match text.as_str() {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    *value = replacement;
+    true
 }
 
 fn invalid(message: &'static str) -> ToolRuntimeError {
