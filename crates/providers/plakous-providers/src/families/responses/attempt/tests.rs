@@ -1,5 +1,6 @@
 use super::*;
 use crate::exchange::attempt::RetryClass;
+use crate::exchange::family::FamilyWire;
 
 mod incomplete_retry;
 
@@ -3101,138 +3102,84 @@ async fn cancellation_and_deadline_phases_are_closed_and_conservative() -> Resul
 }
 
 #[tokio::test]
-async fn codex_terminal_wins_before_later_body_cancellation() -> Result<(), TestError> {
-    let generation = openai_generation_fingerprint(b"body-cancel-generation");
-    let endpoint = wire_endpoint().await?;
-    let WireEndpoint {
-        listener,
-        acceptor,
-        client_config,
-        tls_identity,
-        origin,
-    } = endpoint;
-    let (body_waiting_tx, body_waiting_rx) = oneshot::channel();
-    let peer = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await?;
-        let mut stream = acceptor.accept(stream).await?;
-        let request = read_wire_request(&mut stream).await?;
-        let buffered_terminal = complete_sse_body();
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
-            buffered_terminal.len() + 1_024
+async fn codex_terminal_wins_before_later_body_cancellation_or_deadline() -> TestResult {
+    for (generation, header, seconds, cancel) in [
+        ("body-cancel-generation", "", 5, true),
+        (
+            "body-deadline-generation",
+            "X-Request-ID: req_body_deadline\r\n",
+            1,
+            false,
+        ),
+    ] {
+        let generation = openai_generation_fingerprint(generation.as_bytes());
+        let endpoint = wire_endpoint().await?;
+        let WireEndpoint {
+            listener,
+            acceptor,
+            client_config,
+            tls_identity,
+            origin,
+        } = endpoint;
+        let (body_waiting_tx, body_waiting_rx) = oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let mut stream = acceptor.accept(stream).await?;
+            let request = read_wire_request(&mut stream).await?;
+            let buffered_terminal = complete_sse_body();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{header}Content-Length: {}\r\n\r\n",
+                buffered_terminal.len() + 1_024
+            );
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(&buffered_terminal).await?;
+            stream.flush().await?;
+            body_waiting_tx
+                .send(())
+                .map_err(|()| io::Error::other("body-waiting receiver dropped"))?;
+            let mut byte = [0_u8; 1];
+            let closed = !matches!(stream.read(&mut byte).await, Ok(1));
+            Ok::<_, TestError>((request, closed))
+        });
+        let client =
+            Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+        let dialect = wire_dialect(origin, generation);
+        let cancellation = CancellationToken::new();
+        let (service, attempt) = wire_service_and_attempt(
+            client,
+            Arc::clone(&dialect),
+            cancellation.clone(),
+            Instant::now() + Duration::from_secs(seconds),
+        )?;
+        let (observations, mut receiver) = mpsc::channel(4);
+        let execution = tokio::spawn(async move {
+            service
+                .execute(attempt.with_observations(observations))
+                .await
+        });
+        body_waiting_rx.await?;
+        // A liveness bound only: generous, so load never trips it.
+        timeout(Duration::from_secs(30), receiver.recv())
+            .await?
+            .ok_or_else(|| io::Error::other("buffered terminal observation was not decoded"))?;
+        assert_eq!(
+            dialect.guards_dropped.load(Ordering::SeqCst),
+            1,
+            "the opaque authorization guard lives through response-head resolution and is released before body completion"
         );
-        stream.write_all(head.as_bytes()).await?;
-        stream.write_all(&buffered_terminal).await?;
-        stream.flush().await?;
-        body_waiting_tx
-            .send(())
-            .map_err(|()| io::Error::other("body-waiting receiver dropped"))?;
-        let mut byte = [0_u8; 1];
-        let closed = !matches!(stream.read(&mut byte).await, Ok(1));
-        Ok::<_, TestError>((request, closed))
-    });
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
-    let dialect = wire_dialect(origin, generation);
-    let cancellation = CancellationToken::new();
-    let (service, attempt) = wire_service_and_attempt(
-        client,
-        Arc::clone(&dialect),
-        cancellation.clone(),
-        Instant::now() + Duration::from_secs(5),
-    )?;
-    let (observations, mut receiver) = mpsc::channel(4);
-    let execution = tokio::spawn(async move {
-        service
-            .execute(attempt.with_observations(observations))
-            .await
-    });
-    body_waiting_rx.await?;
-    // A liveness bound only: generous, so load never trips it.
-    timeout(Duration::from_secs(30), receiver.recv())
-        .await?
-        .ok_or_else(|| io::Error::other("buffered terminal observation was not decoded"))?;
-    assert_eq!(
-        dialect.guards_dropped.load(Ordering::SeqCst),
-        1,
-        "the opaque authorization guard lives through response-head resolution and is released before body completion"
-    );
-    cancellation.cancel();
-    let response = execution.await??;
-    assert!(response.terminal().is_completed());
-    assert_eq!(
-        response.facts().provider_acceptance(),
-        ProviderAcceptance::Accepted
-    );
-    assert_eq!(response.facts().physical_attempts(), 1);
-    let (_request, closed) = peer.await??;
-    assert!(
-        closed,
-        "body cancellation must close and join the connection"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn codex_terminal_wins_before_a_later_body_deadline() -> Result<(), TestError> {
-    let generation = openai_generation_fingerprint(b"body-deadline-generation");
-    let endpoint = wire_endpoint().await?;
-    let WireEndpoint {
-        listener,
-        acceptor,
-        client_config,
-        tls_identity,
-        origin,
-    } = endpoint;
-    let (body_waiting_tx, body_waiting_rx) = oneshot::channel();
-    let peer = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await?;
-        let mut stream = acceptor.accept(stream).await?;
-        let request = read_wire_request(&mut stream).await?;
-        let buffered_terminal = complete_sse_body();
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Request-ID: req_body_deadline\r\nContent-Length: {}\r\n\r\n",
-            buffered_terminal.len() + 1_024
+        if cancel {
+            cancellation.cancel();
+        }
+        let response = execution.await??;
+        assert!(response.terminal().is_completed());
+        assert_eq!(
+            response.facts().provider_acceptance(),
+            ProviderAcceptance::Accepted
         );
-        stream.write_all(head.as_bytes()).await?;
-        stream.write_all(&buffered_terminal).await?;
-        stream.flush().await?;
-        body_waiting_tx
-            .send(())
-            .map_err(|()| io::Error::other("body-waiting receiver dropped"))?;
-        let mut byte = [0_u8; 1];
-        let closed = !matches!(stream.read(&mut byte).await, Ok(1));
-        Ok::<_, TestError>((request, closed))
-    });
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
-    let dialect = wire_dialect(origin, generation);
-    let (service, attempt) = wire_service_and_attempt(
-        client,
-        dialect,
-        CancellationToken::new(),
-        Instant::now() + Duration::from_secs(1),
-    )?;
-    let (observations, mut receiver) = mpsc::channel(4);
-    let execution = tokio::spawn(async move {
-        service
-            .execute(attempt.with_observations(observations))
-            .await
-    });
-    body_waiting_rx.await?;
-    // A liveness bound only: generous, so load never trips it.
-    timeout(Duration::from_secs(30), receiver.recv())
-        .await?
-        .ok_or_else(|| io::Error::other("buffered terminal observation was not decoded"))?;
-    let response = execution.await??;
-    assert!(response.terminal().is_completed());
-    assert_eq!(
-        response.facts().provider_acceptance(),
-        ProviderAcceptance::Accepted
-    );
-    assert_eq!(response.facts().physical_attempts(), 1);
-    let (_request, closed) = peer.await??;
-    assert!(closed, "body deadline must close and join the connection");
+        assert_eq!(response.facts().physical_attempts(), 1);
+        let (_request, closed) = peer.await??;
+        assert!(closed, "{generation:?} must close and join the connection");
+    }
     Ok(())
 }
 
@@ -3777,84 +3724,69 @@ fn status_acceptance_is_closed_and_conservative() -> Result<(), TestError> {
     Ok(())
 }
 
-#[test]
-fn codex_completed_sse_preserves_explicit_end_turn_for_projection() {
-    let data = ResponsesStreamDialectData::codex("gpt-test");
-    let mut collector = StreamCollector::new(data, ResponsesStreamLimits::default());
-    let bytes = concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"gpt-test\"}}\n\n",
-        "event: response.completed\n",
-        "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-test\",\"output\":[],\"end_turn\":false,\"usage\":{\"input_tokens\":7,\"output_tokens\":5}}}\n\n"
-    );
-    assert!(matches!(collector.push(bytes.as_bytes()), Ok(events) if events.len() == 1));
-    let Ok((residual, terminal)) = collector.finish() else {
-        panic!("valid completed SSE expected");
-    };
-    assert_eq!(
-        residual,
-        [] as [ResponsesStreamEventKind<ResponsesResponse, ResponsesProviderError>; 0]
-    );
-    let RawTerminal::Completed(response) = terminal else {
-        panic!("completed terminal expected");
-    };
-    assert_eq!(response.end_turn(), Some(false));
-    assert_eq!(
-        response
-            .usage()
-            .map(|usage| (usage.input_tokens(), usage.output_tokens())),
-        Some((Some(7), Some(5)))
-    );
+fn test_projector(
+    stream: ResponsesStreamDialectData,
+    limits: ResponsesStreamLimits,
+) -> TestResult<ResponsesProjector> {
+    let authorization = ResponsesAuthorizationAdapter::new(1, 1, test_preflight, test_revalidate)?;
+    let mut data = attempt_data(&Client::new(Limits::default())?, &authorization)?;
+    data.stream = stream;
+    data.stream_limits = limits;
+    let physical = Digest::sha256(DigestDomain::ProviderOperation, 1, &[b"stream fixture"])?;
+    ResponsesWire::projector(data, None, "gpt-test".into(), physical)
+        .map_err(|error| format!("projector: {error:?}").into())
+}
+
+fn codex_projector(limits: ResponsesStreamLimits) -> TestResult<ResponsesProjector> {
+    test_projector(ResponsesStreamDialectData::codex("gpt-test"), limits)
 }
 
 #[test]
-fn codex_auto_dispatches_terminal_from_residual_eof() {
-    let data = ResponsesStreamDialectData::codex("gpt-test");
-    let mut collector = StreamCollector::new(data, ResponsesStreamLimits::default());
-    let bytes = concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"gpt-test\"}}\n\n",
-        "event: response.completed\n",
-        "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-test\",\"output\":[]}}"
-    );
-    assert!(matches!(collector.push(bytes.as_bytes()), Ok(events) if events.len() == 1));
-    match collector.finish() {
-        Ok((residual, terminal)) => {
-            assert_eq!(
-                residual,
-                [] as [ResponsesStreamEventKind<ResponsesResponse, ResponsesProviderError>; 0]
-            );
-            assert!(matches!(&terminal, RawTerminal::Completed(_)));
-        }
-        Err(error) => panic!("terminal residual fixture failed: {error:?}"),
-    }
-}
-
-#[test]
-fn codex_terminal_owns_the_boundary_before_buffered_provider_trailers() {
-    let data = ResponsesStreamDialectData::codex("gpt-test");
-    let mut collector = StreamCollector::new(data, ResponsesStreamLimits::default());
-    let bytes = concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"gpt-test\"}}\n\n",
-        "event: response.completed\n",
-        "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-test\",\"output\":[]}}\n\n",
-        "event: codex.response.metadata\n",
+fn codex_completion_survives_residual_eof_and_buffered_trailers() -> TestResult {
+    let trailers = concat!(
+        "\n\nevent: codex.response.metadata\n",
         "data: {\"type\":\"codex.response.metadata\",\"sequence_number\":2}\n\n",
         "data: [DONE]\n\n"
     );
-    assert!(matches!(collector.push(bytes.as_bytes()), Ok(events) if events.len() == 1));
-    match collector.finish() {
-        Ok((residual, terminal)) => {
-            assert_eq!(
-                residual,
-                [] as [ResponsesStreamEventKind<ResponsesResponse, ResponsesProviderError>; 0]
-            );
-            assert!(matches!(terminal, RawTerminal::Completed(_)));
+    for (suffix, explicit) in [("\n\n", true), ("", false), (trailers, false)] {
+        let mut collector = codex_projector(ResponsesStreamLimits::default())?;
+        let mut response = serde_json::json!({"id":"resp_1", "object":"response", "status":"completed", "model":"gpt-test", "output":[]});
+        if explicit {
+            response["end_turn"] = false.into();
+            response["usage"] = serde_json::json!({"input_tokens":7, "output_tokens":5});
         }
-        Err(error) => panic!("terminal boundary fixture failed: {error:?}"),
+        let completed = serde_json::json!({"type":"response.completed", "sequence_number":1, "response": response});
+        let bytes = format!("{CREATED}event: response.completed\ndata: {completed}{suffix}");
+        assert!(
+            matches!(ResponsesWire::push(&mut collector, bytes.as_bytes()), Ok(events) if events.len() == 1)
+        );
+        assert!(
+            matches!(ResponsesWire::finish(&mut collector), Ok(residual) if residual.is_empty())
+        );
+        let Ok(RawTerminal::Completed(response)) = collector.checked_terminal() else {
+            panic!("expected completed terminal with suffix {suffix:?}");
+        };
+        if explicit {
+            assert_eq!(response.end_turn(), Some(false));
+            assert_eq!(
+                response
+                    .usage()
+                    .map(|usage| (usage.input_tokens(), usage.output_tokens())),
+                Some((Some(7), Some(5)))
+            );
+        }
+        assert!(matches!(
+            ResponsesWire::projection(collector),
+            Ok(ResponsesAttemptTerminal::Completed(_))
+        ));
     }
+    Ok(())
 }
+
+const CREATED: &str = concat!(
+    "event: response.created\n",
+    "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"gpt-test\"}}\n\n"
+);
 
 #[test]
 fn secondary_slots_fail_before_attempt_execution_when_ledger_is_single_slot() {
@@ -3878,17 +3810,11 @@ fn secondary_slots_fail_before_attempt_execution_when_ledger_is_single_slot() {
 }
 
 #[test]
-fn delayed_body_delivers_available_observation_and_saturation_preserves_terminal() {
+fn delayed_body_delivers_available_observation_and_saturation_preserves_terminal() -> TestResult {
     let (observations, mut receiver) = mpsc::channel(1);
-    let mut collector = StreamCollector::new(
-        ResponsesStreamDialectData::codex("gpt-test"),
-        ResponsesStreamLimits::default(),
-    );
+    let mut collector = codex_projector(ResponsesStreamLimits::default())?;
     let mut delivery = ObservationDelivery::new(Some(observations));
-    let first = collector.push(concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"gpt-test\"}}\n\n"
-    ).as_bytes());
+    let first = ResponsesWire::push(&mut collector, CREATED.as_bytes());
     let Ok(first) = first else {
         panic!("first body chunk must decode");
     };
@@ -3903,7 +3829,7 @@ fn delayed_body_delivers_available_observation_and_saturation_preserves_terminal
         "the first body chunk is observable before the terminal exists"
     );
 
-    let next = collector.push(concat!(
+    let next = ResponsesWire::push(&mut collector, concat!(
         "event: response.in_progress\n",
         "data: {\"type\":\"response.in_progress\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-test\"}}\n\n",
         "event: response.in_progress\n",
@@ -3914,40 +3840,27 @@ fn delayed_body_delivers_available_observation_and_saturation_preserves_terminal
     };
     delivery.deliver(next);
 
-    assert!(matches!(collector.push(concat!(
+    assert!(matches!(ResponsesWire::push(&mut collector, concat!(
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-test\",\"output\":[]}}\n\n"
     ).as_bytes()), Ok(events) if events.is_empty()));
 
-    match collector.finish() {
-        Ok((residual, terminal)) => {
-            assert_eq!(
-                residual,
-                [] as [ResponsesStreamEventKind<ResponsesResponse, ResponsesProviderError>; 0]
-            );
-            assert_eq!(delivery.observations_delivered, 2);
-            assert_eq!(delivery.observations_dropped, 1);
-            assert!(matches!(terminal, RawTerminal::Completed(_)));
-        }
-        Err(error) => panic!("observation saturation changed the terminal result: {error:?}"),
-    }
+    assert!(matches!(ResponsesWire::finish(&mut collector), Ok(residual) if residual.is_empty()));
+    assert_eq!(delivery.observations_delivered, 2);
+    assert_eq!(delivery.observations_dropped, 1);
+    assert!(matches!(
+        collector.checked_terminal(),
+        Ok(RawTerminal::Completed(_))
+    ));
+    Ok(())
 }
 
 #[test]
-fn closed_observation_channel_records_gap_without_affecting_decoder() {
+fn closed_observation_channel_records_gap_without_affecting_decoder() -> TestResult {
     let (observations, receiver) = mpsc::channel(1);
     drop(receiver);
-    let mut collector = StreamCollector::new(
-        ResponsesStreamDialectData::codex("gpt-test"),
-        ResponsesStreamLimits::default(),
-    );
-    let decoded = collector.push(
-        concat!(
-            "event: response.created\n",
-            "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"gpt-test\"}}\n\n"
-        )
-        .as_bytes(),
-    );
+    let mut collector = codex_projector(ResponsesStreamLimits::default())?;
+    let decoded = ResponsesWire::push(&mut collector, CREATED.as_bytes());
     let Ok(decoded) = decoded else {
         panic!("fixture must decode independently of observations");
     };
@@ -3955,6 +3868,7 @@ fn closed_observation_channel_records_gap_without_affecting_decoder() {
     delivery.deliver(decoded);
     assert_eq!(delivery.observations_delivered, 0);
     assert_eq!(delivery.observations_dropped, 1);
+    Ok(())
 }
 
 #[test]
@@ -3987,33 +3901,30 @@ fn strict_secondary_and_dual_slots_are_reserved_and_revalidated() -> Result<(), 
 }
 
 #[test]
-fn blank_line_closed_dialect_rejects_residual_eof() {
+fn blank_line_closed_dialect_rejects_residual_eof() -> TestResult {
     let data = ResponsesStreamDialectData::new(
         ResponsesDialectProfile::xai(),
         LifecycleDialectPolicy::xai(),
         "grok-test",
-        crate::families::responses::response_host::ResponsesUsagePolicy::RequireTotal,
+        crate::families::responses::response::ResponsesUsagePolicy::RequireTotal,
         ResponsesResponseLimits::default(),
-        crate::families::responses::stream_host::ResponsesStreamCapabilities::minimal(),
+        crate::families::responses::stream::ResponsesStreamCapabilities::minimal(),
     );
-    let mut collector = StreamCollector::new(data, ResponsesStreamLimits::default());
-    assert!(
-        collector
-            .push(b"data: {\"type\":\"response.created\"}")
-            .is_ok()
-    );
+    let mut collector = test_projector(data, ResponsesStreamLimits::default())?;
+    assert!(ResponsesWire::push(&mut collector, b"data: {\"type\":\"response.created\"}").is_ok());
     assert!(matches!(
-        collector.finish(),
+        ResponsesWire::finish(&mut collector),
         Err(CollectorFailure::Stream(
             ResponsesFamilyStreamError::Truncated
         ))
     ));
+    Ok(())
 }
 
 #[test]
 fn stream_event_bound_is_enforced_before_accumulation() -> Result<(), TestError> {
     let limits = ResponsesStreamLimits::new(4_096, 16_384, 1)?;
-    let mut collector = StreamCollector::new(ResponsesStreamDialectData::codex("gpt-test"), limits);
+    let mut collector = codex_projector(limits)?;
     let bytes = concat!(
         "event: response.created\n",
         "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"gpt-test\"}}\n\n",
@@ -4021,7 +3932,7 @@ fn stream_event_bound_is_enforced_before_accumulation() -> Result<(), TestError>
         "data: {\"type\":\"response.in_progress\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-test\"}}\n\n"
     );
     assert!(matches!(
-        collector.push(bytes.as_bytes()),
+        ResponsesWire::push(&mut collector, bytes.as_bytes()),
         Err(CollectorFailure::Stream(
             ResponsesFamilyStreamError::ResourceLimit(_)
         ))
@@ -4030,7 +3941,7 @@ fn stream_event_bound_is_enforced_before_accumulation() -> Result<(), TestError>
 }
 
 #[test]
-fn long_function_arguments_cross_the_old_budget_and_count_the_terminal() {
+fn long_function_arguments_cross_the_old_budget_and_count_the_terminal() -> TestResult {
     const DELTAS: usize = 16_385;
     const EVENTS: usize = DELTAS + 7; // prefix/suffix deltas and five lifecycle events
 
@@ -4053,8 +3964,7 @@ fn long_function_arguments_cross_the_old_budget_and_count_the_terminal() {
             )
             .unwrap_or_else(|error| panic!("limits: {error}"))
         });
-        let mut collector =
-            StreamCollector::new(ResponsesStreamDialectData::codex("gpt-test"), limits);
+        let mut collector = codex_projector(limits)?;
         let (arguments, item) = long_function_arguments(&mut collector, DELTAS);
         let terminal = serde_json::json!({
             "type":"response.completed", "sequence_number":DELTAS + 6,
@@ -4071,16 +3981,17 @@ fn long_function_arguments_cross_the_old_budget_and_count_the_terminal() {
                 ))
             ));
             assert!(matches!(
-                collector.finish(),
+                ResponsesWire::finish(&mut collector),
                 Err(CollectorFailure::Stream(
                     ResponsesFamilyStreamError::DecoderFailed
                 ))
             ));
         } else {
             result.unwrap_or_else(|error| panic!("terminal at cap: {error:?}"));
-            let (_, terminal) = collector
-                .finish()
-                .unwrap_or_else(|error| panic!("finish: {error:?}"));
+            assert!(ResponsesWire::finish(&mut collector).is_ok());
+            let Ok(terminal) = collector.checked_terminal() else {
+                panic!("expected terminal at cap");
+            };
             assert!(matches!(terminal, RawTerminal::Completed(_)));
             assert_eq!(
                 terminal.native()["output"][0]["arguments"].as_str(),
@@ -4094,19 +4005,20 @@ fn long_function_arguments_cross_the_old_budget_and_count_the_terminal() {
             assert_eq!(assembled["values"][DELTAS - 1].as_u64(), Some(16_384));
         }
     }
+    Ok(())
 }
 
 fn feed_long_function_event(
-    collector: &mut StreamCollector,
+    collector: &mut ResponsesProjector,
     event: serde_json::Value,
 ) -> Result<(), CollectorFailure> {
     // One small SSE frame per push keeps the fixture's transport chunks bounded.
     let frame = format!("data: {event}\n\n");
-    collector.push(frame.as_bytes()).map(|_| ())
+    ResponsesWire::push(collector, frame.as_bytes()).map(|_| ())
 }
 
 fn long_function_arguments(
-    collector: &mut StreamCollector,
+    collector: &mut ResponsesProjector,
     deltas: usize,
 ) -> (String, serde_json::Value) {
     feed_long_function_event(collector, serde_json::json!({
@@ -5561,7 +5473,7 @@ async fn a_terminal_server_error_after_a_tool_call_is_not_replayed() -> TestResu
 /// spend the ordinary replays.
 #[test]
 fn only_named_server_errors_and_overloads_replay_under_openrouter() -> TestResult {
-    use crate::families::responses::response_host::{
+    use crate::families::responses::response::{
         ResponsesProviderErrorPolicy, ResponsesResponseLimits,
         parse_provider_error_with_canonical_type,
     };

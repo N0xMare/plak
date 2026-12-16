@@ -1,6 +1,6 @@
 use super::*;
 use crate::families::responses::ResponsesStreamLimits;
-use crate::families::responses::response_host::{
+use crate::families::responses::response::{
     ResponsesProviderError, ResponsesProviderErrorClass, ResponsesUsage,
 };
 
@@ -19,8 +19,7 @@ fn stream_identity_covers_model_binding_and_reasoning_text_lifecycle() -> Result
     let base_identity = base.execution_identity().ok_or("base identity")?;
 
     let mut different_binding = base.clone();
-    different_binding.lifecycle.model_binding =
-        crate::families::responses::ResponseModelBinding::ExactRequest;
+    different_binding.lifecycle.model_binding = ResponseModelBinding::ExactRequest;
     assert_ne!(
         base_identity,
         different_binding
@@ -291,7 +290,10 @@ fn openrouter_response_error_and_plain_error_use_top_level_canonical_type() {
 
 #[test]
 fn openrouter_alias_events_do_not_broaden_codex_typing() {
-    let mut hooks = ResponsesFamilyHooks::new(ResponsesStreamDialectData::codex(MODEL));
+    let mut hooks = ResponsesFamilySseDecoder::new(
+        ResponsesStreamDialectData::codex(MODEL),
+        ResponsesStreamLimits::default(),
+    );
     let created = serde_json::json!({
         "type": "response.created",
         "response": {"id": "resp-codex", "model": MODEL}

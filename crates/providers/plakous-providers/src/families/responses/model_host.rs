@@ -645,7 +645,7 @@ impl ResponsesJoinedModelStream {
                 diagnostic,
             )
         })?;
-        let events = seal_terminal_events(
+        let terminal = seal_terminal(
             projection,
             canonical,
             &self.plan,
@@ -654,19 +654,6 @@ impl ResponsesJoinedModelStream {
             &self.descriptor,
             terminal_retryability,
         )?;
-        let terminal = events.into_iter().find_map(|event| match event {
-            plakous_model::ModelEvent::ResponseCompleted(response) => Some(response),
-            _ => None,
-        });
-        let terminal = terminal.ok_or_else(|| {
-            model_error(
-                &self.descriptor,
-                ModelErrorKind::InvalidEvent,
-                ModelErrorPhase::Terminal,
-                terminal_retryability,
-                "Responses terminal projection omitted completion",
-            )
-        })?;
         terminal
             .validate_output_format(self.plan.request().output().format())
             .map_err(|_| {
@@ -892,7 +879,7 @@ impl Drop for ResponsesJoinedModelStream {
     }
 }
 
-fn seal_terminal_events(
+fn seal_terminal(
     projection: ResponsesTerminalProjection,
     canonical: ResponsesCanonicalTerminal,
     plan: &ValidatedRequestPlan,
@@ -900,7 +887,7 @@ fn seal_terminal_events(
     clock: &dyn Clock,
     descriptor: &ResolvedModelDescriptor,
     retryability: ModelRetryability,
-) -> Result<Vec<plakous_model::ModelEvent>, ModelError> {
+) -> Result<plakous_model::ModelResponse, ModelError> {
     let canonical_output = canonical.canonical_output().to_vec();
     let covered_projection =
         covered_projection_after_output(plan, &canonical_output).map_err(|_| {
@@ -924,20 +911,7 @@ fn seal_terminal_events(
             )
         })?;
     if descriptor.integration_class() == plakous_model::IntegrationClass::Custom {
-        let events = canonical.into_events();
-        if !matches!(
-            events.last(),
-            Some(plakous_model::ModelEvent::ResponseCompleted(_))
-        ) {
-            return Err(model_error(
-                descriptor,
-                ModelErrorKind::InvalidEvent,
-                ModelErrorPhase::Terminal,
-                retryability,
-                "Responses terminal projection omitted completion",
-            ));
-        }
-        return Ok(events);
+        return Ok(canonical.into_response());
     }
     let (_, _, _, paired_artifact) = paired.into_parts();
     let paired_artifact = paired_artifact.ok_or_else(|| {
@@ -1035,19 +1009,10 @@ fn seal_terminal_events(
             ));
         }
     };
-    let mut events = canonical.into_events();
-    let Some(plakous_model::ModelEvent::ResponseCompleted(response)) = events.last_mut() else {
-        return Err(model_error(
-            descriptor,
-            ModelErrorKind::InvalidEvent,
-            ModelErrorPhase::Terminal,
-            retryability,
-            "Responses terminal projection omitted completion",
-        ));
-    };
-    if let Some(candidate) = candidate {
-        *response = response
-            .clone()
+    let response = canonical.into_response();
+    match candidate {
+        None => Ok(response),
+        Some(candidate) => response
             .with_family_artifact_candidate(candidate)
             .map_err(|_| {
                 model_error(
@@ -1057,9 +1022,8 @@ fn seal_terminal_events(
                     retryability,
                     "Responses artifact candidate did not match its terminal",
                 )
-            })?;
+            }),
     }
-    Ok(events)
 }
 
 fn covered_projection_after_output(

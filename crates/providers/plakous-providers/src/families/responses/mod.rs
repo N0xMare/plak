@@ -1,9 +1,8 @@
-//! Shared Responses-family wire protocol, lifecycle, projection and dialect hosts.
+//! Shared Responses wire protocol, lifecycle and projection.
 //!
 //! Commercial integrations select closed policy data and supply exact route,
-//! credential and model authority. This crate owns framing, parsing and the
-//! shared request, response and attempt hosts; `crate::exchange::attempt` owns the
-//! family-independent dispatch ledger. Messages remains a separate wire family.
+//! credential and model authority. The family exchange owns admission, physical
+//! request accounting, retries and stream delivery.
 
 // Protocol docs name OpenAI/OpenRouter/SuperGrok; Result-heavy pure wire helpers;
 // lifecycle policy bool tables.
@@ -24,8 +23,6 @@ mod artifact;
 mod dialect;
 mod json_fields;
 mod project;
-mod request;
-mod stream;
 
 pub use artifact::{
     MAX_RESPONSES_ARTIFACT_BYTES, MAX_RESPONSES_REPLAY_BYTES, MAX_RESPONSES_REPLAY_ITEMS,
@@ -56,17 +53,13 @@ pub use request::{
     function_call_output_item, input_text_part, join_instruction_texts, message_item,
     output_text_part,
 };
+pub(in crate::families::responses) use stream::ResponsesLifecycleError;
 pub use stream::{
     LifecycleDialectPolicy, ResponseModelBinding, ResponsesDecodeLimitError, ResponsesDecodeLimits,
     ResponsesStreamLimitError, ResponsesStreamLimits,
 };
-pub(in crate::families::responses) use stream::{
-    ReasoningLifecycleMode, ResponsesLifecycle, ResponsesLifecycleError, ResponsesStreamKernel,
-    TerminalResponseInput,
-};
 
-mod attempt_host;
-mod canonical_host;
+mod attempt;
 mod images;
 mod model_host;
 #[cfg(all(
@@ -80,11 +73,10 @@ mod model_host;
     )
 ))]
 pub(crate) use model_host::journal::recover_responses_round;
-mod project_host;
-mod request_host;
-mod response_host;
+mod request;
+mod response;
 mod retrieval;
-mod stream_host;
+mod stream;
 mod wire_accounting;
 
 #[cfg(test)]
@@ -97,7 +89,7 @@ mod test_support;
 use crate::auth::api_key::CredentialGenerationFingerprint;
 #[cfg(test)]
 use crate::auth::api_key::CredentialProviderTag;
-pub use attempt_host::{
+pub use attempt::{
     PreparedResponsesAttempt, ResponsesAccountSlot, ResponsesAttempt, ResponsesAttemptBinding,
     ResponsesAttemptBuildError, ResponsesAttemptDialectData, ResponsesAttemptError,
     ResponsesAttemptFuture, ResponsesAttemptResponse, ResponsesAttemptService,
@@ -109,12 +101,6 @@ pub use attempt_host::{
     ResponsesPreparedPhysicalRequest, ResponsesRevalidateFn, ResponsesRevalidationRequest,
     prepare_responses_attempt,
 };
-pub use canonical_host::{
-    ResponsesCanonicalDialectData, ResponsesCanonicalObservationProjector,
-    ResponsesCanonicalPolicy, ResponsesCanonicalProjectError, ResponsesCanonicalTerminal,
-    ResponsesCanonicalTool, ResponsesCanonicalToolKind, ResponsesCanonicalToolOwner,
-    ResponsesHostedProgramContext, project_canonical_terminal_with_hosted_programs,
-};
 pub use images::{
     RESPONSES_IMAGE_EXCHANGE_TIMEOUT, ResponsesImageAuthorization, ResponsesImageEndpoint,
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource, ResponsesImageTransport,
@@ -124,13 +110,19 @@ pub use model_host::{
     PreparedResponsesModelExecution, ResponsesModelBuildError, ResponsesModelErrorHook, api_key,
     start_prepared_responses_model_call,
 };
-pub use project_host::{
+pub use project::canonical::{
+    ResponsesCanonicalDialectData, ResponsesCanonicalObservationProjector,
+    ResponsesCanonicalPolicy, ResponsesCanonicalProjectError, ResponsesCanonicalTerminal,
+    ResponsesCanonicalTool, ResponsesCanonicalToolKind, ResponsesCanonicalToolOwner,
+    ResponsesHostedProgramContext, project_canonical_terminal_with_hosted_programs,
+};
+pub use project::replay::{
     ResponsesArtifactCandidateInput, ResponsesPairedArtifactCandidate,
     ResponsesPairedTerminalProjection, ResponsesProjectError, ResponsesProviderRequestBinding,
     ResponsesReplayProjection, ResponsesSealedArtifactCandidate, ResponsesTerminalProjection,
     seal_responses_family_artifact,
 };
-pub use request_host::{
+pub use request::{
     CustomToolPolicy, FunctionStrictPolicy, InstructionPlacementPolicy, LoweredResponsesRequest,
     MaxOutputTokensPolicy, ParallelToolCallsFieldPolicy, PromptCachePolicy,
     RESPONSES_FAMILY_POLICY_COMPILER_REVISION, RESPONSES_FAMILY_POLICY_SCHEMA_REVISION,
@@ -148,7 +140,7 @@ pub use request_host::{
     is_unprojected_string_custom_tool_definition, lower_responses_request,
     validate_supported_family_policy,
 };
-pub use response_host::{
+pub use response::{
     MAX_URL_CITATION_TITLE_BYTES, ResponsesAnnotation, ResponsesContentPart,
     ResponsesHostDecodeError, ResponsesIncompleteDetails, ResponsesOutputItem,
     ResponsesProviderError, ResponsesProviderErrorClass, ResponsesProviderErrorPolicy,
@@ -156,9 +148,7 @@ pub use response_host::{
     ResponsesResponseLimits, ResponsesResponseStatus, ResponsesUsage, ResponsesUsagePolicy,
     parse_provider_error_with_policy,
 };
-pub(in crate::families::responses) use response_host::{
-    output_item_status, parse_unique_json_value,
-};
+pub(in crate::families::responses) use response::{output_item_status, parse_unique_json_value};
 pub use retrieval::{
     RESPONSES_RETRIEVAL_MAX_OUTPUT_TOKENS, ResponsesCredentialRefresh,
     ResponsesRetrievalAuthorization, ResponsesRetrievalDispatch, ResponsesRetrievalError,
@@ -168,7 +158,7 @@ pub use retrieval::{
     ResponsesRetrievalUsage, lowest_responses_effort, run_responses_json_side_request,
     run_responses_retrieval,
 };
-pub use stream_host::{
+pub use stream::{
     ResponsesEventPolicy, ResponsesFamilySseDecoder, ResponsesFamilyStreamError,
     ResponsesFamilyStreamEvent, ResponsesJsonPolicy, ResponsesStreamCapabilities,
     ResponsesStreamDialectData, ResponsesStreamEventKind,

@@ -457,7 +457,7 @@ pub(in crate::families::responses) fn retried_wrapped_overload(
 ) -> bool {
     opted_in
         && status == 401
-        && crate::families::responses::attempt_host::body_wraps_upstream_overload(body)
+        && crate::families::responses::attempt::body_wraps_upstream_overload(body)
 }
 
 fn classified_status_error(wire: u16, classified: u16, body: &[u8]) -> ResponsesRetrievalError {

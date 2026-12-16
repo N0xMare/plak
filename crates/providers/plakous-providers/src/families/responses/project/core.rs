@@ -7,9 +7,9 @@ use std::sync::Arc;
 use plakous_model::{
     BlockCompleted, BlockStart, BlockStarted, CallId, Clock, ContentBlock, Digest, EntryId,
     IdGenerator, ModelEvent, ModelResponseMetadata, OutputLocation, ReasoningBlock, ReasoningDelta,
-    ReasoningVisibility, RefusalBlock, ReplayEnvelope, ResponseStarted, SystemClock,
-    SystemIdGenerator, TextBlock, TextDelta, TextPhase, ToolCallBlock, ToolCallState,
-    ToolCorrelation, ToolExecutionOwner, ToolInputDelta, ToolName,
+    ReasoningVisibility, ReplayEnvelope, ResponseStarted, SystemClock, SystemIdGenerator,
+    TextDelta, TextPhase, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner,
+    ToolInputDelta, ToolName,
 };
 use serde_json::Value;
 
@@ -133,8 +133,6 @@ pub(in crate::families::responses) struct ProjectorPolicy {
 pub(in crate::families::responses) enum ProjectedBlock {
     /// Streaming text.
     Text {
-        /// Optional phase.
-        phase: Option<TextPhase>,
         /// Accumulated bytes.
         bytes: Vec<u8>,
         /// Completion flag.
@@ -173,8 +171,8 @@ pub(in crate::families::responses) enum ProjectedBlock {
         /// Completion flag.
         complete: bool,
     },
-    /// Fully materialised block.
-    Complete(ContentBlock),
+    /// Already emitted in full. Only its coordinates are needed for correlation.
+    Complete,
 }
 
 /// Kind of a projected output item.
@@ -425,11 +423,8 @@ impl ResponseProjectorCore {
         output: &mut Vec<ModelEvent>,
     ) -> ProjResult<()> {
         let entry_id = self.item(provider_index)?.entry_id;
-        let location = self.insert_block(
-            provider_index,
-            provider_block,
-            ProjectedBlock::Complete(complete.clone()),
-        )?;
+        let location =
+            self.insert_block(provider_index, provider_block, ProjectedBlock::Complete)?;
         output.push(ModelEvent::BlockStarted(BlockStarted::new(
             entry_id,
             location,
@@ -518,7 +513,6 @@ impl ResponseProjectorCore {
         } else {
             (
                 ProjectedBlock::Text {
-                    phase,
                     bytes: Vec::new(),
                     complete: false,
                 },
@@ -579,9 +573,7 @@ impl ResponseProjectorCore {
         self.reserve_bytes(delta.len())?;
         let location = self.location(provider_index, provider_block)?;
         match self.block_mut(location)? {
-            ProjectedBlock::Text {
-                bytes, complete, ..
-            }
+            ProjectedBlock::Text { bytes, complete }
             | ProjectedBlock::Refusal { bytes, complete }
                 if !*complete =>
             {
@@ -742,7 +734,7 @@ impl ResponseProjectorCore {
                 *complete = true;
                 true
             }
-            ProjectedBlock::Complete(_) => false,
+            ProjectedBlock::Complete => false,
         };
         if completed && emit {
             output.push(ModelEvent::BlockCompleted(BlockCompleted::new(location)));
@@ -938,8 +930,8 @@ impl ResponseProjectorCore {
         }
         let location = self.location(provider_index, provider_block)?;
         let known = match self.block(location)? {
-            ProjectedBlock::Reasoning { bytes, .. } => bytes.clone(),
-            _ => Vec::new(),
+            ProjectedBlock::Reasoning { bytes, .. } => bytes.as_slice(),
+            _ => &[],
         };
         if known != text.as_bytes() {
             return Err(FamilyProjectionError::InvalidState(
@@ -1071,7 +1063,33 @@ impl ResponseProjectorCore {
     /// Materialise a completed tool block into a [`ContentBlock`] (custom-tool finish).
     pub fn materialize_tool_block(&self, provider_index: u32) -> ProjResult<ContentBlock> {
         let location = self.location(provider_index, 0)?;
-        canonical_block(self.block(location)?)
+        let ProjectedBlock::Tool {
+            call_id,
+            name,
+            owner,
+            correlation,
+            bytes,
+            complete: true,
+        } = self.block(location)?
+        else {
+            return Err(FamilyProjectionError::InvalidState(
+                "canonical block did not complete",
+            ));
+        };
+        let state = if matches!(owner, ToolExecutionOwner::ProviderHosted { .. }) {
+            ToolCallState::Pending
+        } else {
+            ToolCallState::Requested
+        };
+        // Custom tool input need not be JSON.
+        Ok(ContentBlock::ToolCall(ToolCallBlock::new(
+            *call_id,
+            name.clone(),
+            owner.clone(),
+            state,
+            correlation.clone(),
+            String::from_utf8(bytes.clone())?,
+        )?))
     }
 
     /// Require response start observed.
@@ -1125,78 +1143,6 @@ fn json_values_equivalent(a: &str, b: &str) -> bool {
     ) {
         (Ok(va), Ok(vb)) => va == vb,
         _ => false,
-    }
-}
-
-fn canonical_block(block: &ProjectedBlock) -> ProjResult<ContentBlock> {
-    match block {
-        ProjectedBlock::Text {
-            phase,
-            bytes,
-            complete: true,
-        } => Ok(ContentBlock::Text(TextBlock::new(
-            String::from_utf8(bytes.clone())?,
-            *phase,
-        )?)),
-        ProjectedBlock::Refusal {
-            bytes,
-            complete: true,
-        } => Ok(ContentBlock::Refusal(RefusalBlock::new(
-            String::from_utf8(bytes.clone())?,
-        )?)),
-        ProjectedBlock::Reasoning {
-            bytes,
-            replay,
-            complete: true,
-            ..
-        } => {
-            if bytes.is_empty() {
-                Ok(ContentBlock::Reasoning(ReasoningBlock::new(
-                    ReasoningVisibility::OpaqueReplay,
-                    None,
-                    replay.clone(),
-                )?))
-            } else {
-                Ok(ContentBlock::Reasoning(ReasoningBlock::new(
-                    ReasoningVisibility::Summary,
-                    Some(String::from_utf8(bytes.clone())?),
-                    replay.clone(),
-                )?))
-            }
-        }
-        ProjectedBlock::Tool {
-            call_id,
-            name,
-            owner,
-            correlation,
-            bytes,
-            complete: true,
-        } => {
-            // Raw args are retained even when not JSON (OpenAI custom tools).
-            // Local function tools still receive parseable JSON from dialect
-            // finish / SoftSeedEmptyOnly seeding; callers inspect
-            // [`ToolCallBlock::arguments`] when parse is required.
-            let state = if matches!(owner, ToolExecutionOwner::ProviderHosted { .. }) {
-                ToolCallState::Pending
-            } else {
-                ToolCallState::Requested
-            };
-            Ok(ContentBlock::ToolCall(ToolCallBlock::new(
-                *call_id,
-                name.clone(),
-                owner.clone(),
-                state,
-                correlation.clone(),
-                String::from_utf8(bytes.clone())?,
-            )?))
-        }
-        ProjectedBlock::Complete(block) => Ok(block.clone()),
-        ProjectedBlock::Text { .. }
-        | ProjectedBlock::Refusal { .. }
-        | ProjectedBlock::Reasoning { .. }
-        | ProjectedBlock::Tool { .. } => Err(FamilyProjectionError::InvalidState(
-            "canonical block did not complete",
-        )),
     }
 }
 

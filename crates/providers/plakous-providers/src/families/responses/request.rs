@@ -9,12 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use crate::families::responses::{
-    FunctionToolChoiceWire, FunctionToolWire, RESPONSES_ARTIFACT_CODEC_REVISION,
-    RESPONSES_ARTIFACT_SCHEMA_REVISION, ReasoningEffortWire, ResponsesArtifact,
+    RESPONSES_ARTIFACT_CODEC_REVISION, RESPONSES_ARTIFACT_SCHEMA_REVISION, ResponsesArtifact,
     ResponsesArtifactBinding, ResponsesArtifactCodec, ResponsesReplayPurpose,
-    ResponsesSemanticRevisions, ResponsesStorageMode, function_call_item,
-    function_call_output_item, input_text_part, join_instruction_texts, message_item,
-    output_text_part,
+    ResponsesSemanticRevisions, ResponsesStorageMode,
 };
 use input::{ToolResultMatches, derive_tool_calls, lower_item};
 #[cfg(test)]
@@ -64,8 +61,8 @@ pub use tools::{
 use tools::{lower_hosted_tool, lower_projected_tool_choice, lower_tool_definitions};
 
 use crate::families::responses::ResponsesCanonicalTool;
-use crate::families::responses::project_host::validate_output_semantic_pair;
-use crate::families::responses::response_host::parse_output_item;
+use crate::families::responses::project::replay::validate_output_semantic_pair;
+use crate::families::responses::response::parse_output_item;
 
 mod error;
 
@@ -1456,6 +1453,10 @@ fn lower_output(
     }
 }
 
+mod body;
+mod function;
+mod items;
+mod reasoning;
 #[cfg(test)]
 #[allow(
     clippy::expect_used,
@@ -1463,3 +1464,12 @@ fn lower_output(
     reason = "unit fixtures use expect/unwrap for clarity"
 )]
 mod tests;
+mod tool_choice;
+
+pub use body::join_instruction_texts;
+pub use function::FunctionToolWire;
+pub use items::{
+    function_call_item, function_call_output_item, input_text_part, message_item, output_text_part,
+};
+pub use reasoning::ReasoningEffortWire;
+pub use tool_choice::FunctionToolChoiceWire;

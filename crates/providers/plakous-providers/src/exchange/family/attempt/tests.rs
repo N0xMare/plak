@@ -3,7 +3,6 @@ use uuid::Uuid;
 
 use super::super::test_wire::TestWire;
 use super::*;
-use crate::exchange::attempt::ProviderRefusal;
 type ChatAttempt = FamilyAttempt<TestWire>;
 type ChatAttemptError = FamilyAttemptError<TestWire>;
 type ChatOperationBinding = FamilyOperationBinding;
@@ -56,12 +55,12 @@ fn an_in_band_deadline_after_a_hosted_effect_never_replays()
             ProviderRefusal::from_http_status(status),
             Some(ProviderRefusal::Deadline)
         );
-        let delay = crate::exchange::attempt::RetryPolicy::TURN.next_delay(
+        let delay = RetryPolicy::TURN.next_delay(
             facts,
-            crate::exchange::attempt::FailurePoint::MidStream,
+            FailurePoint::MidStream,
             None,
             std::time::Duration::ZERO,
-            crate::exchange::attempt::Jitter::SHORTEST,
+            Jitter::SHORTEST,
         );
         assert_eq!(delay, None);
         let reason = crate::exchange::retry_decline(
@@ -73,13 +72,13 @@ fn an_in_band_deadline_after_a_hosted_effect_never_replays()
                 cause: plakous_model::ModelRetryCause::StreamInterrupted {
                     fault: plakous_model::ModelTransportFault::Timeout,
                 },
-                point: crate::exchange::attempt::FailurePoint::MidStream,
+                point: FailurePoint::MidStream,
                 facts,
                 elapsed: std::time::Duration::ZERO,
                 delay,
                 advice_beyond_budget: false,
             },
-            &mut crate::exchange::attempt::LongStreamReplayBudget::default(),
+            &mut LongStreamReplayBudget::default(),
         );
         assert_eq!(
             reason,
@@ -151,9 +150,6 @@ fn admitted_exact_acceptance_is_preserved_in_terminal_facts()
     let facts = attempt.terminal_facts();
     assert_eq!(facts.physical_attempts(), 1);
     assert_eq!(facts.provider_acceptance(), ProviderAcceptance::Accepted);
-    assert_ne!(
-        facts.retry_class(),
-        crate::exchange::attempt::RetryClass::BeforeAcceptance
-    );
+    assert_ne!(facts.retry_class(), RetryClass::BeforeAcceptance);
     Ok(())
 }

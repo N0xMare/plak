@@ -1,4 +1,4 @@
-//! Shared lifecycle + observation core for Responses-family attempts.
+//! Admission and physical observations for all wire families.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -13,6 +13,7 @@ use super::lifecycle::{
     claim_protocol_failure, is_active, mark_decoded, resume_after_interrupted_stream,
 };
 use super::terminal::TerminalFacts;
+use super::{ReplaySafety, ServiceAdmissionSeal};
 
 /// Failure of a pure family-attempt core transition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -39,12 +40,41 @@ pub enum FamilyCoreError {
 }
 
 /// Shared lifecycle atom + physical-request ledger for one logical attempt.
+#[derive(Clone)]
 pub struct FamilyAttemptCore {
     lifecycle: Arc<AtomicU8>,
     observations: Arc<PhysicalRequestLedger>,
 }
 
+/// Revokes observation authority before an admitted service future is dropped.
+pub struct FamilyAdmission(Option<FamilyAttemptCore>);
+
+impl ServiceAdmissionSeal for FamilyAdmission {
+    fn seal(&mut self) {
+        if let Some(core) = self.0.take() {
+            core.observations.close_service();
+            super::seal_service_attempt(&core.lifecycle);
+        }
+    }
+}
+
+impl Drop for FamilyAdmission {
+    fn drop(&mut self) {
+        self.seal();
+    }
+}
+
 impl FamilyAttemptCore {
+    pub(crate) fn admit(&self, safety: ReplaySafety) -> Result<FamilyAdmission, FamilyCoreError> {
+        self.mark_admitted()?;
+        self.mark_service_admitted()?;
+        let admission = FamilyAdmission(Some(self.clone()));
+        if safety == ReplaySafety::ServerEffect {
+            self.declare_server_effect()?;
+        }
+        Ok(admission)
+    }
+
     /// Creates a prepared core with Responses-family ledger policy.
     #[must_use]
     pub fn new() -> Self {

@@ -1,8 +1,8 @@
-use crate::families::responses::response_host::parse_output_item;
+use crate::families::responses::response::parse_output_item;
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::families::responses::response_host::{
+use crate::families::responses::response::{
     ResponsesHostDecodeError, ResponsesResponseLimits, ResponsesUsagePolicy,
 };
 use crate::families::responses::{MAX_RESPONSES_ARTIFACT_BYTES, ResponsesSemanticRevisions};

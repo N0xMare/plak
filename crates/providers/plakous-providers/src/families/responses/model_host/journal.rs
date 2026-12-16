@@ -13,7 +13,7 @@ use crate::exchange::{
     attempt::{ObservationSnapshot, ProviderAcceptance, ReplaySafety, TerminalFacts},
     family::Client,
 };
-use crate::families::responses::{ResponsesAttemptDialectData, attempt_host::decode_journal};
+use crate::families::responses::{ResponsesAttemptDialectData, attempt::decode_journal};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

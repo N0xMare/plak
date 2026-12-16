@@ -29,7 +29,7 @@ fn project_canonical_terminal(
 use crate::families::responses::{
     ResponsesFamilySseDecoder, ResponsesReplayProjection, ResponsesResponse,
     ResponsesResponseLimits, ResponsesStreamDialectData, ResponsesUsagePolicy,
-    project_host::project_terminal_response,
+    project::replay::project_terminal_response,
 };
 
 const MODEL: &str = "gpt-test";
@@ -38,8 +38,9 @@ fn digest() -> Digest {
     Digest::sha256(DigestDomain::RequestPlan, 1, &[b"canonical-host-test"]).expect("test digest")
 }
 
-fn provider_request() -> crate::families::responses::project_host::ResponsesProviderRequestBinding {
-    crate::families::responses::project_host::ResponsesProviderRequestBinding::new(
+fn provider_request() -> crate::families::responses::project::replay::ResponsesProviderRequestBinding
+{
+    crate::families::responses::project::replay::ResponsesProviderRequestBinding::new(
         Digest::sha256(
             DigestDomain::ProviderOperation,
             1,
@@ -203,7 +204,7 @@ fn observation_projector(
 }
 
 fn parsed_output_item(value: Value) -> ResponsesOutputItem {
-    crate::families::responses::response_host::parse_output_item(&value).expect("test output item")
+    crate::families::responses::response::parse_output_item(&value).expect("test output item")
 }
 
 fn add_observed_item(
@@ -263,7 +264,7 @@ fn grok_preserves_consistent_provider_reported_actual_model() {
     )
     .expect("provider-reported terminal response");
     let terminal =
-        crate::families::responses::project_host::project_terminal_response_with_model_binding(
+        crate::families::responses::project::replay::project_terminal_response_with_model_binding(
             response,
             &replay_projection(),
             ResponsesStorageMode::Stateless,
@@ -468,7 +469,7 @@ fn terminal_preserves_text_citation_reasoning_tool_unknown_usage_and_replay() {
 #[test]
 fn codex_final_after_multiple_execs_omits_empty_placeholders_but_retains_replay() {
     let value: Value = serde_json::from_str(include_str!(
-        "../../../../tests/responses/fixtures/response_codex_final_empty_placeholders.json"
+        "../../../../../tests/responses/fixtures/response_codex_final_empty_placeholders.json"
     ))
     .expect("Codex multi-exec terminal fixture");
     let raw = terminal_from_json(&value);
@@ -961,7 +962,7 @@ fn codex_and_grok_reject_non_object_or_non_unique_function_json() {
 
 #[test]
 fn live_projector_emits_best_effort_text_reasoning_tools_and_unknowns() {
-    let fixture = include_str!("../../../../tests/responses/fixtures/response_mixed.sse");
+    let fixture = include_str!("../../../../../tests/responses/fixtures/response_mixed.sse");
     let mut decoder = ResponsesFamilySseDecoder::new(
         ResponsesStreamDialectData::codex("gpt-5.4"),
         ResponsesStreamLimits::default(),
@@ -1009,7 +1010,7 @@ fn live_projector_emits_best_effort_text_reasoning_tools_and_unknowns() {
 
 #[test]
 fn live_projector_emits_citations_and_custom_tool_completion() {
-    let fixture = include_str!("../../../../tests/responses/fixtures/response_o1_surfaces.sse");
+    let fixture = include_str!("../../../../../tests/responses/fixtures/response_o1_surfaces.sse");
     let mut decoder = ResponsesFamilySseDecoder::new(
         ResponsesStreamDialectData::codex("gpt-5.4"),
         ResponsesStreamLimits::default(),

@@ -1,8 +1,9 @@
 //! Physical dispatch of one admitted attempt: preflight, send, body decode and stream collection.
 
 use crate::exchange::family::{
-    AuthorizedHead, BodyPull, Generation, GenerationTransport, RetryFailure, TransportRejection,
-    pull_body, read_complete_error_body,
+    AuthorizedHead, FamilyWire, Generation, GenerationTransport, RetryFailure,
+    StreamFailure as Break, StreamSink, TransportRejection, WireFormat, drive_stream,
+    read_complete_error_body,
 };
 use crate::exchange::{family::Response, time};
 #[cfg(all(
@@ -20,31 +21,20 @@ use plakous_model::ResolvedModelDescriptor;
 use super::{
     Client, Digest, DigestDomain, FailurePoint, FamilyCoreError, HeaderName, HttpCancellationToken,
     HttpErrorKind, ModelProviderRequestId, ModelTransportFault, PhysicalRequestBinding,
-    PhysicalRequestOutcome, ReplaySafety, ResponseBody, ResponsesAttempt,
-    ResponsesAttemptDialectData, ResponsesAttemptError, ResponsesAttemptResponse,
-    ResponsesAttemptTerminal, ResponsesAuthSlots, ResponsesAuthorizationAdapter,
-    ResponsesContentPart, ResponsesDispatchRejection, ResponsesFamilySseDecoder,
-    ResponsesFamilyStreamError, ResponsesFamilyStreamEvent, ResponsesHttpStatusClass,
-    ResponsesObservation, ResponsesOutputItem, ResponsesPhysicalDispatchBinding,
-    ResponsesPreflightFn, ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest,
-    ResponsesProjectError, ResponsesProviderError, ResponsesProviderErrorClass,
-    ResponsesProviderRequestBinding, ResponsesReplayProjection, ResponsesResponse,
-    ResponsesRevalidationRequest, ResponsesStorageMode, ResponsesStreamDialectData,
-    ResponsesStreamEventKind, ResponsesStreamLimits, RetryPolicy, StatusCode,
+    PhysicalRequestOutcome, ResponseBody, ResponsesAttempt, ResponsesAttemptDialectData,
+    ResponsesAttemptError, ResponsesAttemptResponse, ResponsesAttemptTerminal, ResponsesAuthSlots,
+    ResponsesAuthorizationAdapter, ResponsesContentPart, ResponsesDispatchRejection,
+    ResponsesFamilySseDecoder, ResponsesFamilyStreamError, ResponsesFamilyStreamEvent,
+    ResponsesHttpStatusClass, ResponsesObservation, ResponsesOutputItem,
+    ResponsesPhysicalDispatchBinding, ResponsesPreflightFn, ResponsesPreflightRequest,
+    ResponsesPreparedPhysicalRequest, ResponsesProjectError, ResponsesProviderError,
+    ResponsesProviderErrorClass, ResponsesProviderRequestBinding, ResponsesResponse,
+    ResponsesRevalidationRequest, ResponsesStreamEventKind, RetryPolicy, StatusCode,
     TERMINAL_RESPONSE_DIGEST_REVISION, monotonic_now, mpsc, parse_provider_error_with_policy,
     physical_request_digest, project_terminal_response_with_model_binding, provider_error_object,
     request_body_digest, retry_after_seconds,
 };
 use super::{ResponsesProviderErrorPolicy, ResponsesResponseLimits};
-
-pub(super) fn admit_attempt(attempt: &ResponsesAttempt) -> Result<(), FamilyCoreError> {
-    attempt.core.mark_admitted()?;
-    attempt.core.mark_service_admitted()?;
-    if attempt.binding.operation().replay_safety() == ReplaySafety::ServerEffect {
-        attempt.core.declare_server_effect()?;
-    }
-    Ok(())
-}
 
 pub(super) type AttemptResult = Result<ResponsesAttemptResponse, ResponsesAttemptError>;
 type RequestLog = (String, String, usize);
@@ -312,47 +302,22 @@ async fn classify_error_response(
 ) -> Result<ResponsesAttemptResponse, ResponsesAttemptError> {
     let status = response.status();
     let retry_disabled = crate::transport::retry_disabled(response.headers());
-    let mut class = classify_status(status);
     let outcome = status_outcome(status);
     let retry_after = response
         .headers()
         .get(&HeaderName::from_static("retry-after"))
         .and_then(|value| value.to_str().ok())
         .and_then(retry_after_seconds);
-    let provider = match read_complete_error_body(
+    let body = read_complete_error_body(
         response.into_body(),
         &attempt.cancellation,
         time::from_model(attempt.deadline),
         http_cancellation,
     )
-    .await
-    {
-        Ok(bytes) => bytes.as_ref().and_then(|bytes| {
-            let value = serde_json::from_slice(bytes).ok()?;
-            parse_provider_error_with_policy(
-                provider_error_object(&value),
-                data.error_limits,
-                data.provider_error_policy,
-            )
-            .ok()
-        }),
-        Err(source) => {
-            finish_generation(attempt, outcome)?;
-            return Err(attempt.transport_error(source));
-        }
-    };
+    .await;
     finish_generation(attempt, outcome)?;
-    if provider
-        .as_ref()
-        .is_some_and(|error| error.class() == ResponsesProviderErrorClass::Quota)
-    {
-        class = ResponsesHttpStatusClass::Quota;
-    } else if data.wrapped_overload
-        && status == StatusCode::UNAUTHORIZED
-        && provider.as_ref().is_some_and(wraps_upstream_overload)
-    {
-        class = ResponsesHttpStatusClass::WrappedOverload;
-    }
+    let body = body.map_err(|source| attempt.transport_error(source))?;
+    let (class, provider) = classify_error_body(status, body.as_deref(), data);
     // A named tier's entitlement refusal has no documented error shape.
     // Surface the status as received instead of probing it with another turn.
     let tier_refused = attempt.named_service_tier
@@ -468,78 +433,62 @@ pub(super) async fn decode_body(
     provider_request_id: Option<ModelProviderRequestId>,
     attempt: &mut ResponsesAttempt,
 ) -> Result<ResponsesAttemptResponse, ResponsesAttemptError> {
-    let model_binding = data.stream.model_binding();
     let stop_at_typed_terminal = data.stream.typed_terminal_cutoff();
-    let mut collector = StreamCollector::new(data.stream, data.stream_limits);
     let mut delivery = ObservationDelivery::new(attempt.observations.clone());
     let Some(body) = body_slot.as_mut() else {
         return Err(fail_observation(attempt, FamilyCoreError::InvalidAdmission));
     };
-    loop {
-        let deadline = match (attempt.stream.semantic_deadline(), attempt.hard_deadline) {
-            (Some(semantic), Some(hard)) => Some(semantic.min(hard)),
-            (semantic, hard) => semantic.or(hard),
-        };
-        match pull_body(
-            body,
-            &attempt.cancellation,
-            deadline.map(time::from_model),
-            http_cancellation,
-        )
-        .await
+    let model = attempt
+        .authority
+        .artifact_binding()
+        .model()
+        .as_str()
+        .to_owned();
+    let mut projector =
+        ResponsesWire::projector(data, provider_request_id, model, physical_request)
+            .map_err(|failure| fail_decoded_stream(attempt, failure))?;
+    let mut sink = LiveSink {
+        attempt,
+        delivery: &mut delivery,
+    };
+    match drive_stream::<ResponsesAttemptTerminal, ResponsesWire, _>(
+        body,
+        http_cancellation,
+        &mut projector,
+        &mut sink,
+    )
+    .await
+    {
+        Ok(()) => (),
+        Err(Break::Decode(error) | Break::Finish(error)) => {
+            return Err(fail_decoded_stream(attempt, error));
+        }
+        Err(Break::Transport(source))
+            if !matches!(
+                source.kind(),
+                HttpErrorKind::Cancelled | HttpErrorKind::DeadlineExceeded
+            ) =>
         {
-            BodyPull::Ready(Some(Ok(bytes))) => {
-                attempt.stream.observe_comments(&bytes);
-                let events = collector
-                    .push(&bytes)
-                    .map_err(|failure| fail_decoded_stream(attempt, failure))?;
-                deliver(attempt, &mut delivery, events);
-                if stop_at_typed_terminal && collector.terminal.is_some() {
-                    break;
-                }
-            }
-            BodyPull::Ready(Some(Err(source))) => {
-                return Err(match source.kind() {
-                    HttpErrorKind::Cancelled => {
-                        let _ = attempt.core.claim_and_close_protocol_failure();
-                        attempt.cancelled_error()
-                    }
-                    HttpErrorKind::DeadlineExceeded => {
-                        close_interrupted_stream(attempt);
-                        attempt.deadline_error()
-                    }
-                    _ => {
-                        close_interrupted_stream(attempt);
-                        attempt.transport_error(source)
-                    }
-                });
-            }
-            BodyPull::Ready(None) => break,
-            BodyPull::Cancelled => {
-                let _ = attempt.core.claim_and_close_protocol_failure();
-                return Err(attempt.cancelled_error());
-            }
-            BodyPull::Deadline => {
-                close_interrupted_stream(attempt);
-                return Err(attempt.deadline_error());
-            }
+            close_interrupted_stream(attempt);
+            return Err(attempt.transport_error(source));
+        }
+        Err(Break::Transport(source)) if source.kind() == HttpErrorKind::DeadlineExceeded => {
+            close_interrupted_stream(attempt);
+            return Err(attempt.deadline_error());
+        }
+        Err(Break::Deadline) => {
+            close_interrupted_stream(attempt);
+            return Err(attempt.deadline_error());
+        }
+        Err(Break::Cancelled | Break::Transport(_)) => {
+            let _ = attempt.core.claim_and_close_protocol_failure();
+            return Err(attempt.cancelled_error());
         }
     }
-    let (residual, terminal) = collector
-        .finish()
-        .map_err(|failure| fail_decoded_stream(attempt, failure))?;
-    deliver(attempt, &mut delivery, residual);
-    if model_binding == crate::families::responses::ResponseModelBinding::ExactRequest
-        && terminal
-            .response_model()
-            .is_some_and(|model| model != attempt.authority.artifact_binding().model().as_str())
-    {
-        return Err(fail_stream(
-            attempt,
-            CollectorFailure::Stream(ResponsesFamilyStreamError::InvalidField("response.model")),
-        ));
-    }
-    let refused_in_band = in_band_refusal(&terminal, attempt.stream.activity.output_started);
+    let raw = projector
+        .checked_terminal()
+        .map_err(|failure| fail_stream(attempt, failure))?;
+    let refused_in_band = in_band_refusal(raw, attempt.stream.activity.output_started);
     // Observation may name protocol completion only after aggregate and model
     // binding validation. Other early closes retain incomplete evidence.
     if stop_at_typed_terminal
@@ -555,43 +504,10 @@ pub(super) async fn decode_body(
             .mark_decoded()
             .map_err(|source| fail_observation(attempt, source))?;
     }
-    let terminal_bytes = serde_json::to_vec(terminal.native())
-        .map_err(|_| fail_observation(attempt, FamilyCoreError::InvalidAdmission))?;
-    let terminal_response = Digest::sha256(
-        DigestDomain::ProviderOperation,
-        TERMINAL_RESPONSE_DIGEST_REVISION,
-        &[b"responses-terminal-native-json-v2", &terminal_bytes],
-    )
-    .map_err(|_| fail_observation(attempt, FamilyCoreError::InvalidAdmission))?;
-    let provider_request = ResponsesProviderRequestBinding::new(
-        physical_request,
-        terminal_response,
-        provider_request_id,
-    )
-    .map_err(|source| {
-        finish_physical(attempt, PhysicalRequestOutcome::AcceptedDisconnect);
-        ResponsesAttemptError::Projection {
-            physical: attempt.physical(),
-            source,
-            facts: attempt.facts(),
-        }
-    })?;
-    let terminal = project_terminal(
-        terminal,
-        &data.replay,
-        data.storage,
-        provider_request,
-        model_binding,
-    )
-    .map_err(|source| {
-        finish_physical(attempt, PhysicalRequestOutcome::AcceptedDisconnect);
-        ResponsesAttemptError::Projection {
-            physical: attempt.physical(),
-            source,
-            facts: attempt.facts(),
-        }
-    })?;
-    if terminal.is_completed() {
+    let (terminal, completed) = ResponsesWire::into_parts(
+        ResponsesWire::projection(projector).map_err(|failure| fail_stream(attempt, failure))?,
+    );
+    if completed {
         attempt
             .core
             .terminal_success()
@@ -656,9 +572,164 @@ where
     }
 }
 
-pub(super) struct StreamCollector {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ResponsesWire;
+
+impl WireFormat for ResponsesAttemptTerminal {
+    type Event = ResponsesFamilyStreamEvent;
+    type Context = String;
+    type Identity = Digest;
+}
+
+pub(super) struct ResponsesProjector {
     decoder: ResponsesFamilySseDecoder,
     terminal: Option<RawTerminal>,
+    physical: Digest,
+    request_id: Option<ModelProviderRequestId>,
+    model: String,
+    replay: super::ResponsesReplayProjection,
+    storage: super::ResponsesStorageMode,
+}
+
+impl ResponsesProjector {
+    // The decoder rejects every event after a terminal. Keep that last event
+    // out of the lossy observation channel without copying the batch.
+    fn observations(
+        &mut self,
+        mut events: Vec<ResponsesFamilyStreamEvent>,
+    ) -> Result<Vec<ResponsesFamilyStreamEvent>, CollectorFailure> {
+        let Some(event) = events.pop_if(|event| event.is_terminal()) else {
+            return Ok(events);
+        };
+        let terminal = match event {
+            ResponsesStreamEventKind::ResponseCompleted(response) => {
+                RawTerminal::Completed(response)
+            }
+            ResponsesStreamEventKind::ResponseIncomplete(response) => {
+                RawTerminal::Incomplete(response)
+            }
+            ResponsesStreamEventKind::ResponseFailed(response) => RawTerminal::Failed(response),
+            ResponsesStreamEventKind::Error(error) => RawTerminal::ProviderError(error),
+            _ => return Err(CollectorFailure::Identity),
+        };
+        if self.terminal.replace(terminal).is_some() {
+            return Err(CollectorFailure::MultipleTerminals);
+        }
+        Ok(events)
+    }
+
+    pub(super) fn checked_terminal(&self) -> Result<&RawTerminal, CollectorFailure> {
+        let terminal = self.terminal.as_ref().ok_or(CollectorFailure::Stream(
+            ResponsesFamilyStreamError::MissingTerminal,
+        ))?;
+        if self.decoder.dialect().model_binding()
+            == crate::families::responses::ResponseModelBinding::ExactRequest
+            && terminal
+                .response_model()
+                .is_some_and(|model| model != self.model)
+        {
+            return Err(CollectorFailure::Stream(
+                ResponsesFamilyStreamError::InvalidField("response.model"),
+            ));
+        }
+        Ok(terminal)
+    }
+}
+
+impl FamilyWire<ResponsesAttemptTerminal> for ResponsesWire {
+    const NAME: &'static str = "Responses";
+    const LEDGER_POLICY: super::LedgerPolicy = super::LedgerPolicy::RESPONSES_FAMILY;
+    const HOSTED_EFFECTS: bool = true;
+    const PROJECTOR_TERMINAL: bool = false;
+    const PROVIDER_DEADLINE_REPLAY_ONCE: bool = false;
+    const BUILD_REVALIDATES_RETRY: bool = true;
+    type StreamBinding = ResponsesAttemptDialectData;
+    type Projector = ResponsesProjector;
+    type StreamError = CollectorFailure;
+    type Projection = ResponsesAttemptTerminal;
+    type Stop = bool;
+
+    fn projector(
+        data: Self::StreamBinding,
+        request_id: Option<ModelProviderRequestId>,
+        model: String,
+        physical: Digest,
+    ) -> Result<Self::Projector, Self::StreamError> {
+        Ok(ResponsesProjector {
+            decoder: ResponsesFamilySseDecoder::new(data.stream, data.stream_limits),
+            terminal: None,
+            physical,
+            request_id,
+            model,
+            replay: data.replay,
+            storage: data.storage,
+        })
+    }
+
+    fn push(
+        p: &mut Self::Projector,
+        bytes: &[u8],
+    ) -> Result<Vec<ResponsesFamilyStreamEvent>, Self::StreamError> {
+        let events = p.decoder.push(bytes).map_err(CollectorFailure::Stream)?;
+        p.observations(events)
+    }
+
+    fn at_boundary(p: &Self::Projector) -> bool {
+        p.decoder.dialect().typed_terminal_cutoff() && p.terminal.is_some()
+    }
+
+    fn finish(
+        p: &mut Self::Projector,
+    ) -> Result<Vec<ResponsesFamilyStreamEvent>, Self::StreamError> {
+        let events = p.decoder.finish().map_err(CollectorFailure::Stream)?;
+        p.observations(events)
+    }
+
+    fn request_id(p: &Self::Projector) -> Option<ModelProviderRequestId> {
+        p.request_id.clone()
+    }
+
+    fn projection(p: Self::Projector) -> Result<Self::Projection, Self::StreamError> {
+        let model_binding = p.decoder.dialect().model_binding();
+        let terminal = p.terminal.ok_or(CollectorFailure::Stream(
+            ResponsesFamilyStreamError::MissingTerminal,
+        ))?;
+        let bytes =
+            serde_json::to_vec(terminal.native()).map_err(|_| CollectorFailure::Identity)?;
+        let digest = Digest::sha256(
+            DigestDomain::ProviderOperation,
+            TERMINAL_RESPONSE_DIGEST_REVISION,
+            &[b"responses-terminal-native-json-v2", &bytes],
+        )
+        .map_err(|_| CollectorFailure::Identity)?;
+        let request = ResponsesProviderRequestBinding::new(p.physical, digest, p.request_id)
+            .map_err(CollectorFailure::Projection)?;
+        let project = |response| {
+            project_terminal_response_with_model_binding(
+                response,
+                &p.replay,
+                p.storage,
+                request,
+                model_binding,
+            )
+            .map_err(CollectorFailure::Projection)
+        };
+        Ok(match terminal {
+            RawTerminal::Completed(response) => {
+                ResponsesAttemptTerminal::Completed(project(response)?)
+            }
+            RawTerminal::Incomplete(response) => {
+                ResponsesAttemptTerminal::Incomplete(project(response)?)
+            }
+            RawTerminal::Failed(response) => ResponsesAttemptTerminal::Failed(project(response)?),
+            RawTerminal::ProviderError(error) => ResponsesAttemptTerminal::ProviderError(error),
+        })
+    }
+
+    fn into_parts(terminal: Self::Projection) -> (ResponsesAttemptTerminal, bool) {
+        let completed = terminal.is_completed();
+        (terminal, completed)
+    }
 }
 
 #[cfg(all(
@@ -688,30 +759,8 @@ pub(in crate::families::responses) async fn decode_journal(
                 body.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
             }
         }
-        let provider = (body.len() < MAX_ERROR_BYTES)
-            .then(|| {
-                let value = serde_json::from_slice(&body).ok()?;
-                parse_provider_error_with_policy(
-                    provider_error_object(&value),
-                    data.error_limits,
-                    data.provider_error_policy,
-                )
-                .ok()
-            })
-            .flatten();
-        let class = if provider
-            .as_ref()
-            .is_some_and(|error| error.class() == ResponsesProviderErrorClass::Quota)
-        {
-            ResponsesHttpStatusClass::Quota
-        } else if data.wrapped_overload
-            && status == StatusCode::UNAUTHORIZED
-            && provider.as_ref().is_some_and(wraps_upstream_overload)
-        {
-            ResponsesHttpStatusClass::WrappedOverload
-        } else {
-            classify_status(status)
-        };
+        let complete = (body.len() < MAX_ERROR_BYTES).then_some(body.as_slice());
+        let (class, provider) = classify_error_body(status, complete, data);
         return Some(Err(super::super::model_host::http_status_error(
             descriptor,
             status,
@@ -739,94 +788,18 @@ pub(in crate::families::responses) async fn decode_journal(
         .and_then(|name| headers.get(name))
         .and_then(|value| value.to_str().ok())
         .and_then(|id| ModelProviderRequestId::new(id).ok());
-    let cutoff = data.stream.typed_terminal_cutoff();
-    let mut collector = StreamCollector::new(data.stream.clone(), data.stream_limits);
+    let mut projector =
+        ResponsesWire::projector(data.clone(), request_id, model.to_owned(), physical).ok()?;
     while let Some(frame) = response.next_frame().await {
         if let crate::transport::relay::RelayBodyFrame::Data(bytes) = frame.ok()?
-            && !(cutoff && collector.terminal.is_some())
+            && !ResponsesWire::at_boundary(&projector)
         {
-            collector.push(&bytes).ok()?;
+            ResponsesWire::push(&mut projector, &bytes).ok()?;
         }
     }
-    let (_, terminal) = collector.finish().ok()?;
-    let binding = data.stream.model_binding();
-    if binding == crate::families::responses::ResponseModelBinding::ExactRequest
-        && terminal
-            .response_model()
-            .is_some_and(|actual| actual != model)
-    {
-        return None;
-    }
-    let terminal_bytes = serde_json::to_vec(terminal.native()).ok()?;
-    let digest = Digest::sha256(
-        DigestDomain::ProviderOperation,
-        TERMINAL_RESPONSE_DIGEST_REVISION,
-        &[b"responses-terminal-native-json-v2", &terminal_bytes],
-    )
-    .ok()?;
-    let request = ResponsesProviderRequestBinding::new(physical, digest, request_id).ok()?;
-    project_terminal(terminal, &data.replay, data.storage, request, binding)
-        .ok()
-        .map(Ok)
-}
-
-impl StreamCollector {
-    pub(super) fn new(data: ResponsesStreamDialectData, limits: ResponsesStreamLimits) -> Self {
-        Self {
-            decoder: ResponsesFamilySseDecoder::new(data, limits),
-            terminal: None,
-        }
-    }
-
-    pub(super) fn push(
-        &mut self,
-        bytes: &[u8],
-    ) -> Result<Vec<ResponsesFamilyStreamEvent>, CollectorFailure> {
-        let events = self.decoder.push(bytes).map_err(CollectorFailure::Stream)?;
-        self.accept(events)
-    }
-
-    pub(super) fn finish(
-        &mut self,
-    ) -> Result<(Vec<ResponsesFamilyStreamEvent>, RawTerminal), CollectorFailure> {
-        let residual = self.decoder.finish().map_err(CollectorFailure::Stream)?;
-        let observations = self.accept(residual)?;
-        let terminal = self.terminal.take().ok_or(CollectorFailure::Stream(
-            ResponsesFamilyStreamError::MissingTerminal,
-        ))?;
-        Ok((observations, terminal))
-    }
-
-    fn accept(
-        &mut self,
-        events: Vec<ResponsesFamilyStreamEvent>,
-    ) -> Result<Vec<ResponsesFamilyStreamEvent>, CollectorFailure> {
-        let mut observations = Vec::with_capacity(events.len());
-        for event in events {
-            let terminal = match event {
-                ResponsesStreamEventKind::ResponseCompleted(response) => {
-                    Some(RawTerminal::Completed(response))
-                }
-                ResponsesStreamEventKind::ResponseIncomplete(response) => {
-                    Some(RawTerminal::Incomplete(response))
-                }
-                ResponsesStreamEventKind::ResponseFailed(response) => {
-                    Some(RawTerminal::Failed(response))
-                }
-                ResponsesStreamEventKind::Error(error) => Some(RawTerminal::ProviderError(error)),
-                other => {
-                    observations.push(other);
-                    None
-                }
-            };
-            if let Some(terminal) = terminal
-                && self.terminal.replace(terminal).is_some()
-            {
-                return Err(CollectorFailure::MultipleTerminals);
-            }
-        }
-        Ok(observations)
-    }
+    ResponsesWire::finish(&mut projector).ok()?;
+    projector.checked_terminal().ok()?;
+    ResponsesWire::projection(projector).ok().map(Ok)
 }
 
 pub(super) struct ObservationDelivery {
@@ -873,6 +846,8 @@ impl ObservationDelivery {
 pub(super) enum CollectorFailure {
     Stream(ResponsesFamilyStreamError),
     MultipleTerminals,
+    Identity,
+    Projection(ResponsesProjectError),
 }
 
 pub(super) enum RawTerminal {
@@ -900,45 +875,6 @@ impl RawTerminal {
             Self::ProviderError(error) => error.native(),
         }
     }
-}
-
-pub(super) fn project_terminal(
-    terminal: RawTerminal,
-    replay: &ResponsesReplayProjection,
-    storage: ResponsesStorageMode,
-    provider_request: ResponsesProviderRequestBinding,
-    model_binding: crate::families::responses::ResponseModelBinding,
-) -> Result<ResponsesAttemptTerminal, ResponsesProjectError> {
-    Ok(match terminal {
-        RawTerminal::Completed(response) => {
-            ResponsesAttemptTerminal::Completed(project_terminal_response_with_model_binding(
-                response,
-                replay,
-                storage,
-                provider_request,
-                model_binding,
-            )?)
-        }
-        RawTerminal::Incomplete(response) => {
-            ResponsesAttemptTerminal::Incomplete(project_terminal_response_with_model_binding(
-                response,
-                replay,
-                storage,
-                provider_request,
-                model_binding,
-            )?)
-        }
-        RawTerminal::Failed(response) => {
-            ResponsesAttemptTerminal::Failed(project_terminal_response_with_model_binding(
-                response,
-                replay,
-                storage,
-                provider_request,
-                model_binding,
-            )?)
-        }
-        RawTerminal::ProviderError(error) => ResponsesAttemptTerminal::ProviderError(error),
-    })
 }
 
 /// An accepted stream that ended in the provider's own rate-limit or overload
@@ -978,46 +914,71 @@ pub(super) fn in_band_refusal(
     .then_some(ModelTransportFault::ServerError)
 }
 
-/// Delivers one batch of events and records what the stream has shown.
-pub(super) fn deliver(
-    attempt: &mut ResponsesAttempt,
-    delivery: &mut ObservationDelivery,
-    events: Vec<ResponsesFamilyStreamEvent>,
-) {
-    let now = monotonic_now();
-    attempt.stream.observe_gap(now);
-    for event in &events {
-        attempt.stream.observe_semantic_event(event, now);
-        match event {
-            ResponsesStreamEventKind::OutputTextDelta { delta, .. }
-            | ResponsesStreamEventKind::RefusalDelta { delta, .. } => {
-                attempt.stream.loss.assistant_text_bytes = attempt
-                    .stream
-                    .loss
-                    .assistant_text_bytes
-                    .saturating_add(delta.len() as u64);
-            }
-            ResponsesStreamEventKind::ReasoningTextDelta { delta, .. }
-            | ResponsesStreamEventKind::ReasoningSummaryTextDelta { delta, .. } => {
-                attempt.stream.loss.reasoning_bytes = attempt
-                    .stream
-                    .loss
-                    .reasoning_bytes
-                    .saturating_add(delta.len() as u64);
-            }
-            ResponsesStreamEventKind::OutputItemDone { .. } => {
-                attempt.stream.loss.completed_items =
-                    attempt.stream.loss.completed_items.saturating_add(1);
-            }
-            _ => {}
-        }
+struct LiveSink<'a> {
+    attempt: &'a mut ResponsesAttempt,
+    delivery: &'a mut ObservationDelivery,
+}
+
+impl StreamSink<ResponsesFamilyStreamEvent> for LiveSink<'_> {
+    type Error = std::convert::Infallible;
+    const CANCEL_FIRST: bool = true;
+    fn cancellation(&self) -> &plakous_model::CancellationToken {
+        &self.attempt.cancellation
     }
-    attempt.stream.delivered |= !events.is_empty();
-    delivery.deliver(events);
-    emit_activity(attempt, false);
-    attempt
-        .core
-        .observe_after_emit(delivery.visible_observation);
+    fn deadline(&self) -> Option<time::FamilyInstant> {
+        self.attempt
+            .stream
+            .semantic_deadline()
+            .into_iter()
+            .chain(self.attempt.hard_deadline)
+            .min()
+            .map(time::from_model)
+    }
+    fn observe_bytes(&mut self, bytes: &[u8]) {
+        self.attempt.stream.observe_comments(bytes);
+    }
+    fn deliver(
+        &mut self,
+        events: Vec<ResponsesFamilyStreamEvent>,
+        _: Option<u64>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        let Self { attempt, delivery } = self;
+        let now = monotonic_now();
+        attempt.stream.observe_gap(now);
+        for event in &events {
+            attempt.stream.observe_semantic_event(event, now);
+            match event {
+                ResponsesStreamEventKind::OutputTextDelta { delta, .. }
+                | ResponsesStreamEventKind::RefusalDelta { delta, .. } => {
+                    attempt.stream.loss.assistant_text_bytes = attempt
+                        .stream
+                        .loss
+                        .assistant_text_bytes
+                        .saturating_add(delta.len() as u64);
+                }
+                ResponsesStreamEventKind::ReasoningTextDelta { delta, .. }
+                | ResponsesStreamEventKind::ReasoningSummaryTextDelta { delta, .. } => {
+                    attempt.stream.loss.reasoning_bytes = attempt
+                        .stream
+                        .loss
+                        .reasoning_bytes
+                        .saturating_add(delta.len() as u64);
+                }
+                ResponsesStreamEventKind::OutputItemDone { .. } => {
+                    attempt.stream.loss.completed_items =
+                        attempt.stream.loss.completed_items.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        attempt.stream.delivered |= !events.is_empty();
+        delivery.deliver(events);
+        emit_activity(attempt, false);
+        attempt
+            .core
+            .observe_after_emit(delivery.visible_observation);
+        std::future::ready(Ok(()))
+    }
 }
 
 pub(super) fn emit_activity(attempt: &mut ResponsesAttempt, force: bool) {
@@ -1068,8 +1029,22 @@ pub(super) fn fail_stream(
     attempt: &mut ResponsesAttempt,
     failure: CollectorFailure,
 ) -> ResponsesAttemptError {
-    let _ = attempt.core.claim_and_close_protocol_failure();
+    if matches!(
+        failure,
+        CollectorFailure::Stream(_) | CollectorFailure::MultipleTerminals
+    ) {
+        let _ = attempt.core.claim_and_close_protocol_failure();
+    }
     match failure {
+        CollectorFailure::Identity => fail_observation(attempt, FamilyCoreError::InvalidAdmission),
+        CollectorFailure::Projection(source) => {
+            finish_physical(attempt, PhysicalRequestOutcome::AcceptedDisconnect);
+            ResponsesAttemptError::Projection {
+                physical: attempt.physical(),
+                source,
+                facts: attempt.facts(),
+            }
+        }
         CollectorFailure::Stream(source) => ResponsesAttemptError::Stream {
             physical: attempt.physical(),
             source,
@@ -1171,6 +1146,36 @@ pub(super) fn ensure_running_after_start(
         return Err(attempt.deadline_error());
     }
     Ok(())
+}
+
+fn classify_error_body(
+    status: StatusCode,
+    body: Option<&[u8]>,
+    data: &ResponsesAttemptDialectData,
+) -> (ResponsesHttpStatusClass, Option<ResponsesProviderError>) {
+    let provider = body.and_then(|bytes| {
+        let value = serde_json::from_slice(bytes).ok()?;
+        parse_provider_error_with_policy(
+            provider_error_object(&value),
+            data.error_limits,
+            data.provider_error_policy,
+        )
+        .ok()
+    });
+    let class = match &provider {
+        Some(error) if error.class() == ResponsesProviderErrorClass::Quota => {
+            ResponsesHttpStatusClass::Quota
+        }
+        Some(error)
+            if data.wrapped_overload
+                && status == StatusCode::UNAUTHORIZED
+                && wraps_upstream_overload(error) =>
+        {
+            ResponsesHttpStatusClass::WrappedOverload
+        }
+        _ => classify_status(status),
+    };
+    (class, provider)
 }
 
 pub(super) fn classify_status(status: StatusCode) -> ResponsesHttpStatusClass {

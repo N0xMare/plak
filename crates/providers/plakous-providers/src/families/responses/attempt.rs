@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use crate::exchange::attempt::{
     AdmissionFirstFuture, AttemptBinding, AuthReservationMask, FailurePoint, FamilyAttemptCore,
-    FamilyCoreError, LedgerPolicy, LifecycleLedgerAdmission, PhysicalRequestBinding,
-    PhysicalRequestOutcome, ReplaySafety, RetryPolicy, TerminalFacts, retry_after_seconds,
+    FamilyCoreError, LedgerPolicy, PhysicalRequestBinding, PhysicalRequestOutcome, ReplaySafety,
+    RetryPolicy, TerminalFacts, retry_after_seconds,
 };
 use crate::exchange::family::{FamilyExchange, RetryDelivery};
 use crate::families::responses::{
@@ -35,12 +35,12 @@ pub use authority::{
 };
 use authority::{header_name_requires_secret, validate_auth_slots, validate_header_authority};
 pub(in crate::families::responses) use dispatch::body_wraps_upstream_overload;
+use dispatch::event_starts_visible_output;
 #[cfg(test)]
 use dispatch::{
-    CollectorFailure, ObservationDelivery, RawTerminal, StreamCollector, classify_status,
-    in_band_refusal, status_outcome,
+    CollectorFailure, ObservationDelivery, RawTerminal, ResponsesProjector, ResponsesWire,
+    classify_status, in_band_refusal, status_outcome,
 };
-use dispatch::{admit_attempt, event_starts_visible_output};
 use family::ResponsesExchange;
 use identity::{
     authority_target, dialect_execution_identity, host_behavior_identity, inspect_serialized_body,
@@ -57,22 +57,22 @@ use plakous_model::{ModelRetryCause, ModelRetryDeclineReason as Decline};
 use tokio::sync::mpsc;
 
 use crate::families::responses::CredentialGenerationFingerprint;
-use crate::families::responses::project_host::{
+use crate::families::responses::project::replay::{
     ResponsesProjectError, ResponsesProviderRequestBinding, ResponsesReplayProjection,
     ResponsesTerminalProjection, project_terminal_response_with_model_binding,
 };
-use crate::families::responses::request_host::{
+use crate::families::responses::request::{
     LoweredResponsesRequest, ResponsesPrefixBinding, ResponsesReplayContext,
     ResponsesRequestAuthority, ResponsesRequestConfig, ResponsesRequestError,
     ResponsesRequestPolicy, ResponsesRouterPolicy, ResponsesStoragePolicy, lower_responses_request,
     validate_authority_for_config,
 };
-use crate::families::responses::response_host::{
+use crate::families::responses::response::{
     ResponsesContentPart, ResponsesOutputItem, ResponsesProviderError, ResponsesProviderErrorClass,
     ResponsesProviderErrorPolicy, ResponsesResponse, ResponsesResponseLimits,
     parse_provider_error_with_policy, parse_unique_json_value, provider_error_object,
 };
-use crate::families::responses::stream_host::{
+use crate::families::responses::stream::{
     ResponsesFamilySseDecoder, ResponsesFamilyStreamError, ResponsesFamilyStreamEvent,
     ResponsesStreamDialectData, ResponsesStreamEventKind,
 };
@@ -1261,20 +1261,24 @@ where
                 async move { Err(ResponsesAttemptError::Binding { physical, facts }) },
             );
         }
-        if let Err(source) = admit_attempt(&attempt) {
-            attempt.core.mark_failed();
-            let facts = attempt.facts();
-            let physical = attempt.physical();
-            return Box::pin(async move {
-                Err(ResponsesAttemptError::Observation {
-                    physical,
-                    source,
-                    facts,
-                })
-            });
-        }
-        let admission =
-            LifecycleLedgerAdmission::new(attempt.core.lifecycle(), attempt.core.observations());
+        let admission = match attempt
+            .core
+            .admit(attempt.binding.operation().replay_safety())
+        {
+            Ok(admission) => admission,
+            Err(source) => {
+                attempt.core.mark_failed();
+                let facts = attempt.facts();
+                let physical = attempt.physical();
+                return Box::pin(async move {
+                    Err(ResponsesAttemptError::Observation {
+                        physical,
+                        source,
+                        facts,
+                    })
+                });
+            }
+        };
         let host = FamilyExchange {
             timeout: attempt.dispatch_timeout,
             hard_deadline: attempt.hard_deadline.map(crate::exchange::time::from_model),

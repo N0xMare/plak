@@ -1,19 +1,9 @@
-//! Shared Responses-family ModelEvent projector core (xAI / OpenRouter / OpenAI host).
-//!
-//! ## Ownership
-//!
-//! | Concern | This module | Dialect plugins |
-//! | --- | --- | --- |
-//! | Limits / id sources / block state / finish policies | yes | type aliases under dialect names |
-//! | Append / complete / location / canonical finish | yes | map [`FamilyProjectionError`] |
-//! | SoftSeedEmptyOnly + DeferToFinish | yes (`ProjectorPolicy`) | OpenAI host selects policy |
-//! | Event-kind dispatch | — | dialect stream event enums |
-//! | Tool admission / attempt binding | — | dialect |
-//! | Replay envelopes (kind strings, bound payload) | helpers + target hooks | dialect kinds + binding structs |
-//! | OpenAI residual (citations, custom tools, incomplete) | — | OpenAI adapter hooks on this core |
+//! Live observation and authoritative terminal projection share one tool and replay contract.
 
+pub(super) mod canonical;
 mod core;
 mod error;
+pub(super) mod replay;
 
 pub use core::{CanonicalIdSources, ProjectorLimits};
 pub(in crate::families::responses) use core::{

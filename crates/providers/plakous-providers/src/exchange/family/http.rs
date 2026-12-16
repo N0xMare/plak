@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::exchange::attempt::{ExchangeBreak, FailurePoint, PhysicalRequestOutcome};
-use crate::exchange::{cancellable, read_bounded_body, retry_phase, time_until};
+use crate::exchange::{read_bounded_body, retry_phase, time_until};
 use crate::transport::{
     CancellationToken as HttpCancellationToken, Failure as HttpFailure, Origin,
     Request as HttpRequest, StatusCode,
@@ -816,6 +816,8 @@ async fn stream_body<W: FamilyWire, H: FamilyHttpHooks<W>>(
     attempt: &mut FamilyAttempt<W>,
     progress: &mut StreamProgress,
 ) -> Result<FamilyAttemptResponse<W>, StreamBreak<W>> {
+    use super::StreamFailure as Break;
+
     let mut projector =
         match W::projector(operation.stream().clone(), request_id.cloned(), clock, ids) {
             Ok(projector) => projector,
@@ -830,90 +832,73 @@ async fn stream_body<W: FamilyWire, H: FamilyHttpHooks<W>>(
             }
         };
     let mut terminal = None;
-    loop {
-        let next = cancellable(
-            body.next_chunk(),
-            attempt.context().cancellation(),
-            cancellation,
-        )
-        .await;
-        if next.cancelled {
-            return Err(StreamBreak::<W>::Closing(hooks.cancellation_error()));
+    let mut sink = ModelSink {
+        attempt,
+        progress,
+        terminal: &mut terminal,
+    };
+    match super::drive_stream::<ModelResponse, W, _>(body, cancellation, &mut projector, &mut sink)
+        .await
+    {
+        Ok(()) => (),
+        Err(Break::Delivery(error)) => return Err(error.into()),
+        Err(Break::Cancelled | Break::Deadline) => {
+            return Err(StreamBreak::Closing(hooks.cancellation_error()));
         }
-        match next.value {
-            Some(Ok(chunk)) => {
-                let events = match W::push(&mut projector, &chunk) {
-                    Ok(events) => events,
-                    Err(error) => {
-                        let usage_limit = W::usage_limit(&error);
-                        let in_band = W::in_band_server_error(&error);
-                        let error = hooks.classify_stream_error(error);
-                        let error = if usage_limit {
-                            error.with_usage_limit()
-                        } else if in_band == Some(super::InBandServerError::Overloaded)
-                            && error.refusal().is_none()
-                        {
-                            error
-                                .with_refusal(crate::exchange::attempt::ProviderRefusal::Overloaded)
-                        } else {
-                            error
-                        };
-                        let fault = stream_refusal_fault(&error).or_else(|| {
-                            (in_band == Some(super::InBandServerError::BeforeAnswer)
-                                && !usage_limit
-                                && !progress.answer_started)
-                                .then_some(ModelTransportFault::ServerError)
-                        });
-                        if let Some(fault) = fault {
-                            return Err(StreamBreak::<W>::Interrupted {
-                                detail: error.message().to_owned(),
-                                error,
-                                fault,
-                            });
-                        }
-                        if let Some(refusal) = error.refusal() {
-                            attempt.record_failure(
-                                FailurePoint::MidStream,
-                                Some(plakous_model::ModelRetryPhase::ResponseBody.as_str()),
-                                Some(refusal),
-                                false,
-                                None,
-                            );
-                        }
-                        return Err(StreamBreak::<W>::Closing(error));
-                    }
-                };
-                deliver(attempt, events, &mut terminal, progress).await?;
-                if let Some(completed_items) = W::completed_items(&projector) {
-                    progress.loss.completed_items = completed_items;
-                }
+        Err(Break::Decode(error)) => {
+            let usage_limit = W::usage_limit(&error);
+            let in_band = W::in_band_server_error(&error);
+            let error = hooks.classify_stream_error(error);
+            let error = if usage_limit {
+                error.with_usage_limit()
+            } else if in_band == Some(super::InBandServerError::Overloaded)
+                && error.refusal().is_none()
+            {
+                error.with_refusal(crate::exchange::attempt::ProviderRefusal::Overloaded)
+            } else {
+                error
+            };
+            let fault = stream_refusal_fault(&error).or_else(|| {
+                (in_band == Some(super::InBandServerError::BeforeAnswer)
+                    && !usage_limit
+                    && !progress.answer_started)
+                    .then_some(ModelTransportFault::ServerError)
+            });
+            if let Some(fault) = fault {
+                return Err(StreamBreak::<W>::Interrupted {
+                    detail: error.message().to_owned(),
+                    error,
+                    fault,
+                });
             }
-            Some(Err(failure)) => {
-                progress.loss.transport_phase = retry_phase(failure.phase());
-                let error = hooks
-                    .classify_transport_failure(
-                        failure,
-                        request_id.map(ModelProviderRequestId::as_str),
-                    )
-                    .with_exchange_break(ExchangeBreak::Transport);
-                if let Some(fault) = transport_fault(failure) {
-                    return Err(StreamBreak::<W>::Interrupted {
-                        detail: format!("{failure:?}"),
-                        error,
-                        fault,
-                    });
-                }
-                return finish_error(attempt, PhysicalRequestOutcome::AcceptedDisconnect, error)
-                    .await
-                    .map_err(StreamBreak::<W>::from);
+            if let Some(refusal) = error.refusal() {
+                attempt.record_failure(
+                    FailurePoint::MidStream,
+                    Some(plakous_model::ModelRetryPhase::ResponseBody.as_str()),
+                    Some(refusal),
+                    false,
+                    None,
+                );
             }
-            None => break,
+            return Err(StreamBreak::<W>::Closing(error));
         }
-    }
-    // The body ended; a projector that cannot finish was cut short.
-    let events = match W::finish(&mut projector) {
-        Ok(events) => events,
-        Err(error) => {
+        Err(Break::Transport(failure)) => {
+            progress.loss.transport_phase = retry_phase(failure.phase());
+            let error = hooks
+                .classify_transport_failure(failure, request_id.map(ModelProviderRequestId::as_str))
+                .with_exchange_break(ExchangeBreak::Transport);
+            if let Some(fault) = transport_fault(failure) {
+                return Err(StreamBreak::<W>::Interrupted {
+                    detail: format!("{failure:?}"),
+                    error,
+                    fault,
+                });
+            }
+            return finish_error(attempt, PhysicalRequestOutcome::AcceptedDisconnect, error)
+                .await
+                .map_err(StreamBreak::<W>::from);
+        }
+        Err(Break::Finish(error)) => {
             let error = hooks
                 .classify_stream_error(error)
                 .with_exchange_break(ExchangeBreak::Transport);
@@ -923,8 +908,7 @@ async fn stream_body<W: FamilyWire, H: FamilyHttpHooks<W>>(
                 fault: ModelTransportFault::EndOfStream,
             });
         }
-    };
-    deliver(attempt, events, &mut terminal, progress).await?;
+    }
     let Some(request_id) = W::request_id(&projector) else {
         return finish_error(
             attempt,
@@ -965,52 +949,73 @@ async fn stream_body<W: FamilyWire, H: FamilyHttpHooks<W>>(
     Ok(sealed)
 }
 
-async fn deliver<W: FamilyWire>(
-    attempt: &mut FamilyAttempt<W>,
-    events: Vec<ModelEvent>,
-    terminal: &mut Option<ModelResponse>,
-    progress: &mut StreamProgress,
-) -> Result<(), FamilyAttemptError<W>> {
-    for event in events {
-        progress.loss.observe(&event);
-        progress.answer_started |= event_starts_answer(&event);
-        match event {
-            ModelEvent::ResponseCompleted(response) => {
-                if !W::PROJECTOR_TERMINAL {
-                    return Err(protocol(
-                        attempt,
-                        FamilyAttemptProtocolError::new(format!(
-                            "{} projector emitted terminal authority",
-                            W::NAME
-                        )),
-                    ));
+struct ModelSink<'a, W: FamilyWire> {
+    attempt: &'a mut FamilyAttempt<W>,
+    terminal: &'a mut Option<ModelResponse>,
+    progress: &'a mut StreamProgress,
+}
+
+impl<W: FamilyWire> super::StreamSink<ModelEvent> for ModelSink<'_, W> {
+    type Error = FamilyAttemptError<W>;
+    const CANCEL_FIRST: bool = false;
+    fn cancellation(&self) -> &plakous_model::CancellationToken {
+        self.attempt.context().cancellation()
+    }
+
+    async fn deliver(
+        &mut self,
+        events: Vec<ModelEvent>,
+        completed_items: Option<u64>,
+    ) -> Result<(), Self::Error> {
+        let Self {
+            attempt,
+            progress,
+            terminal,
+        } = self;
+        for event in events {
+            progress.loss.observe(&event);
+            progress.answer_started |= event_starts_answer(&event);
+            match event {
+                ModelEvent::ResponseCompleted(response) => {
+                    if !W::PROJECTOR_TERMINAL {
+                        return Err(protocol(
+                            attempt,
+                            FamilyAttemptProtocolError::new(format!(
+                                "{} projector emitted terminal authority",
+                                W::NAME
+                            )),
+                        ));
+                    }
+                    if terminal.replace(response).is_some() {
+                        return Err(protocol(
+                            attempt,
+                            FamilyAttemptProtocolError::<W>::new(format!(
+                                "{} stream emitted two terminals",
+                                W::NAME
+                            )),
+                        ));
+                    }
                 }
-                if terminal.replace(response).is_some() {
+                _ if terminal.is_some() => {
                     return Err(protocol(
                         attempt,
                         FamilyAttemptProtocolError::<W>::new(format!(
-                            "{} stream emitted two terminals",
+                            "{} event followed terminal",
                             W::NAME
                         )),
                     ));
                 }
-            }
-            _ if terminal.is_some() => {
-                return Err(protocol(
-                    attempt,
-                    FamilyAttemptProtocolError::<W>::new(format!(
-                        "{} event followed terminal",
-                        W::NAME
-                    )),
-                ));
-            }
-            event => {
-                attempt.events_mut().send(event).await?;
-                progress.delivered = true;
+                event => {
+                    attempt.events_mut().send(event).await?;
+                    progress.delivered = true;
+                }
             }
         }
+        if let Some(completed_items) = completed_items {
+            progress.loss.completed_items = completed_items;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 async fn finish_error<W: FamilyWire, T>(

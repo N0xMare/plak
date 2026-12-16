@@ -3,20 +3,22 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use crate::exchange::attempt::LedgerPolicy;
+use attempt::LedgerPolicy;
 use plakous_model::{Clock, IdGenerator, ModelEvent, ModelProviderRequestId, ModelResponse};
 
-mod attempt;
+pub mod attempt;
 mod host;
 mod http;
 #[cfg(target_arch = "wasm32")]
 mod local_http;
 mod retry;
+mod stream;
 mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::transport::{Client, Response, ResponseBody};
 #[cfg(target_arch = "wasm32")]
 pub use local_http::{Client, Response, ResponseBody};
+pub(crate) use stream::{StreamFailure, StreamSink, drive_stream};
 
 #[cfg(test)]
 mod test_wire;
@@ -47,8 +49,27 @@ pub enum InBandServerError {
     BeforeAnswer,
 }
 
+/// A wire can project directly to model events or retain native observations
+/// until the complete aggregate has been bound to a physical request.
+pub trait WireFormat: Sized {
+    /// Live observation, never terminal authority.
+    type Event: Send;
+    /// Context needed to interpret the admitted stream.
+    type Context;
+    /// Source of canonical identities or the exact physical request digest.
+    type Identity;
+}
+
+impl WireFormat for ModelResponse {
+    type Event = ModelEvent;
+    type Context = Arc<dyn Clock>;
+    type Identity = Arc<dyn IdGenerator>;
+}
+
 /// Grammar and projection facts, never credentials or provider policy.
-pub trait FamilyWire: Clone + Copy + Debug + Eq + Send + Sync + 'static {
+pub trait FamilyWire<F: WireFormat = ModelResponse>:
+    Clone + Copy + Debug + Eq + Send + Sync + 'static
+{
     /// Human protocol-family label used in existing safe diagnostics.
     const NAME: &'static str;
     /// The ledger's real family semantics.
@@ -78,27 +99,37 @@ pub trait FamilyWire: Clone + Copy + Debug + Eq + Send + Sync + 'static {
     fn projector(
         binding: Self::StreamBinding,
         request_id: Option<ModelProviderRequestId>,
-        clock: Arc<dyn Clock>,
-        ids: Arc<dyn IdGenerator>,
+        context: F::Context,
+        identity: F::Identity,
     ) -> Result<Self::Projector, Self::StreamError>;
     /// Feeds one bounded transport fragment to the grammar.
     fn push(
         projector: &mut Self::Projector,
         bytes: &[u8],
-    ) -> Result<Vec<ModelEvent>, Self::StreamError>;
+    ) -> Result<Vec<F::Event>, Self::StreamError>;
     /// Finishes the grammar through EOF, retaining its final observations.
-    fn finish(projector: &mut Self::Projector) -> Result<Vec<ModelEvent>, Self::StreamError>;
+    fn finish(projector: &mut Self::Projector) -> Result<Vec<F::Event>, Self::StreamError>;
+    /// Whether a typed event closes the body before physical EOF.
+    fn at_boundary(_projector: &Self::Projector) -> bool {
+        false
+    }
     /// Takes the completed family projection.
     fn projection(projector: Self::Projector) -> Result<Self::Projection, Self::StreamError>;
     /// Exact in-band or HTTP attribution after completion.
     fn request_id(projector: &Self::Projector) -> Option<ModelProviderRequestId>;
     /// Family accounting that includes opaque items; otherwise retain event accounting.
-    fn completed_items(projector: &Self::Projector) -> Option<u64>;
+    fn completed_items(_projector: &Self::Projector) -> Option<u64> {
+        None
+    }
     /// Whether the grammar failure reports exhausted quota.
-    fn usage_limit(error: &Self::StreamError) -> bool;
+    fn usage_limit(_error: &Self::StreamError) -> bool {
+        false
+    }
     /// The provider's transient in-band server error this grammar failure
     /// names, if any.
-    fn in_band_server_error(error: &Self::StreamError) -> Option<InBandServerError>;
+    fn in_band_server_error(_error: &Self::StreamError) -> Option<InBandServerError> {
+        None
+    }
     /// Removes the family wrapper without changing the response or stop facts.
-    fn into_parts(projection: Self::Projection) -> (ModelResponse, Self::Stop);
+    fn into_parts(projection: Self::Projection) -> (F, Self::Stop);
 }

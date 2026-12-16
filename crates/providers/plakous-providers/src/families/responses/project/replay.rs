@@ -22,7 +22,7 @@ use plakous_model::{
 };
 use serde_json::value::RawValue;
 
-use crate::families::responses::response_host::{
+use crate::families::responses::response::{
     ResponsesAnnotation, ResponsesContentPart, ResponsesOutputItem, ResponsesReasoningSummaryPart,
     ResponsesResponse, ResponsesResponseStatus,
 };
@@ -996,11 +996,11 @@ fn validate_call_semantics(
     };
     let arguments_match = match expected_kind {
         RawToolCallKind::Function => {
-            crate::families::responses::response_host::parse_unique_json_value(arguments)
+            crate::families::responses::response::parse_unique_json_value(arguments)
                 .is_ok_and(|value| value.is_object() && call.raw_arguments() == arguments)
         }
         RawToolCallKind::Custom => {
-            crate::families::responses::response_host::parse_unique_json_value(call.raw_arguments())
+            crate::families::responses::response::parse_unique_json_value(call.raw_arguments())
                 .is_ok_and(|value| value.as_str() == Some(arguments))
         }
     };

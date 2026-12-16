@@ -365,7 +365,7 @@ fn xai_pre_generation_refusal_is_policy_not_authorization() -> Result<(), Box<dy
     let classify =
         |body: serde_json::Value, policy| -> Result<ModelError, Box<dyn std::error::Error>> {
             let provider = crate::families::responses::parse_provider_error_with_policy(
-                crate::families::responses::response_host::provider_error_object(&body),
+                crate::families::responses::response::provider_error_object(&body),
                 crate::families::responses::ResponsesResponseLimits::default(),
                 policy,
             )?;
@@ -597,7 +597,7 @@ fn grok_string_error_envelope_keeps_native_message() -> Result<(), Box<dyn std::
         "error": "wait_agent: invalid constraint value at #/properties/agent_ids: minItems must be an integer, got 1.0"
     });
     let provider = crate::families::responses::parse_provider_error_with_policy(
-        crate::families::responses::response_host::provider_error_object(&body),
+        crate::families::responses::response::provider_error_object(&body),
         crate::families::responses::ResponsesResponseLimits::default(),
         crate::families::responses::ResponsesProviderErrorPolicy::Grok,
     )?;
@@ -766,7 +766,7 @@ fn accepted_hosted_effect_capability_suppresses_automatic_retry() {
 use crate::families::responses::ResponsesStorageMode;
 use crate::families::responses::{
     ResponsesProviderRequestBinding, ResponsesReplayProjection, ResponsesResponse,
-    ResponsesUsagePolicy, project_host::project_terminal_response,
+    ResponsesUsagePolicy, project::replay::project_terminal_response,
 };
 use plakous_model::{Digest, DigestDomain, FinishReason, FixedClock, ReplayKindId, Timestamp};
 use serde_json::json;

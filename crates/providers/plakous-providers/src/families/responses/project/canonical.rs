@@ -1402,11 +1402,9 @@ impl ResponsesCanonicalObservationProjector {
                 "synthetic citation blocks",
             ))?;
         self.synthetic_blocks = self.synthetic_blocks.saturating_add(1);
-        let location = self.core.insert_block(
-            output_index,
-            provider_block,
-            ProjectedBlock::Complete(ContentBlock::Citation(block.clone())),
-        )?;
+        let location =
+            self.core
+                .insert_block(output_index, provider_block, ProjectedBlock::Complete)?;
         output.push(ModelEvent::CitationAdded(CitationAdded::new(
             entry_id, location, block,
         )));

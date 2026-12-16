@@ -3,10 +3,10 @@ use std::time::Duration;
 use crate::exchange::attempt::{FamilyCoreError, RetryClass, TerminalFacts};
 use crate::transport::{ErrorKind as HttpErrorKind, Failure as HttpFailure, StatusCode};
 
-use crate::families::responses::project_host::ResponsesProjectError;
-use crate::families::responses::request_host::ResponsesRequestError;
-use crate::families::responses::response_host::ResponsesProviderError;
-use crate::families::responses::stream_host::ResponsesFamilyStreamError;
+use crate::families::responses::project::replay::ResponsesProjectError;
+use crate::families::responses::request::ResponsesRequestError;
+use crate::families::responses::response::ResponsesProviderError;
+use crate::families::responses::stream::ResponsesFamilyStreamError;
 
 use super::{ResponsesDispatchRejection, ResponsesPhysicalDispatchBinding};
 

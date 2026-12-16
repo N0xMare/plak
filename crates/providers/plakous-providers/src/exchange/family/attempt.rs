@@ -1,4 +1,62 @@
 //! Single-admission, single-terminal attempt host for protocol families.
+//! Family-agnostic attempt lifecycle, observation ledger, and await core.
+
+// Product names (OpenAI, OpenRouter, SuperGrok) appear in ownership docs.
+// Ledger/policy structs intentionally use small bool policy tables.
+#![allow(
+    clippy::doc_markdown,
+    clippy::struct_excessive_bools,
+    clippy::manual_let_else,
+    clippy::single_match_else,
+    clippy::type_complexity,
+    reason = "product names; ledger helpers; policy bool tables; trait await hooks; panic-containment match arms; boxed futures"
+)]
+
+mod admission_first;
+mod admitted_await;
+mod binding;
+mod call_operation;
+mod core;
+mod delivery;
+mod emit;
+mod facts;
+mod ledger;
+mod lifecycle;
+mod retry;
+mod summary;
+mod terminal;
+pub use summary::{AttemptPhase, AttemptRetryDecline, AttemptSummary};
+
+pub use admission_first::AdmissionFirstFuture;
+pub use admitted_await::{
+    AdmittedAwaitHooks, AdmittedAwaitPolicy, ServiceAdmissionSeal, await_admitted_operation,
+};
+pub use binding::{AttemptBinding, PhysicalRequestBinding};
+pub use call_operation::{AdmittedCallDriver, call_admitted_operation};
+pub use core::{FamilyAdmission, FamilyAttemptCore, FamilyCoreError};
+pub use delivery::{ContainedSinkDelivery, PanicAsError};
+pub use emit::{SinkDeliveryError, race_sink_delivery};
+pub use facts::{PhysicalRequestOutcome, ProviderAcceptance};
+pub use ledger::{
+    AttemptObservationError, AuthReservationError, AuthReservationMask, LedgerPolicy,
+    ObservationSnapshot, PhysicalRequestLedger,
+};
+pub use lifecycle::{
+    ADMITTED, AttemptLifecycleError, DECODE_FAILED, DECODED, DECODING, FAILED,
+    MAX_ADMITTED_CLEANUP_POLLS, PREPARED, TERMINAL, begin_decoding, claim_protocol_failure,
+    is_active, is_decoding, mark_decode_failed, mark_decoded, seal_service_attempt,
+};
+pub use retry::{
+    FailurePoint, Jitter, LongStreamReplayBudget, ReplaySafety, RetryPolicy, RetryWait,
+    UnreachableRideOut, body_reports_usage_limit, retry_after_seconds, terminal_usage_error,
+    value_reports_usage_limit,
+};
+#[cfg(any(feature = "chat-completions", feature = "messages"))]
+pub(crate) use retry::{value_reports_overload, value_reports_server_error};
+pub use terminal::{
+    Cancellation, ExchangeBreak, FailureRisk, LogicalOutcome, ProviderFailure, ProviderRefusal,
+    RetryClass, TerminalFacts,
+};
 
 use std::fmt;
 use std::future::Future;
@@ -6,13 +64,6 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::exchange::attempt::{
-    AdmittedAwaitHooks, AdmittedAwaitPolicy, AdmittedCallDriver, AttemptBinding, ExchangeBreak,
-    FamilyAttemptCore, FamilyCoreError, LedgerOnlyAdmission, PhysicalRequestBinding,
-    PhysicalRequestOutcome, ProviderAcceptance, ProviderRefusal, ReplaySafety,
-    ServiceAdmissionSeal, SinkDeliveryError, TerminalFacts, call_admitted_operation,
-    race_sink_delivery,
-};
 use futures_channel::mpsc;
 use futures_util::SinkExt;
 use plakous_model::{
@@ -24,9 +75,6 @@ use tower_service::Service;
 
 use super::FamilyWire;
 use std::marker::PhantomData;
-
-/// Maximum service polls permitted after admitted cancellation is observed.
-use crate::exchange::attempt::MAX_ADMITTED_CLEANUP_POLLS;
 
 /// Exact immutable authority for one credential-free family operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -460,7 +508,7 @@ enum DeliveryFailure {
     Panicked,
 }
 
-impl crate::exchange::attempt::PanicAsError for DeliveryFailure {
+impl PanicAsError for DeliveryFailure {
     fn panicked() -> Self {
         Self::Panicked
     }
@@ -477,7 +525,7 @@ pub struct FamilyAttemptEventSink<W: FamilyWire> {
     sender: mpsc::Sender<Result<ModelEvent, FamilyAttemptProtocolError<W>>>,
     cancellation: CancellationToken,
     terminal: Arc<AtomicBool>,
-    core: Arc<FamilyAttemptCore>,
+    core: FamilyAttemptCore,
 }
 
 impl<W: FamilyWire> FamilyAttemptEventSink<W> {
@@ -601,7 +649,7 @@ pub struct FamilyAttempt<W: FamilyWire> {
     binding: FamilyAttemptBinding,
     context: ModelCallContext,
     events: FamilyAttemptEventSink<W>,
-    core: Arc<FamilyAttemptCore>,
+    core: FamilyAttemptCore,
 }
 
 impl<W: FamilyWire> FamilyAttempt<W> {
@@ -612,13 +660,13 @@ impl<W: FamilyWire> FamilyAttempt<W> {
         context: ModelCallContext,
         capacity: NonZeroUsize,
     ) -> (Self, FamilyAttemptEventReceiver<W>) {
-        let core = Arc::new(FamilyAttemptCore::new_with_policy(W::LEDGER_POLICY));
+        let core = FamilyAttemptCore::new_with_policy(W::LEDGER_POLICY);
         let (sender, receiver) = mpsc::channel(capacity.get());
         let events = FamilyAttemptEventSink {
             sender,
             cancellation: context.cancellation().clone(),
             terminal: Arc::new(AtomicBool::new(false)),
-            core: Arc::clone(&core),
+            core: core.clone(),
         };
         let binding = AttemptBinding::new(operation, context.attempt_id());
         (
@@ -667,7 +715,7 @@ impl<W: FamilyWire> FamilyAttempt<W> {
     /// Records transient retry diagnostics alongside the physical-request ledger.
     pub(super) fn record_failure(
         &self,
-        point: crate::exchange::attempt::FailurePoint,
+        point: FailurePoint,
         phase: Option<&'static str>,
         refusal: Option<ProviderRefusal>,
         proven_unsent: bool,
@@ -677,7 +725,7 @@ impl<W: FamilyWire> FamilyAttempt<W> {
             .observations_ref()
             .record_failure(point, phase, refusal, proven_unsent, decline);
     }
-    pub(super) fn ledger(&self) -> &crate::exchange::attempt::PhysicalRequestLedger {
+    pub(super) fn ledger(&self) -> &PhysicalRequestLedger {
         self.core.observations_ref()
     }
     pub(super) fn authorize_generation(
@@ -690,10 +738,7 @@ impl<W: FamilyWire> FamilyAttempt<W> {
             });
         }
         self.core
-            .authorize_generation(
-                physical.generation(),
-                crate::exchange::attempt::AuthReservationMask::PRIMARY,
-            )
+            .authorize_generation(physical.generation(), AuthReservationMask::PRIMARY)
             .map_err(|source| self.observation(source))
     }
     /// Returns current conservative facts.
@@ -845,7 +890,7 @@ impl<W: FamilyWire> FamilyAttemptResponse<W> {
 }
 
 struct AwaitHooks<W: FamilyWire> {
-    core: Arc<FamilyAttemptCore>,
+    core: FamilyAttemptCore,
     cancellation: CancellationToken,
     wire: PhantomData<W>,
 }
@@ -892,20 +937,20 @@ impl<W: FamilyWire> AdmittedAwaitHooks for AwaitHooks<W> {
 
 struct CallContext {
     binding: FamilyAttemptBinding,
-    core: Arc<FamilyAttemptCore>,
+    core: FamilyAttemptCore,
 }
 struct CallDriver<W: FamilyWire>(PhantomData<W>);
 impl<W: FamilyWire> AdmittedCallDriver for CallDriver<W> {
     type Request = FamilyAttempt<W>;
     type Response = FamilyAttemptResponse<W>;
     type Error = FamilyAttemptError<W>;
-    type Seal = LedgerOnlyAdmission;
+    type Seal = FamilyAdmission;
     type Binding = CallContext;
     type Hooks = AwaitHooks<W>;
     fn expected_context(request: &Self::Request) -> Self::Binding {
         CallContext {
             binding: request.binding.clone(),
-            core: Arc::clone(&request.core),
+            core: request.core.clone(),
         }
     }
     fn response_matches(response: &Self::Response, expected: &Self::Binding) -> bool {
@@ -929,19 +974,12 @@ impl<W: FamilyWire> AdmittedCallDriver for CallDriver<W> {
         }
     }
     fn admit(request: &Self::Request) -> Result<(Self::Seal, Self::Hooks), Self::Error> {
-        request
+        let seal = request
             .core
-            .mark_service_admitted()
+            .admit(request.binding.operation().replay_safety())
             .map_err(|source| request.observation(source))?;
-        if request.binding.operation().replay_safety() == ReplaySafety::ServerEffect {
-            request
-                .core
-                .declare_server_effect()
-                .map_err(|source| request.observation(source))?;
-        }
-        let seal = LedgerOnlyAdmission::new(request.core.observations());
         let hooks = AwaitHooks {
-            core: Arc::clone(&request.core),
+            core: request.core.clone(),
             cancellation: request.context.cancellation().clone(),
             wire: PhantomData,
         };

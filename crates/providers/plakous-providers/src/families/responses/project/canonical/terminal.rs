@@ -27,6 +27,10 @@ impl ResponsesCanonicalTerminal {
         &self.response
     }
 
+    pub(in crate::families::responses) fn into_response(self) -> ModelResponse {
+        self.response
+    }
+
     /// Exact canonical output in provider output-item order.
     #[must_use]
     pub fn canonical_output(&self) -> &[ConversationItem] {
@@ -594,13 +598,12 @@ pub(super) fn terminal_tool_block(
     require_lite_advertised_tool(native, data.policy, &data.tools, &name)?;
     let canonical_arguments = match kind {
         ResponsesCanonicalToolKind::Function => {
-            let value =
-                crate::families::responses::response_host::parse_unique_json_value(arguments)
-                    .map_err(|_| {
-                        ResponsesCanonicalProjectError::InvalidTerminal(
-                            "function call arguments are not strict JSON",
-                        )
-                    })?;
+            let value = crate::families::responses::response::parse_unique_json_value(arguments)
+                .map_err(|_| {
+                    ResponsesCanonicalProjectError::InvalidTerminal(
+                        "function call arguments are not strict JSON",
+                    )
+                })?;
             if !value.is_object() {
                 return Err(ResponsesCanonicalProjectError::InvalidTerminal(
                     "function call arguments are not a JSON object",

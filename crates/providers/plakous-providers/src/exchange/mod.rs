@@ -8,16 +8,16 @@
 //! It also owns the family-agnostic attempt lifecycle, observation ledger,
 //! retry decision table and admitted await core, plus bounded catalog
 //! transport and ordered row projection.
-//! All three families share the physical-generation host here. Chat and
-//! Messages also share the canonical attempt sink. Wire grammars and terminal
-//! projections remain in the family kernels.
+//! All three families share admission, the physical-generation host and wire
+//! driver. Chat and Messages publish canonical events; Responses publishes
+//! native observations and seals an independent terminal aggregate.
 //!
 //! ## Not in this crate
 //!
 //! - Wire grammar, SSE framing, or family event machines
 //! - Provider credentials or route identities
 
-pub mod attempt;
+pub use family::attempt;
 pub mod catalog;
 pub mod family;
 #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]

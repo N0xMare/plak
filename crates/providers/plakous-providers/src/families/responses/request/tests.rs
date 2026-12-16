@@ -4,16 +4,15 @@ use std::num::NonZeroU32;
 
 #[test]
 fn binding_mismatch_is_treated_as_not_this_request() {
-    let binding = ResponsesRequestError::Replay(ResponsesReplayError::ArtifactBindingMismatch);
-    assert!(binding.artifact_is_not_for_this_request());
-    let canonical = ResponsesRequestError::Replay(ResponsesReplayError::ArtifactCanonicalMismatch);
-    assert!(canonical.artifact_is_not_for_this_request());
-    let expired = ResponsesRequestError::Replay(ResponsesReplayError::ArtifactExpired);
-    assert!(expired.artifact_is_not_for_this_request());
-    let coords = ResponsesRequestError::Replay(ResponsesReplayError::InvalidOutputCoordinates);
-    assert!(coords.artifact_is_not_for_this_request());
-    let prefix = ResponsesRequestError::Replay(ResponsesReplayError::ArtifactStablePrefixMismatch);
-    assert!(prefix.artifact_is_not_for_this_request());
+    for error in [
+        ResponsesReplayError::ArtifactBindingMismatch,
+        ResponsesReplayError::ArtifactCanonicalMismatch,
+        ResponsesReplayError::ArtifactExpired,
+        ResponsesReplayError::InvalidOutputCoordinates,
+        ResponsesReplayError::ArtifactStablePrefixMismatch,
+    ] {
+        assert!(ResponsesRequestError::Replay(error).artifact_is_not_for_this_request());
+    }
     let foreign = ResponsesRequestError::Replay(ResponsesReplayError::ArtifactTargetMismatch {
         axis: "model",
     });
@@ -43,10 +42,10 @@ use plakous_model::{
 };
 use uuid::Uuid;
 
-use crate::families::responses::project_host::{
+use crate::families::responses::project::replay::{
     ResponsesProviderRequestBinding, ResponsesReplayProjection, project_terminal_response,
 };
-use crate::families::responses::response_host::{
+use crate::families::responses::response::{
     ResponsesResponse, ResponsesResponseLimits, ResponsesUsagePolicy,
 };
 
@@ -4597,16 +4596,6 @@ fn check_programmatic_first_pause(storage: ResponsesStorageMode) -> TestResult {
     Ok(())
 }
 
-#[test]
-fn programmatic_first_pause_stored() -> TestResult {
-    check_programmatic_first_pause(ResponsesStorageMode::ProviderStored)
-}
-
-#[test]
-fn programmatic_first_pause_stateless() -> TestResult {
-    check_programmatic_first_pause(ResponsesStorageMode::Stateless)
-}
-
 fn check_programmatic_wrap_up(storage: ResponsesStorageMode) -> TestResult {
     let fixture = programmatic_replay_fixture()?;
     let policy = programmatic_storage_policy(storage);
@@ -4675,16 +4664,6 @@ fn check_programmatic_wrap_up(storage: ResponsesStorageMode) -> TestResult {
     ));
 
     Ok(())
-}
-
-#[test]
-fn programmatic_wrap_up_stored() -> TestResult {
-    check_programmatic_wrap_up(ResponsesStorageMode::ProviderStored)
-}
-
-#[test]
-fn programmatic_wrap_up_stateless() -> TestResult {
-    check_programmatic_wrap_up(ResponsesStorageMode::Stateless)
 }
 
 fn check_programmatic_second_pause(storage: ResponsesStorageMode) -> TestResult {
@@ -4758,16 +4737,6 @@ fn check_programmatic_second_pause(storage: ResponsesStorageMode) -> TestResult 
     Ok(())
 }
 
-#[test]
-fn programmatic_second_pause_stored() -> TestResult {
-    check_programmatic_second_pause(ResponsesStorageMode::ProviderStored)
-}
-
-#[test]
-fn programmatic_second_pause_stateless() -> TestResult {
-    check_programmatic_second_pause(ResponsesStorageMode::Stateless)
-}
-
 fn check_programmatic_mutations(storage: ResponsesStorageMode) -> TestResult {
     let fixture = programmatic_replay_fixture()?;
     let policy = programmatic_storage_policy(storage);
@@ -4828,13 +4797,17 @@ fn check_programmatic_mutations(storage: ResponsesStorageMode) -> TestResult {
 }
 
 #[test]
-fn programmatic_mutations_stored() -> TestResult {
-    check_programmatic_mutations(ResponsesStorageMode::ProviderStored)
-}
-
-#[test]
-fn programmatic_mutations_stateless() -> TestResult {
-    check_programmatic_mutations(ResponsesStorageMode::Stateless)
+fn programmatic_replay_in_both_storage_modes() -> TestResult {
+    for storage in [
+        ResponsesStorageMode::ProviderStored,
+        ResponsesStorageMode::Stateless,
+    ] {
+        check_programmatic_first_pause(storage)?;
+        check_programmatic_wrap_up(storage)?;
+        check_programmatic_second_pause(storage)?;
+        check_programmatic_mutations(storage)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -5211,44 +5184,7 @@ impl StoredReplayFixture {
 }
 
 #[test]
-fn stored_replay_continues_first_response() -> TestResult {
-    let fixture = stored_replay_fixture()?;
-    let bridge = ResponsesArtifactReplayBridge::from_active_artifact(
-        &fixture.stored,
-        &fixture.next_request,
-        operation_authority(
-            &fixture.next_request,
-            "responses-test-route",
-            ResponsesStoragePolicy::ProviderStored,
-        )?,
-        fixture.output_kind,
-        None,
-        Some(fixture.previous_kind),
-        fixture.now,
-    )?;
-    let lowered = lower_responses_request(
-        &fixture.next_request,
-        ResponsesRequestConfig::new(
-            &fixture.protocol,
-            Some(&fixture.family),
-            &fixture.model,
-            ResponsesRequestPolicy::openai_platform(
-                ResponsesStoragePolicy::ProviderStored,
-                false,
-                false,
-            ),
-            Some(bridge.context()),
-        ),
-    )?;
-    assert_eq!(lowered.body()["previous_response_id"], "response-1");
-    assert_eq!(lowered.body()["input"].as_array().expect("input").len(), 1);
-    assert_eq!(lowered.body()["input"][0]["content"][0]["text"], "continue");
-
-    Ok(())
-}
-
-#[test]
-fn stored_replay_reopen_uses_latest_third_turn_response() -> TestResult {
+fn stored_replay_continues_the_latest_response_before_and_after_reopen() -> TestResult {
     let fixture = stored_replay_fixture()?;
     let StoredThirdTurn {
         request: third_request,
@@ -5267,37 +5203,35 @@ fn stored_replay_reopen_uses_latest_third_turn_response() -> TestResult {
     )?;
     let reopened: ActiveFamilyArtifact =
         serde_json::from_value(serde_json::to_value(active_artifact(&latest)?)?)?;
-    let reopened_bridge = ResponsesArtifactReplayBridge::from_active_artifact(
-        &reopened,
-        &third_request,
-        operation_authority(
-            &third_request,
-            "responses-test-route",
-            ResponsesStoragePolicy::ProviderStored,
-        )?,
-        fixture.output_kind,
-        None,
-        Some(fixture.previous_kind),
-        fixture.now,
-    )?;
-    let third = lower_responses_request(
-        &third_request,
-        ResponsesRequestConfig::new(
-            &fixture.protocol,
-            Some(&fixture.family),
-            &fixture.model,
-            ResponsesRequestPolicy::openai_platform(
-                ResponsesStoragePolicy::ProviderStored,
-                false,
-                false,
-            ),
-            Some(reopened_bridge.context()),
+    let storage = ResponsesStoragePolicy::ProviderStored;
+    for (artifact, request, previous, text) in [
+        (
+            &fixture.stored,
+            &fixture.next_request,
+            "response-1",
+            "continue",
         ),
-    )?;
-    assert_eq!(third.body()["previous_response_id"], "response-2");
-    assert_eq!(third.body()["input"].as_array().expect("input").len(), 1);
-    assert_eq!(third.body()["input"][0]["content"][0]["text"], "third turn");
-
+        (&reopened, &third_request, "response-2", "third turn"),
+    ] {
+        let bridge = ResponsesArtifactReplayBridge::from_active_artifact(
+            artifact,
+            request,
+            operation_authority(request, "responses-test-route", storage)?,
+            fixture.output_kind,
+            None,
+            Some(fixture.previous_kind),
+            fixture.now,
+        )?;
+        let lowered = lower_in(
+            request,
+            ResponsesRequestPolicy::openai_platform(storage, false, false),
+            Some(bridge.context()),
+        )?;
+        let body = lowered.body();
+        assert_eq!(body["previous_response_id"], previous);
+        assert_eq!(body["input"].as_array().expect("input").len(), 1);
+        assert_eq!(body["input"][0]["content"][0]["text"], text);
+    }
     Ok(())
 }
 
@@ -5327,35 +5261,32 @@ fn stored_replay_expiry_is_exact() -> TestResult {
 }
 
 #[test]
-fn stateless_replay_uses_original_native_items() -> TestResult {
+fn stateless_replay_keeps_native_reasoning_through_wrap_up() -> TestResult {
     let fixture = stored_replay_fixture()?;
     let stateless = fixture.stateless_artifact()?;
-    let stateless_bridge = ResponsesArtifactReplayBridge::from_active_artifact(
-        &stateless,
-        &fixture.next_request,
-        operation_authority(
-            &fixture.next_request,
-            "responses-test-route",
-            ResponsesStoragePolicy::Stateless,
-        )?,
-        fixture.output_kind,
-        None,
-        None,
-        fixture.now,
-    )?;
-    let replayed = lower_responses_request(
-        &fixture.next_request,
-        ResponsesRequestConfig::new(
-            &fixture.protocol,
-            Some(&fixture.family),
-            &fixture.model,
+    for request in [&fixture.next_request, &fixture.wrap_up_request()?] {
+        let bridge = ResponsesArtifactReplayBridge::from_active_artifact(
+            &stateless,
+            request,
+            operation_authority(
+                request,
+                "responses-test-route",
+                ResponsesStoragePolicy::Stateless,
+            )?,
+            fixture.output_kind,
+            None,
+            None,
+            fixture.now,
+        )?;
+        let replayed = lower_in(
+            request,
             ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            Some(stateless_bridge.context()),
-        ),
-    )?;
-    assert_eq!(replayed.body()["input"][1]["id"], "reasoning-1");
-    assert_eq!(replayed.body()["input"][1]["type"], "reasoning");
-
+            Some(bridge.context()),
+        )?;
+        assert_eq!(replayed.body()["input"][1]["id"], "reasoning-1");
+        assert_eq!(replayed.body()["input"][1]["type"], "reasoning");
+        assert!(replayed.body().to_string().contains("encrypted-1"));
+    }
     Ok(())
 }
 
@@ -5383,39 +5314,6 @@ fn stateless_replay_refuses_foreign_route() -> TestResult {
         ))
     ));
 
-    Ok(())
-}
-
-#[test]
-fn stateless_wrap_up_retains_native_replay() -> TestResult {
-    let fixture = stored_replay_fixture()?;
-    let stateless = fixture.stateless_artifact()?;
-    let wrap_up_request = fixture.wrap_up_request()?;
-    let wrap_up = ResponsesArtifactReplayBridge::from_active_artifact(
-        &stateless,
-        &wrap_up_request,
-        operation_authority(
-            &wrap_up_request,
-            "responses-test-route",
-            ResponsesStoragePolicy::Stateless,
-        )?,
-        fixture.output_kind,
-        None,
-        None,
-        fixture.now,
-    )?;
-    let replayed_wrap_up = lower_responses_request(
-        &wrap_up_request,
-        ResponsesRequestConfig::new(
-            &fixture.protocol,
-            Some(&fixture.family),
-            &fixture.model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            Some(wrap_up.context()),
-        ),
-    )?;
-    assert_eq!(replayed_wrap_up.body()["input"][1]["id"], "reasoning-1");
-    assert!(replayed_wrap_up.body().to_string().contains("encrypted-1"));
     Ok(())
 }
 
