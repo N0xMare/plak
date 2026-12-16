@@ -3,7 +3,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -14,10 +14,8 @@ use hyper::body::Incoming;
 use hyper::client::conn::{http1, http2};
 use pool::{ConnectionSettings, IdleConnection, Pool, PoolKey, PoolScope, PoolUse};
 use rustls::ClientConfig;
-use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use tokio_rustls::client::TlsStream;
 
 use crate::transport::error::IoDetail;
 use crate::transport::observation::Observation;
@@ -43,14 +41,24 @@ use response::{request_error_kind, response_from_wire, response_wait_deadline, w
 
 #[cfg(test)]
 mod address_tests;
-#[cfg(feature = "fault-injection")]
-pub(in crate::transport) mod fault;
 pub(in crate::transport) mod pool;
 #[cfg(feature = "fault-injection")]
 mod test_dial;
 #[cfg(feature = "fault-injection")]
+pub use test_dial::FaultPlan;
+#[cfg(all(
+    test,
+    feature = "fault-injection",
+    feature = "gateway-client",
+    feature = "gateway-server"
+))]
 pub(in crate::transport) mod test_hop;
-#[cfg(not(feature = "fault-injection"))]
+#[cfg(not(all(
+    test,
+    feature = "fault-injection",
+    feature = "gateway-client",
+    feature = "gateway-server"
+)))]
 #[path = "native/test_hop_off.rs"]
 pub(in crate::transport) mod test_hop;
 #[cfg(test)]
@@ -130,9 +138,10 @@ pub struct Client {
     inner: Arc<ClientInner>,
     observer: Option<Arc<dyn ExchangeObserver>>,
     #[cfg(feature = "fault-injection")]
-    faults: Option<fault::FaultPlan>,
+    faults: Option<FaultPlan>,
 }
 
+#[derive(Clone)]
 struct ClientInner {
     limits: Limits,
     policy: TransportPolicy,
@@ -330,7 +339,7 @@ impl Client {
         Ok(Self {
             observer: None,
             #[cfg(feature = "fault-injection")]
-            faults: fault::from_env(),
+            faults: None,
             inner: Arc::new(ClientInner {
                 limits,
                 policy,
@@ -358,35 +367,10 @@ impl Client {
     /// Returns [`ConfigError`] when a limit is invalid.
     pub fn with_limits(&self, limits: Limits) -> Result<Self, ConfigError> {
         limits.validate()?;
-        let inner = &self.inner;
-        let behavior_identity = inner.trust_identity.map(|trust| {
-            transport_behavior_identity(
-                &limits,
-                inner.policy,
-                trust,
-                inner.pool.is_some(),
-                inner.address_policy,
-            )
-        });
-        Ok(Self {
-            observer: self.observer.clone(),
-            #[cfg(feature = "fault-injection")]
-            faults: self.faults.clone(),
-            inner: Arc::new(ClientInner {
-                limits,
-                policy: inner.policy,
-                trust_identity: inner.trust_identity,
-                behavior_identity,
-                tls_config: Arc::clone(&inner.tls_config),
-                pool: inner.pool.clone(),
-                credential_scope: inner.credential_scope,
-                address_policy: inner.address_policy,
-                resolver: inner.resolver.clone(),
-                connector: inner.connector.clone(),
-                dial: inner.dial.clone(),
-                relay: inner.relay.clone(),
-            }),
-        })
+        Ok(self.with_inner(|inner| {
+            inner.limits = limits;
+            inner.refresh_identity();
+        }))
     }
 
     /// Returns this client with `policy` deciding which resolved addresses a
@@ -401,34 +385,10 @@ impl Client {
     /// hop is checked. `None` races every resolved address.
     #[must_use]
     pub fn with_address_policy(&self, policy: Option<AddressPolicy>) -> Self {
-        let inner = &self.inner;
-        Self {
-            observer: self.observer.clone(),
-            #[cfg(feature = "fault-injection")]
-            faults: self.faults.clone(),
-            inner: Arc::new(ClientInner {
-                limits: inner.limits.clone(),
-                policy: inner.policy,
-                trust_identity: inner.trust_identity,
-                behavior_identity: inner.trust_identity.map(|trust| {
-                    transport_behavior_identity(
-                        &inner.limits,
-                        inner.policy,
-                        trust,
-                        inner.pool.is_some(),
-                        policy,
-                    )
-                }),
-                tls_config: Arc::clone(&inner.tls_config),
-                pool: inner.pool.clone(),
-                credential_scope: inner.credential_scope,
-                address_policy: policy,
-                resolver: inner.resolver.clone(),
-                connector: inner.connector.clone(),
-                dial: inner.dial.clone(),
-                relay: inner.relay.clone(),
-            }),
-        }
+        self.with_inner(|inner| {
+            inner.address_policy = policy;
+            inner.refresh_identity();
+        })
     }
 
     /// Returns the destination address policy, if one is installed.
@@ -439,30 +399,10 @@ impl Client {
 
     #[cfg(test)]
     fn with_resolver(&self, resolver: Resolver) -> Self {
-        let inner = &self.inner;
-        Self {
-            observer: self.observer.clone(),
-            #[cfg(feature = "fault-injection")]
-            faults: self.faults.clone(),
-            inner: Arc::new(ClientInner {
-                limits: inner.limits.clone(),
-                policy: inner.policy,
-                trust_identity: inner.trust_identity,
-                behavior_identity: inner.behavior_identity,
-                tls_config: Arc::clone(&inner.tls_config),
-                pool: inner.pool.clone(),
-                credential_scope: inner.credential_scope,
-                address_policy: inner.address_policy,
-                resolver,
-                connector: inner.connector.clone(),
-                dial: inner.dial.clone(),
-                relay: inner.relay.clone(),
-            }),
-        }
+        self.with_inner(|inner| inner.resolver = resolver)
     }
 
-    /// Returns a client with the same TLS, policy, limits, observer and fault
-    /// plan that keeps cleanly finished connections for reuse.
+    /// Keeps cleanly finished connections for reuse.
     ///
     /// Unless scoped by [`Self::with_credential_scope`], the pool belongs to
     /// this client and its derivatives. A connection
@@ -472,17 +412,9 @@ impl Client {
     #[must_use]
     pub fn pooled(&self) -> Self {
         self.with_inner(|inner| {
-            inner.behavior_identity = inner.trust_identity.map(|trust| {
-                transport_behavior_identity(
-                    &inner.limits,
-                    inner.policy,
-                    trust,
-                    true,
-                    inner.address_policy,
-                )
-            });
             inner.pool = Some(Arc::new(Pool::new(None)));
             inner.share_scoped_pool();
+            inner.refresh_identity();
         })
     }
 
@@ -538,29 +470,9 @@ impl Client {
         })
     }
 
-    #[allow(
-        dead_code,
-        reason = "the credential gateway relay client installs hooks"
-    )]
     fn with_inner(&self, change: impl FnOnce(&mut ClientInner)) -> Self {
-        let inner = &self.inner;
-        let mut next = ClientInner {
-            limits: inner.limits.clone(),
-            policy: inner.policy,
-            trust_identity: inner.trust_identity,
-            behavior_identity: inner.behavior_identity,
-            tls_config: Arc::clone(&inner.tls_config),
-            pool: inner.pool.clone(),
-            credential_scope: inner.credential_scope,
-            address_policy: inner.address_policy,
-            resolver: inner.resolver.clone(),
-            connector: inner.connector.clone(),
-            dial: inner.dial.clone(),
-            relay: inner.relay.clone(),
-        };
-        change(&mut next);
         let mut client = self.clone();
-        client.inner = Arc::new(next);
+        change(Arc::make_mut(&mut client.inner));
         client
     }
 
@@ -667,6 +579,18 @@ impl Client {
 }
 
 impl ClientInner {
+    fn refresh_identity(&mut self) {
+        self.behavior_identity = self.trust_identity.map(|trust| {
+            transport_behavior_identity(
+                &self.limits,
+                self.policy,
+                trust,
+                self.pool.is_some(),
+                self.address_policy,
+            )
+        });
+    }
+
     fn share_scoped_pool(&mut self) {
         if self.credential_scope.is_some()
             && self.pool.is_some()
@@ -763,32 +687,6 @@ impl fmt::Debug for Client {
     }
 }
 
-#[cfg(feature = "fault-injection")]
-impl Client {
-    /// Replaces the fault plan this client took from `PLAK_TEST_FAULTS`.
-    /// Repository tests only; see [`FaultPlan`](crate::transport::FaultPlan).
-    #[must_use]
-    pub fn with_faults(mut self, faults: Option<fault::FaultPlan>) -> Self {
-        self.faults = faults;
-        self
-    }
-
-    /// Selects which hop of the fault plan this client applies. A relaying
-    /// client always applies the plan's gateway-hop rules to its relay
-    /// requests, and a dialed hop is excluded from selection. Provider and
-    /// direct clients stay on
-    /// [`FaultHop::Upstream`](fault::FaultHop::Upstream). A direct client
-    /// placed on [`FaultHop::Gateway`](fault::FaultHop::Gateway) applies
-    /// hop-1 rules to that exchange.
-    #[must_use]
-    pub fn with_fault_hop(mut self, hop: fault::FaultHop) -> Self {
-        if let Some(plan) = self.faults.take() {
-            self.faults = Some(plan.with_hop(hop));
-        }
-        self
-    }
-}
-
 /// A bounded response head and pull-driven body.
 pub struct Response {
     status: StatusCode,
@@ -817,16 +715,13 @@ pub struct ResponseBody {
     bytes_seen: usize,
     pending: Option<Bytes>,
     terminal: bool,
-    #[cfg(feature = "fault-injection")]
-    fault: Option<Box<fault::StreamFault>>,
 }
 
 /// Where a response body's frames come from.
 enum BodySource {
     /// The HTTP connection this client opened.
     Wire(Incoming),
-    /// A credential gateway's relay frames.
-    /// Another exchange path's frames (a credential gateway relay).
+    /// Another exchange path's frames (a credential gateway relay or test peer).
     Hooked(Box<dyn FrameSource>),
     /// A hooked source dropped after its failure, which closes its exchange.
     Closed,
@@ -842,15 +737,8 @@ struct RequestProgress {
     http2: bool,
     consumed: AtomicBool,
     body_len: u64,
-    /// Bytes the TLS stream accepted while this exchange held the connection:
-    /// head, framing and body together, so it never undercounts what the peer
-    /// can hold.
-    accepted: AtomicU64,
-    head_match: AtomicU8,
-    head_end: OnceLock<u64>,
+    started: AtomicBool,
     wire_io: OnceLock<IoDetail>,
-    response_started: AtomicBool,
-    peer_rejected_record: AtomicBool,
     complete: OnceLock<Instant>,
     completed: Notify,
     write_clock: Mutex<Option<(Instant, Duration)>>,
@@ -860,12 +748,8 @@ impl RequestProgress {
     fn new(consumed: bool, http2: bool, body_len: u64) -> Self {
         Self {
             body_len,
-            accepted: AtomicU64::new(0),
-            head_match: AtomicU8::new(0),
-            head_end: OnceLock::new(),
+            started: AtomicBool::new(false),
             wire_io: OnceLock::new(),
-            response_started: AtomicBool::new(false),
-            peer_rejected_record: AtomicBool::new(false),
             http2,
             consumed: AtomicBool::new(consumed),
             complete: OnceLock::new(),
@@ -948,56 +832,16 @@ impl RequestProgress {
         self.complete.get().is_some()
     }
 
-    /// Whether the peer provably lacks part of the body. A successful flush
-    /// is not required evidence the other way: bytes handed to the socket may
-    /// all have arrived even when their flush was never observed. Only bytes
-    /// the stream never accepted cannot have arrived, so a failure with fewer
-    /// accepted bytes than the body alone left the request incomplete.
-    fn peer_lacks_body(&self) -> bool {
-        self.accepted.load(Ordering::Acquire) < self.body_len
-    }
-
-    fn accepted(&self) -> u64 {
-        self.accepted.load(Ordering::Acquire)
-    }
-
-    fn record_accepted(&self, bytes: usize) {
-        if bytes > 0 && !self.http2 {
-            self.record_write_progress();
-        }
-        self.accepted
-            .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::AcqRel);
-    }
-
-    fn record_io_error(&self, error: &std::io::Error, tls13: bool) {
-        let _ = self.wire_io.set(IoDetail::from_error(error));
-        // H1 never pipelines. Rustls 0.23 defers TLS 1.3 KeyUpdate replies
-        // until the next outgoing message, ahead of its request records.
-        // Post-request key-exhaustion KeyUpdate or close_notify requires about
-        // 2^24 records on one connection, unreachable in practice with the
-        // five-second pool idle bound.
-        // TLS 1.2 may send no_renegotiation after the request, so excludes
-        // this proof; H2 multiplexing does not establish it either.
-        if tls13
-            && !self.http2
-            && !self.response_started.load(Ordering::Acquire)
-            && matches!(
-                error
-                    .get_ref()
-                    .and_then(|error| error.downcast_ref::<rustls::Error>()),
-                Some(rustls::Error::AlertReceived(
-                    rustls::AlertDescription::BadRecordMac
-                ))
+    fn diagnose_failure(&self, failure: Failure) -> Failure {
+        failure
+            .with_request_body_bytes_written(
+                (!self.http2 && self.is_complete()).then_some(self.body_len),
             )
-        {
-            self.peer_rejected_record.store(true, Ordering::Release);
-        }
+            .with_io_fallback(self.wire_io.get())
     }
 }
 
-/// The progress of the exchange a connection currently carries. A pooled
-/// connection gets a new one for each exchange, so accepted-byte accounting
-/// and the flush that completes an HTTP/1.1 request stay per exchange.
+/// A pooled connection gets a fresh progress tracker for each exchange.
 struct ProgressSlot(Mutex<Arc<RequestProgress>>);
 
 impl ProgressSlot {
@@ -1021,57 +865,16 @@ struct RequestIo {
     slot: Arc<ProgressSlot>,
 }
 
-/// A connected byte stream: TLS for HTTPS origins, plain TCP for loopback
-/// HTTP origins.
-enum WireStream {
-    Tls(Box<TlsStream<TcpStream>>),
-    Plain(TcpStream),
-    #[cfg(test)]
-    Duplex(tokio::io::DuplexStream),
-    /// A stream another exchange path dialed (a credential gateway hop).
-    Dialed(Box<dyn DialedIo>),
-}
-
-impl RequestIo {
-    fn record_io_error(&mut self, error: &std::io::Error) {
-        let progress = self.slot.current();
-        let WireStream::Tls(stream) = &mut self.stream else {
-            progress.record_io_error(error, false);
-            return;
-        };
-        // A head and alert may share a socket read: Rustls can retain plaintext
-        // even when processing the later alert failed before Hyper saw it.
-        if stream
-            .get_mut()
-            .1
-            .reader()
-            .into_first_chunk()
-            .is_ok_and(|bytes| !bytes.is_empty())
-        {
-            progress.response_started.store(true, Ordering::Release);
-        }
-        progress.record_io_error(
-            error,
-            stream.get_ref().1.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3),
-        );
-    }
-}
+type WireStream = Box<dyn DialedIo>;
 
 struct RequestBody {
-    bytes: Option<Bytes>,
+    bytes: Bytes,
     progress: Arc<RequestProgress>,
-    length: u64,
 }
 
 impl RequestBody {
     fn new(bytes: Bytes, progress: Arc<RequestProgress>) -> Self {
-        let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let bytes = if bytes.is_empty() { None } else { Some(bytes) };
-        Self {
-            bytes,
-            progress,
-            length,
-        }
+        Self { bytes, progress }
     }
 }
 
@@ -1444,6 +1247,3 @@ fn fixed_phase_deadline(
     reason = "unit tests may assert with expect/unwrap"
 )]
 mod tests;
-
-#[cfg(test)]
-mod steady_write_tests;

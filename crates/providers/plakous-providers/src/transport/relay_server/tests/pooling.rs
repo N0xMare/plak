@@ -2,11 +2,12 @@ use super::{
     ACCOUNT, LOGICAL, Peer, RelayClient, RelayServer, SECOND_ORIGIN, Service, binding, body_chunks,
     control, endpoint, placeholder, read_request, relayed, request,
 };
+use crate::transport::native::test_hop::Fixture;
 use crate::transport::native::test_tls::{Endpoint, endpoint_with_versions};
 use crate::transport::relay::custodied_placeholder;
 use crate::transport::{
-    Client, ConnectionUse, ErrorKind, Failure, FaultPlan, HeaderValue, Limits, Origin, Phase,
-    Response, TransmissionFact, sensitive_header_value,
+    Client, ConnectionUse, ErrorKind, Failure, HeaderValue, Limits, Origin, Phase, Response,
+    TransmissionFact, sensitive_header_value,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -177,7 +178,7 @@ async fn an_aborted_stream_on_a_reused_socket_is_discarded() {
 #[tokio::test]
 async fn clean_close_and_truncated_responses_never_park_a_socket() {
     let peer = TlsPeer::start().await;
-    let server = peer.relay(Service::new(), peer.upstream().with_faults(None));
+    let server = peer.relay(Service::new(), peer.upstream());
     let client = via(&server);
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
     assert_eq!(server.inner.upstream_pool.idle_count(), 1);
@@ -304,8 +305,11 @@ async fn a_gateway_audits_upstream_eof_without_sending_diagnostics_to_the_caller
 #[tokio::test]
 async fn a_gateway_does_not_retry_an_injected_or_peer_failure_on_reuse() {
     let peer = TlsPeer::start().await;
-    let plan = FaultPlan::parse("nth=2,fault=reset,after-events=1").unwrap();
-    let client = via(&peer.relay(Service::new(), peer.upstream().with_faults(Some(plan))));
+    let upstream = peer.upstream().with_fixture(Fixture::UpstreamReset {
+        remaining: Arc::new(AtomicUsize::new(2)),
+        after_bytes: EVENT.len(),
+    });
+    let client = via(&peer.relay(Service::new(), upstream));
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
     let response = send(&client, LOGICAL, "/v1/x", placeholder(7))
         .await

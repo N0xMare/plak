@@ -3,13 +3,91 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+use std::time::Duration;
 
-use super::hooks::{HookFuture, Relay};
+use super::hooks::{FrameSource, HookFuture, Relay};
 use super::test_hop::HopFaults;
+use super::{BodySource, PoolUse, RequestParts};
 use crate::transport::{
-    Client, ErrorKind, ExchangeControl, Failure, Limits, Origin, Phase, Request, Response,
+    Bytes, Client, ErrorKind, ExchangeControl, Failure, Limits, Origin, Phase, Request, Response,
     TransmissionFact,
 };
+
+/// One explicit interruption for the repository's custody and gateway tests.
+#[derive(Clone)]
+pub struct FaultPlan {
+    path: Option<String>,
+    pub(super) point: Point,
+}
+
+#[derive(Clone)]
+pub(super) enum Point {
+    Connect,
+    Hang(Duration),
+    Stall(Duration),
+    #[cfg(all(test, feature = "gateway-client", feature = "gateway-server"))]
+    Relay(super::test_hop::Fixture),
+}
+
+impl FaultPlan {
+    /// Select a single fixture, never an environment or process-wide plan.
+    ///
+    /// # Errors
+    /// Returns an error for unknown fixtures.
+    pub fn parse(spec: &str) -> Result<Self, &'static str> {
+        let (path, spec) = match spec.strip_prefix("path=") {
+            Some(route) => {
+                let (path, rest) = route.split_once(',').ok_or("missing interruption")?;
+                (Some(path.to_owned()), rest)
+            }
+            None => (None, spec),
+        };
+        let seconds = |value: &str| {
+            value
+                .parse()
+                .map(Duration::from_secs)
+                .map_err(|_| "invalid duration")
+        };
+        let point = if spec == "fault=connect" {
+            Point::Connect
+        } else if let Some(delay) = spec.strip_prefix("fault=hang,seconds=") {
+            Point::Hang(seconds(delay)?)
+        } else if let Some(delay) = spec.strip_prefix("fault=stall,after-bytes=0,seconds=") {
+            Point::Stall(seconds(delay)?)
+        } else {
+            return Err("unknown interruption");
+        };
+        Ok(Self { path, point })
+    }
+}
+
+struct DelayedBody {
+    source: BodySource,
+    delay: Option<Duration>,
+}
+
+impl FrameSource for DelayedBody {
+    fn requires_end(&self) -> bool {
+        false
+    }
+
+    fn cancel(&mut self) -> HookFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn frame(&mut self) -> HookFuture<'_, Option<Result<http_body::Frame<Bytes>, ErrorKind>>> {
+        Box::pin(async move {
+            if let Some(delay) = self.delay {
+                tokio::time::sleep(delay).await;
+                self.delay = None;
+            }
+            self.source
+                .frame()
+                .await
+                .map(|frame| frame.map_err(|_| ErrorKind::Protocol))
+        })
+    }
+}
 
 struct DialOverride {
     logical: Origin,
@@ -54,6 +132,75 @@ impl Relay for DialOverride {
 }
 
 impl Client {
+    /// Install a per-client interruption for repository tests only.
+    #[must_use]
+    pub fn with_faults(mut self, faults: Option<FaultPlan>) -> Self {
+        self.faults = faults;
+        self
+    }
+
+    #[cfg(all(test, feature = "gateway-client", feature = "gateway-server"))]
+    pub(in crate::transport) fn with_fixture(self, fixture: super::test_hop::Fixture) -> Self {
+        let point = match fixture {
+            super::test_hop::Fixture::UpstreamConnect => Point::Connect,
+            other => Point::Relay(other),
+        };
+        self.with_faults(Some(FaultPlan { path: None, point }))
+    }
+
+    pub(super) async fn dispatch_fixture(
+        &self,
+        mut parts: RequestParts,
+        control: &ExchangeControl,
+        pool: Option<PoolUse<'_>>,
+    ) -> Result<Response, Failure> {
+        let path = parts.path_and_query.as_str();
+        if let Some(origin) = gateway_oauth_fixture(&parts.origin, &parts.method, path)? {
+            parts.origin = origin;
+            return self.dispatch(&parts, control, pool).await;
+        }
+        if let Some(origin) = gateway_api_fixture(&parts.origin, &parts.method, path)? {
+            parts.origin = origin;
+        }
+        let Some(plan) = self
+            .faults
+            .as_ref()
+            .filter(|plan| plan.path.as_deref().is_none_or(|p| p == path))
+        else {
+            return self.dispatch(&parts, control, pool).await;
+        };
+        match &plan.point {
+            Point::Connect => {
+                Err(
+                    Failure::new(Phase::Connect, TransmissionFact::NotStarted, ErrorKind::Io)
+                        .with_io_cause(&std::io::ErrorKind::ConnectionRefused.into()),
+                )
+            }
+            Point::Hang(delay) => {
+                let kind = tokio::select! {
+                    () = control.cancellation().cancelled() => ErrorKind::Cancelled,
+                    () = tokio::time::sleep_until(super::phase_deadline(control.deadline(), *delay)) => ErrorKind::DeadlineExceeded,
+                };
+                Err(Failure::new(
+                    Phase::Connect,
+                    TransmissionFact::NotStarted,
+                    kind,
+                ))
+            }
+            Point::Stall(delay) => {
+                let mut response = self.dispatch(&parts, control, None).await?;
+                let source = std::mem::replace(&mut response.body.incoming, BodySource::Closed);
+                response.body.incoming = BodySource::Hooked(Box::new(DelayedBody {
+                    source,
+                    delay: Some(*delay),
+                }));
+                Ok(response)
+            }
+            #[cfg(all(test, feature = "gateway-client", feature = "gateway-server"))]
+            Point::Relay(fixture) => fixture.upstream(self, &parts, control, pool).await,
+        }
+    }
+
     /// Repository tests only: a client sending through `upstream` that dials
     /// `logical` at `dial` instead, so a route bound to a production origin
     /// reaches a loopback fixture exactly as a relay with the same override.
@@ -101,7 +248,7 @@ pub(super) fn gateway_api_fixture(
 }
 
 fn loopback_fixture(variable: &str) -> Result<Option<Origin>, Failure> {
-    let Some(port) = super::fault::read_env(variable) else {
+    let Ok(port) = std::env::var(variable) else {
         return Ok(None);
     };
     port.parse()

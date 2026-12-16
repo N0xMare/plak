@@ -129,16 +129,12 @@ impl ResponseBody {
         {
             return Some(Err(self.fail(ErrorKind::DeadlineExceeded).await));
         }
-        #[cfg(feature = "fault-injection")]
-        if let Some(ended) = self.injected_stream_fault().await {
-            return ended;
-        }
         if let Some(mut pending) = self.pending.take() {
             if pending.len() > self.limits.max_response_chunk_bytes {
                 let remainder = pending.split_off(self.limits.max_response_chunk_bytes);
                 self.pending = Some(remainder);
             }
-            return Some(Ok(self.delivered(pending)));
+            return Some(Ok(pending));
         }
         loop {
             let deadline = body_pull_deadline(&self.control, self.limits.response_body_timeout);
@@ -171,7 +167,7 @@ impl ResponseBody {
                             let remainder = data.split_off(self.limits.max_response_chunk_bytes);
                             self.pending = Some(remainder);
                         }
-                        return Some(Ok(self.delivered(data)));
+                        return Some(Ok(data));
                     }
                     Err(frame) => match frame.into_trailers() {
                         Ok(trailers) => {
@@ -274,12 +270,8 @@ impl ResponseBody {
 
     /// Whether a clean end may return the connection to its pool: the
     /// request went out whole, so no part of it is still being sent, and the
-    /// exchange was neither cancelled nor fault-injected.
+    /// exchange was not cancelled.
     fn may_keep_connection(&self) -> bool {
-        #[cfg(feature = "fault-injection")]
-        if self.fault.is_some() {
-            return false;
-        }
         self.reuse
             .as_ref()
             .is_some_and(|reuse| reuse.slot.current().is_complete())
@@ -404,62 +396,6 @@ impl ResponseBody {
                 since: Instant::now(),
             },
         );
-    }
-
-    #[cfg(not(feature = "fault-injection"))]
-    #[allow(
-        clippy::unused_self,
-        reason = "the fault-injection build inspects the chunk"
-    )]
-    fn delivered(&mut self, data: Bytes) -> Bytes {
-        data
-    }
-
-    /// Counts a chunk against the stream fault and cuts it at the threshold.
-    /// A stall keeps the bytes past the cut for after the pause.
-    #[cfg(feature = "fault-injection")]
-    fn delivered(&mut self, mut data: Bytes) -> Bytes {
-        let Some(fault) = self.fault.as_mut() else {
-            return data;
-        };
-        if let Some(cut) = fault.cut_point(&data) {
-            let rest = data.split_off(cut);
-            if fault.keeps_remainder() && !rest.is_empty() {
-                self.pending = Some(match self.pending.take() {
-                    Some(pending) => [rest, pending].concat().into(),
-                    None => rest,
-                });
-            }
-        }
-        data
-    }
-
-    /// Applies a due stream fault: the same terminal a reset connection or a
-    /// clean end of body produces, or a pause the body deadlines still bound.
-    #[cfg(feature = "fault-injection")]
-    async fn injected_stream_fault(&mut self) -> Option<Option<Result<PublicBytes, Failure>>> {
-        match self.fault.as_mut()?.due()? {
-            super::fault::StreamAction::Reset => {
-                Some(Some(Err(self.fail(ErrorKind::Protocol).await)))
-            }
-            super::fault::StreamAction::Eof => {
-                self.terminal = true;
-                Some(self.finish_clean_eof().await)
-            }
-            super::fault::StreamAction::Stall(pause) => {
-                let deadline = body_pull_deadline(&self.control, self.limits.response_body_timeout);
-                let cancellation = self.control.cancellation().clone();
-                tokio::select! {
-                    () = cancellation.cancelled() => {
-                        Some(Some(Err(self.fail(ErrorKind::Cancelled).await)))
-                    }
-                    () = tokio::time::sleep_until(deadline) => {
-                        Some(Some(Err(self.fail(ErrorKind::DeadlineExceeded).await)))
-                    }
-                    () = tokio::time::sleep(pause) => None,
-                }
-            }
-        }
     }
 
     async fn fail(&mut self, kind: ErrorKind) -> Failure {
@@ -597,18 +533,13 @@ where
                         } else {
                             Phase::RequestWriteOrResponseHead
                         };
-                        let transmission = if progress.peer_lacks_body() {
-                            TransmissionFact::RequestIncomplete
-                        } else {
+                        let transmission = if progress.consumed.load(Ordering::Acquire) {
                             TransmissionFact::MayHaveTransmitted
-                        };
-                        let failure = Failure::new(phase, transmission, ErrorKind::Protocol)
-                            .with_protocol_cause(&error);
-                        Err(if progress.peer_rejected_record.load(Ordering::Acquire) {
-                            failure.with_peer_rejected_record()
                         } else {
-                            failure
-                        })
+                            TransmissionFact::RequestIncomplete
+                        };
+                        Err(Failure::new(phase, transmission, ErrorKind::Protocol)
+                            .with_protocol_cause(&error))
                     }
                 }
             }
@@ -709,8 +640,6 @@ impl ResponseBody {
             bytes_seen: 0,
             pending: None,
             terminal: false,
-            #[cfg(feature = "fault-injection")]
-            fault: None,
         }
     }
 }
@@ -747,7 +676,7 @@ pub(super) enum SourceError {
 
 impl BodySource {
     /// The next body frame. Cancel-safe: nothing is consumed unless returned.
-    async fn frame(&mut self) -> Option<Result<http_body::Frame<Bytes>, SourceError>> {
+    pub(super) async fn frame(&mut self) -> Option<Result<http_body::Frame<Bytes>, SourceError>> {
         match self {
             Self::Wire(incoming) => incoming
                 .frame()

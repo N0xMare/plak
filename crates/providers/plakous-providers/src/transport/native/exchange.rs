@@ -1,6 +1,7 @@
 //! The private request path of `Client`: execution, dispatch, connect and exchange.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use http::Request as WireRequest;
@@ -49,37 +50,6 @@ impl Client {
                 .await;
         }
         let (origin, method, path_and_query, headers, body) = request.into_parts();
-        #[cfg(feature = "fault-injection")]
-        let (origin, control, stream_fault) = if self.inner.dial.is_some() {
-            // A dialed hop (the gateway socket) is not a fault-selection site.
-            (origin, control, None)
-        } else if let Some(fixture) =
-            super::test_dial::gateway_oauth_fixture(&origin, &method, path_and_query.as_str())?
-        {
-            (fixture, control, None)
-        } else {
-            match super::fault::apply(
-                self.faults.as_ref(),
-                origin.host(),
-                path_and_query.as_str(),
-                control,
-                &self.inner.limits,
-            )
-            .await?
-            {
-                super::fault::Applied::Done(response) => return Ok(*response),
-                super::fault::Applied::Continue(control, fault) => (
-                    super::test_dial::gateway_api_fixture(
-                        &origin,
-                        &method,
-                        path_and_query.as_str(),
-                    )?
-                    .unwrap_or(origin),
-                    control,
-                    fault,
-                ),
-            }
-        };
         let parts = RequestParts {
             origin,
             method,
@@ -87,16 +57,11 @@ impl Client {
             headers: headers.into_inner(),
             body,
         };
-        #[cfg_attr(
-            not(feature = "fault-injection"),
-            allow(unused_mut, reason = "set only by faults")
-        )]
-        let mut response = self.dispatch(&parts, &control, pool).await?;
         #[cfg(feature = "fault-injection")]
-        {
-            response.body.fault = stream_fault;
+        if self.inner.dial.is_none() {
+            return self.dispatch_fixture(parts, &control, pool).await;
         }
-        Ok(response)
+        self.dispatch(&parts, &control, pool).await
     }
 
     /// Validates the request; a direct exchange also refuses any custodied
@@ -117,7 +82,7 @@ impl Client {
 
     /// Sends the request on an idle pooled connection when there is one,
     /// replacing that once with a fresh connection when it proves stale.
-    async fn dispatch(
+    pub(super) async fn dispatch(
         &self,
         parts: &RequestParts,
         control: &ExchangeControl,
@@ -205,7 +170,7 @@ impl Client {
                 TransmissionFact::NotStarted,
             )
             .await?;
-            return Ok((WireStream::Dialed(stream), WireProtocol::Http1));
+            return Ok((stream, WireProtocol::Http1));
         }
         let resolver = self.inner.resolver.clone();
         let policy = self.inner.address_policy;
@@ -233,7 +198,7 @@ impl Client {
         )
         .await?;
         if origin.is_plain_http() {
-            return Ok((WireStream::Plain(stream), WireProtocol::Http1));
+            return Ok((Box::new(stream), WireProtocol::Http1));
         }
 
         let server_name = ServerName::try_from(origin.host().to_owned())
@@ -267,7 +232,7 @@ impl Client {
                 ));
             }
         };
-        Ok((WireStream::Tls(Box::new(tls_stream)), protocol))
+        Ok((Box::new(tls_stream), protocol))
     }
 
     async fn connect(
@@ -276,8 +241,6 @@ impl Client {
         control: &ExchangeControl,
     ) -> Result<Live, Failure> {
         let (stream, protocol) = self.connect_stream(&parts.origin, control).await?;
-        // A fresh exchange's progress also counts the HTTP/2 preface and
-        // settings the handshake writes.
         let progress = parts.progress(protocol);
         let slot = ProgressSlot::new(Arc::clone(&progress));
         let wire_slot = Arc::clone(&slot);
@@ -383,7 +346,7 @@ impl Client {
             Err(failure)
                 if connection_use == ConnectionUse::Reused
                     && failure.kind() == ErrorKind::Protocol
-                    && progress.accepted() == 0 =>
+                    && !progress.started.load(Ordering::Acquire) =>
             {
                 return Err(Exchanged::Stale(failure));
             }

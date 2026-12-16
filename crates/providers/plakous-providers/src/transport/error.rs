@@ -30,10 +30,7 @@ pub enum Phase {
 pub enum TransmissionFact {
     /// No HTTP request bytes were submitted to the connection.
     NotStarted,
-    /// Request bytes may have reached the peer, but the peer cannot hold the
-    /// complete request: bytes remained local, or an HTTP/1.1 peer rejected a
-    /// TLS record with `bad_record_mac` before any response byte. This is as replay-safe as
-    /// [`TransmissionFact::NotStarted`].
+    /// Part of the request remained local, so the peer cannot hold it whole.
     RequestIncomplete,
     /// The whole request may have reached the peer.
     MayHaveTransmitted,
@@ -411,7 +408,7 @@ impl Failure {
 
     /// Hyper can report only that its response channel closed. Preserve the
     /// stream's own observation in that case, without replacing a specific
-    /// HTTP/2 reason, parse error, or the TLS record-rejection proof.
+    /// HTTP/2 reason or parse error.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::transport) fn with_io_fallback(self, observed: Option<&IoDetail>) -> Self {
         if self.kind == ErrorKind::Protocol
@@ -425,14 +422,6 @@ impl Failure {
         {
             return self.with_io_detail(io);
         }
-        self
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(in crate::transport) const fn with_peer_rejected_record(mut self) -> Self {
-        self.transmission = TransmissionFact::RequestIncomplete;
-        self.cause = Some("peer_rejected_record");
-        self.tls = Some(TlsCause::AlertReceived(20));
         self
     }
 
@@ -478,10 +467,8 @@ impl Failure {
         self
     }
 
-    /// HTTP/1.1 request body bytes confirmed accepted by the transport, not
-    /// including the head. This does not measure bytes received by the peer.
-    /// Reports zero when the request did not start. Otherwise `None` means
-    /// there was no measurement (including on HTTP/2).
+    /// Body size for a flushed HTTP/1.1 request, or zero if it never started.
+    /// Partial writes and HTTP/2 are not measured. This is not a peer receipt.
     #[must_use]
     pub const fn request_body_bytes_written(self) -> Option<u64> {
         match (self.request_body_bytes_written, self.transmission) {

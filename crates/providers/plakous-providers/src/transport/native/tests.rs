@@ -22,7 +22,7 @@ async fn steady_h1_and_h2_progress_outlives_whole_write_budget() {
                 let mut cx = Context::from_waker(Waker::noop());
                 assert!(Pin::new(&mut body).poll_frame(&mut cx).is_ready());
             } else {
-                progress.record_accepted(16 * 1024);
+                progress.record_write_progress();
             }
             let (deadline, _) = progress.response_deadline(absolute, &limits);
             assert!(deadline > tokio::time::Instant::now());
@@ -57,21 +57,13 @@ async fn late_progress_and_flush_cannot_revive_idle_write() {
         let absolute = (start + Duration::from_secs(5)).into_std();
         progress.start_write_clock(limits.request_write_idle_timeout);
         tokio::time::advance(Duration::from_millis(60)).await;
-        if http2 {
-            progress.record_write_progress();
-        } else {
-            progress.record_accepted(10);
-        }
+        progress.record_write_progress();
         let mut waiter_limits = limits.clone();
         waiter_limits.request_write_idle_timeout = Duration::from_secs(5);
         let expected = progress.response_deadline(absolute, &waiter_limits);
         assert_eq!(expected.0, start + Duration::from_millis(160));
         tokio::time::advance(Duration::from_millis(101)).await;
-        if http2 {
-            progress.record_write_progress();
-        } else {
-            progress.record_accepted(10);
-        }
+        progress.record_write_progress();
         progress.mark_consumed();
         progress.mark_complete();
         assert_eq!(
@@ -102,11 +94,7 @@ async fn absolute_deadline_caps_steady_h1_and_h2_write() {
         progress.start_write_clock(limits.request_write_idle_timeout);
         for _ in 0..3 {
             tokio::time::advance(Duration::from_millis(60)).await;
-            if http2 {
-                progress.record_write_progress();
-            } else {
-                progress.record_accepted(10);
-            }
+            progress.record_write_progress();
         }
         assert_eq!(
             progress.response_deadline(absolute, &limits).0.into_std(),
@@ -147,11 +135,7 @@ async fn stalled_and_absolute_write_failures_keep_phase_and_transmission() {
             tokio::task::yield_now().await;
             for _ in 0..2 {
                 tokio::time::advance(Duration::from_millis(60)).await;
-                if http2 {
-                    writer.record_write_progress();
-                } else {
-                    writer.record_accepted(10);
-                }
+                writer.record_write_progress();
             }
             let failure = waiting.await.unwrap().err().unwrap();
             assert_eq!(

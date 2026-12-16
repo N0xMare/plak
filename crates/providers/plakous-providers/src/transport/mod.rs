@@ -75,9 +75,7 @@ pub use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 pub use limits::{Limits, STREAMING_IDLE_TIMEOUT};
 #[cfg(feature = "fault-injection")]
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::fault::{
-    FAULTS_ENV, FaultHop, FaultPlacement, FaultPlan, FaultSpecError, PLAK_TEST_GATEWAY,
-};
+pub use native::FaultPlan;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
     Client, Response, ResponseBody, TlsConfigIdentity, TransportBehaviorIdentity, TransportPolicy,

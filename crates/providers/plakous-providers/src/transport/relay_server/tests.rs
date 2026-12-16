@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
 use super::{GatewayService, Injection, Peer, RelayServer, ServiceFuture};
+use crate::transport::native::test_hop::Fixture;
 use crate::transport::relay::{
     GatewayEndpoint, InMemoryGateway, RelayCallError, RelayClient, custodied_placeholder,
 };
@@ -1405,18 +1406,17 @@ async fn draining_flushes_an_accepted_reply_and_closes_the_connection() {
 #[tokio::test]
 async fn upstream_faults_apply_to_the_gateway_upstream_hop_only() {
     let fixture = upstream(Script::Reply(ok_reply("text/plain", b"x"))).await;
-    // The plan names the dialed fixture host, as the gateway's own upstream
-    // client sees it; the relaying client applies no plan of its own.
-    let faults =
-        crate::transport::FaultPlan::parse("host=127.0.0.1,fault=429,retry-after=5").unwrap();
-    let upstream_client = Client::new_http1(Limits::default())
-        .unwrap()
-        .with_faults(Some(faults));
+    // Only the gateway's upstream client sees the dialed fixture host.
+    let upstream_client =
+        Client::new_http1(Limits::default())
+            .unwrap()
+            .with_fixture(Fixture::Throttle(
+                "127.0.0.1",
+                HeaderValue::from_static("5"),
+            ));
     let relaying = Client::new_http1(Limits::default())
         .unwrap()
-        .with_faults(Some(
-            crate::transport::FaultPlan::parse("fault=connect").unwrap(),
-        ))
+        .with_fixture(Fixture::UpstreamConnect)
         .with_relay(Arc::new(
             RelayClient::new(
                 gateway_with(Service::new(), &fixture, Peer::InProcess, upstream_client),
@@ -1501,11 +1501,11 @@ async fn a_head_the_frames_cannot_carry_is_a_gateway_failure_not_an_abandonment(
     );
 }
 
-/// A relaying client whose plan is `plan`, through a real gateway.
-fn faulty(plan: &str, service: Arc<Service>, fixture: &Upstream) -> Client {
+/// A relaying client through a real gateway, with one interruption.
+fn faulty(fault: Fixture, service: Arc<Service>, fixture: &Upstream) -> Client {
     Client::new_http1(Limits::default())
         .unwrap()
-        .with_faults(Some(crate::transport::FaultPlan::parse(plan).unwrap()))
+        .with_fixture(fault)
         .with_relay(Arc::new(
             RelayClient::new(gateway(service, fixture, Peer::InProcess), None).unwrap(),
         ))
@@ -1524,55 +1524,52 @@ async fn gateway_hop_faults_before_the_send_are_unsent_upstream() {
     let fixture = upstream(Script::Reply(ok_reply("text/plain", b"ok"))).await;
     // Unsent before the gateway holds the request, or refused in its place:
     // nothing reaches upstream.
-    for (plan, phase, kind, cause) in [
+    for (fault, phase, kind, cause) in [
+        (Fixture::Connect, Phase::Connect, ErrorKind::Io, None),
         (
-            "hop=gateway,fault=connect",
-            Phase::Connect,
-            ErrorKind::Io,
-            None,
-        ),
-        (
-            "hop=gateway,fault=write-reset",
+            Fixture::WriteReset,
             Phase::RequestWriteOrResponseHead,
             ErrorKind::Protocol,
             None,
         ),
         (
-            "hop=gateway,fault=gateway-refusal=busy,retry-after-ms=5",
+            Fixture::Refusal(GatewayRefusal::Busy { retry_after_ms: 5 }),
             Phase::Connect,
             ErrorKind::Io,
             Some("gateway_busy"),
         ),
         (
-            "hop=gateway,fault=gateway-refusal=internal",
+            Fixture::Refusal(GatewayRefusal::Internal {}),
             Phase::RequestWrite,
             ErrorKind::InvalidResponse,
             Some("gateway_internal"),
         ),
         (
-            "hop=gateway,fault=gateway-refusal=account_disabled",
+            Fixture::Refusal(GatewayRefusal::AccountDisabled {}),
             Phase::RequestWrite,
             ErrorKind::InvalidResponse,
             Some("gateway_account_disabled"),
         ),
         (
-            "hop=gateway,fault=gateway-refusal=credential_not_ready,credential-status=refreshing",
+            Fixture::Refusal(GatewayRefusal::CredentialNotReady {
+                status: CredentialStatus::Refreshing,
+            }),
             Phase::RequestWrite,
             ErrorKind::InvalidResponse,
             Some("gateway_credential_not_ready"),
         ),
     ] {
-        let failure = faulty(plan, Service::new(), &fixture)
+        let failure = faulty(fault.clone(), Service::new(), &fixture)
             .execute(logical_request(), control())
             .await
             .unwrap_err();
         assert_eq!(
             (failure.phase(), failure.transmission(), failure.kind()),
             (phase, TransmissionFact::NotStarted, kind),
-            "{plan}"
+            "{fault:?}"
         );
         if cause.is_some() {
-            assert_eq!(failure.cause(), cause, "{plan}");
+            assert_eq!(failure.cause(), cause, "{fault:?}");
         }
     }
     assert_eq!(fixture.accepted.load(Ordering::SeqCst), 0);
@@ -1583,7 +1580,7 @@ async fn gateway_hop_faults_after_the_send_may_have_transmitted() {
     let fixture = upstream(Script::Reply(ok_reply("text/plain", b"ok"))).await;
     // A status in the gateway's place carries no refusal marker: the
     // request may have been sent.
-    let failure = faulty("hop=gateway,fault=503", Service::new(), &fixture)
+    let failure = faulty(Fixture::Unmarked, Service::new(), &fixture)
         .execute(logical_request(), control())
         .await
         .unwrap_err();
@@ -1592,14 +1589,10 @@ async fn gateway_hop_faults_after_the_send_may_have_transmitted() {
     assert_eq!(fixture.accepted.load(Ordering::SeqCst), 0);
 
     // Lost before the relayed head: sent, outcome unknown.
-    let failure = faulty(
-        "hop=gateway,fault=relay-lost=before-head",
-        Service::new(),
-        &fixture,
-    )
-    .execute(logical_request(), control())
-    .await
-    .unwrap_err();
+    let failure = faulty(Fixture::BeforeHead, Service::new(), &fixture)
+        .execute(logical_request(), control())
+        .await
+        .unwrap_err();
     assert_eq!(
         (failure.phase(), failure.transmission(), failure.kind()),
         (
@@ -1612,14 +1605,10 @@ async fn gateway_hop_faults_after_the_send_may_have_transmitted() {
 
     // Lost after the relayed head: the upstream head arrives, then the body
     // breaks after possible transmission.
-    let response = faulty(
-        "hop=gateway,fault=relay-lost=after-head",
-        Service::new(),
-        &fixture,
-    )
-    .execute(logical_request(), control())
-    .await
-    .unwrap();
+    let response = faulty(Fixture::AfterHead, Service::new(), &fixture)
+        .execute(logical_request(), control())
+        .await
+        .unwrap();
     assert_eq!(response.status().as_u16(), 200);
     let failure = body_chunks(response).await.unwrap_err();
     assert_eq!(
@@ -1628,14 +1617,10 @@ async fn gateway_hop_faults_after_the_send_may_have_transmitted() {
     );
 
     // A stream fault cuts the relayed body.
-    let response = faulty(
-        "hop=gateway,fault=reset,after-bytes=1",
-        Service::new(),
-        &fixture,
-    )
-    .execute(logical_request(), control())
-    .await
-    .unwrap();
+    let response = faulty(Fixture::Reset(1), Service::new(), &fixture)
+        .execute(logical_request(), control())
+        .await
+        .unwrap();
     let mut body = response.into_body();
     assert_eq!(
         body.next_chunk().await.unwrap().unwrap().as_ref(),
@@ -1649,7 +1634,7 @@ async fn gateway_hop_faults_after_the_send_may_have_transmitted() {
     let service = Service::new();
     service.moves_per_inject.store(1, Ordering::SeqCst);
     let before = fixture.accepted.load(Ordering::SeqCst);
-    let response = faulty("fault=connect", service, &fixture)
+    let response = faulty(Fixture::UpstreamConnect, service, &fixture)
         .execute(logical_request(), control())
         .await
         .unwrap();

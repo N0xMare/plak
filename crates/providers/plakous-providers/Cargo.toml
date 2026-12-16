@@ -133,11 +133,6 @@ uuid.workspace = true
 workspace = true
 
 [[test]]
-name = "http-faults"
-path = "tests/http/faults.rs"
-required-features = ["transport", "fault-injection"]
-
-[[test]]
 name = "http-tls-integrity"
 path = "tests/http/tls_integrity.rs"
 required-features = ["transport"]

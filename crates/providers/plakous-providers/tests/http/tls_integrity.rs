@@ -1,7 +1,6 @@
 //! Large request bodies through a TLS peer that reads slowly.
 //!
-//! The peer authenticates every record (Rustls answers a record it cannot
-//! authenticate with alert 20, `bad_record_mac`) and checks every body byte
+//! The peer authenticates every record and checks every body byte
 //! against a position- and request-dependent pattern, so a corrupted, lost,
 //! duplicated or reordered record or plaintext byte fails the test. Uploads
 //! run on fresh and reused pooled connections, with and without an observer,
@@ -10,10 +9,8 @@
 
 use std::error::Error;
 use std::io;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use plakous_providers::transport::{
@@ -22,13 +19,13 @@ use plakous_providers::transport::{
     Request, StatusCode,
 };
 use rcgen::{CertifiedKey, generate_simple_self_signed};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
-use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 type TestError = Box<dyn Error + Send + Sync>;
 type TestResult<T = ()> = Result<T, TestError>;
@@ -701,100 +698,5 @@ async fn tls_integrity_reproducer_matrix() -> TestResult {
         "reproducer matrix: {exchanges} complete exchanges, {reused} on reused connections, \
          {interrupted} interrupted mid-write, 0 corrupt"
     );
-    Ok(())
-}
-
-/// Flips one ciphertext byte after `at` bytes, as a corrupting write path
-/// would.
-struct FlipOneByte {
-    inner: TcpStream,
-    written: usize,
-    at: usize,
-}
-
-impl AsyncRead for FlipOneByte {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for FlipOneByte {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let start = self.written;
-        let result = if (start..start + buf.len()).contains(&self.at) {
-            let mut copy = buf.to_vec();
-            copy[self.at - start] ^= 0x01;
-            Pin::new(&mut self.inner).poll_write(cx, &copy)
-        } else {
-            Pin::new(&mut self.inner).poll_write(cx, buf)
-        };
-        if let Poll::Ready(Ok(written)) = result {
-            self.written += written;
-        }
-        result
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
-/// Positive control: one flipped ciphertext bit mid-body makes this peer
-/// reject the record with `bad_record_mac`, which the writer receives as
-/// alert 20, the production signature.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_peer_rejects_a_corrupted_record_with_bad_record_mac() -> TestResult {
-    let server = Server::start(Peer {
-        pace: Pace::Bursts,
-        key_update: false,
-    })?;
-    let address = server.origin.binding_authority().to_owned();
-    let tcp = TcpStream::connect(address.as_str()).await?;
-    let corrupting = FlipOneByte {
-        inner: tcp,
-        written: 0,
-        at: 300 * KIB,
-    };
-    let mut tls = TlsConnector::from(Arc::new(server.client.clone()))
-        .connect(ServerName::try_from("127.0.0.1")?, corrupting)
-        .await?;
-    let length = MIB;
-    let head =
-        format!("POST /upload/7 HTTP/1.1\r\nhost: {address}\r\ncontent-length: {length}\r\n\r\n");
-    let written = async {
-        tls.write_all(head.as_bytes()).await?;
-        tls.write_all(&body(7, length)).await?;
-        tls.flush().await?;
-        let mut response = Vec::new();
-        tls.read_to_end(&mut response).await
-    }
-    .await;
-    let error = written.err().ok_or("the corrupted upload succeeded")?;
-    let alert = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>());
-    assert!(
-        matches!(
-            alert,
-            Some(rustls::Error::AlertReceived(
-                rustls::AlertDescription::BadRecordMac
-            ))
-        ),
-        "{error:?}"
-    );
-    let ended = server.ended(1).await?;
-    assert_eq!(ended, vec!["Tls(\"DecryptError\")".to_owned()]);
     Ok(())
 }

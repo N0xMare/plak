@@ -88,13 +88,6 @@ pub(super) fn manager_with_client(path: PathBuf, client: Client) -> ClaudeNative
 pub(super) async fn local_peer(
     responses: Vec<Vec<u8>>,
 ) -> (Client, Origin, JoinHandle<Vec<Vec<u8>>>) {
-    local_peer_with_first_response_gate(responses, None).await
-}
-
-pub(super) async fn local_peer_with_first_response_gate(
-    responses: Vec<Vec<u8>>,
-    gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
-) -> (Client, Origin, JoinHandle<Vec<Vec<u8>>>) {
     let TestEndpoint {
         client,
         listener,
@@ -104,16 +97,10 @@ pub(super) async fn local_peer_with_first_response_gate(
     let origin = Origin::parse(&origin).unwrap();
     let peer = tokio::spawn(async move {
         let mut requests = Vec::new();
-        for (index, response) in responses.into_iter().enumerate() {
+        for response in responses {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = acceptor.accept(stream).await.unwrap();
             requests.push(read_request(&mut stream).await.unwrap());
-            if index == 0
-                && let Some((observed, release)) = &gate
-            {
-                observed.notify_one();
-                release.notified().await;
-            }
             if response.is_empty() {
                 // Read the request, then drop TLS without `close_notify`.
                 drop(stream);
@@ -1693,107 +1680,6 @@ async fn production_oauth_turn_refreshes_after_local_401_with_new_permit() {
         .class(SubscriptionRequestClass::AuthRefresh);
     assert_eq!(refresh.reserved(), 1);
     assert_eq!(refresh.dispatched(), 1);
-}
-
-#[cfg(feature = "fault-injection")]
-#[tokio::test]
-async fn production_oauth_session_workflow_connect_retry_requires_fresh_authorization() {
-    for inference_limit in [1, 2] {
-        let temp = tempfile::tempdir().unwrap();
-        let success = local_response(200, "text/event-stream", LOCAL_SUCCESS_SSE);
-        let (client, origin, mut peer) = local_peer(vec![success]).await;
-        let client = client.with_faults(Some(
-            crate::transport::FaultPlan::parse("fault=connect,nth=1").unwrap(),
-        ));
-        let gate = inference_gate(inference_limit);
-        let manager = manager_with_client(private_store(&temp), client.clone())
-            .with_subscription_request_gate(gate.clone());
-        manager
-            .persist_test_grant(
-                "offline-access-one",
-                "offline-refresh-one",
-                3600,
-                CLAUDE_OAUTH_INFERENCE_SCOPE,
-            )
-            .unwrap();
-        // A liveness bound only: generous, so load never trips it.
-        let result = timeout(
-            Duration::from_secs(30),
-            start_local_model(manager, client, origin, true),
-        )
-        .await
-        .unwrap();
-        let inference = gate
-            .snapshot()
-            .unwrap()
-            .class(SubscriptionRequestClass::Inference);
-        assert_eq!(inference.reserved(), 1);
-        assert_eq!(inference.dispatched(), 1);
-        let events = result.expect("unsent workflow refunds then takes a fresh permit");
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, plakous_model::ModelEvent::ResponseCompleted(_)))
-        );
-        let requests = timeout(Duration::from_secs(30), &mut peer)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(requests.len(), 1, "unsent retry adds no paid dispatch");
-        let wire = std::str::from_utf8(&requests[0]).unwrap();
-        assert!(wire.contains("cc_prompt_index=7; cc_turn_index=9;"));
-    }
-}
-
-#[cfg(feature = "fault-injection")]
-#[tokio::test]
-async fn production_oauth_incomplete_requests_never_refund() {
-    for fault in ["record-rejected", "write-reset"] {
-        let temp = tempfile::tempdir().unwrap();
-        let success = local_response(200, "text/event-stream", LOCAL_SUCCESS_SSE);
-        let (client, origin, mut peer) = local_peer(vec![success]).await;
-        let client = client.with_faults(Some(
-            crate::transport::FaultPlan::parse(&format!("fault={fault},nth=1")).unwrap(),
-        ));
-        let gate = inference_gate(2);
-        let manager = manager_with_client(private_store(&temp), client.clone())
-            .with_subscription_request_gate(gate.clone());
-        manager
-            .persist_test_grant(
-                "offline-access-one",
-                "offline-refresh-one",
-                3600,
-                CLAUDE_OAUTH_INFERENCE_SCOPE,
-            )
-            .unwrap();
-        // A liveness bound only: generous, so load never trips it.
-        let result = timeout(
-            Duration::from_secs(30),
-            start_local_model(manager, client, origin, true),
-        )
-        .await
-        .unwrap();
-        let inference = gate
-            .snapshot()
-            .unwrap()
-            .class(SubscriptionRequestClass::Inference);
-        assert_eq!(inference.reserved(), 2);
-        assert_eq!(inference.dispatched(), 2);
-        assert!(inference.input_token_upper_bound() > 0);
-        let events = result.expect("incomplete workflow needs another consumed permit");
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, plakous_model::ModelEvent::ResponseCompleted(_)))
-        );
-        let requests = timeout(Duration::from_secs(30), &mut peer)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(requests.len(), 1, "unsent retry adds no paid dispatch");
-        let wire = std::str::from_utf8(&requests[0]).unwrap();
-        assert!(wire.contains("cc_prompt_index=7; cc_turn_index=9;"));
-    }
 }
 
 #[tokio::test]

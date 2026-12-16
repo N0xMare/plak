@@ -31,8 +31,6 @@ use plakous_providers::openrouter::{
     OpenRouterChatLanguageModel, OpenRouterChatRoute, OpenRouterMessagesLanguageModel,
     OpenRouterOrigin, OpenRouterResponsesLanguageModel, StaticOpenRouterKeySource,
 };
-#[cfg(feature = "fault-injection")]
-use plakous_providers::transport::FaultPlan;
 use plakous_providers::transport::{Client, Limits, TlsConfigIdentity};
 use plakous_tools::{ToolRegistryBuilder, ToolRuntimeErrorKind, WorkspacePolicy};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
@@ -1509,18 +1507,31 @@ async fn configured_lanes_case(attributed: bool) -> TestResult {
     Ok(())
 }
 
-/// Consumes the discovery pair and returns the configured loopback chat lane.
-async fn discovered_chat_model(
+async fn chat_agent(
     client: Client,
     origin: String,
-) -> TestResult<plakous_model::ConfiguredLanguageModel> {
-    discovered_chat_model_with(
+) -> TestResult<(tempfile::TempDir, AgentBuilder)> {
+    let chat = discovered_chat_model_with(
         client,
         origin,
         MODEL,
         behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?,
     )
-    .await
+    .await?;
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let builder = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
+        .request_policy(
+            AgentRequestPolicy::default()
+                .with_generation_limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?),
+        )
+        .identity_sources(
+            Arc::new(review_clock()),
+            Arc::new(SequenceIdGenerator::new(
+                (100_u128..=400).map(Uuid::from_u128),
+            )?),
+        );
+    Ok((directory, builder))
 }
 
 async fn discovered_chat_model_with(
@@ -1612,21 +1623,8 @@ async fn unadvertised_chat_tool_call_becomes_an_unknown_tool_result_and_the_turn
         ),
     ]);
     let (client, origin, peer) = loopback(b"openrouter-unadvertised-tool-v1", replies).await?;
-    let chat = discovered_chat_model(client, origin).await?;
-    let workspace_dir = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-    let agent = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-        .request_policy(
-            AgentRequestPolicy::default()
-                .with_generation_limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?),
-        )
-        .identity_sources(
-            Arc::new(review_clock()),
-            Arc::new(SequenceIdGenerator::new(
-                (100_u128..=400).map(Uuid::from_u128),
-            )?),
-        )
-        .build()?;
+    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let agent = builder.build()?;
 
     let mut turn = agent.prompt("read my notes").await?;
     let mut events = turn.take_events()?;
@@ -1742,21 +1740,8 @@ async fn an_in_band_gateway_overload_is_replayed_for_the_turn() -> TestResult {
             None,
         )
         .await?;
-        let chat = discovered_chat_model(client, origin).await?;
-        let workspace_dir = tempfile::tempdir()?;
-        let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-        let agent =
-            AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-                .request_policy(AgentRequestPolicy::default().with_generation_limits(
-                    GenerationLimits::new(NonZeroU32::new(64), Vec::new())?,
-                ))
-                .identity_sources(
-                    Arc::new(review_clock()),
-                    Arc::new(SequenceIdGenerator::new(
-                        (100_u128..=400).map(Uuid::from_u128),
-                    )?),
-                )
-                .build()?;
+        let (_workspace, builder) = chat_agent(client, origin).await?;
+        let agent = builder.build()?;
 
         let result =
             assert_discarded_generation(agent.prompt("hello").await?, &release, code).await?;
@@ -1847,21 +1832,8 @@ async fn a_stream_cut_after_a_local_tool_call_delta_is_replayed() -> TestResult 
         "x-request-id: req-replay\r\n",
     ));
     let (client, origin, peer) = loopback(b"openrouter-tool-delta-cut-v1", replies).await?;
-    let chat = discovered_chat_model(client, origin).await?;
-    let workspace_dir = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-    let agent = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-        .request_policy(
-            AgentRequestPolicy::default()
-                .with_generation_limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?),
-        )
-        .identity_sources(
-            Arc::new(review_clock()),
-            Arc::new(SequenceIdGenerator::new(
-                (100_u128..=400).map(Uuid::from_u128),
-            )?),
-        )
-        .build()?;
+    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let agent = builder.build()?;
 
     let result = agent.prompt("hello").await?.result().await?;
     assert!(result.error().is_none(), "{:?}", result.error());
@@ -1924,21 +1896,9 @@ async fn chat_replay_wait_gets_a_fresh_generation_head_budget() -> TestResult {
         None,
     )
     .await?;
-    let chat = discovered_chat_model(client, origin).await?;
-    let workspace_dir = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-    let agent = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
+    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let agent = builder
         .config(plakous_agent::AgentConfig::default().with_model_operation_timeout(HEAD_BUDGET))
-        .request_policy(
-            AgentRequestPolicy::default()
-                .with_generation_limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?),
-        )
-        .identity_sources(
-            Arc::new(review_clock()),
-            Arc::new(SequenceIdGenerator::new(
-                (100_u128..=400).map(Uuid::from_u128),
-            )?),
-        )
         .build()?;
 
     let mut turn = agent.prompt("hello").await?;
@@ -2003,21 +1963,8 @@ async fn an_in_band_401_is_post_acceptance_and_never_redispatched() -> TestResul
         "x-request-id: req-inband\r\n",
     ));
     let (client, origin, peer) = loopback(b"openrouter-in-band-401-v1", replies).await?;
-    let chat = discovered_chat_model(client, origin).await?;
-    let workspace_dir = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-    let agent = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-        .request_policy(
-            AgentRequestPolicy::default()
-                .with_generation_limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?),
-        )
-        .identity_sources(
-            Arc::new(review_clock()),
-            Arc::new(SequenceIdGenerator::new(
-                (100_u128..=400).map(Uuid::from_u128),
-            )?),
-        )
-        .build()?;
+    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let agent = builder.build()?;
 
     let result = agent.prompt("hello").await?.result().await?;
     assert!(
@@ -2069,21 +2016,8 @@ async fn an_in_band_504_is_the_providers_timeout_with_its_status() -> TestResult
         ),
     ]);
     let (client, origin, peer) = loopback(b"openrouter-in-band-504-v1", replies).await?;
-    let chat = discovered_chat_model(client, origin).await?;
-    let workspace_dir = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-    let agent = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-        .request_policy(
-            AgentRequestPolicy::default()
-                .with_generation_limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?),
-        )
-        .identity_sources(
-            Arc::new(review_clock()),
-            Arc::new(SequenceIdGenerator::new(
-                (100_u128..=400).map(Uuid::from_u128),
-            )?),
-        )
-        .build()?;
+    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let agent = builder.build()?;
 
     // A liveness bound only: generous, so load never trips it.
     let result = timeout(
@@ -2135,21 +2069,8 @@ async fn a_replay_ending_on_a_400_is_not_summarized_as_the_earlier_rate_limit() 
     ));
     let (client, origin, peer) =
         loopback_with_status(b"openrouter-replay-ends-400-v1", replies).await?;
-    let chat = discovered_chat_model(client, origin).await?;
-    let workspace_dir = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-    let agent = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-        .request_policy(
-            AgentRequestPolicy::default()
-                .with_generation_limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?),
-        )
-        .identity_sources(
-            Arc::new(review_clock()),
-            Arc::new(SequenceIdGenerator::new(
-                (100_u128..=400).map(Uuid::from_u128),
-            )?),
-        )
-        .build()?;
+    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let agent = builder.build()?;
 
     let result = agent.prompt("hello").await?.result().await?;
     let error = result
@@ -2212,21 +2133,8 @@ async fn a_pre_stream_gateway_refusal_is_definite_and_keeps_the_session() -> Tes
         )]);
         let (client, origin, peer) =
             loopback_with_status(b"openrouter-pre-stream-refusal-v1", replies).await?;
-        let chat = discovered_chat_model(client, origin).await?;
-        let workspace_dir = tempfile::tempdir()?;
-        let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-        let agent =
-            AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-                .request_policy(AgentRequestPolicy::default().with_generation_limits(
-                    GenerationLimits::new(NonZeroU32::new(64), Vec::new())?,
-                ))
-                .identity_sources(
-                    Arc::new(review_clock()),
-                    Arc::new(SequenceIdGenerator::new(
-                        (100_u128..=400).map(Uuid::from_u128),
-                    )?),
-                )
-                .build()?;
+        let (_workspace, builder) = chat_agent(client, origin).await?;
+        let agent = builder.build()?;
 
         let result = agent.prompt("hello").await?.result().await?;
         let error = result
@@ -2246,206 +2154,11 @@ async fn a_pre_stream_gateway_refusal_is_definite_and_keeps_the_session() -> Tes
     Ok(())
 }
 
-/// The first turn's model error kind and the requests the loopback peer saw.
-#[cfg(feature = "fault-injection")]
-async fn first_turn_error(
-    replies: Vec<(&'static str, &'static str, String, &'static str)>,
-    faults: Option<&str>,
-) -> TestResult<(ModelErrorKind, usize)> {
-    let (client, origin, peer) =
-        loopback_with_status(b"openrouter-fault-injection-v1", replies).await?;
-    let client = client.with_faults(faults.map(FaultPlan::parse).transpose()?);
-    let chat = discovered_chat_model(client, origin).await?;
-    let workspace_dir = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-    let agent = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-        .request_policy(
-            AgentRequestPolicy::default()
-                .with_generation_limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?),
-        )
-        .identity_sources(
-            Arc::new(review_clock()),
-            Arc::new(SequenceIdGenerator::new(
-                (100_u128..=400).map(Uuid::from_u128),
-            )?),
-        )
-        .build()?;
-    let result = agent.prompt("hello").await?.result().await?;
-    let kind = result
-        .error()
-        .ok_or("failed turn error")?
-        .model_error()
-        .ok_or("model error")?
-        .kind();
-    agent.shutdown().await?;
-    let requests = timeout(Duration::from_secs(30), peer).await???.len();
-    Ok((kind, requests))
-}
-
 fn status_replies() -> Vec<(&'static str, &'static str, String, &'static str)> {
     discovery_replies()
         .into_iter()
         .map(|(content_type, body, headers)| ("200 OK", content_type, body, headers))
         .collect()
-}
-
-#[cfg(feature = "fault-injection")]
-fn chat_fault(fault: &str) -> String {
-    format!("path={OPENROUTER_CHAT_COMPLETIONS_PATH},{fault}")
-}
-
-/// An injected status never reaches the gateway, and the turn fails exactly as
-/// it does when the gateway itself answers with that status and body.
-#[cfg(feature = "fault-injection")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn injected_statuses_classify_like_the_gateway_answering_them() -> TestResult {
-    for (status, line, error_type, expected) in [
-        (
-            429_u16,
-            "429 Too Many Requests",
-            "rate_limit_error",
-            Some(ModelErrorKind::RateLimited),
-        ),
-        (500, "500 Internal Server Error", "api_error", None),
-        (
-            502,
-            "502 Bad Gateway",
-            "api_error",
-            Some(ModelErrorKind::Unavailable),
-        ),
-        (503, "503 Service Unavailable", "api_error", None),
-        (529, "529 Overloaded", "overloaded_error", None),
-    ] {
-        let body = format!(
-            r#"{{"type":"error","error":{{"type":"{error_type}","code":{status},"message":"injected by PLAK_TEST_FAULTS"}}}}"#
-        );
-        // A refusal, or a 5xx on this cost-only request, is retried to the
-        // policy budget of four requests; `Retry-After: 0` asks for each retry
-        // immediately.
-        let sends = 4;
-        let mut replies = status_replies();
-        for _ in 0..sends {
-            replies.push((line, "application/json", body.clone(), "retry-after: 0\r\n"));
-        }
-        let (real, real_requests) = first_turn_error(replies, None).await?;
-        let (injected, requests) = first_turn_error(
-            status_replies(),
-            Some(&chat_fault(&format!("fault={status},retry-after=0"))),
-        )
-        .await?;
-        assert_eq!(injected, real, "HTTP {status}");
-        assert_eq!(
-            (real_requests, requests),
-            (2 + sends, 2),
-            "HTTP {status}: physical requests"
-        );
-        if let Some(expected) = expected {
-            assert_eq!(injected, expected, "HTTP {status}");
-        }
-    }
-    Ok(())
-}
-
-/// A refused connection sent nothing, so a turn retries it after the
-/// policy's backoff and completes on the next request.
-#[cfg(feature = "fault-injection")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_connection_is_retried_and_the_turn_completes() -> TestResult {
-    let mut replies = status_replies();
-    replies.push((
-        "200 OK",
-        "text/event-stream",
-        chat_sse(),
-        "x-request-id: req-after-connect\r\n",
-    ));
-    let (client, origin, peer) =
-        loopback_with_status(b"openrouter-connect-retry-v1", replies).await?;
-    let client = client.with_faults(Some(FaultPlan::parse(&chat_fault("fault=connect,nth=1"))?));
-    let chat = discovered_chat_model(client, origin).await?;
-    let workspace_dir = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-    let agent = AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-        .request_policy(
-            AgentRequestPolicy::default()
-                .with_generation_limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?),
-        )
-        .identity_sources(
-            Arc::new(review_clock()),
-            Arc::new(SequenceIdGenerator::new(
-                (100_u128..=400).map(Uuid::from_u128),
-            )?),
-        )
-        .build()?;
-    let result = agent.prompt("hello").await?.result().await?;
-    assert_eq!(result.response().ok_or("response")?.output_text(), "chat");
-    agent.shutdown().await?;
-    // Two discovery calls and the one inference that reached the gateway.
-    // A liveness bound only: generous, so load never trips it.
-    assert_eq!(timeout(Duration::from_secs(30), peer).await???.len(), 3);
-    Ok(())
-}
-
-/// Stream faults cut or pause a real accepted stream after its first event,
-/// before any tool call. The cost-only turn replays it, and the turn
-/// completes with the replay's output alone.
-#[cfg(feature = "fault-injection")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn injected_stream_faults_are_replayed_and_the_turn_completes() -> TestResult {
-    for (fault, body_timeout) in [
-        ("fault=reset,after-events=1,nth=1", None),
-        ("fault=eof,after-events=1,nth=1", None),
-        (
-            "fault=stall,seconds=30,after-events=1,nth=1",
-            Some(Duration::from_millis(250)),
-        ),
-    ] {
-        let mut replies = status_replies();
-        for request_id in [
-            "x-request-id: req-fault\r\n",
-            "x-request-id: req-replay\r\n",
-        ] {
-            replies.push(("200 OK", "text/event-stream", chat_sse(), request_id));
-        }
-        let (client, origin, peer) =
-            loopback_with_status(b"openrouter-stream-replay-v1", replies).await?;
-        let mut client = client.with_faults(Some(FaultPlan::parse(&chat_fault(fault))?));
-        if let Some(body_timeout) = body_timeout {
-            let mut limits = client.limits().clone();
-            limits.response_body_timeout = body_timeout;
-            client = client.with_limits(limits)?;
-        }
-        let chat = discovered_chat_model(client, origin).await?;
-        let workspace_dir = tempfile::tempdir()?;
-        let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-        let agent =
-            AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-                .request_policy(AgentRequestPolicy::default().with_generation_limits(
-                    GenerationLimits::new(NonZeroU32::new(64), Vec::new())?,
-                ))
-                .identity_sources(
-                    Arc::new(review_clock()),
-                    Arc::new(SequenceIdGenerator::new(
-                        (100_u128..=400).map(Uuid::from_u128),
-                    )?),
-                )
-                .build()?;
-        let result = agent.prompt("hello").await?.result().await?;
-        assert!(result.error().is_none(), "{fault}: {result:?}");
-        assert_eq!(
-            result.response().ok_or("response")?.output_text(),
-            "chat",
-            "{fault}"
-        );
-        agent.shutdown().await?;
-        // Two discovery calls, the cut inference and its replay.
-        // A liveness bound only: generous, so load never trips it.
-        assert_eq!(
-            timeout(Duration::from_secs(30), peer).await???.len(),
-            4,
-            "{fault}"
-        );
-    }
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2475,21 +2188,8 @@ async fn chat_terminal_retry_advice_and_quota_bodies_never_replay() -> TestResul
             headers,
         ));
         let (client, origin, peer) = loopback_with_status(b"chat-terminal-quota", replies).await?;
-        let chat = discovered_chat_model(client, origin).await?;
-        let workspace_dir = tempfile::tempdir()?;
-        let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-        let agent =
-            AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-                .request_policy(AgentRequestPolicy::default().with_generation_limits(
-                    GenerationLimits::new(NonZeroU32::new(64), Vec::new())?,
-                ))
-                .identity_sources(
-                    Arc::new(review_clock()),
-                    Arc::new(SequenceIdGenerator::new(
-                        (100_u128..=400).map(Uuid::from_u128),
-                    )?),
-                )
-                .build()?;
+        let (_workspace, builder) = chat_agent(client, origin).await?;
+        let agent = builder.build()?;
         let mut turn = agent.prompt("hello").await?;
         let mut events = turn.take_events()?;
         while let Ok(event) = events.recv().await {
@@ -2529,21 +2229,8 @@ async fn chat_terminal_retry_advice_and_quota_on_success_heads_suppress_stream_r
         let mut replies = discovery_replies();
         replies.push(("text/event-stream", stream, headers));
         let (client, origin, peer) = loopback(b"chat-terminal-stream", replies).await?;
-        let chat = discovered_chat_model(client, origin).await?;
-        let workspace_dir = tempfile::tempdir()?;
-        let workspace = Arc::new(WorkspacePolicy::host(workspace_dir.path(), ".")?);
-        let agent =
-            AgentBuilder::new(chat, ToolRegistryBuilder::default().freeze(), workspace)
-                .request_policy(AgentRequestPolicy::default().with_generation_limits(
-                    GenerationLimits::new(NonZeroU32::new(64), Vec::new())?,
-                ))
-                .identity_sources(
-                    Arc::new(review_clock()),
-                    Arc::new(SequenceIdGenerator::new(
-                        (100_u128..=400).map(Uuid::from_u128),
-                    )?),
-                )
-                .build()?;
+        let (_workspace, builder) = chat_agent(client, origin).await?;
+        let agent = builder.build()?;
         let mut turn = agent.prompt("hello").await?;
         let mut events = turn.take_events()?;
         while let Ok(event) = events.recv().await {
@@ -2564,13 +2251,6 @@ async fn chat_terminal_retry_advice_and_quota_on_success_heads_suppress_stream_r
         assert_eq!(timeout(Duration::from_secs(30), peer).await???.len(), 3);
     }
     Ok(())
-}
-
-#[cfg(feature = "fault-injection")]
-struct WorkflowKeySource {
-    inner: StaticOpenRouterKeySource,
-    physical_keys: std::sync::atomic::AtomicUsize,
-    revoked: std::sync::atomic::AtomicBool,
 }
 
 struct RotatingKeySource {
@@ -2949,244 +2629,6 @@ async fn generation_rotation_before_revalidation_refuses_every_wire_before_beare
                 dispatched > 0,
                 "{wire:?}: a rotation between prepare and dispatch did not report the dispatch credential change"
             );
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "fault-injection")]
-impl
-    plakous_providers::auth::api_key::ApiKeySource<
-        plakous_providers::openrouter::OpenRouterCredentialRequest<'_>,
-        plakous_providers::openrouter::OpenRouterCredentialBinding,
-    > for WorkflowKeySource
-{
-    fn authority(&self) -> &plakous_providers::openrouter::OpenRouterCredentialBinding {
-        self.inner.authority()
-    }
-    fn generation_grant(
-        &self,
-        selection: &dyn plakous_providers::auth::api_key::ApiKeyRequest,
-    ) -> Result<
-        plakous_providers::openrouter::OpenRouterKeyGeneration,
-        plakous_providers::auth::api_key::ApiKeyError,
-    > {
-        if self.revoked.load(std::sync::atomic::Ordering::SeqCst)
-            && self.physical_keys.load(std::sync::atomic::Ordering::SeqCst) > 0
-        {
-            return Err(plakous_providers::auth::api_key::ApiKeyError::Unavailable);
-        }
-        self.inner.generation_grant(selection)
-    }
-    fn api_key(
-        &self,
-        request: &plakous_providers::openrouter::OpenRouterCredentialRequest<'_>,
-        expected: &plakous_providers::openrouter::OpenRouterKeyGeneration,
-    ) -> Result<ApiKey, plakous_providers::auth::api_key::ApiKeyError> {
-        use plakous_providers::openrouter::OpenRouterCredentialPurpose;
-        match request.purpose() {
-            OpenRouterCredentialPurpose::Messages => assert_eq!(
-                request
-                    .messages_binding()
-                    .ok_or(plakous_providers::auth::api_key::ApiKeyError::BindingMismatch)?
-                    .generation() as usize,
-                self.physical_keys
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                    + 1,
-            ),
-            OpenRouterCredentialPurpose::Responses | OpenRouterCredentialPurpose::Chat => {
-                self.physical_keys
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            OpenRouterCredentialPurpose::Catalog => {}
-            OpenRouterCredentialPurpose::Retrieval => {
-                return Err(plakous_providers::auth::api_key::ApiKeyError::Unavailable);
-            }
-        }
-        plakous_providers::auth::api_key::ApiKeySource::api_key(&self.inner, request, expected)
-    }
-}
-
-#[cfg(feature = "fault-injection")]
-async fn execute_workflow_with_retry_revocation(
-    configured: &plakous_model::ConfiguredLanguageModel,
-    source: &WorkflowKeySource,
-    revoke: bool,
-) -> TestResult<Vec<Result<ModelEvent, ModelError>>> {
-    let request = request_rooted(configured, 1, true)?;
-    let attempt = request.metadata().attempt_id();
-    let plan = configured
-        .registered()
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
-    let model = configured.model();
-    let authority = model
-        .clone()
-        .revalidate_runtime_authority(review_clock().now())
-        .await?;
-    let prepared = model.prepare_call(
-        plan,
-        ModelPreparationContext::new(authority, review_clock().now()),
-    )?;
-    let mut stream = prepared
-        .start(ModelCallContext::new(
-            attempt,
-            plakous_model::CancellationToken::new(),
-            None,
-        ))
-        .await?;
-    let mut events = Vec::new();
-    while let Some(event) = stream.next().await {
-        if matches!(event, Ok(ModelEvent::Retry(_))) && revoke {
-            source
-                .revoked
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        events.push(event);
-    }
-    Ok(events)
-}
-
-#[cfg(feature = "fault-injection")]
-#[tokio::test]
-async fn workflow_unsent_retry_revalidates_authorization_on_every_wire() -> TestResult {
-    for family in [
-        CHAT_COMPLETIONS_FAMILY_ID,
-        MESSAGES_FAMILY_ID,
-        "responses-family",
-    ] {
-        for refuse_retry in [false, true] {
-            let mut replies = status_replies();
-            let (path, body) = match family {
-                CHAT_COMPLETIONS_FAMILY_ID => (OPENROUTER_CHAT_COMPLETIONS_PATH, chat_sse()),
-                MESSAGES_FAMILY_ID => (OPENROUTER_MESSAGES_PATH, messages_sse().to_owned()),
-                _ => (OPENROUTER_RESPONSES_PATH, responses_sse()),
-            };
-            replies.push((
-                "200 OK",
-                "text/event-stream",
-                body,
-                "x-request-id: req-workflow\r\n",
-            ));
-            let (client, origin, mut peer) =
-                loopback_with_status(b"workflow-revalidation", replies).await?;
-            let client = client.with_faults(Some(FaultPlan::parse(&format!(
-                "path={path},fault=connect,nth=1"
-            ))?));
-            let source = Arc::new(WorkflowKeySource {
-                inner: plakous_providers::openrouter::static_openrouter_api_key_source(
-                    ApiKey::new("offline-loopback-key")?,
-                    "offline-account",
-                    "offline-authority",
-                )?,
-                physical_keys: std::sync::atomic::AtomicUsize::new(0),
-                revoked: std::sync::atomic::AtomicBool::new(false),
-            });
-            let route = OpenRouterChatRoute::new_local_fixture_with_retention(
-                source.clone(),
-                OpenRouterOrigin::new(origin)?,
-                plakous_providers::openrouter::OpenRouterRetentionPolicy::strict(),
-            )?
-            .with_clock(Arc::new(review_clock()));
-            let evidence = route
-                .discover_chat_model(
-                    &client,
-                    MODEL,
-                    OpenRouterChatDiscoveryConfig {
-                        operation_timeout: Duration::from_secs(5),
-                        maximum_body_bytes: 64 * 1_024,
-                        evidence_ttl: Duration::from_secs(60),
-                    },
-                )
-                .await?;
-            let configured = match family {
-                CHAT_COMPLETIONS_FAMILY_ID => {
-                    OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
-                        route.clone(),
-                        evidence,
-                        context(
-                            &route,
-                            family,
-                            "openrouter-chat-custom-accounting-v1",
-                            "openrouter-chat-canonical-v1",
-                        )?,
-                        behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?,
-                        client,
-                    )?
-                }
-                MESSAGES_FAMILY_ID => {
-                    OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(
-                        route.clone(),
-                        evidence,
-                        context(
-                            &route,
-                            family,
-                            "openrouter-messages-wire-v1",
-                            "openrouter-messages-canonical-v2",
-                        )?,
-                        behavior(
-                            "openrouter.messages.dynamic-custom-v1",
-                            "openrouter-messages-integration-v1",
-                        )?,
-                        client,
-                    )?
-                }
-                _ => OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(
-                    route.clone(),
-                    evidence,
-                    context(
-                        &route,
-                        family,
-                        "responses-wire-bytes-openrouter-v1",
-                        "responses-canonical-openrouter-v1",
-                    )?,
-                    behavior(
-                        "openrouter.responses.dynamic-custom-v1",
-                        "openrouter-responses-integration-v1",
-                    )?,
-                    client,
-                )?,
-            };
-            // A hang guard only: each case includes a real retry delay, and a
-            // loaded gate runner has pushed one case past 5 s.
-            let events = timeout(
-                Duration::from_secs(30),
-                execute_workflow_with_retry_revocation(&configured, &source, refuse_retry),
-            )
-            .await??;
-            assert_eq!(
-                events
-                    .iter()
-                    .filter(|event| matches!(event, Ok(ModelEvent::Retry(_))))
-                    .count(),
-                1
-            );
-            assert_eq!(
-                events
-                    .iter()
-                    .any(|event| matches!(event, Ok(ModelEvent::ResponseCompleted(_)))),
-                !refuse_retry
-            );
-            assert_eq!(events.iter().any(Result::is_err), refuse_retry);
-            assert_eq!(
-                source
-                    .physical_keys
-                    .load(std::sync::atomic::Ordering::SeqCst),
-                if refuse_retry { 1 } else { 2 },
-                "{family}"
-            );
-            if refuse_retry {
-                assert!(
-                    timeout(Duration::from_millis(100), &mut peer)
-                        .await
-                        .is_err()
-                );
-                peer.abort();
-                let result = peer.await;
-                assert!(matches!(result, Err(error) if error.is_cancelled()));
-            } else {
-                assert_eq!(timeout(Duration::from_secs(5), peer).await???.len(), 3);
-            }
         }
     }
     Ok(())

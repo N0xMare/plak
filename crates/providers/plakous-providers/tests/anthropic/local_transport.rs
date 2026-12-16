@@ -50,8 +50,6 @@ use plakous_providers::anthropic::{
     start_anthropic_messages_model_call,
 };
 use plakous_providers::families::messages::{MessagesAttempt, MessagesAttemptError};
-#[cfg(feature = "fault-injection")]
-use plakous_providers::transport::FaultPlan;
 use plakous_providers::transport::{Client, Limits, Origin, TlsConfigIdentity};
 use plakous_tools::{ToolRegistryBuilder, WorkspacePolicy};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
@@ -934,46 +932,6 @@ fn sse_response(body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A stream reset after text streamed, before any tool call, is replayed for
-/// the turn: the partial text is discarded, the replay's output alone is kept,
-/// and the session takes the next prompt.
-#[cfg(feature = "fault-injection")]
-#[tokio::test]
-async fn a_reset_after_streamed_text_is_replayed_and_the_session_continues() -> TestResult {
-    let (client, origin, peer) = tls_exchange_sequence(vec![
-        accepted_response(),
-        accepted_response(),
-        accepted_response(),
-    ])
-    .await?;
-    let client = client.with_faults(Some(FaultPlan::parse("fault=reset,after-events=3,nth=1")?));
-    let workspace = tempfile::tempdir()?;
-    let agent = loopback_agent(
-        client,
-        origin,
-        (ToolRegistryBuilder::default().freeze(), Vec::new()),
-        workspace.path(),
-    )?;
-
-    let (first, retries) = prompt_with_retries(&agent, "hello").await?;
-    assert_eq!(first.response().ok_or("response")?.output_text(), "local");
-    assert_eq!(retries.len(), 1, "{retries:?}");
-    assert_eq!(retries[0].cause().kind(), "stream_interrupted");
-    assert!(retries[0].output_discarded());
-    assert_eq!(
-        (retries[0].next_physical(), retries[0].max_physical()),
-        (2, 4)
-    );
-
-    let second = agent.prompt("again").await?.result().await?;
-    assert_eq!(second.response().ok_or("response")?.output_text(), "local");
-    agent.shutdown().await?;
-    // The cut request, its replay, and the next turn's request.
-    // A liveness bound only: generous, so load never trips it.
-    assert_eq!(timeout(Duration::from_secs(30), peer).await???, 3);
-    Ok(())
-}
-
 /// A complete local `tool_use` block followed by EOF before `message_stop`
 /// is discarded and replayed. Only the complete replay may execute its tool.
 #[tokio::test]
@@ -1052,106 +1010,6 @@ async fn prompt_with_retries(
     Ok((turn.result().await?, retries))
 }
 
-/// The hosted Sonnet 5 programmatic-tool fixture: its request names the
-/// provider's code-execution caller, so the provider may act on it.
-fn hosted_ptc_prepared() -> TestResult<(
-    ResolvedAnthropicMessages,
-    plakous_providers::anthropic::PreparedMessagesRequest,
-)> {
-    let provenance = FactProvenance::new(FactSource::TestFixture, Timestamp::new(1, 0)?, None);
-    let native = |label: &str| {
-        FeatureSupport::new(
-            Support::Native,
-            CapabilityConstraints::new(None, Some(label.to_owned())),
-            provenance,
-        )
-    };
-    let profile = plakous_providers::anthropic::CLAUDE_SONNET_5_HOSTED_PTC_PROFILE_ID;
-    let descriptor = ResolvedModelDescriptor::new(
-        &plakous_model::StandardIntegrationAuthority::release_owned(),
-        ProtocolId::new("anthropic.messages")?,
-        RouteId::new("anthropic.platform")?,
-        ModelId::new("claude-sonnet-5")?,
-        None,
-        Some(ModelFamilyId::new("claude-5-sonnet")?),
-        ModelAdapterProfileId::new(profile)?,
-        CapabilitySet::new(
-            BTreeMap::from([
-                (Capability::Streaming, native("streaming")),
-                (Capability::Tools, native("tools")),
-                (Capability::HostedProgrammaticToolCalling, native("ptc")),
-            ]),
-            BTreeMap::new(),
-        ),
-    );
-    let resolved = ResolvedAnthropicMessages::new(
-        AnthropicMessagesDialect::stable(),
-        AnthropicPlatformRoute::for_account(
-            ApiKey::new(FIXTURE_KEY)?,
-            AnthropicAccountIdentity::new("local-fixture-account")?,
-        )?,
-        AnthropicModel::new(
-            ModelId::new("claude-sonnet-5")?,
-            ModelFamilyId::new("claude-5-sonnet")?,
-            8_192,
-            ThinkingSupport::Disabled,
-        )?,
-        ClaudeProfile::new(ModelAdapterProfileId::new(profile)?),
-        descriptor,
-    )?;
-    let schema = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false});
-    let tool = plakous_model::ConfiguredTool::new(
-        plakous_model::ToolDefinition::new(
-            plakous_model::ToolName::new("weather")?,
-            "1.0.0",
-            "Gets weather",
-            plakous_model::ToolInputContract::structured(schema)?,
-            plakous_model::ToolOutputContract::portable_model_content(),
-            plakous_model::ToolConcurrency::Parallel,
-            plakous_model::ToolEffect::ReadOnly,
-        )?,
-        plakous_model::ToolExecutionDisposition::Local,
-        plakous_model::ToolCallerDisposition::DirectAndProviderProgrammatic,
-    );
-    let selected: SelectedProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::SelectedProviderConfiguration,
-            5,
-            &[b"hosted-selected"],
-        )?)?)?;
-    let effective: EffectiveProviderConfigurationId =
-        serde_json::from_value(serde_json::to_value(Digest::sha256(
-            DigestDomain::EffectiveProviderConfiguration,
-            5,
-            &[b"hosted-effective"],
-        )?)?)?;
-    let request = ModelRequest::builder(
-        selected,
-        effective,
-        ConversationView::from_items(vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(1))?,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("weather", None)?)],
-            Provenance::UserInput,
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(2))?,
-            TurnId::try_from(Uuid::from_u128(3))?,
-            AttemptId::try_from(Uuid::from_u128(4))?,
-            Timestamp::new(2, 0)?,
-        ),
-    )
-    .tools(vec![tool])
-    .hosted_tools(vec![plakous_model::HostedTool::ProgrammaticComposition])
-    .build()?;
-    let plan = resolved
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
-    let prepared = MessagesRequestTranslator::new(resolved.clone())
-        .translate(&plan, ToolOwnership::default())?;
-    Ok((resolved, prepared))
-}
-
 fn retries_of(
     events: &[Result<
         ModelEvent,
@@ -1169,47 +1027,24 @@ fn retries_of(
         .collect()
 }
 
-/// The peer reads the turn's request and drops TLS without a byte: the
-/// request may have reached the provider. A cost-only turn replays it; a
-/// request the provider may act on (a hosted code-execution caller) never.
 #[tokio::test]
-async fn a_dropped_exchange_is_replayed_only_when_the_request_is_cost_only() -> TestResult {
+async fn a_dropped_cost_only_turn_is_replayed() -> TestResult {
     let resolved = resolved_fixture()?;
-    let (hosted, hosted_request) = hosted_ptc_prepared()?;
-    for (resolved, prepared, cost_only) in [
-        (resolved.clone(), prepared(&resolved)?, true),
-        (hosted, hosted_request, false),
-    ] {
-        let responses = if cost_only {
-            vec![Vec::new(), accepted_response()]
-        } else {
-            vec![Vec::new()]
-        };
-        let (client, origin, peer) = tls_exchange_sequence(responses).await?;
-        let factory = AnthropicLocalHttpServiceFactory::new(
-            client,
-            origin,
-            resolved.route().clone(),
-            prepared,
-        )?
-        .with_retry(Arc::new(|route| {
-            Box::pin(async move { Ok(AnthropicRetryGrant::for_api_key(route)) })
-        }));
-        let (result, events) = timeout(Duration::from_secs(10), run(&factory)).await??;
-        let retries = retries_of(&events);
-        if cost_only {
-            let response = result.expect("the replay was accepted");
-            assert_eq!(response.facts().physical_attempts(), 2);
-            assert_eq!(retries.len(), 1, "{retries:?}");
-            assert_eq!(retries[0].cause().kind(), "transport_after_send");
-            assert_eq!(timeout(Duration::from_secs(5), peer).await???, 2);
-        } else {
-            let error = result.expect_err("a server effect is never replayed");
-            assert_eq!(error.facts().ok_or("facts")?.physical_attempts(), 1);
-            assert!(retries.is_empty(), "{retries:?}");
-            assert_eq!(timeout(Duration::from_secs(5), peer).await???, 1);
-        }
-    }
+    let prepared = prepared(&resolved)?;
+    let responses = vec![Vec::new(), accepted_response()];
+    let (client, origin, peer) = tls_exchange_sequence(responses).await?;
+    let factory =
+        AnthropicLocalHttpServiceFactory::new(client, origin, resolved.route().clone(), prepared)?
+            .with_retry(Arc::new(|route| {
+                Box::pin(async move { Ok(AnthropicRetryGrant::for_api_key(route)) })
+            }));
+    let (result, events) = timeout(Duration::from_secs(10), run(&factory)).await??;
+    let retries = retries_of(&events);
+    let response = result.expect("the replay was accepted");
+    assert_eq!(response.facts().physical_attempts(), 2);
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0].cause().kind(), "transport_after_send");
+    assert_eq!(timeout(Duration::from_secs(5), peer).await???, 2);
     Ok(())
 }
 
@@ -1270,25 +1105,11 @@ async fn cancellation_during_the_retry_wait_sends_nothing_more() -> TestResult {
 async fn tls_exchange_sequence(
     responses: Vec<Vec<u8>>,
 ) -> TestResult<(Client, Origin, JoinHandle<io::Result<usize>>)> {
-    tls_reply_sequence(responses.into_iter().map(TlsReply::Http).collect()).await
-}
-
-enum TlsReply {
-    Http(Vec<u8>),
-    BadMacMidBody,
-    BadMacBeforeHead,
-    BadMacAfterHead,
-    DecodeErrorBeforeHead,
-}
-
-async fn tls_reply_sequence(
-    replies: Vec<TlsReply>,
-) -> TestResult<(Client, Origin, JoinHandle<io::Result<usize>>)> {
-    tls_reply_sequence_with_hold(replies, None).await
+    tls_reply_sequence_with_hold(responses, None).await
 }
 
 async fn tls_reply_sequence_with_hold(
-    replies: Vec<TlsReply>,
+    replies: Vec<Vec<u8>>,
     mut release: Option<tokio::sync::mpsc::Receiver<()>>,
 ) -> TestResult<(Client, Origin, JoinHandle<io::Result<usize>>)> {
     let CertifiedKey { cert, signing_key } =
@@ -1324,70 +1145,21 @@ async fn tls_reply_sequence_with_hold(
     let acceptor = TlsAcceptor::from(Arc::new(server));
     let peer = tokio::spawn(async move {
         let mut answered = 0;
-        for reply in replies {
+        for response in replies {
             let (stream, _) = listener.accept().await?;
             let mut stream = acceptor.accept(stream).await?;
-            if matches!(reply, TlsReply::BadMacMidBody) {
-                let mut prefix = [0_u8; 1_024];
-                stream.read_exact(&mut prefix).await?;
-            } else {
-                let _request = read_wire_request(&mut stream).await?;
-            }
+            let _request = read_wire_request(&mut stream).await?;
             answered += 1;
-            match reply {
-                TlsReply::Http(response) => {
-                    if response.is_empty() {
-                        // Read the request, then drop TLS without `close_notify`.
-                        drop(stream);
-                        continue;
-                    }
-                    stream.write_all(&response).await?;
-                    if let Some(release) = &mut release {
-                        let _ = release.recv().await;
-                    }
-                    let _ = stream.shutdown().await;
-                }
-                alert => {
-                    if matches!(alert, TlsReply::BadMacAfterHead) {
-                        stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 100\r\n\r\n").await?;
-                        stream.flush().await?;
-                    }
-                    let (mut tcp, mut tls) = stream.into_inner();
-                    // Rustls encrypts the fatal alert generated by this bad
-                    // input, so the client receives AlertReceived, not a local
-                    // decrypt failure from a corrupted server record.
-                    let record = if matches!(alert, TlsReply::DecodeErrorBeforeHead) {
-                        vec![0xff, 0x03, 0x03, 0x00, 0x01, 0x00]
-                    } else {
-                        let mut record = vec![0x17, 0x03, 0x03, 0x00, 0x20];
-                        record.resize(64 * 1_024, 0x5a);
-                        record
-                    };
-                    let mut input = io::Cursor::new(record);
-                    let error = loop {
-                        if tls.read_tls(&mut input)? == 0 {
-                            return Err(io::Error::other("fixture did not reject the record"));
-                        }
-                        if let Err(error) = tls.process_new_packets() {
-                            break error;
-                        }
-                    };
-                    if !matches!(alert, TlsReply::DecodeErrorBeforeHead) {
-                        assert_eq!(error, rustls::Error::DecryptError);
-                    }
-                    let mut wire = Vec::new();
-                    while tls.wants_write() {
-                        tls.write_tls(&mut wire)?;
-                    }
-                    tcp.write_all(&wire).await?;
-                    // Avoid a TCP reset hiding the alert on a partial upload.
-                    let mut buffer = vec![0_u8; 16 * 1_024];
-                    let _ = timeout(Duration::from_secs(5), async {
-                        while tcp.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
-                    })
-                    .await;
-                }
+            if response.is_empty() {
+                // Read the request, then drop TLS without `close_notify`.
+                drop(stream);
+                continue;
             }
+            stream.write_all(&response).await?;
+            if let Some(release) = &mut release {
+                let _ = release.recv().await;
+            }
+            let _ = stream.shutdown().await;
         }
         Ok(answered)
     });
@@ -1835,31 +1607,6 @@ async fn refusals_before_acceptance_retry_with_a_notice_until_accepted() -> Test
     Ok(())
 }
 
-/// A connection reset while the request is still being written cannot have
-/// reached Anthropic whole, so it is retried before acceptance like a refusal.
-#[cfg(feature = "fault-injection")]
-#[tokio::test]
-async fn a_reset_during_the_request_write_is_retried_before_acceptance() -> TestResult {
-    let (client, origin, peer) = tls_exchange_sequence(vec![accepted_response()]).await?;
-    let client = client.with_faults(Some(FaultPlan::parse("fault=write-reset,nth=1")?));
-    let resolved = resolved_fixture()?;
-    let factory = AnthropicLocalHttpServiceFactory::new(
-        client,
-        origin,
-        resolved.route().clone(),
-        prepared(&resolved)?,
-    )?
-    .with_retry(Arc::new(|route| {
-        Box::pin(async move { Ok(AnthropicRetryGrant::for_api_key(route)) })
-    }));
-    // A liveness bound only: generous, so load never trips it.
-    let (result, _events) = timeout(Duration::from_secs(30), run(&factory)).await??;
-    let response = result.expect("the retried generation was accepted");
-    assert_eq!(response.facts().physical_attempts(), 2);
-    assert_eq!(timeout(Duration::from_secs(30), peer).await???, 1);
-    Ok(())
-}
-
 #[tokio::test]
 async fn a_long_messages_stream_failure_allows_only_one_replay() -> TestResult {
     let prefix = SUCCESS_SSE
@@ -1871,14 +1618,8 @@ async fn a_long_messages_stream_failure_allows_only_one_replay() -> TestResult {
         prefix.len() + 1,
     ).into_bytes();
     let (release, holds) = tokio::sync::mpsc::channel(1);
-    let (client, origin, peer) = tls_reply_sequence_with_hold(
-        vec![
-            TlsReply::Http(incomplete.clone()),
-            TlsReply::Http(incomplete),
-        ],
-        Some(holds),
-    )
-    .await?;
+    let (client, origin, peer) =
+        tls_reply_sequence_with_hold(vec![incomplete.clone(), incomplete], Some(holds)).await?;
     let resolved = resolved_fixture()?;
     let factory = with_retry_authority(AnthropicLocalHttpServiceFactory::new(
         client,
@@ -2361,66 +2102,6 @@ async fn a_context_window_stop_on_a_cost_only_request_is_one_attempt() -> TestRe
     Ok(())
 }
 
-/// An injected `529` never reaches Anthropic and reads exactly as Anthropic's
-/// own overloaded refusal: same status, acceptance, attempts and error class.
-#[cfg(feature = "fault-injection")]
-#[tokio::test]
-async fn an_injected_529_reads_as_anthropics_own_overload() -> TestResult {
-    let body = r#"{"type":"error","error":{"type":"overloaded_error","code":529,"message":"injected by PLAK_TEST_FAULTS"}}"#;
-    let response = format!(
-        "HTTP/1.1 529 Overloaded\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len(),
-    )
-    .into_bytes();
-    let mut outcomes = Vec::new();
-    for injected in [false, true] {
-        let (client, origin, peer) = tls_exchange(Some(response.clone()), false).await?;
-        let client = client.with_faults(if injected {
-            Some(FaultPlan::parse("fault=529")?)
-        } else {
-            None
-        });
-        let resolved = resolved_fixture()?;
-        let factory = AnthropicLocalHttpServiceFactory::new(
-            client,
-            origin,
-            resolved.route().clone(),
-            prepared(&resolved)?,
-        )?;
-        let (result, events) = run(&factory).await?;
-        let error = result.expect_err("529 succeeded");
-        let facts = error.facts().ok_or_else(|| io::Error::other("facts"))?;
-        outcomes.push((
-            error.http_status().map(plakous_model::ModelHttpStatus::get),
-            facts.provider_acceptance(),
-            facts.physical_attempts(),
-            events.iter().any(|event| {
-                event
-                    .as_ref()
-                    .is_err_and(|error| error.message().contains("Overloaded"))
-            }),
-            facts.summary().to_string(),
-        ));
-        if injected {
-            assert!(!peer.is_finished(), "the injected 529 reached the peer");
-            peer.abort();
-        } else {
-            // A liveness bound only: generous, so load never trips it.
-            timeout(Duration::from_secs(30), peer).await???;
-        }
-    }
-    assert_eq!(outcomes[0], outcomes[1]);
-    assert_eq!(outcomes[0].0, Some(529));
-    assert!(outcomes[0].3, "classified as Anthropic overload");
-    // The attempt summary names the class the terminal is typed as.
-    assert!(
-        outcomes[0].4.contains("last: unavailable"),
-        "{}",
-        outcomes[0].4
-    );
-    Ok(())
-}
-
 #[tokio::test]
 async fn cancellation_after_accepted_head_closes_without_safe_retry() -> TestResult {
     let response = concat!(
@@ -2543,134 +2224,6 @@ async fn terminal_retry_advice_and_billing_bodies_never_replay() -> TestResult {
     Ok(())
 }
 
-#[cfg(feature = "fault-injection")]
-#[tokio::test]
-async fn a_session_workflow_retries_only_a_provably_unsent_request() -> TestResult {
-    for fault in ["connect", "write-reset", "record-rejected"] {
-        let (client, origin, peer) = tls_exchange_sequence(vec![accepted_response()]).await?;
-        let client = client.with_faults(Some(FaultPlan::parse(&format!("fault={fault},nth=1"))?));
-        let resolved = resolved_fixture()?;
-        let factory = AnthropicLocalHttpServiceFactory::new(
-            client,
-            origin,
-            resolved.route().clone(),
-            prepared_with_metadata(
-                &resolved,
-                99,
-                "fixture",
-                RequestMetadata::for_session_workflow(
-                    RunId::try_from(Uuid::from_u128(2))?,
-                    plakous_model::SessionWorkflowRootId::new([7; 32])?,
-                    AttemptId::try_from(Uuid::from_u128(4))?,
-                    Timestamp::new(2, 0)?,
-                ),
-            )?,
-        )?
-        .with_retry(Arc::new(|route| {
-            Box::pin(async move { Ok(AnthropicRetryGrant::for_api_key(route)) })
-        }));
-        // A liveness bound only: generous, so load never trips it.
-        let (result, events) = timeout(Duration::from_secs(30), run(&factory)).await??;
-        assert_eq!(result?.facts().physical_attempts(), 2, "{fault}");
-        if fault == "record-rejected" {
-            let retry = events
-                .iter()
-                .find_map(|event| match event {
-                    Ok(ModelEvent::Retry(retry)) => Some(retry),
-                    _ => None,
-                })
-                .ok_or("retry marker")?;
-            assert_eq!(retry.cause().kind(), "record_rejected_in_transit");
-            assert_eq!(
-                retry.cause().to_string(),
-                "request corrupted in transit (TLS record rejected)"
-            );
-            assert_eq!(retry.delay(), Duration::ZERO);
-        }
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, Ok(ModelEvent::Retry(retry)) if retry.loss().declined_reason.is_none()))
-        );
-        assert_eq!(timeout(Duration::from_secs(30), peer).await???, 1);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_session_workflow_retries_peer_rejected_records_only_before_response() -> TestResult {
-    for (alert, retries) in [
-        (TlsReply::BadMacMidBody, true),
-        (TlsReply::BadMacBeforeHead, true),
-        (TlsReply::BadMacAfterHead, false),
-        (TlsReply::DecodeErrorBeforeHead, false),
-    ] {
-        let mut replies = vec![alert];
-        if retries {
-            replies.push(TlsReply::Http(accepted_response()));
-        }
-        let (client, origin, peer) = tls_reply_sequence(replies).await?;
-        let resolved = resolved_fixture()?;
-        let prepared = prepared_with_metadata(
-            &resolved,
-            99,
-            &"x".repeat(128 * 1_024),
-            RequestMetadata::for_session_workflow(
-                RunId::try_from(Uuid::from_u128(2))?,
-                plakous_model::SessionWorkflowRootId::new([7; 32])?,
-                AttemptId::try_from(Uuid::from_u128(4))?,
-                Timestamp::new(2, 0)?,
-            ),
-        )?;
-        let factory = AnthropicLocalHttpServiceFactory::new(
-            client,
-            origin,
-            resolved.route().clone(),
-            prepared,
-        )?
-        .with_retry(Arc::new(|route| {
-            Box::pin(async move { Ok(AnthropicRetryGrant::for_api_key(route)) })
-        }));
-        // A liveness bound only: generous, so load never trips it.
-        let (result, events) = timeout(Duration::from_secs(30), run(&factory)).await??;
-        let expected = if retries { 2 } else { 1 };
-        if retries {
-            assert_eq!(result?.facts().physical_attempts(), expected);
-        } else {
-            assert_eq!(
-                result
-                    .expect_err("accepted or different alert cannot replay")
-                    .facts()
-                    .ok_or("facts")?
-                    .physical_attempts(),
-                expected
-            );
-        }
-        let markers: Vec<_> = events
-            .iter()
-            .filter_map(|event| match event {
-                Ok(ModelEvent::Retry(retry)) if retry.loss().declined_reason.is_none() => {
-                    Some(retry)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(markers.len(), usize::from(retries));
-        for marker in markers {
-            assert_eq!(marker.cause().kind(), "record_rejected_in_transit");
-            assert_eq!(marker.delay(), Duration::ZERO);
-            assert!(marker.detail().as_str().contains("peer_rejected_record"));
-            assert!(marker.detail().as_str().contains("RequestIncomplete"));
-            assert_eq!(marker.max_physical(), 16);
-        }
-        assert_eq!(
-            timeout(Duration::from_secs(30), peer).await???,
-            expected as usize
-        );
-    }
-    Ok(())
-}
-
 #[tokio::test]
 async fn terminal_retry_advice_and_billing_on_success_heads_suppress_stream_replay() -> TestResult {
     let cut = SUCCESS_SSE
@@ -2709,92 +2262,6 @@ async fn terminal_retry_advice_and_billing_on_success_heads_suppress_stream_repl
                 .any(|event| matches!(event, Ok(ModelEvent::Retry(retry)) if retry.loss().declined_reason.is_none()))
         );
         assert_eq!(timeout(Duration::from_secs(30), peer).await???, 1);
-    }
-    Ok(())
-}
-
-#[cfg(feature = "fault-injection")]
-#[tokio::test]
-async fn an_unsent_request_without_retry_revalidation_is_not_resent() -> TestResult {
-    let (client, origin, mut peer) = tls_exchange_sequence(vec![accepted_response()]).await?;
-    let client = client.with_faults(Some(FaultPlan::parse("fault=connect,nth=1")?));
-    let resolved = resolved_fixture()?;
-    let factory = AnthropicLocalHttpServiceFactory::new(
-        client,
-        origin,
-        resolved.route().clone(),
-        prepared(&resolved)?,
-    )?;
-    let (result, events) = timeout(Duration::from_secs(5), run(&factory)).await??;
-    assert_eq!(
-        result
-            .expect_err("resend requires revalidation")
-            .facts()
-            .ok_or("facts")?
-            .physical_attempts(),
-        1
-    );
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, Ok(ModelEvent::Retry(retry)) if retry.loss().declined_reason.is_none()))
-    );
-    assert!(
-        timeout(Duration::from_millis(100), &mut peer)
-            .await
-            .is_err()
-    );
-    peer.abort();
-    assert!(peer.await.expect_err("cancelled peer").is_cancelled());
-    Ok(())
-}
-
-#[cfg(feature = "fault-injection")]
-#[tokio::test(start_paused = true)]
-async fn messages_unsent_ride_out_includes_incomplete_requests() -> TestResult {
-    for workflow in [false, true] {
-        for (fault, expected) in [
-            ("connect", 12),
-            ("write-reset", 16),
-            ("record-rejected", 16),
-        ] {
-            let client = Client::new(Limits::default())?
-                .with_faults(Some(FaultPlan::parse(&format!("fault={fault}"))?));
-            let resolved = resolved_fixture()?;
-            let factory = AnthropicLocalHttpServiceFactory::new(
-                client,
-                Origin::parse("https://127.0.0.1:9")?,
-                resolved.route().clone(),
-                if workflow {
-                    prepared_with_metadata(
-                        &resolved,
-                        11,
-                        "workflow",
-                        RequestMetadata::for_session_workflow(
-                            RunId::try_from(Uuid::from_u128(2))?,
-                            plakous_model::SessionWorkflowRootId::new([7; 32])?,
-                            AttemptId::try_from(Uuid::from_u128(4))?,
-                            Timestamp::new(2, 0)?,
-                        ),
-                    )?
-                } else {
-                    prepared(&resolved)?
-                },
-            )?
-            .with_retry(Arc::new(|route| {
-                Box::pin(async move { Ok(AnthropicRetryGrant::for_api_key(route)) })
-            }));
-            let started = tokio::time::Instant::now();
-            let (result, _) = run(&factory).await?;
-            let error = result.expect_err("injected outage");
-            let facts = error.facts().ok_or("facts")?;
-            assert_eq!(facts.physical_attempts(), expected, "{fault}");
-            assert_eq!(facts.summary().ride_out_physical, expected);
-            assert!(started.elapsed() <= Duration::from_secs(900));
-            if fault != "connect" {
-                assert!(started.elapsed() >= Duration::from_secs(360));
-            }
-        }
     }
     Ok(())
 }

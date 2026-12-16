@@ -9,8 +9,6 @@ use plakous_model::ModelRetryDeclineReason as Decline;
 use plakous_model::{
     Clock, IdGenerator, ModelEvent, ModelProviderRequestId, ModelRetryCause, ModelTransportFault,
 };
-#[cfg(feature = "fault-injection")]
-use tokio::time::Instant;
 
 use std::error::Error;
 use std::io;
@@ -19,7 +17,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::exchange::attempt::LedgerPolicy;
 use crate::transport::{Bytes, HeaderMap, Limits, Method, Request, StatusCode, Version};
 use futures_util::StreamExt;
 use plakous_model::{
@@ -36,8 +33,8 @@ use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
 use crate::families::chat_completions::{
-    CHAT_FAMILY_LEDGER_POLICY, ChatAttemptEventReceiver, ChatReasoningReplay, ChatReplayTargetV1,
-    ChatStreamLimits, ReasoningAliasPolicy, call_chat_operation,
+    ChatAttemptEventReceiver, ChatReasoningReplay, ChatReplayTargetV1, ChatStreamLimits,
+    ReasoningAliasPolicy, call_chat_operation,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -741,107 +738,8 @@ async fn optional_429_body_faults_and_passive_capture_still_allow_retry() -> Tes
     Ok(())
 }
 
-#[cfg(feature = "fault-injection")]
-#[tokio::test]
-async fn record_rejected_resends_immediately_on_a_fresh_connection() -> TestResult {
-    let operation = fixture_operation(b"record-rejected")?;
-    let (attempt, mut receiver) = fixture_attempt(operation.binding().clone())?;
-    let (client, origin, dispatches) =
-        loopback_responses(vec![(200, successful_sse(), false)]).await?;
-    let client = client
-        .pooled()
-        .with_faults(Some(crate::transport::FaultPlan::parse(
-            "fault=record-rejected,nth=1",
-        )?));
-    let mut service = ChatHttpAttemptService::new(
-        client,
-        origin,
-        operation,
-        FakeHooks::default(),
-        clock(),
-        ids(),
-        Duration::from_secs(5),
-        1024,
-        false,
-    )
-    .with_turn_retry();
-    let response = call_chat_operation(&mut service, attempt).await?;
-    assert_eq!(response.facts().physical_attempts(), 2);
-    assert_eq!(dispatches.load(Ordering::SeqCst), 1);
-    let mut retries = Vec::new();
-    while let Some(event) = receiver.next().await {
-        if let ModelEvent::Retry(retry) = event? {
-            retries.push(retry);
-        }
-    }
-    assert_eq!(retries.len(), 1);
-    assert_eq!(retries[0].cause().kind(), "record_rejected_in_transit");
-    assert_eq!(
-        retries[0].cause().to_string(),
-        "request corrupted in transit (TLS record rejected)"
-    );
-    assert_eq!(retries[0].delay(), Duration::ZERO);
-    assert_eq!(retries[0].request(), Some(("127.0.0.1", "/chat", 2)));
-    Ok(())
-}
-
-#[cfg(feature = "fault-injection")]
-#[tokio::test(start_paused = true)]
-async fn chat_unsent_ride_out_includes_incomplete_requests() -> TestResult {
-    for (fault, expected) in [
-        ("connect", 12),
-        ("write-reset", 16),
-        ("record-rejected", 16),
-    ] {
-        let operation = fixture_operation(b"ride-out")?;
-        let (attempt, _receiver) = fixture_attempt(operation.binding().clone())?;
-        let client = Client::new(Limits::default())?.with_faults(Some(
-            crate::transport::FaultPlan::parse(&format!("fault={fault}"))?,
-        ));
-        let mut service = ChatHttpAttemptService::new(
-            client,
-            Origin::parse("https://127.0.0.1:9")?,
-            operation,
-            FakeHooks::default(),
-            clock(),
-            ids(),
-            Duration::from_secs(5),
-            1024,
-            false,
-        )
-        .with_turn_retry();
-        let started = Instant::now();
-        let error = call_chat_operation(&mut service, attempt)
-            .await
-            .expect_err("injected outage");
-        assert_eq!(
-            error.facts().ok_or("facts")?.physical_attempts(),
-            expected,
-            "{fault}"
-        );
-        assert_eq!(
-            error.facts().ok_or("facts")?.summary().ride_out_physical,
-            expected
-        );
-        assert!(started.elapsed() <= Duration::from_secs(900));
-        if fault != "connect" {
-            assert!(started.elapsed() >= Duration::from_secs(360));
-        }
-    }
-    Ok(())
-}
-
 #[tokio::test]
 async fn loopback_success_seals_exact_head_metadata_before_one_terminal() -> TestResult {
-    assert_eq!(
-        CHAT_FAMILY_LEDGER_POLICY,
-        LedgerPolicy {
-            require_service_admitted_for_dispatch: true,
-            require_active_request_always: false,
-            dual_auth_slots: false,
-            clear_service_on_terminal_success: true,
-        }
-    );
     let operation = fixture_operation(b"success")?;
     let (attempt, mut receiver) = fixture_attempt(operation.binding().clone())?;
     let expected_physical = ChatPhysicalRequestBinding::new(attempt.binding().clone(), 1);
