@@ -12,13 +12,19 @@ use plakous_model::{
 
 type Result<T> = std::result::Result<T, ResponsesCanonicalProjectError>;
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum BlockKey {
+    Part(u32),
+    ReasoningContent(u32),
+}
+
 pub(super) struct ObservedItem {
     pub index: u32,
     pub entry_id: EntryId,
     pub provider_id: Option<String>,
     pub remote_call_id: Option<String>,
     pub kind: ObservationItemKind,
-    pub blocks: BTreeMap<u32, Block>,
+    pub blocks: BTreeMap<BlockKey, Block>,
     pub done: bool,
 }
 
@@ -32,14 +38,14 @@ pub(super) struct Block {
 pub(super) enum BlockKind {
     Text,
     Refusal,
-    Reasoning,
+    Reasoning(ReasoningVisibility),
     Tool(Box<BlockStart>),
     Complete,
 }
 
 pub(super) enum Delta {
     Text,
-    Reasoning,
+    Reasoning(ReasoningVisibility),
     Function,
     Custom,
 }
@@ -76,17 +82,17 @@ impl ResponsesCanonicalObservationProjector {
             .ok_or(InvalidTerminal("unknown output item"))
     }
 
-    pub(super) fn block(&mut self, index: u32, part: u32) -> Result<&mut Block> {
+    pub(super) fn block(&mut self, index: u32, key: BlockKey) -> Result<&mut Block> {
         self.items
             .get_mut(&index)
-            .and_then(|item| item.blocks.get_mut(&part))
+            .and_then(|item| item.blocks.get_mut(&key))
             .ok_or(InvalidTerminal("unknown output block"))
     }
 
     pub(super) fn insert_block(
         &mut self,
         index: u32,
-        part: u32,
+        key: BlockKey,
         kind: BlockKind,
     ) -> Result<OutputLocation> {
         if self.blocks_seen >= self.data.limits.max_blocks {
@@ -99,7 +105,7 @@ impl ResponsesCanonicalObservationProjector {
         let block =
             u32::try_from(item.blocks.len()).map_err(|_| ResourceLimit("canonical block index"))?;
         let location = OutputLocation::new(item.index, block);
-        let std::collections::btree_map::Entry::Vacant(slot) = item.blocks.entry(part) else {
+        let std::collections::btree_map::Entry::Vacant(slot) = item.blocks.entry(key) else {
             return Err(InvalidTerminal("output block added twice"));
         };
         slot.insert(Block {
@@ -115,7 +121,7 @@ impl ResponsesCanonicalObservationProjector {
     pub(super) fn start_block(
         &mut self,
         index: u32,
-        part: u32,
+        key: BlockKey,
         start: BlockStart,
         emit: bool,
         output: &mut Vec<ModelEvent>,
@@ -123,12 +129,12 @@ impl ResponsesCanonicalObservationProjector {
         let kind = match &start {
             BlockStart::Text { .. } => BlockKind::Text,
             BlockStart::Refusal => BlockKind::Refusal,
-            BlockStart::Reasoning { .. } => BlockKind::Reasoning,
+            BlockStart::Reasoning { visibility, .. } => BlockKind::Reasoning(*visibility),
             BlockStart::ToolCall { .. } => BlockKind::Tool(Box::new(start.clone())),
             BlockStart::Complete(_) => BlockKind::Complete,
             _ => return Err(InvalidTerminal("unsupported observation block")),
         };
-        let location = self.insert_block(index, part, kind)?;
+        let location = self.insert_block(index, key, kind)?;
         if emit {
             output.push(ModelEvent::BlockStarted(BlockStarted::new(
                 self.item(index)?.entry_id,
@@ -142,7 +148,7 @@ impl ResponsesCanonicalObservationProjector {
     pub(super) fn append(
         &mut self,
         index: u32,
-        part: u32,
+        key: BlockKey,
         kind: Delta,
         delta: &str,
         output: &mut Vec<ModelEvent>,
@@ -150,12 +156,14 @@ impl ResponsesCanonicalObservationProjector {
         if delta.is_empty() {
             return Ok(());
         }
-        if matches!(kind, Delta::Reasoning) && !self.item(index)?.blocks.contains_key(&part) {
+        if let Delta::Reasoning(visibility) = kind
+            && !self.item(index)?.blocks.contains_key(&key)
+        {
             self.start_block(
                 index,
-                part,
+                key,
                 BlockStart::Reasoning {
-                    visibility: ReasoningVisibility::Summary,
+                    visibility,
                     replay: None,
                 },
                 true,
@@ -163,7 +171,7 @@ impl ResponsesCanonicalObservationProjector {
             )?;
         }
         self.reserve_bytes(delta.len())?;
-        let block = self.block(index, part)?;
+        let block = self.block(index, key)?;
         if block.complete {
             return Err(InvalidTerminal("delta after block completion"));
         }
@@ -173,7 +181,7 @@ impl ResponsesCanonicalObservationProjector {
             (Delta::Text, BlockKind::Text | BlockKind::Refusal) => {
                 output.push(ModelEvent::TextDelta(TextDelta::new(at, bytes)));
             }
-            (Delta::Reasoning, BlockKind::Reasoning) => {
+            (Delta::Reasoning(expected), BlockKind::Reasoning(actual)) if expected == *actual => {
                 output.push(ModelEvent::ReasoningDelta(ReasoningDelta::new(at, bytes)));
             }
             (Delta::Function, BlockKind::Tool(_)) => {
@@ -194,7 +202,7 @@ impl ResponsesCanonicalObservationProjector {
         expected: &str,
         output: &mut Vec<ModelEvent>,
     ) -> Result<()> {
-        let block = self.block(index, part)?;
+        let block = self.block(index, BlockKey::Part(part))?;
         if !matches!(
             (text, &block.kind),
             (true, BlockKind::Text) | (false, BlockKind::Refusal)
@@ -211,29 +219,30 @@ impl ResponsesCanonicalObservationProjector {
     pub(super) fn finish_reasoning(
         &mut self,
         index: u32,
-        part: u32,
+        key: BlockKey,
+        visibility: ReasoningVisibility,
         text: &str,
         output: &mut Vec<ModelEvent>,
     ) -> Result<()> {
-        if !self.item(index)?.blocks.contains_key(&part) {
+        if !self.item(index)?.blocks.contains_key(&key) {
             self.reserve_bytes(text.len())?;
-            let block =
-                ReasoningBlock::new(ReasoningVisibility::Summary, Some(text.to_owned()), None)?;
-            return self.start_block(
+            let block = ReasoningBlock::new(visibility, Some(text.to_owned()), None)?;
+            self.start_block(
                 index,
-                part,
+                key,
                 BlockStart::Complete(ContentBlock::Reasoning(block)),
                 true,
                 output,
-            );
+            )?;
+            let stored = self.block(index, key)?;
+            stored.kind = BlockKind::Reasoning(visibility);
+            stored.text.push_str(text);
+            stored.complete = true;
+            return Ok(());
         }
-        let block = self.block(index, part)?;
-        let known = if matches!(block.kind, BlockKind::Reasoning) {
-            block.text.as_str()
-        } else {
-            ""
-        };
-        if known != text {
+        let block = self.block(index, key)?;
+        let matches_kind = matches!(block.kind, BlockKind::Reasoning(v) if v == visibility);
+        if !matches_kind || block.text != text {
             return Err(InvalidTerminal(
                 "complete reasoning summary disagrees with deltas",
             ));
@@ -249,8 +258,8 @@ impl ResponsesCanonicalObservationProjector {
         emit: bool,
         output: &mut Vec<ModelEvent>,
     ) -> Result<()> {
-        let seed = if args.is_empty() { "{}" } else { args };
-        let block = self.block(index, 0)?;
+        let seed = if emit && args.is_empty() { "{}" } else { args };
+        let block = self.block(index, BlockKey::Part(0))?;
         if !matches!(block.kind, BlockKind::Tool(_)) {
             return Err(InvalidTerminal("tool done targeted a non-tool block"));
         }
@@ -263,7 +272,7 @@ impl ResponsesCanonicalObservationProjector {
                 return Err(InvalidTerminal("tool done changed after completion"));
             }
             self.replace_bytes(previous, seed.len())?;
-            let block = self.block(index, 0)?;
+            let block = self.block(index, BlockKey::Part(0))?;
             seed.clone_into(&mut block.text);
             if previous == 0 && emit {
                 output.push(ModelEvent::ToolInputDelta(ToolInputDelta::new(
@@ -272,13 +281,13 @@ impl ResponsesCanonicalObservationProjector {
                 )));
             }
         }
-        self.block(index, 0)?.complete(emit, output);
+        self.block(index, BlockKey::Part(0))?.complete(emit, output);
         Ok(())
     }
 
     pub(super) fn finish_custom(&mut self, index: u32, output: &mut Vec<ModelEvent>) -> Result<()> {
         let entry = self.item(index)?.entry_id;
-        let block = self.block(index, 0)?;
+        let block = self.block(index, BlockKey::Part(0))?;
         let BlockKind::Tool(start) = &block.kind else {
             return Err(InvalidTerminal("missing custom tool"));
         };

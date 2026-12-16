@@ -118,9 +118,22 @@ pub(crate) fn minimize(kind: Noise, output: &str) -> Option<(String, usize)> {
     let mut blank = false;
     for raw in output.split_inclusive('\n') {
         let ending = if raw.ends_with('\n') { "\n" } else { "" };
-        // A progress bar redraws itself with `\r`: only its last frame stays.
-        let line = raw.trim_end_matches(['\n', '\r']);
-        let line = line.rsplit('\r').next().unwrap_or(line);
+        // A progress bar redraws itself with `\r`: keep the final frame, plus
+        // any earlier `\r`-delimited segment carrying an error/warning/panic.
+        let trimmed = raw.trim_end_matches(['\n', '\r']);
+        let mut segments = trimmed.split('\r');
+        let last = segments.next_back().unwrap_or(trimmed);
+        for earlier in segments {
+            if is_signal(earlier) {
+                push_repeats(&mut kept, repeats);
+                repeats = 0;
+                previous = None;
+                blank = false;
+                kept.push_str(earlier);
+                kept.push('\n');
+            }
+        }
+        let line = last;
         let is_blank = line.trim().is_empty();
         if (!is_signal(line) && is_noise(kind, line)) || (is_blank && blank) {
             dropped += 1;
@@ -277,6 +290,7 @@ pub(crate) async fn minimize_result(
 ) -> ProcessExecutionResult {
     if !result.joined
         || result.first_promotion
+        || result.truncated
         || result
             .sessions
             .job_output_file(JoinedProcessSessions::job_number(result.session_id))
@@ -291,15 +305,17 @@ pub(crate) async fn minimize_result(
     let Some(file) = spill(result.sessions.clone(), result.projection.output.clone()).await else {
         return result;
     };
-    if !minimized.is_empty() && !minimized.ends_with('\n') {
-        minimized.push('\n');
+    if dropped > 0 {
+        if !minimized.is_empty() && !minimized.ends_with('\n') {
+            minimized.push('\n');
+        }
+        minimized.push_str(
+            &text::PROCESS_OUTPUT_MINIMIZED
+                .replace("{tool}", kind.label())
+                .replace("{dropped}", &dropped.to_string())
+                .replace("{total}", &total.to_string()),
+        );
     }
-    minimized.push_str(
-        &text::PROCESS_OUTPUT_MINIMIZED
-            .replace("{tool}", kind.label())
-            .replace("{dropped}", &dropped.to_string())
-            .replace("{total}", &total.to_string()),
-    );
     push_output_file(&mut minimized, &file);
     result.projection.output = minimized;
     result
@@ -458,6 +474,26 @@ mod tests {
         let input = format!("{frames}    Finished `dev` profile in 9s\n");
         let (output, dropped) = minimize(Noise::Cargo, &input).expect("saves bytes");
         assert_eq!(output, "    Finished `dev` profile in 9s\n");
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn progress_redraws_preserve_earlier_signal_segments() {
+        let mut frames = String::new();
+        for done in 0..100 {
+            let _ = write!(frames, "    Building [====>    ] {done}/100: crate\r");
+        }
+        let input =
+            format!("error[E0308]: mismatched types\r{frames}    Finished `dev` profile in 9s\n");
+        let (output, dropped) = minimize(Noise::Cargo, &input).expect("saves bytes");
+        assert!(
+            output.contains("error[E0308]: mismatched types\n"),
+            "{output}"
+        );
+        assert!(
+            output.contains("Finished `dev` profile in 9s\n"),
+            "{output}"
+        );
         assert_eq!(dropped, 0);
     }
 

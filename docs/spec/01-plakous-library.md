@@ -807,7 +807,7 @@ and checkpoint digests, not decoded records or recovery semantics.
 The runtime schema is independent of SQLite and portable export versions
 (chapter 00). The merged product store holds product session and tree state,
 not canonical runtime authority (chapter 02, Section 2.2). The product key
-is `r28.e39.p40`, derived from schema, format cut and product generation; an
+is `r28.e41.p40`, derived from schema, format cut and product generation; an
 in-place encoding bump does not move it.
 
 Native runtime uses one blocking actor/connection, never async-worker SQLite.
@@ -3110,7 +3110,7 @@ name; provider replay sends the exposed name exactly, every kernel alike; views
 label by exposed name (the wire field is omitted if it equals the canonical
 name). Display telemetry records the exposed name; classification follows the
 canonical name. Tool results correlate by call identity and record no name. This
-is part of runtime checkpoint format epoch 39. V2 lowering preserves the
+was introduced in runtime checkpoint format epoch 39 (current cut: epoch 41). V2 lowering preserves the
 canonical input contract's wire shape: structured targets receive semantic JSON,
 while bounded UTF-8 targets receive the exact validated text. UTF-8
 lowering programs have exact durable identities; reopening a descriptor with a

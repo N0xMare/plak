@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::families::responses::{CanonicalIdSources, FamilyProjectionError, ProjectorLimits};
-use observations::{BlockKind, Delta, ObservedItem};
+use observations::{BlockKey, BlockKind, Delta, ObservedItem};
 use plakous_model::{
     Actor, BlockStart, BlockStarted, CitationAdded, CitationBlock, CitationRange, CitationSource,
     CitationTarget, CitationUnit, CompactionBlock, ContentBlock, ConversationItem, Digest,
@@ -847,14 +847,20 @@ impl ResponsesCanonicalObservationProjector {
                 output_index,
                 content_index,
                 delta,
-            } => self.append(output_index, content_index, Delta::Text, &delta, output),
+            } => self.append(
+                output_index,
+                BlockKey::Part(content_index),
+                Delta::Text,
+                &delta,
+                output,
+            ),
             ResponsesStreamEventKind::ReasoningSummaryPartAdded {
                 output_index,
                 summary_index,
                 ..
             } => self.start_block(
                 output_index,
-                summary_index,
+                BlockKey::Part(summary_index),
                 BlockStart::Reasoning {
                     visibility: ReasoningVisibility::Summary,
                     replay: None,
@@ -868,8 +874,8 @@ impl ResponsesCanonicalObservationProjector {
                 delta,
             } => self.append(
                 output_index,
-                summary_index,
-                Delta::Reasoning,
+                BlockKey::Part(summary_index),
+                Delta::Reasoning(ReasoningVisibility::Summary),
                 &delta,
                 output,
             ),
@@ -878,16 +884,13 @@ impl ResponsesCanonicalObservationProjector {
                 content_index,
                 delta,
                 ..
-            } => {
-                self.block(output_index, content_index)?;
-                self.append(
-                    output_index,
-                    content_index,
-                    Delta::Reasoning,
-                    &delta,
-                    output,
-                )
-            }
+            } => self.append(
+                output_index,
+                BlockKey::ReasoningContent(content_index),
+                Delta::Reasoning(ReasoningVisibility::Visible),
+                &delta,
+                output,
+            ),
             ResponsesStreamEventKind::ReasoningSummaryPartDone {
                 output_index,
                 summary_index,
@@ -898,18 +901,36 @@ impl ResponsesCanonicalObservationProjector {
                         "reasoning summary part omitted text",
                     ),
                 )?;
-                self.finish_reasoning(output_index, summary_index, text, output)
+                self.finish_reasoning(
+                    output_index,
+                    BlockKey::Part(summary_index),
+                    ReasoningVisibility::Summary,
+                    text,
+                    output,
+                )
             }
             ResponsesStreamEventKind::FunctionCallArgumentsDelta {
                 output_index,
                 delta,
                 ..
-            } => self.append(output_index, 0, Delta::Function, &delta, output),
+            } => self.append(
+                output_index,
+                BlockKey::Part(0),
+                Delta::Function,
+                &delta,
+                output,
+            ),
             ResponsesStreamEventKind::CustomToolCallInputDelta {
                 output_index,
                 delta,
                 ..
-            } => self.append(output_index, 0, Delta::Custom, &delta, output),
+            } => self.append(
+                output_index,
+                BlockKey::Part(0),
+                Delta::Custom,
+                &delta,
+                output,
+            ),
             ResponsesStreamEventKind::FunctionCallArgumentsDone {
                 output_index,
                 arguments,
@@ -1118,7 +1139,7 @@ impl ResponsesCanonicalObservationProjector {
             ToolCorrelation::new(Some(remote_call_id.to_owned()), None, caller_lineage)?;
         self.start_block(
             output_index,
-            0,
+            BlockKey::Part(0),
             BlockStart::ToolCall {
                 call_id: self.ids.call_id()?,
                 tool: name,
@@ -1184,14 +1205,14 @@ impl ResponsesCanonicalObservationProjector {
         match part.get("type").and_then(Value::as_str) {
             Some("output_text") => self.start_block(
                 output_index,
-                content_index,
+                BlockKey::Part(content_index),
                 BlockStart::Text { phase },
                 true,
                 output,
             ),
             Some("refusal") => self.start_block(
                 output_index,
-                content_index,
+                BlockKey::Part(content_index),
                 BlockStart::Refusal,
                 true,
                 output,
@@ -1256,7 +1277,10 @@ impl ResponsesCanonicalObservationProjector {
             ) => {
                 self.validate_reasoning_done(output_index, summary, content, output)?;
             }
-            (ObservationItemKind::Opaque, ResponsesOutputItem::Opaque { .. }) => {}
+            (
+                ObservationItemKind::Opaque,
+                ResponsesOutputItem::Opaque { .. } | ResponsesOutputItem::Compaction { .. },
+            ) => {}
             _ => {
                 return Err(ResponsesCanonicalProjectError::InvalidTerminal(
                     "output item type changed before completion",
@@ -1301,13 +1325,25 @@ impl ResponsesCanonicalObservationProjector {
             };
             let provider_block = u32::try_from(index)
                 .map_err(|_| ResponsesCanonicalProjectError::ResourceLimit("reasoning blocks"))?;
-            self.finish_reasoning(output_index, provider_block, text, output)?;
+            self.finish_reasoning(
+                output_index,
+                BlockKey::Part(provider_block),
+                ReasoningVisibility::Summary,
+                text,
+                output,
+            )?;
         }
         for (index, part) in content.iter().enumerate() {
             let ResponsesReasoningContentPart::ReasoningText(text) = part;
             let provider_block = u32::try_from(index)
                 .map_err(|_| ResponsesCanonicalProjectError::ResourceLimit("reasoning blocks"))?;
-            self.finish_reasoning(output_index, provider_block, text, output)?;
+            self.finish_reasoning(
+                output_index,
+                BlockKey::ReasoningContent(provider_block),
+                ReasoningVisibility::Visible,
+                text,
+                output,
+            )?;
         }
         Ok(())
     }
@@ -1334,7 +1370,7 @@ impl ResponsesCanonicalObservationProjector {
             ));
         };
         self.reserve_bytes(native.to_string().len())?;
-        let block = self.block(output_index, content_index)?;
+        let block = self.block(output_index, BlockKey::Part(content_index))?;
         let target = block.location;
         if !matches!(block.kind, BlockKind::Text) {
             return Err(ResponsesCanonicalProjectError::InvalidTerminal(
@@ -1359,7 +1395,11 @@ impl ResponsesCanonicalObservationProjector {
                 "synthetic citation blocks",
             ))?;
         self.synthetic_blocks = self.synthetic_blocks.saturating_add(1);
-        let location = self.insert_block(output_index, provider_block, BlockKind::Complete)?;
+        let location = self.insert_block(
+            output_index,
+            BlockKey::Part(provider_block),
+            BlockKind::Complete,
+        )?;
         output.push(ModelEvent::CitationAdded(CitationAdded::new(
             entry_id, location, block,
         )));

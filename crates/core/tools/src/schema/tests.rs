@@ -439,5 +439,25 @@ fn coerced_input_keeps_bound_diagnostics_and_structural_limits() -> TestResult {
             .map(|error| error.kind()),
         Some(ToolRuntimeErrorKind::ResourceLimit)
     );
+
+    // String coercion enforces the same SemanticJsonV1 number-lexeme rules as bare numbers.
+    let numeric = ValidatedToolSchema::compile(
+        &definition_with_schema(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": { "x": { "type": "number" } },
+            "required": ["x"],
+            "additionalProperties": false
+        }))?,
+        SchemaLimits::default(),
+        ArgumentLimits::default(),
+    )?;
+    assert_eq!(
+        numeric
+            .validate_arguments(r#"{"x":"1e-400"}"#)
+            .err()
+            .map(|error| error.kind()),
+        Some(ToolRuntimeErrorKind::InvalidArguments)
+    );
     Ok(())
 }

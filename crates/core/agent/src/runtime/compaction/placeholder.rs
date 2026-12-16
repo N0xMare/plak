@@ -279,22 +279,40 @@ fn superseded_read<'a>(
         return false;
     };
     // The file pack and observation budget can cut a page before its line
-    // limit. Recognize only their final continuation line.
-    if let [ToolResultPart::Text(text)] = result.parts()
-        && let Some(note) = text.text().lines().next_back()
-        && let Some(note) = note.strip_suffix(" to continue.]")
-    {
-        if note.starts_with("[Use offset=") {
-            return false;
-        }
-        if let Some((range, next)) = note
-            .strip_prefix("[Showing lines ")
-            .and_then(|s| s.split_once(". Use offset="))
-            && let Ok(next) = next.parse::<u64>()
-            && next > start
-            && range == format!("{start}-{}", next - 1)
+    // limit. Recognize both V2's trailing continuation line and V1's JSON
+    // WorkspaceFileReadResult payload.
+    if let [ToolResultPart::Text(text)] = result.parts() {
+        let raw = text.text();
+        if let Some(note) = raw.lines().next_back()
+            && let Some(note) = note.strip_suffix(" to continue.]")
         {
-            end = end.min(next - 1);
+            if note.starts_with("[Use offset=") {
+                return false;
+            }
+            if let Some((range, next)) = note
+                .strip_prefix("[Showing lines ")
+                .and_then(|s| s.split_once(". Use offset="))
+                && let Ok(next) = next.parse::<u64>()
+                && next > start
+                && range == format!("{start}-{}", next - 1)
+            {
+                end = end.min(next - 1);
+            }
+        } else if raw.starts_with('{')
+            && let Ok(serde_json::Value::Object(obj)) =
+                serde_json::from_str::<serde_json::Value>(raw)
+            && let Some(lines) = obj.get("lines").and_then(serde_json::Value::as_u64)
+            && let Some(eof) = obj.get("eof").and_then(serde_json::Value::as_bool)
+        {
+            if obj.get("offset").and_then(serde_json::Value::as_u64) != Some(start) {
+                return false;
+            }
+            if !eof {
+                if lines == 0 {
+                    return false;
+                }
+                end = end.min(start.saturating_add(lines - 1));
+            }
         }
     }
     let pages = later.entry(path).or_default();

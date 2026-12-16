@@ -378,8 +378,11 @@ fn coerce(schema: &Value, value: &mut Value) -> bool {
         (Some("number" | "integer"), Value::String(text))
             if !text.is_empty() && text.trim() == text =>
         {
-            match serde_json::from_str::<serde_json::Number>(text) {
-                Ok(number) => Value::Number(number),
+            match SemanticJsonV1::parse(text) {
+                Ok(parsed) => match parsed.value().as_ref() {
+                    Value::Number(number) => Value::Number(number.clone()),
+                    _ => return false,
+                },
                 Err(_) => return false,
             }
         }

@@ -103,15 +103,16 @@ the composition it first resolved for its life.
 | Presentation | The model sees | How it calls the rest |
 | --- | --- | --- |
 | `direct` | The six coding tools (read-only nodes omit `edit` and `write`), granted orchestration tools and eager optional tools | `tool_search` and `tool_call`, presented only when something is deferred |
-| `code-mode-js`, `code-mode-py` | Only `exec` and `wait` | A JavaScript (`djs`) or Python (`micro-monty`) cell calls `tools.read`, `tools.bash` and the rest; `tools.search` and `tools.call` reach deferred tools |
+| `code-mode-js`, `code-mode-py` | Only `exec` and `wait` | A JavaScript (`djs`) cell calls `tools.read`, `tools.bash`, `tools.search` and `tools.call`; a Python (`micro-monty`) cell calls eager tools as bare async functions (`await read(...)`, `await bash(...)`) and reaches deferred tools through `tools.search` / `tools.call` |
 | `plakous-default` | `code-mode-js` for a model enrolled for Code Mode, `direct` for every other model | As above |
 
 Optional packs (`sessions`, `web`, `image`, `amp`) and every MCP server are
 **deferred by default**: the first prompt carries one inventory line with
 each namespace and its count, and the tools stay out of the catalog until
-the model searches. Set `"exposure": "eager"` on a template or MCP server to
-present them up front. Deferral keeps the prompt prefix stable, so provider
-prompt caches keep hitting.
+the model searches. Set `"exposure": "eager"` on an MCP server, or set a
+per-pack map under `line_tools.templates.<name>.exposure` (for example
+`{ "web": "eager" }`), to present them up front. Deferral keeps the prompt
+prefix stable, so provider prompt caches keep hitting.
 
 Code Mode cells run in process with bounded memory, fuel and recursion. A
 cell waiting on a tool call can be suspended to bytes and resumed later, so
@@ -122,7 +123,7 @@ Before it pays for compaction, the library tries **Stage-1 observation
 masking**: at the occupancy trigger it replaces older large tool results
 with placeholders that name the call ID, at no model cost. Paid compaction
 runs only when masking cannot make enough room.
-[Spec 01 §8.5](../spec/01-plakous-library.md) and
+[Spec 01 §10](../spec/01-plakous-library.md#10-compaction) and
 [spec 02 §6](../spec/02-plak-product.md#6-what-the-model-sees) own the
 details.
 

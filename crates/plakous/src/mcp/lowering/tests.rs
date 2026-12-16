@@ -409,3 +409,39 @@ fn a_tool_with_a_broken_ref_is_omitted_and_its_siblings_still_list() -> TestResu
     assert!(named.to_string().contains("mcp tool srv/dangling"));
     Ok(())
 }
+
+#[test]
+fn ref_fanout_byte_budget_and_nested_nullable_unions_fail_closed()
+-> Result<(), Box<dyn std::error::Error>> {
+    // 8 KiB definition referenced 500 times must fail at the lowered byte
+    // budget instead of cloning megabytes.
+    let big_desc = "x".repeat(8 * 1024);
+    let mut properties = Map::new();
+    for i in 0..500 {
+        properties.insert(format!("p{i}"), json!({ "$ref": "#/$defs/Big" }));
+    }
+    let fanout = json!({
+        "type": "object",
+        "$defs": { "Big": { "type": "string", "description": big_desc } },
+        "properties": properties
+    });
+    let err = lower_input_schema(fanout.as_object().ok_or("object")?)
+        .err()
+        .ok_or("byte fanout must refuse")?;
+    assert!(err.to_string().contains("bytes"), "{err}");
+
+    // Deeply nested nullable unions must refuse before overflowing the stack.
+    let mut nested = json!({ "type": "string" });
+    for _ in 0..100 {
+        nested = json!({ "anyOf": [nested, { "type": "null" }] });
+    }
+    let union_schema = json!({
+        "type": "object",
+        "properties": { "a": nested }
+    });
+    let err = lower_input_schema(union_schema.as_object().ok_or("object")?)
+        .err()
+        .ok_or("deep nullable union must refuse")?;
+    assert!(err.to_string().contains("nesting"), "{err}");
+    Ok(())
+}

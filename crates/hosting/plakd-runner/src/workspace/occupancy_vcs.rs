@@ -530,8 +530,15 @@ fn seed_private_with(source: &Path, dest: &Path, clone: bool) -> std::io::Result
         )
         .is_ok()
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::File::open(dest)?.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        if let Err(error) = rustix::fs::chmodat(
+            rustix::fs::CWD,
+            dest,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        ) {
+            let _ = std::fs::remove_file(dest);
+            return Err(std::io::Error::from(error));
+        }
         return Ok(Seeded::Cloned);
     }
     let mut file = create_private(dest)?;
@@ -540,7 +547,11 @@ fn seed_private_with(source: &Path, dest: &Path, clone: bool) -> std::io::Result
         return Ok(Seeded::Cloned);
     }
     let _ = clone;
-    std::io::copy(&mut source, &mut file)?;
+    if let Err(error) = std::io::copy(&mut source, &mut file) {
+        drop(file);
+        let _ = std::fs::remove_file(dest);
+        return Err(error);
+    }
     Ok(Seeded::Copied)
 }
 

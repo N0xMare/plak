@@ -123,18 +123,18 @@ impl JoinedProcessSessions {
         };
         // The writer closes its file at the end of this block, before release.
         let file = {
-            let (mut writer, file) = {
+            let mut writer = {
                 let mut outputs = lock(&self.inner.outputs);
                 let outputs = outputs.as_mut()?;
-                let writer = outputs.create(number).ok()?;
-                let file = outputs.file(number)?;
-                (writer, file)
+                outputs.create(number).ok()?
             };
             writer.append(bytes);
-            file
+            drop(writer);
+            let outputs = lock(&self.inner.outputs);
+            outputs.as_ref()?.file(number)?
         };
         self.release_job_outputs(vec![number]);
-        Some(file)
+        file.write_failed_after.is_none().then_some(file)
     }
 
     /// Marks consumed jobs' files and runs the retention sweep on the blocking

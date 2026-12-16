@@ -119,6 +119,8 @@ pub fn lower_input_schema(
         definitions,
         expanding: Vec::new(),
         nodes: 0,
+        bytes: 0,
+        frames: 0,
     };
     let lowered = lowering.node(&Value::Object(root), "", 0)?;
     if lowered.nullable {
@@ -134,6 +136,12 @@ pub fn lower_input_schema(
     })
 }
 
+/// Conservative upper bound on lowered schema bytes before [`PortableToolSchemaV2`]
+/// validates the final JSON document (which enforces 65,536 serialized bytes).
+const MAX_LOWERED_BYTES: usize = 65_536;
+/// Maximum active recursive `node()` frames (covers nested `$ref` + nullable unions).
+const MAX_NODE_FRAMES: usize = MAX_REFERENCE_CHAIN + MAX_DEPTH;
+
 struct Lowered {
     schema: Map<String, Value>,
     nullable: bool,
@@ -144,11 +152,50 @@ struct Lowering<'a> {
     expanding: Vec<String>,
     /// Lowered nodes so far, against [`MAX_NODES`].
     nodes: usize,
+    /// Estimated lowered bytes so far, against [`MAX_LOWERED_BYTES`].
+    bytes: usize,
+    /// Active recursive `node()` call frames, against [`MAX_NODE_FRAMES`].
+    frames: usize,
 }
 
 impl Lowering<'_> {
+    fn charge_bytes(
+        &mut self,
+        added: usize,
+        removed: usize,
+        path: &str,
+    ) -> Result<(), SchemaRefusal> {
+        let next = self.bytes.saturating_sub(removed).saturating_add(added);
+        if next > MAX_LOWERED_BYTES {
+            return Err(SchemaRefusal::new(format!(
+                "schema larger than {MAX_LOWERED_BYTES} bytes at {}",
+                at(path)
+            )));
+        }
+        self.bytes = next;
+        Ok(())
+    }
+
     /// Lowers the schema at `path` into a node `depth` levels below the root.
     fn node(&mut self, node: &Value, path: &str, depth: usize) -> Result<Lowered, SchemaRefusal> {
+        if self.frames >= MAX_NODE_FRAMES {
+            return Err(SchemaRefusal::new(format!(
+                "schema nesting deeper than {MAX_NODE_FRAMES} at {}",
+                at(path)
+            )));
+        }
+        self.frames += 1;
+        let result = self.node_inner(node, path, depth);
+        self.frames -= 1;
+        result
+    }
+
+    fn node_inner(
+        &mut self,
+        node: &Value,
+        path: &str,
+        depth: usize,
+    ) -> Result<Lowered, SchemaRefusal> {
         let Value::Object(object) = node else {
             return Err(SchemaRefusal::new(format!(
                 "non-object schema at {}",
@@ -203,7 +250,7 @@ impl Lowering<'_> {
         let lowered = self.node(target, path, depth);
         self.expanding.pop();
         let mut lowered = lowered?;
-        merge_annotations(object, &["$ref"], &mut lowered.schema, path)?;
+        self.merge_annotations(object, &["$ref"], &mut lowered.schema, path)?;
         Ok(lowered)
     }
 
@@ -225,7 +272,7 @@ impl Lowering<'_> {
             _ => return Err(refused()),
         };
         let mut lowered = self.node(value, path, depth)?;
-        merge_annotations(object, &[union], &mut lowered.schema, path)?;
+        self.merge_annotations(object, &[union], &mut lowered.schema, path)?;
         lowered.nullable = true;
         Ok(lowered)
     }
@@ -255,12 +302,14 @@ impl Lowering<'_> {
             match key.as_str() {
                 key if dropped(key) => {}
                 key if KEPT.contains(&key) => {
+                    self.charge_bytes(key.len() + encoded_len(value), 0, path)?;
                     lowered.insert(key.to_owned(), value.clone());
                 }
                 "type" => {
                     let (kind, null) = lowered_type(value)
                         .ok_or_else(|| SchemaRefusal::new(format!("type at {}", at(path))))?;
                     nullable = null;
+                    self.charge_bytes("type".len() + kind.len() + 2, 0, path)?;
                     lowered.insert("type".into(), Value::String(kind));
                 }
                 "properties" | "required" | "additionalProperties" | "items" => {}
@@ -363,32 +412,54 @@ impl Lowering<'_> {
         lowered.insert("additionalProperties".into(), Value::Bool(false));
         Ok(())
     }
-}
-
-/// Copies `title` and `description` beside a `$ref` or union onto the
-/// lowered target; any other sibling keyword is refused.
-fn merge_annotations(
-    object: &Map<String, Value>,
-    consumed: &[&str],
-    lowered: &mut Map<String, Value>,
-    path: &str,
-) -> Result<(), SchemaRefusal> {
-    for (key, value) in object {
-        match key.as_str() {
-            key if consumed.contains(&key) || dropped(key) => {}
-            "title" | "description" => {
-                lowered.insert(key.clone(), value.clone());
-            }
-            other => {
-                return Err(SchemaRefusal::new(format!(
-                    "{other} beside {} at {}",
-                    consumed[0],
-                    at(path)
-                )));
+    /// Copies `title` and `description` beside a `$ref` or union onto the
+    /// lowered target; any other sibling keyword is refused.
+    fn merge_annotations(
+        &mut self,
+        object: &Map<String, Value>,
+        consumed: &[&str],
+        lowered: &mut Map<String, Value>,
+        path: &str,
+    ) -> Result<(), SchemaRefusal> {
+        for (key, value) in object {
+            match key.as_str() {
+                key if consumed.contains(&key) || dropped(key) => {}
+                "title" | "description" => {
+                    let removed = lowered
+                        .get(key)
+                        .map_or(0, |old| key.len() + encoded_len(old));
+                    self.charge_bytes(key.len() + encoded_len(value), removed, path)?;
+                    lowered.insert(key.clone(), value.clone());
+                }
+                other => {
+                    return Err(SchemaRefusal::new(format!(
+                        "{other} beside {} at {}",
+                        consumed[0],
+                        at(path)
+                    )));
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
+}
+
+/// Lower-bound JSON byte length of `value` without allocating a serialized buffer.
+fn encoded_len(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(n) => n.to_string().len(),
+        Value::String(s) => s.len().saturating_add(2),
+        Value::Array(items) => items.iter().fold(2_usize, |acc, item| {
+            acc.saturating_add(encoded_len(item)).saturating_add(1)
+        }),
+        Value::Object(map) => map.iter().fold(2_usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(encoded_len(v))
+                .saturating_add(4)
+        }),
+    }
 }
 
 fn is_null_schema(value: &Value) -> bool {

@@ -993,6 +993,7 @@ dependencies = [
 name = "plakous-agent"
 version = "0.0.7"
 dependencies = [
+ "base64",
  "futures-util",
  "getrandom 0.4.3",
  "plakous-model",

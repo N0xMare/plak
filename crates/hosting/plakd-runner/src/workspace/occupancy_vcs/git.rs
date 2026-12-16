@@ -8,8 +8,8 @@ use rustix::fs::{Mode, OFlags};
 
 use super::{
     AdoptFailure, AdoptLanding, AdoptRequest, ChangeKind, ChangedPath, ConflictPath, Path,
-    VcsError, VcsErrorKind, VcsSnapshot, create_private, mint_error, private_scratch,
-    seed_private, wait_bounded_while,
+    VcsError, VcsErrorKind, VcsSnapshot, create_private, mint_error, private_scratch, seed_private,
+    wait_bounded_while,
 };
 
 /// Ceiling on a `git` read: status, rev-parse, counts, name lists.
@@ -805,8 +805,12 @@ pub(super) fn git_snapshot(path: &Path, label: &str) -> Result<VcsSnapshot, VcsE
     // valid index, so leave the temp path absent rather than creating one.
     // A large repository's index is tens of megabytes and every mint, seal
     // and adopt seeds one, so share its extents where the filesystem can.
-    if index_source.exists() && seed_private(&index_source, &temp_index).is_err() {
-        return Err(mint_error("snapshot index could not be seeded"));
+    match seed_private(&index_source, &temp_index) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {
+            return Err(mint_error("snapshot index could not be seeded"));
+        }
     }
     git_snapshot_indexed(path, &temp_index, label)
 }

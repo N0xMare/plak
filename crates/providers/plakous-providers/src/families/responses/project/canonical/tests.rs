@@ -282,7 +282,7 @@ fn argument_completion_seeds_missing_deltas_and_preserves_equivalent_json() {
         );
         assert!(!projector.gapped());
         assert_eq!(projector.accumulated_bytes, base + expected.len());
-        let block = projector.block(3, 0).expect("tool");
+        let block = projector.block(3, BlockKey::Part(0)).expect("tool");
         assert!(block.complete);
         assert_eq!(block.text, expected);
     }
@@ -313,7 +313,7 @@ fn argument_replacement_and_empty_seeds_charge_exactly_or_leave_the_ledger_uncha
                     seed
                 };
                 assert_eq!(projector.accumulated_bytes, base + expected.len());
-                let block = projector.block(3, 0).expect("tool");
+                let block = projector.block(3, BlockKey::Part(0)).expect("tool");
                 assert_eq!(block.complete, seed.len() <= limit);
                 assert_eq!(block.text, expected);
             }
@@ -1741,4 +1741,73 @@ fn main_exchange_refuses_hosted_search_items_under_every_policy() {
             );
         }
     }
+}
+
+#[test]
+fn live_observation_projects_visible_reasoning_delta_free_summary_and_compaction_without_gapping() {
+    let mut projector = observation_projector(data());
+    // 1. Mixed reasoning item: delta-free summary part + streamed visible ReasoningTextDelta.
+    let _ = add_observed_item(
+        &mut projector,
+        0,
+        json!({"type": "reasoning", "id": "rs_1", "summary": [], "content": []}),
+    );
+    let _ = projector.project(ResponsesStreamEventKind::ReasoningSummaryPartDone {
+        output_index: 0,
+        summary_index: 0,
+        part: json!({"type": "summary_text", "text": "short summary"}),
+    });
+    let vis_events = projector.project(ResponsesStreamEventKind::ReasoningTextDelta {
+        output_index: 0,
+        content_index: 0,
+        item_id: Some("rs_1".to_owned()),
+        delta: "visible trace".to_owned(),
+    });
+    assert!(!projector.gapped(), "ReasoningTextDelta must not gap");
+    assert!(
+        vis_events.iter().any(|e| matches!(
+            e,
+            ModelEvent::BlockStarted(started)
+                if matches!(
+                    started.block(),
+                    BlockStart::Reasoning {
+                        visibility: ReasoningVisibility::Visible,
+                        ..
+                    }
+                )
+        )),
+        "ReasoningTextDelta must emit Visible reasoning block"
+    );
+    let _ = projector.project(ResponsesStreamEventKind::OutputItemDone {
+        output_index: 0,
+        item: parsed_output_item(json!({
+            "type": "reasoning",
+            "id": "rs_1",
+            "summary": [{"type": "summary_text", "text": "short summary"}],
+            "content": [{"type": "reasoning_text", "text": "visible trace"}]
+        })),
+    });
+    assert!(
+        !projector.gapped(),
+        "OutputItemDone(Reasoning) with delta-free summary and visible content must not gap"
+    );
+
+    // 2. Compaction output item added + done must not gap.
+    let _ = add_observed_item(
+        &mut projector,
+        1,
+        json!({"type": "compaction", "id": "cmp_1", "encrypted_content": "opaque"}),
+    );
+    let _ = projector.project(ResponsesStreamEventKind::OutputItemDone {
+        output_index: 1,
+        item: parsed_output_item(json!({
+            "type": "compaction",
+            "id": "cmp_1",
+            "encrypted_content": "opaque"
+        })),
+    });
+    assert!(
+        !projector.gapped(),
+        "OutputItemDone(Compaction) must not gap"
+    );
 }

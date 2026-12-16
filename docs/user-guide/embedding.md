@@ -115,7 +115,7 @@ with `tool_mode: ToolPresentationMode::Direct`; registering an executor alone
 does not expose it. `direct_custom_tool` shows this, together with streamed
 turn events and a reopen from a persisted locator string.
 
-With `coding-tools`, `standard_coding_packs` gives the same six-tool coding
+With `coding-tools`, `tools::standard_coding_packs` gives the same six-tool coding
 core the Plak host presents: `read`, `edit`, `write`, `bash`,
 `process_wait` and `process_stop`. With `codemode`,
 `codemode::code_mode_registrations` wraps your nested tools in two tools,

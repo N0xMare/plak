@@ -89,7 +89,15 @@ impl Driver {
                     .manifest()
                     .ledger()
                     .operation(provider.0)
-                    .is_some_and(super::possibly_billed);
+                    .is_some_and(|record| {
+                        super::possibly_billed(record)
+                            && !record.transitions().iter().any(|transition| {
+                                matches!(
+                                    transition.state(),
+                                    DurableOperationState::ProvenNotDispatched(_)
+                                )
+                            })
+                    });
             self.turn_budgets.paid_fold_spent |= billed;
             if !billed {
                 self.turn_budgets.pressure_fold_spent = false;
