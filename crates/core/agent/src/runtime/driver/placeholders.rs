@@ -25,7 +25,6 @@ use crate::runtime::compaction::continuation::with_post_compaction_note;
 use crate::runtime::compaction::placeholder::{
     PlaceholderCandidate, PlaceholderPass, PlaceholderSuccessor, collect_observation_candidates,
     collect_placeholder_candidates, observation_mask_target, placeholder_successor,
-    portable_placeholder_successor, replay_omission_successor,
 };
 use crate::runtime::compaction::record::compaction_attempt_id;
 use crate::runtime::compaction::request::{
@@ -37,25 +36,22 @@ use crate::runtime::compaction::{
     ExactCompactionRuntime, PLACEHOLDER_LANDING_PERCENT,
 };
 use crate::runtime::context::pending_user_segment;
-use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
 use crate::runtime::driver::Driver;
 use crate::runtime::driver::compaction::CompactionFitBasis;
-use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::observation::committed_compaction_summary;
 use crate::{
-    AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentError, AgentErrorKind,
-    AgentEventKind, AgentSessionEndpointError, ContextEvaluationAudit, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableOperationTransition, EventContext,
-    RuntimeComponentKind, SemanticCompactionPublication, SessionWorkflowId, StoreAdmission,
+    AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentError, AgentEventKind,
+    AgentSessionEndpointError, ContextEvaluationAudit, EventContext, StoreAdmission,
 };
 use plakous_model::{
-    CanonicalHistory, ContextStatus, ContextStatusKind, ConversationView, Digest, DigestDomain,
-    ModelError, ModelErrorKind, ModelErrorPhase, ModelRequest, RequestMetadata, WorkingProjection,
+    CanonicalHistory, ContextStatus, ContextStatusKind, ConversationView, Digest, ModelError,
+    ModelErrorKind, ModelErrorPhase, ModelRequest, RequestMetadata, WorkingProjection,
 };
 
 /// One accepted placeholders depth with the measurement that justified it.
 struct AcceptedPlaceholders {
-    pass: PlaceholderPass,
+    successor: PlaceholderSuccessor,
+    input: Digest,
     count: usize,
     after: ContextEvaluationAudit,
     occupancy_after: Option<u64>,
@@ -96,70 +92,29 @@ impl SourceAudit {
         }
     }
 
-    fn accepts(self, candidate: &AcceptedPlaceholders) -> bool {
+    fn prefers(self, after: u64, clears_fence: bool, has_wire: bool, best: Option<u64>) -> bool {
         match self {
             Self::Fresh { audit, .. } => {
-                meaningful_reduction(audit.input_tokens(), candidate.after.input_tokens())
+                let before = audit.input_tokens();
+                after < before
+                    && u128::from(after) * 100 <= u128::from(before) * 95
+                    && (clears_fence || best.is_none_or(|current| after < current))
             }
             // No comparable source wire exists. Only successful fresh
             // preparation below the landing fence can rescue this history.
-            Self::UnboundRescue { .. } => candidate.clears_fence && candidate.wire_digest.is_some(),
+            Self::UnboundRescue { .. } => clears_fence && has_wire,
         }
     }
 }
 
-fn meaningful_reduction(before: u64, after: u64) -> bool {
-    after < before && u128::from(after) * 100 <= u128::from(before) * 95
-}
-
-/// One offline measurement of a candidate depth.
-#[derive(Clone, Copy)]
-struct PlaceholdersProbe {
-    fits: bool,
-    clears_fence: bool,
-    after: Option<ContextEvaluationAudit>,
-    occupancy: Option<u64>,
-    wire_digest: Option<Digest>,
-}
-
-struct PlaceholderPreference {
-    before_input_tokens: u64,
-    smallest: Option<(usize, u64)>,
-}
-
-impl PlaceholderPreference {
-    fn new(before_input_tokens: u64) -> Self {
-        Self {
-            before_input_tokens,
-            smallest: None,
-        }
-    }
-
-    /// Returns true exactly when this is the shallowest qualifying depth.
-    fn observe(
-        &mut self,
-        count: usize,
-        fits: bool,
-        clears_fence: bool,
-        after_input_tokens: u64,
-    ) -> bool {
-        if !fits || !meaningful_reduction(self.before_input_tokens, after_input_tokens) {
-            return false;
-        }
-        if clears_fence {
-            return true;
-        }
-        if self
-            .smallest
-            .is_none_or(|(_, current)| after_input_tokens < current)
-        {
-            self.smallest = Some((count, after_input_tokens));
-        }
-        false
-    }
-
-    fn smallest(&self) -> Option<usize> {
-        self.smallest.map(|(count, _)| count)
+impl AcceptedPlaceholders {
+    fn qualifies(&self, source: SourceAudit, best: Option<&Self>) -> bool {
+        source.prefers(
+            self.after.input_tokens(),
+            self.clears_fence,
+            self.wire_digest.is_some(),
+            best.map(|p| p.after.input_tokens()),
+        )
     }
 }
 
@@ -178,8 +133,6 @@ impl Driver {
         runtime: &ExactCompactionRuntime,
         identity: DurableCompactionIdentity,
         operation_id: &str,
-        source: DurableSessionAddress,
-        source_projection_identity: Digest,
         source_harness_plan: Digest,
         before: ContextEvaluationAudit,
         occupancy_before: Option<u64>,
@@ -226,15 +179,20 @@ impl Driver {
             Err(error) => return Err(compact_runtime_endpoint_error(&error)),
         };
         let (before, occupancy_before) = source_audit.measurements();
-        let mut history = source_history.clone();
-        let mut candidates = collect_placeholder_candidates(&history);
+        let candidates = collect_placeholder_candidates(&source_history);
         let mut has_candidates = !candidates.is_empty();
         let unprojected = self
-            .search_placeholder_depth(runtime, identity, &history, &candidates, source_audit)
+            .search_placeholder_depth(
+                runtime,
+                identity,
+                &source_history,
+                &candidates,
+                source_audit,
+            )
             .await;
-        if !native_protected_history
+        let accepted = if !native_protected_history
             && let Ok(Some(accepted)) = &unprojected
-            && let Some((portable, accepted)) = self
+            && let Some(accepted) = self
                 .portable_placeholder_with_identical_wire(
                     runtime,
                     identity,
@@ -242,31 +200,11 @@ impl Driver {
                     accepted,
                 )
                 .await?
-            && source_audit.accepts(&accepted)
+            && accepted.qualifies(source_audit, None)
         {
-            let portable_candidates = collect_placeholder_candidates(&portable);
-            return self
-                .publish_placeholders(
-                    active,
-                    origin,
-                    identity,
-                    operation_id,
-                    source,
-                    &portable,
-                    &portable_candidates,
-                    accepted,
-                    source_projection_identity,
-                    source_harness_plan,
-                    before,
-                    occupancy_before,
-                )
-                .await
-                .map_err(|error| compact_runtime_endpoint_error(&error));
-        }
-        // Route enrollment alone never authorizes dropping replay. Try the
-        // unchanged history first; a native refusal or no fitting depth permits
-        // portable projection even when unchanged lowering itself succeeds.
-        let accepted = if native_protected_history || matches!(&unprojected, Err(_) | Ok(None)) {
+            Some(accepted)
+        } else if native_protected_history || matches!(&unprojected, Err(_) | Ok(None)) {
+            // Only native refusal or no fitting depth permits a different wire.
             let portable_history = portable_compaction_history(&source_history)
                 .map_err(|error| compact_runtime_endpoint_error(&error))?;
             if portable_history.identity() == source_history.identity() {
@@ -284,42 +222,23 @@ impl Driver {
                     )
                     .await;
                 match (portable, unprojected) {
-                    (Ok(Some(accepted)), _) => {
-                        history = portable_history;
-                        candidates = portable_candidates;
-                        Some(accepted)
-                    }
                     // Portable replay loss is optional: neither a refusal nor
                     // a larger notice invalidates an already accepted pass.
-                    (_, Ok(Some(accepted))) => Some(accepted),
+                    (Ok(Some(accepted)), _) | (_, Ok(Some(accepted))) => Some(accepted),
                     (Err(error), _) => return Err(error),
                     // Replay-only omission is the last rung, used only when
                     // neither placeholder search accepted a successor.
-                    (Ok(None), _) => {
-                        let probe = self
-                            .probe_placeholder_depth(
-                                runtime,
-                                identity,
-                                &portable_history,
-                                &portable_candidates,
-                                0,
-                                PlaceholderPass::Rescue,
-                            )
-                            .await?;
-                        history = portable_history;
-                        candidates = portable_candidates;
-                        probe
-                            .after
-                            .map(|after| AcceptedPlaceholders {
-                                pass: PlaceholderPass::Rescue,
-                                count: 0,
-                                after,
-                                occupancy_after: probe.occupancy,
-                                wire_digest: probe.wire_digest,
-                                clears_fence: probe.clears_fence,
-                            })
-                            .filter(|accepted| source_audit.accepts(accepted))
-                    }
+                    (Ok(None), _) => self
+                        .probe_placeholder_depth(
+                            runtime,
+                            identity,
+                            &portable_history,
+                            &portable_candidates,
+                            0,
+                            PlaceholderPass::Rescue,
+                        )
+                        .await?
+                        .filter(|accepted| accepted.qualifies(source_audit, None)),
                 }
             }
         } else {
@@ -334,11 +253,7 @@ impl Driver {
             origin,
             identity,
             operation_id,
-            source,
-            &history,
-            &candidates,
             accepted,
-            source_projection_identity,
             source_harness_plan,
             before,
             occupancy_before,
@@ -370,12 +285,10 @@ impl Driver {
         runtime: &ExactCompactionRuntime,
         identity: DurableCompactionIdentity,
         request: &AgentCompactSessionRequest,
-        source: DurableSessionAddress,
     ) -> Result<Option<AgentCompactSessionOutcome>, AgentSessionEndpointError> {
         let checkpoint = self.authority.checkpoint();
         let canonical = checkpoint.manifest().canonical();
         let history = canonical.history().clone();
-        let source_projection = canonical.projection().identity();
         let candidates = collect_observation_candidates(&history);
         let Some(source_harness_plan) = canonical.stable_prefix().resolved_harness_plan_identity()
         else {
@@ -465,21 +378,16 @@ impl Driver {
                 // A probe failure keeps a depth that already landed.
                 break;
             };
-            let lands = probe.after.filter(|after| {
-                let fresh_after = probe.occupancy.unwrap_or_else(|| after.input_tokens());
+            let lands = probe.filter(|candidate| {
+                let fresh_after = candidate
+                    .occupancy_after
+                    .unwrap_or_else(|| candidate.after.input_tokens());
                 u128::from(occupancy) * u128::from(fresh_after)
                     <= u128::from(target) * u128::from(fresh_before)
             });
             match lands {
-                Some(after) => {
-                    landed = Some(AcceptedPlaceholders {
-                        pass: PlaceholderPass::Observation,
-                        count,
-                        after,
-                        occupancy_after: probe.occupancy,
-                        wire_digest: probe.wire_digest,
-                        clears_fence: probe.clears_fence,
-                    });
+                Some(candidate) => {
+                    landed = Some(candidate);
                     high = count - 1;
                 }
                 None if landed.is_none() => return Ok(None),
@@ -495,11 +403,7 @@ impl Driver {
             origin,
             identity,
             &request.operation_id,
-            source,
-            &history,
-            &candidates,
             accepted,
-            source_projection,
             source_harness_plan,
             before,
             Some(fresh_before),
@@ -518,7 +422,7 @@ impl Driver {
         identity: DurableCompactionIdentity,
         source: &CanonicalHistory,
         accepted: &AcceptedPlaceholders,
-    ) -> Result<Option<(CanonicalHistory, AcceptedPlaceholders)>, AgentSessionEndpointError> {
+    ) -> Result<Option<AcceptedPlaceholders>, AgentSessionEndpointError> {
         let Some(unchanged_wire) = accepted.wire_digest else {
             return Ok(None);
         };
@@ -552,29 +456,8 @@ impl Driver {
                 PlaceholderPass::Rescue,
             )
             .await;
-        let Ok(PlaceholdersProbe {
-            after: Some(after),
-            occupancy,
-            wire_digest,
-            clears_fence,
-            ..
-        }) = probe
-        else {
-            return Ok(None);
-        };
-        // The unchanged pass already shrinks; the note must not consume that
-        // saving. The caller checks this against its common source audit.
-        Ok(Some((
-            portable,
-            AcceptedPlaceholders {
-                pass: PlaceholderPass::Rescue,
-                count: accepted.count,
-                after,
-                occupancy_after: occupancy,
-                wire_digest,
-                clears_fence,
-            },
-        )))
+        // A refused portable probe leaves the unchanged pass available.
+        Ok(probe.unwrap_or(None))
     }
 
     /// Finds a measured successor meeting the reduction minimum, preferring the shallowest one
@@ -597,9 +480,7 @@ impl Driver {
         candidates: &[PlaceholderCandidate],
         source_audit: SourceAudit,
     ) -> Result<Option<AcceptedPlaceholders>, AgentSessionEndpointError> {
-        let mut preference =
-            PlaceholderPreference::new(source_audit.measurements().0.input_tokens());
-        let mut smallest = None;
+        let mut smallest: Option<AcceptedPlaceholders> = None;
         for count in 1..=candidates.len() {
             let probe = self
                 .probe_placeholder_depth(
@@ -611,34 +492,14 @@ impl Driver {
                     PlaceholderPass::Rescue,
                 )
                 .await?;
-            let Some(after) = probe.after else {
+            let Some(accepted) = probe.filter(|p| p.qualifies(source_audit, smallest.as_ref()))
+            else {
                 continue;
             };
-            let accepted = AcceptedPlaceholders {
-                pass: PlaceholderPass::Rescue,
-                count,
-                after,
-                occupancy_after: probe.occupancy,
-                wire_digest: probe.wire_digest,
-                clears_fence: probe.clears_fence,
-            };
-            if !source_audit.accepts(&accepted) {
-                continue;
-            }
-            if matches!(source_audit, SourceAudit::UnboundRescue { .. }) {
+            if accepted.clears_fence {
                 return Ok(Some(accepted));
             }
-            if preference.observe(
-                count,
-                probe.fits,
-                probe.clears_fence,
-                accepted.after.input_tokens(),
-            ) {
-                return Ok(Some(accepted));
-            }
-            if preference.smallest() == Some(count) {
-                smallest = Some(accepted);
-            }
+            smallest = Some(accepted);
         }
         Ok(smallest)
     }
@@ -652,9 +513,15 @@ impl Driver {
         candidates: &[PlaceholderCandidate],
         count: usize,
         pass: PlaceholderPass,
-    ) -> Result<PlaceholdersProbe, AgentSessionEndpointError> {
-        let successor = self
-            .placeholder_pass_successor(history, candidates, count, identity.workflow_id, pass)
+    ) -> Result<Option<AcceptedPlaceholders>, AgentSessionEndpointError> {
+        let successor = pass
+            .project(
+                self.authority.checkpoint().manifest().canonical().history(),
+                history,
+                candidates,
+                count,
+                identity.workflow_id,
+            )
             .map_err(|error| compact_runtime_endpoint_error(&error))?;
         let (status, after, wire_digest) = self
             .measure_placeholder_successor_with_wire_digest(
@@ -665,17 +532,23 @@ impl Driver {
             )
             .await
             .map_err(|error| compact_runtime_endpoint_error(&error))?;
-        let fits = matches!(status.kind(), ContextStatusKind::Fits { .. });
+        if !matches!(status.kind(), ContextStatusKind::Fits { .. }) {
+            return Ok(None);
+        }
         // Compaction records keep before and after on one unanchored basis.
         let occupancy = status.unanchored_occupancy_tokens();
-        Ok(PlaceholdersProbe {
-            fits,
-            clears_fence: fits
-                && placeholders_clear_the_fence(&status, occupancy.unwrap_or(after.input_tokens())),
-            after: fits.then_some(after),
-            occupancy,
+        Ok(Some(AcceptedPlaceholders {
+            input: history.identity(),
+            successor,
+            count,
+            clears_fence: placeholders_clear_the_fence(
+                &status,
+                occupancy.unwrap_or(after.input_tokens()),
+            ),
+            after,
+            occupancy_after: occupancy,
             wire_digest,
-        })
+        }))
     }
 
     pub(super) async fn measure_placeholder_successor_with_wire_digest(
@@ -731,25 +604,6 @@ impl Driver {
         .await
     }
 
-    fn placeholder_pass_successor(
-        &self,
-        history: &CanonicalHistory,
-        candidates: &[PlaceholderCandidate],
-        count: usize,
-        workflow_id: SessionWorkflowId,
-        pass: PlaceholderPass,
-    ) -> Result<PlaceholderSuccessor, AgentError> {
-        let checkpoint = self.authority.checkpoint();
-        let source = checkpoint.manifest().canonical().history();
-        if count == 0 {
-            replay_omission_successor(source, history, workflow_id)
-        } else if history.identity() != source.identity() {
-            portable_placeholder_successor(source, history, candidates, count, workflow_id)
-        } else {
-            pass.successor(history, candidates, count, workflow_id)
-        }
-    }
-
     /// Publishes the placeholder pass in one lease-fenced CAS.
     async fn publish_placeholders(
         &mut self,
@@ -757,223 +611,83 @@ impl Driver {
         origin: super::super::compaction::CompactOrigin,
         identity: DurableCompactionIdentity,
         operation_id: &str,
-        source: DurableSessionAddress,
-        history: &CanonicalHistory,
-        candidates: &[PlaceholderCandidate],
         accepted: AcceptedPlaceholders,
-        source_projection_identity: Digest,
         source_harness_plan: Digest,
         before: ContextEvaluationAudit,
         occupancy_before: Option<u64>,
     ) -> Result<AgentCompactSessionOutcome, AgentError> {
-        let successor = self.placeholder_pass_successor(
-            history,
-            candidates,
-            accepted.count,
-            identity.workflow_id,
-            accepted.pass,
-        )?;
-        let after = accepted.after;
-        let occupancy_after = accepted.occupancy_after;
-        let operation = Digest::sha256(
-            DigestDomain::ProviderOperation,
-            3,
-            &[
-                b"plakous-agent/session-tool-result-placeholders-publication-v1",
-                identity.workflow_id.as_bytes(),
-                &history.identity().identity_bytes(),
-                &successor.history.identity().identity_bytes(),
-                &successor.notice.identity().identity_bytes(),
-            ],
-        )
-        .map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Identity,
-                "tool-result placeholders publication identity failed",
-            )
-        })?;
-        let (lifecycle, mut ledger, context) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
-            (
-                manifest.lifecycle().clone(),
-                manifest.ledger().clone(),
-                manifest.canonical().context().retained_for_exact_resume(),
-            )
-        };
-        let route_binding = {
-            let authority = self.authority.checkpoint();
-            authority
-                .manifest()
-                .binding()
-                .route_binding_identity()
-                .map_err(runtime_manifest_error)?
-        };
-        let model_binding = self
-            .authority
-            .checkpoint()
-            .manifest()
-            .binding()
-            .model_binding();
-        let publication = SemanticCompactionPublication::new(
-            source.checkpoint_id,
-            operation,
-            route_binding,
-            model_binding,
+        let source = identity.source;
+        let checkpoint = self.authority.checkpoint();
+        let canonical = checkpoint.manifest().canonical();
+        let AcceptedPlaceholders {
+            successor,
+            input,
+            after,
+            occupancy_after,
+            ..
+        } = accepted;
+        let (operation, context) = successor.publication(
+            &checkpoint,
+            identity,
+            input,
             source_harness_plan,
             before,
             after,
-            None,
-        )
-        .map_err(runtime_manifest_error)?;
-        let context = context
-            .successful_tool_result_placeholders(
-                &publication,
-                &successor.notice,
-                &successor.history,
-                self.authority
-                    .checkpoint()
-                    .manifest()
-                    .canonical()
-                    .history()
-                    .identity(),
-                source_projection_identity,
-                successor.selected_start,
-                successor.selected_end,
-                successor.replaced_results,
-                u32::try_from(
-                    self.authority
-                        .checkpoint()
-                        .manifest()
-                        .canonical()
-                        .history()
-                        .segments()
-                        .len(),
-                )
-                .map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "placeholders source segment count is out of range",
-                    )
-                })?,
-            )
-            .map_err(runtime_manifest_error)?;
-        let request_component = runtime_component(
-            RuntimeComponentKind::Operation,
-            serde_json::to_vec(&DurablePlaceholderRequestRecord {
-                version: if accepted.count == 0 { 2 } else { 1 },
-                workflow_id: identity.workflow_id,
-                turn_fence: origin.is_turn_fence(),
-                operation_id: operation_id.to_owned(),
-                source_session: source.session_id,
-                source_branch: source.branch_id,
-                source_checkpoint: source.checkpoint_id,
-                source_history: self
-                    .authority
-                    .checkpoint()
-                    .manifest()
-                    .canonical()
-                    .history()
-                    .identity(),
-                source_projection: source_projection_identity,
-                source_harness_plan,
-                selected_start: successor.selected_start,
-                selected_end: successor.selected_end,
-                replaced_results: successor.replaced_results,
-                replaced_bytes: successor.replaced_bytes,
-                before_measurement: before.measurement_identity(),
-                before_status: before.status_identity(),
-                before_input_tokens: before.input_tokens(),
-                target_affinity_entropy: [0; 32],
-            })
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Internal,
-                    "tool-result placeholders request could not be encoded",
-                )
-            })?,
         )?;
-        let evidence = runtime_component(
-            RuntimeComponentKind::Operation,
-            serde_json::to_vec(&DurablePlaceholderEvidence {
-                version: if accepted.count == 0 { 2 } else { 1 },
-                workflow_id: identity.workflow_id,
-                source_checkpoint: source.checkpoint_id,
-                operation,
-                successor_history: successor.history.identity(),
-                notice_segment: successor.notice.identity(),
-                replaced_results: successor.replaced_results,
-                replaced_bytes: successor.replaced_bytes,
-                after_measurement: after.measurement_identity(),
-                after_status: after.status_identity(),
-                after_input_tokens: after.input_tokens(),
-            })
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Internal,
-                    "tool-result placeholders evidence could not be encoded",
-                )
-            })?,
-        )?;
-        let operation_id = self.take_operation_id()?;
-        ledger = ledger
-            .append_operation(
-                DurableOperationRecord::new(
-                    operation_id.0,
-                    DurableOperationKind::Compaction {
-                        workflow_id: identity.workflow_id,
-                    },
-                    request_component,
-                    // Decided and published in the same commit. Naming a
-                    // prepared or completed checkpoint would cite ids this
-                    // branch never publishes, and publishing one to carry
-                    // them would leave a compaction obligation demanding
-                    // provider evidence for an operation that never
-                    // dispatched.
-                    vec![DurableOperationTransition::new(
-                        identity.success_checkpoint,
-                        DurableOperationState::Finalized(evidence),
-                    )],
-                )
-                .map_err(runtime_manifest_error)?,
-            )
-            .map_err(runtime_manifest_error)?;
-        let source_history = self
-            .authority
-            .checkpoint()
-            .manifest()
-            .canonical()
-            .history()
-            .clone();
+        let version = if successor.replaced_results == 0 {
+            2
+        } else {
+            1
+        };
+        let request = DurablePlaceholderRequestRecord {
+            version,
+            workflow_id: identity.workflow_id,
+            turn_fence: origin.is_turn_fence(),
+            operation_id: operation_id.to_owned(),
+            source_session: source.session_id,
+            source_branch: source.branch_id,
+            source_checkpoint: source.checkpoint_id,
+            source_history: canonical.history().identity(),
+            source_projection: canonical.projection().identity(),
+            source_harness_plan,
+            selected_start: successor.selected_start,
+            selected_end: successor.selected_end,
+            replaced_results: successor.replaced_results,
+            replaced_bytes: successor.replaced_bytes,
+            before_measurement: before.measurement_identity(),
+            before_status: before.status_identity(),
+            before_input_tokens: before.input_tokens(),
+            target_affinity_entropy: [0; 32],
+        };
+        let evidence = DurablePlaceholderEvidence {
+            version,
+            workflow_id: identity.workflow_id,
+            source_checkpoint: source.checkpoint_id,
+            operation,
+            successor_history: successor.history.identity(),
+            notice_segment: successor.notice.identity(),
+            replaced_results: successor.replaced_results,
+            replaced_bytes: successor.replaced_bytes,
+            after_measurement: after.measurement_identity(),
+            after_status: after.status_identity(),
+            after_input_tokens: after.input_tokens(),
+        };
+        let ledger = self.offline_compaction_ledger(identity, &request, &evidence)?;
         let published_history = with_post_compaction_note(
             successor.history,
-            &source_history,
+            canonical.history(),
             self.post_compaction_note.as_ref(),
             || self.entry_id(),
         )?;
-        // Drop the family artifact. Placeholders change the next request's
-        // binding; keeping SuperGrok's prior artifact fails the following
-        // ordinary round with ArtifactBindingMismatch.
-        self.context_anchor = None;
-        self.request_anchor = None;
-        self.publish_checkpoint(
+        self.publish_compacted_history(
             StoreAdmission::Ordinary,
-            identity.success_checkpoint,
-            lifecycle,
+            identity,
+            checkpoint.manifest().lifecycle().clone(),
             published_history,
             ledger,
             context,
-            None,
         )
         .await?;
-        self.last_compaction_successor = Some(
-            self.authority
-                .checkpoint()
-                .manifest()
-                .canonical()
-                .history()
-                .identity(),
-        );
         let observation = AgentEventKind::ToolResultsReplaced {
             results: successor.replaced_results,
             bytes: successor.replaced_bytes,

@@ -1,53 +1,76 @@
 //! Publishing a committed compaction successor.
 
-use crate::runtime::OperationId;
+use crate::manifest::RuntimeContextState;
 use crate::runtime::compaction::continuation::{
     with_post_compaction_note, with_turn_continuation_note,
 };
 use crate::runtime::compaction::fold::build_compaction_success_fold;
-use crate::runtime::compaction::{
-    CompactOrigin, CompactionCompletionError, DurableCompactionIdentity,
-    DurableCompactionRequestRecord,
-};
+use crate::runtime::compaction::live::LiveCompaction;
+use crate::runtime::compaction::record::compaction_operation_component;
+use crate::runtime::compaction::{CompactionCompletionError, DurableCompactionIdentity};
+use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
 use crate::runtime::operation_record::{compaction_success_lifecycle, working_lifecycle};
-use crate::{CheckpointId, StoreAdmission};
-use plakous_model::{
-    Clock, CompiledProviderConfiguration, LanguageModel, ModelResponse, PreparedCallRecord, TurnId,
+use crate::{
+    AgentError, CheckpointId, DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    DurableOperationTransition, RuntimeLifecycle, RuntimeOperationLedger, StoreAdmission,
 };
+use plakous_model::{CanonicalHistory, ModelResponse};
 use std::sync::Arc;
-use std::time::Duration;
 
 impl Driver {
-    pub(super) async fn publish_compaction_success(
+    /// An offline pass publishes only the final checkpoint. Prepared or
+    /// completed transitions would name checkpoints that never existed.
+    pub(in crate::runtime::driver) fn offline_compaction_ledger(
         &mut self,
         identity: DurableCompactionIdentity,
-        compaction_operation: OperationId,
-        provider_operation: OperationId,
-        record: &DurableCompactionRequestRecord,
-        prepared: &PreparedCallRecord,
+        request: &impl serde::Serialize,
+        evidence: &impl serde::Serialize,
+    ) -> Result<RuntimeOperationLedger, AgentError> {
+        let request = compaction_operation_component(request)?;
+        let evidence = compaction_operation_component(evidence)?;
+        let operation = DurableOperationRecord::new(
+            self.take_operation_id()?.0,
+            DurableOperationKind::Compaction {
+                workflow_id: identity.workflow_id,
+            },
+            request,
+            vec![DurableOperationTransition::new(
+                identity.success_checkpoint,
+                DurableOperationState::Finalized(evidence),
+            )],
+        )
+        .map_err(runtime_manifest_error)?;
+        self.authority
+            .checkpoint()
+            .manifest()
+            .ledger()
+            .clone()
+            .append_operation(operation)
+            .map_err(runtime_manifest_error)
+    }
+
+    pub(super) async fn publish_compaction_success(
+        &mut self,
+        live: &mut LiveCompaction,
         response: &ModelResponse,
-        model: Arc<dyn LanguageModel>,
-        current_configuration: &CompiledProviderConfiguration,
-        clock: &dyn Clock,
-        authority_timeout: Duration,
-        _origin: CompactOrigin,
-        turn_id: Option<TurnId>,
     ) -> Result<(CheckpointId, Option<u64>), CompactionCompletionError> {
+        let identity = live.identity;
+        let turn_id = live.turn_id();
         let checkpoint = self.authority.checkpoint();
         let source_history = checkpoint.manifest().canonical().history().clone();
         let mut fold = build_compaction_success_fold(
             checkpoint.manifest(),
             identity,
-            compaction_operation,
-            provider_operation,
-            record,
-            prepared,
+            live.operations.0,
+            live.operations.1,
+            &live.record,
+            &live.prepared_record,
             response,
-            model,
-            current_configuration,
-            clock,
-            authority_timeout,
+            Arc::clone(&live.runtime.model),
+            &live.runtime.provider_configuration,
+            live.runtime.clock.as_ref(),
+            live.runtime.model_operation_timeout,
         )
         .await?;
         fold.history = with_post_compaction_note(
@@ -70,20 +93,42 @@ impl Driver {
             None => compaction_success_lifecycle(&fold.ledger),
         }
         .map_err(CompactionCompletionError::semantic)?;
-        // Semantic and native successors replace the measured request prefix.
-        self.context_anchor = None;
-        self.request_anchor = None;
-        self.publish_checkpoint(
+        self.publish_compacted_history(
             StoreAdmission::Settlement,
-            identity.success_checkpoint,
+            identity,
             lifecycle,
             fold.history,
             fold.ledger,
             fold.context,
-            None,
         )
         .await
         .map_err(CompactionCompletionError::recovery)?;
+        Ok((identity.success_checkpoint, fold.occupancy_tokens_after))
+    }
+
+    pub(in crate::runtime::driver) async fn publish_compacted_history(
+        &mut self,
+        admission: StoreAdmission,
+        identity: DurableCompactionIdentity,
+        lifecycle: RuntimeLifecycle,
+        history: CanonicalHistory,
+        ledger: RuntimeOperationLedger,
+        context: RuntimeContextState,
+    ) -> Result<(), AgentError> {
+        // Every compaction changes the request binding, invalidating the
+        // old anchors and family artifact.
+        self.context_anchor = None;
+        self.request_anchor = None;
+        self.publish_checkpoint(
+            admission,
+            identity.success_checkpoint,
+            lifecycle,
+            history,
+            ledger,
+            context,
+            None,
+        )
+        .await?;
         // Capture the actual published successor, including continuation and
         // post-compaction notes rather than just the semantic fold's target.
         self.last_compaction_successor = Some(
@@ -94,6 +139,6 @@ impl Driver {
                 .history()
                 .identity(),
         );
-        Ok((identity.success_checkpoint, fold.occupancy_tokens_after))
+        Ok(())
     }
 }

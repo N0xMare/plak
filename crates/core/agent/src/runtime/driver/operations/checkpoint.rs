@@ -22,21 +22,7 @@ impl Driver {
         if jobs == *manifest.jobs() && !self.authority.has_pending_line_terminals() {
             return Ok(false);
         }
-        let history = manifest.canonical().history().clone();
-        let ledger = manifest.ledger().clone();
-        let context = manifest.canonical().context().retained_for_exact_resume();
-        let family = manifest.family_artifact().cloned();
-        let checkpoint_id = self.checkpoint_id()?;
-        self.publish_checkpoint(
-            StoreAdmission::Settlement,
-            checkpoint_id,
-            RuntimeLifecycle::Quiescent,
-            history,
-            ledger,
-            context,
-            family,
-        )
-        .await?;
+        self.retain_settled_commands().await?;
         Ok(true)
     }
 
@@ -44,31 +30,41 @@ impl Driver {
     pub(in crate::runtime::driver) async fn retain_settled_commands(
         &mut self,
     ) -> Result<(), AgentError> {
-        let (history, ledger, context, family) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
-            if manifest.lifecycle() != &RuntimeLifecycle::Quiescent {
-                return Ok(());
-            }
-            (
-                manifest.canonical().history().clone(),
-                manifest.ledger().clone(),
-                manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
-            )
-        };
+        let prior = self.authority.checkpoint();
+        if prior.manifest().lifecycle() != &RuntimeLifecycle::Quiescent {
+            return Ok(());
+        }
         let checkpoint_id = self.checkpoint_id()?;
-        self.publish_checkpoint(
+        self.publish_ledger(
             StoreAdmission::Settlement,
             checkpoint_id,
             RuntimeLifecycle::Quiescent,
-            history,
-            ledger,
-            context,
-            family,
+            prior.manifest().ledger().clone(),
         )
         .await?;
         Ok(())
+    }
+
+    /// Ledger-only transitions preserve the exact replay context and artifact.
+    pub(in crate::runtime::driver) async fn publish_ledger(
+        &mut self,
+        admission: StoreAdmission,
+        checkpoint_id: CheckpointId,
+        lifecycle: RuntimeLifecycle,
+        ledger: RuntimeOperationLedger,
+    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+        let source = self.authority.checkpoint();
+        let manifest = source.manifest();
+        self.publish_checkpoint(
+            admission,
+            checkpoint_id,
+            lifecycle,
+            manifest.canonical().history().clone(),
+            ledger,
+            manifest.canonical().context().retained_for_exact_resume(),
+            manifest.family_artifact().cloned(),
+        )
+        .await
     }
 
     pub(in crate::runtime::driver) async fn publish_checkpoint(

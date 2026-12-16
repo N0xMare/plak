@@ -146,10 +146,10 @@ impl Driver {
         authorized: AuthorizedToolInvocation,
     ) -> Result<ClaimedToolInvocation, AgentError> {
         self.certify_mutating_effect_recovery()?;
-        let claim_evidence_digest = self
-            .persist_effect_claim(turn_id, effect_operation, &intent)
+        let claims = self
+            .persist_effect_claims(turn_id, [(effect_operation, &intent)])
             .await?;
-        self.mint_claimed_effect(authorized, intent, claim_evidence_digest)
+        self.mint_claimed_effect(authorized, intent, claims[0])
     }
 
     pub(in crate::runtime::driver) fn mint_claimed_effect(
@@ -164,28 +164,6 @@ impl Driver {
                 self.accepting.store(false, Ordering::Release);
                 AgentError::from_tool(&error)
             })
-    }
-
-    pub(super) async fn persist_effect_claim(
-        &mut self,
-        turn_id: TurnId,
-        effect_operation: OperationId,
-        intent: &EffectDispatchIntent,
-    ) -> Result<Digest, AgentError> {
-        let evidence = Self::effect_claim_evidence(
-            &self.authority.checkpoint(),
-            turn_id,
-            effect_operation,
-            intent,
-        )?;
-        let digest = evidence.integrity();
-        self.transition_operation(
-            turn_id,
-            effect_operation,
-            DurableOperationState::Claimed(evidence),
-        )
-        .await?;
-        Ok(digest)
     }
 
     pub(in crate::runtime::driver) async fn persist_effect_claims<'a>(

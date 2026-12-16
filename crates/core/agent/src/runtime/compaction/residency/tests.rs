@@ -46,6 +46,68 @@ fn segment(
 fn images(count: usize) -> Vec<ContentBlock> {
     (0..count).map(|_| ContentBlock::Image(image())).collect()
 }
+
+fn tool_images(
+    id: u128,
+    path: &str,
+    count: usize,
+    note: Option<&str>,
+) -> (HistorySegment, ToolCallBlock) {
+    let correlation =
+        ToolCorrelation::new(None, None, ToolCallerLineage::Direct).expect("correlation");
+    let call_id = CallId::try_from(Uuid::from_u128(id)).expect("call id");
+    let call = ToolCallBlock::new(
+        call_id,
+        ToolName::new("view_image").expect("tool"),
+        ToolExecutionOwner::Local,
+        ToolCallState::Completed,
+        correlation.clone(),
+        serde_json::json!({"path":path}).to_string(),
+    )
+    .expect("call");
+    let parts = note
+        .into_iter()
+        .map(|s| ToolResultPart::Text(TextBlock::new(s, None).expect("text")))
+        .chain((0..count).map(|_| ToolResultPart::Image(image())))
+        .collect();
+    let result = ToolResultBlock::new(
+        call_id,
+        ToolExecutionOwner::Local,
+        ToolResultKind::Success,
+        parts,
+        correlation,
+    )
+    .expect("result");
+    let item = |n, actor, block, provenance| {
+        ConversationItem::new(
+            EntryId::try_from(Uuid::from_u128(n)).expect("entry"),
+            actor,
+            vec![block],
+            provenance,
+        )
+        .expect("item")
+    };
+    let batch = HistorySegment::new(
+        HistorySegmentKind::ToolExchange,
+        vec![
+            item(
+                id + 1,
+                Actor::Assistant,
+                ContentBlock::ToolCall(call.clone()),
+                Provenance::ModelOutput,
+            ),
+            item(
+                id + 2,
+                Actor::Tool,
+                ContentBlock::ToolResult(result),
+                Provenance::ToolExecution,
+            ),
+        ],
+    )
+    .expect("batch");
+    (batch, call)
+}
+
 fn text() -> ContentBlock {
     ContentBlock::Text(TextBlock::new("consumed", None).expect("text"))
 }
@@ -497,50 +559,7 @@ fn native_compaction_segment_is_retained_byte_exact() {
 
 #[test]
 fn tool_image_rewrite_preserves_calls_text_parts_pairing_and_unanswered_batch() {
-    let correlation =
-        ToolCorrelation::new(None, None, ToolCallerLineage::Direct).expect("correlation");
-    let call_id = CallId::try_from(Uuid::from_u128(50)).expect("call id");
-    let call = ToolCallBlock::new(
-        call_id,
-        ToolName::new("view_image").expect("tool"),
-        ToolExecutionOwner::Local,
-        ToolCallState::Completed,
-        correlation.clone(),
-        "{\"path\":\"image.png\"}",
-    )
-    .expect("call");
-    let parts = std::iter::once(ToolResultPart::Text(
-        TextBlock::new("keep this text", None).expect("text"),
-    ))
-    .chain((0..21).map(|_| ToolResultPart::Image(image())))
-    .collect();
-    let result = ToolResultBlock::new(
-        call_id,
-        ToolExecutionOwner::Local,
-        ToolResultKind::Success,
-        parts,
-        correlation,
-    )
-    .expect("result");
-    let call_item = ConversationItem::new(
-        EntryId::try_from(Uuid::from_u128(51)).expect("entry"),
-        Actor::Assistant,
-        vec![ContentBlock::ToolCall(call.clone())],
-        Provenance::ModelOutput,
-    )
-    .expect("item");
-    let result_item = ConversationItem::new(
-        EntryId::try_from(Uuid::from_u128(52)).expect("entry"),
-        Actor::Tool,
-        vec![ContentBlock::ToolResult(result)],
-        Provenance::ToolExecution,
-    )
-    .expect("item");
-    let batch = HistorySegment::new(
-        HistorySegmentKind::ToolExchange,
-        vec![call_item, result_item],
-    )
-    .expect("batch");
+    let (batch, call) = tool_images(50, "image.png", 21, Some("keep this text"));
     let intent = segment(
         1,
         HistorySegmentKind::RecentIntent,
@@ -582,7 +601,7 @@ fn tool_image_rewrite_preserves_calls_text_parts_pairing_and_unanswered_batch() 
     assert!(
         matches!(&result.parts()[0], ToolResultPart::Text(text) if text.text() == "keep this text")
     );
-    assert_eq!(result.call_id(), call_id);
+    assert_eq!(result.call_id(), call.call_id());
     assert!(
         matches!(&result.parts()[1], ToolResultPart::Text(text) if text.text().contains("check its effects"))
     );
@@ -617,47 +636,7 @@ fn existing_semantic_summary_is_preserved_and_the_notice_remains_single() {
 
 #[test]
 fn a_consumed_tool_image_is_a_residency_candidate_like_a_user_image() {
-    let correlation =
-        ToolCorrelation::new(None, None, ToolCallerLineage::Direct).expect("correlation");
-    let call_id = CallId::try_from(Uuid::from_u128(70)).expect("call id");
-    let parts = (0..3).map(|_| ToolResultPart::Image(image())).collect();
-    let result = ToolResultBlock::new(
-        call_id,
-        ToolExecutionOwner::Local,
-        ToolResultKind::Success,
-        parts,
-        correlation.clone(),
-    )
-    .expect("result");
-    let call = ToolCallBlock::new(
-        call_id,
-        ToolName::new("view_image").expect("tool"),
-        ToolExecutionOwner::Local,
-        ToolCallState::Completed,
-        correlation,
-        "{\"path\":\"shot.png\"}",
-    )
-    .expect("call");
-    let batch = HistorySegment::new(
-        HistorySegmentKind::ToolExchange,
-        vec![
-            ConversationItem::new(
-                EntryId::try_from(Uuid::from_u128(71)).expect("entry"),
-                Actor::Assistant,
-                vec![ContentBlock::ToolCall(call)],
-                Provenance::ModelOutput,
-            )
-            .expect("call item"),
-            ConversationItem::new(
-                EntryId::try_from(Uuid::from_u128(72)).expect("entry"),
-                Actor::Tool,
-                vec![ContentBlock::ToolResult(result)],
-                Provenance::ToolExecution,
-            )
-            .expect("result item"),
-        ],
-    )
-    .expect("batch");
+    let (batch, _) = tool_images(70, "shot.png", 3, None);
     let source = CanonicalHistory::new(vec![
         batch,
         segment(

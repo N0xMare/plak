@@ -214,7 +214,9 @@ impl Driver {
                 () = crate::executor::sleep(std::time::Duration::from_millis(delay.as_millis())) => {}
             }
         }
-        command.shared.continue_after_model()?;
+        command
+            .shared
+            .transition(crate::state::TurnTransition::ContinueAfterModel)?;
         Ok(())
     }
 
@@ -311,7 +313,9 @@ impl Driver {
                 .model_error()
                 .is_some_and(ModelError::is_provider_context_overflow)
             {
-                command.shared.continue_after_model()?;
+                command
+                    .shared
+                    .transition(crate::state::TurnTransition::ContinueAfterModel)?;
             }
             // The refused round produced nothing and its operation
             // is finalized. The round is sent again as a new
@@ -395,7 +399,9 @@ impl Driver {
             ))
             .await?;
             let _ = self.apply_steering(command).await?;
-            command.shared.continue_after_model()?;
+            command
+                .shared
+                .transition(crate::state::TurnTransition::ContinueAfterModel)?;
             return Ok(SettledRound::Continue(Some(continuation_operation)));
         }
         let continuing = disposition.continuing(!self.steering.is_empty());
@@ -417,7 +423,9 @@ impl Driver {
                 return Err(turn_lifecycle_error());
             }
             self.maybe_image_residency(command, false).await?;
-            command.shared.continue_after_model()?;
+            command
+                .shared
+                .transition(crate::state::TurnTransition::ContinueAfterModel)?;
             return Ok(SettledRound::Continue(None));
         }
         // The decision commit; the consequence commit follows once the
@@ -432,7 +440,9 @@ impl Driver {
         )
         .await?;
         Box::pin(self.cleanup_process_sessions(command.turn_id)).await?;
-        command.shared.begin_commit()?;
+        command
+            .shared
+            .transition(crate::state::TurnTransition::BeginCommit)?;
         let checkpoint = match Box::pin(self.commit_turn_terminal(
             &command.command_id,
             command.turn_id,

@@ -8,6 +8,7 @@ use plakous_model::{
     CallId, CheckpointId, Digest, FinishReason, ToolCallBlock, ToolCallerLineage, ToolName, TurnId,
 };
 
+use super::compaction::residency::record::{ResidencyEvidence, ResidencyRequest};
 use super::compaction::{
     DurableCompactionIdentity, DurableCompactionPublicationEvidence,
     DurableCompactionRequestRecord, DurablePlaceholderEvidence, DurablePlaceholderRequestRecord,
@@ -47,14 +48,17 @@ pub(crate) fn command_view(record: &DurableCommandRecord) -> Result<CommandView,
     Ok(CommandView { kind, rejection })
 }
 
+fn command_frame<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let (length, tail) = rest.split_first_chunk::<8>()?;
+    let length = usize::try_from(u64::from_be_bytes(*length)).ok()?;
+    let (frame, tail) = tail.split_at_checked(length)?;
+    *rest = tail;
+    Some(frame)
+}
+
 /// The first frame of a canonical command names its class.
-fn command_kind(canonical: &[u8]) -> Result<FeedCommandKind, AgentError> {
-    let tag = canonical
-        .get(..8)
-        .and_then(|length| <[u8; 8]>::try_from(length).ok())
-        .map(u64::from_be_bytes)
-        .and_then(|length| usize::try_from(length).ok())
-        .and_then(|length| canonical.get(8..8_usize.checked_add(length)?))
+fn command_kind(mut canonical: &[u8]) -> Result<FeedCommandKind, AgentError> {
+    let tag = command_frame(&mut canonical)
         .ok_or_else(|| integrity("durable command canonical input is malformed"))?;
     Ok(match tag {
         b"start-instruction" => FeedCommandKind::Root {
@@ -156,6 +160,9 @@ pub(crate) fn compaction_view(
     record: &DurableOperationRecord,
 ) -> Result<CompactionView, AgentError> {
     let invalid = || integrity("compaction operation request could not be reconstructed");
+    let crate::DurableOperationKind::Compaction { workflow_id } = record.kind() else {
+        return Err(invalid());
+    };
     let bytes = record.request().bytes();
     let (operation_id, source, pass, tokens_before, turn_fence) =
         if let Ok(offline) = serde_json::from_slice::<DurablePlaceholderRequestRecord>(bytes) {
@@ -176,17 +183,7 @@ pub(crate) fn compaction_view(
                 offline.before_input_tokens,
                 offline.turn_fence,
             )
-        } else if let Ok(offline) =
-            serde_json::from_slice::<super::compaction::residency::record::ResidencyRequest>(bytes)
-        {
-            if super::compaction::residency::record::ResidencyRequest::decode(
-                bytes,
-                offline.workflow_id,
-            )
-            .is_none()
-            {
-                return Err(invalid());
-            }
+        } else if let Some(offline) = ResidencyRequest::decode(bytes, *workflow_id) {
             let source = DurableSessionAddress::new(
                 offline.source_session,
                 offline.source_branch,
@@ -218,25 +215,24 @@ pub(crate) fn compaction_view(
         };
     let identity = DurableCompactionIdentity::new(&operation_id, source)?;
     let tokens_after = match record.state() {
-        DurableOperationState::Finalized(evidence) => {
-            if let Some(offline) = DurablePlaceholderEvidence::decode_publication(
-                evidence.bytes(),
-                identity.workflow_id,
-            ) {
-                Some(offline.after_input_tokens)
-            } else if let Some(residency) =
-                super::compaction::residency::record::ResidencyEvidence::decode(
+        DurableOperationState::Finalized(evidence) => match pass {
+            FeedCompactPass::Placeholders | FeedCompactPass::ReplayOmission => {
+                DurablePlaceholderEvidence::decode_publication(
                     evidence.bytes(),
                     identity.workflow_id,
                 )
-            {
-                Some(residency.after_input_tokens)
-            } else {
+                .map(|offline| offline.after_input_tokens)
+            }
+            FeedCompactPass::Residency => {
+                ResidencyEvidence::decode(evidence.bytes(), identity.workflow_id)
+                    .map(|residency| residency.after_input_tokens)
+            }
+            FeedCompactPass::Summary | FeedCompactPass::Native => {
                 serde_json::from_slice::<DurableCompactionPublicationEvidence>(evidence.bytes())
                     .ok()
                     .map(|publication| publication.after_input_tokens())
             }
-        }
+        },
         _ => None,
     };
     Ok(CompactionView {
@@ -518,41 +514,26 @@ fn nested_request(
 }
 
 /// The text frame of a canonical steer command (tag, turn, text).
-fn steer_text(canonical: &[u8]) -> Result<String, AgentError> {
-    let mut rest = canonical;
-    let mut frames = Vec::with_capacity(4);
-    while !rest.is_empty() {
-        let (length, tail) = rest
-            .split_first_chunk::<8>()
-            .ok_or_else(|| integrity("durable steer command is malformed"))?;
-        let length = usize::try_from(u64::from_be_bytes(*length))
-            .map_err(|_| integrity("durable steer command is malformed"))?;
-        let (frame, tail) = tail
-            .split_at_checked(length)
-            .ok_or_else(|| integrity("durable steer command is malformed"))?;
-        frames.push(frame);
-        rest = tail;
+fn steer_text(mut rest: &[u8]) -> Result<String, AgentError> {
+    let invalid = || integrity("durable steer command is malformed");
+    if command_frame(&mut rest) != Some(b"steer") || command_frame(&mut rest).is_none() {
+        return Err(invalid());
     }
-    let [b"steer", _, parts @ ..] = frames.as_slice() else {
-        return Err(integrity("durable steer command is malformed"));
-    };
     // Text parts are shown verbatim; an image part is named, never decoded.
     let mut shown = Vec::new();
-    let mut rest = parts;
-    while let [kind, tail @ ..] = rest {
-        match (*kind, tail) {
-            (b"text", [text, tail @ ..]) => {
-                shown.push(
-                    String::from_utf8(text.to_vec())
-                        .map_err(|_| integrity("durable steer command text is not UTF-8"))?,
-                );
-                rest = tail;
+    while !rest.is_empty() {
+        let kind = command_frame(&mut rest).ok_or_else(invalid)?;
+        let value = command_frame(&mut rest).ok_or_else(invalid)?;
+        match kind {
+            b"text" => shown.push(
+                String::from_utf8(value.to_vec())
+                    .map_err(|_| integrity("durable steer command text is not UTF-8"))?,
+            ),
+            b"image" => {
+                command_frame(&mut rest).ok_or_else(invalid)?;
+                shown.push(format!("[image: {}]", String::from_utf8_lossy(value)));
             }
-            (b"image", [media_type, _digest, tail @ ..]) => {
-                shown.push(format!("[image: {}]", String::from_utf8_lossy(media_type)));
-                rest = tail;
-            }
-            _ => return Err(integrity("durable steer command is malformed")),
+            _ => return Err(invalid()),
         }
     }
     Ok(shown.join("\n\n"))

@@ -121,14 +121,7 @@ pub(in crate::runtime) fn with_turn_continuation_note(
     {
         return Ok(successor);
     }
-    let turn_start = successor
-        .segments()
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| is_user_intent(segment))
-        .map(|(index, _)| index)
-        .last()
-        .unwrap_or(0);
+    let turn_start = super::placeholder::latest_intent(&successor).unwrap_or(0);
     let turn_has_note = successor
         .segments()
         .iter()

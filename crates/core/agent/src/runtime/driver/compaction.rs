@@ -58,7 +58,6 @@ struct CompactionAttempt<'a> {
     active: Option<&'a PromptCommand>,
     request: &'a AgentCompactSessionRequest,
     origin: CompactOrigin,
-    source: DurableSessionAddress,
     identity: DurableCompactionIdentity,
 }
 
@@ -75,30 +74,22 @@ struct MeasuredSource {
     scheduled_pending_qualified: bool,
 }
 
-/// The paid request one pass selected, before provider preparation.
-struct CompactionRequestPlan {
-    request: ModelRequest,
-    cut_identity: Digest,
-    record_version: u32,
-}
-
 /// The selected request with its sole prepared dispatch capability.
 struct PreparedCompaction {
     request: ModelRequest,
     cut_identity: Digest,
-    record_version: u32,
     validated: ValidatedRequestPlan,
     prepared: PreparedModelCall,
     native_protected_history: bool,
 }
 
 /// How one compaction phase ended.
-enum CompactionPhase<T> {
-    Next(T),
+enum CompactionPhase {
+    Next(Box<PreparedCompaction>),
     /// The native facet cannot hold this source; rerun the pass on the sealed
     /// harness cut, keeping the workflow's sole dispatch attempt.
     RetryWithoutNative,
-    Done(Result<AgentCompactSessionOutcome, AgentSessionEndpointError>),
+    Done(AgentCompactSessionOutcome),
 }
 
 enum TurnCompactionOutcome {
@@ -121,7 +112,11 @@ impl TurnCompactionOutcome {
 fn failed_paid_fold(workflow: crate::SessionWorkflowId, record: &DurableOperationRecord) -> bool {
     record.transitions().last().is_some_and(|finalization| {
         compaction_checkpoint_id(workflow, b"failed").ok() == Some(finalization.checkpoint_id())
-    }) && record
+    }) && possibly_billed(record)
+}
+
+fn possibly_billed(record: &DurableOperationRecord) -> bool {
+    record
         .transitions()
         .iter()
         .any(|transition| matches!(transition.state(), DurableOperationState::Dispatched))
@@ -186,28 +181,6 @@ pub(super) enum CompactionFitBasis {
     PaidFoldInput,
     NativeFoldInput,
     OfflineSuccessor,
-}
-
-/// Projects one compaction provider failure.
-///
-/// Compaction publishes nothing until it holds a complete result, so a provider
-/// failure that names its own definite outcome leaves the canonical history
-/// exactly as it was: no record was written, nothing was replaced, and the
-/// session continues on the history it already had. That is
-/// `AgentCompactSessionOutcome::Failed`, which the driver already knows how to
-/// carry. Forcing every provider failure to an unknown outcome fenced a whole
-/// session over a transient provider condition — a deadline, a rate limit — and
-/// cost the operator the conversation.
-///
-/// A failure the provider itself could not determine still keeps the
-/// exact-recovery boundary, and `AgentError::from_model` is the one reader of
-/// that: it escalates `OutcomeUnknown` and a hosted-effect retry risk, and
-/// classifies everything else definitely. Paid recovery needs no separate check
-/// here, because a model error may only carry it when its kind is already
-/// `OutcomeUnknown` — `validate_paid_recovery_semantics` refuses any other
-/// combination with `PaidRecoveryRequiresOutcomeUnknown`.
-fn compaction_provider_error(error: ModelError) -> AgentError {
-    AgentError::from_model(error)
 }
 
 impl Driver {
@@ -383,7 +356,6 @@ impl Driver {
             active,
             request,
             origin,
-            source,
             identity,
             runtime,
             &mut measured_source_tokens,
@@ -423,7 +395,6 @@ impl Driver {
         active: Option<&PromptCommand>,
         request: AgentCompactSessionRequest,
         origin: CompactOrigin,
-        source: DurableSessionAddress,
         identity: DurableCompactionIdentity,
         runtime: ExactCompactionRuntime,
         measured_source_tokens: &mut Option<u64>,
@@ -437,7 +408,6 @@ impl Driver {
             active,
             request: &request,
             origin,
-            source,
             identity,
         };
         // Stage 1: automatic compaction at the occupancy trigger first masks
@@ -446,10 +416,9 @@ impl Driver {
         if request.reason == AgentCompactionReason::Scheduled
             && request.fallback_of.is_none()
             && origin.masks_observations_first()
-            && let Some(outcome) = Box::pin(
-                self.mask_cold_observations(active, origin, &runtime, identity, &request, source),
-            )
-            .await?
+            && let Some(outcome) =
+                Box::pin(self.mask_cold_observations(active, origin, &runtime, identity, &request))
+                    .await?
         {
             committed_detail.rung = Some("observation masking");
             return Ok(outcome);
@@ -480,27 +449,16 @@ impl Driver {
                     )
                     .await;
             }
-            let plan = match self
+            let prepared = match self
                 .select_compaction_request(&attempt, &runtime, &measured, committed_detail)
                 .await?
             {
-                CompactionPhase::Next(plan) => plan,
+                CompactionPhase::Next(prepared) => *prepared,
                 CompactionPhase::RetryWithoutNative => {
                     native_allowed = false;
                     continue;
                 }
-                CompactionPhase::Done(outcome) => return outcome,
-            };
-            let prepared = match self
-                .prepare_compaction_dispatch(&attempt, &runtime, &measured, plan, committed_detail)
-                .await?
-            {
-                CompactionPhase::Next(prepared) => prepared,
-                CompactionPhase::RetryWithoutNative => {
-                    native_allowed = false;
-                    continue;
-                }
-                CompactionPhase::Done(outcome) => return outcome,
+                CompactionPhase::Done(outcome) => return Ok(outcome),
             };
             return Box::pin(self.dispatch_compaction(
                 &attempt,

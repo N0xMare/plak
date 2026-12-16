@@ -995,11 +995,9 @@ impl Turn {
     ///
     /// Returns a subscriber-limit error after the admission-created receiver was taken.
     pub fn take_events(&mut self) -> Result<TurnEvents, ViewError> {
-        if let Some(events) = self.initial_events.take() {
-            Ok(events)
-        } else {
-            self.subscribe_events()
-        }
+        self.initial_events
+            .take()
+            .map_or_else(|| self.subscribe(), Ok)
     }
 
     /// Creates a best-effort live subscription from the current point.
@@ -1008,10 +1006,6 @@ impl Turn {
     ///
     /// Returns a subscriber-limit error when the bounded registry is full.
     pub fn subscribe(&self) -> Result<TurnEvents, ViewError> {
-        self.subscribe_events()
-    }
-
-    pub(super) fn subscribe_events(&self) -> Result<TurnEvents, ViewError> {
         let events = self
             .events
             .subscribe_turn_tail(self.turn_id, self.event_limits)?

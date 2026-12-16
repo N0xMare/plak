@@ -1,8 +1,8 @@
 //! Selecting and preparing the one paid compaction request of a pass.
 
 use super::{
-    CompactionAttempt, CompactionDetail, CompactionFitBasis, CompactionPhase,
-    CompactionRequestPlan, MeasuredSource, PreparedCompaction,
+    CompactionAttempt, CompactionDetail, CompactionFitBasis, CompactionPhase, MeasuredSource,
+    PreparedCompaction,
 };
 use crate::runtime::OperationId;
 use crate::runtime::admission::validate_configuration_runtime_authority;
@@ -11,9 +11,8 @@ use crate::runtime::compaction::instruction::CompactionInstruction;
 use crate::runtime::compaction::record::{compaction_attempt_id, compaction_operation_component};
 use crate::runtime::compaction::request::{
     compact_runtime_endpoint_error, compact_runtime_endpoint_rejected, compaction_recency_ceiling,
-    harness_compaction_input, harness_compaction_input_at_depth, harness_compaction_prefix,
-    harness_compaction_reduction_count, native_compaction_dispatch_prefix,
-    portable_compaction_history,
+    harness_compaction_input, harness_compaction_prefix, harness_reductions,
+    native_compaction_dispatch_prefix, portable_compaction_history,
 };
 use crate::runtime::compaction::{
     DurableCompactionIdentity, DurableCompactionRequestRecord, ExactCompactionRuntime,
@@ -46,45 +45,61 @@ impl Driver {
         runtime: &ExactCompactionRuntime,
         measured: &MeasuredSource,
         committed_detail: &mut CompactionDetail,
-    ) -> Result<CompactionPhase<CompactionRequestPlan>, AgentSessionEndpointError> {
+    ) -> Result<CompactionPhase, AgentSessionEndpointError> {
         let identity = attempt.identity;
-        let (mut plan, cut) = if measured.native {
-            let prefix = native_compaction_dispatch_prefix(
-                measured.checkpoint.manifest().canonical().stable_prefix(),
+        let prefix = measured.checkpoint.manifest().canonical().stable_prefix();
+        let (prefix, input, cut_identity, cut) = if measured.native {
+            let prefix = native_compaction_dispatch_prefix(prefix)
+                .map_err(|error| compact_runtime_endpoint_error(&error))?;
+            (
+                prefix,
+                measured.projection.clone(),
+                measured.projection.identity(),
+                None,
+            )
+        } else {
+            let Some(cut) = self
+                .harness_compaction_cut(attempt, runtime, measured)
+                .await?
+            else {
+                return self
+                    .compaction_source_placeholders(
+                        attempt,
+                        runtime,
+                        measured,
+                        false,
+                        committed_detail,
+                    )
+                    .await
+                    .map(CompactionPhase::Done);
+            };
+            let prefix = harness_compaction_prefix(
+                prefix,
+                runtime.provider_configuration.selected_identity(),
+                runtime.provider_configuration.effective_identity(),
             )
             .map_err(|error| compact_runtime_endpoint_error(&error))?;
-            let plan = CompactionRequestPlan {
-                request: ModelRequest::from_parts(
-                    prefix,
-                    measured.projection.clone(),
-                    RequestMetadata::for_session_workflow(
-                        self.run_id,
-                        identity.workflow_id,
-                        identity.attempt_id,
-                        runtime.clock.now(),
-                    ),
-                )
-                .map_err(compact_runtime_endpoint_rejected)?,
-                cut_identity: measured.projection.identity(),
-                record_version: 3_u32,
-            };
-            (plan, None)
-        } else {
-            match self
-                .harness_compaction_request(attempt, runtime, measured, committed_detail)
-                .await?
-            {
-                CompactionPhase::Next((plan, cut)) => (plan, Some(cut)),
-                CompactionPhase::RetryWithoutNative => {
-                    return Ok(CompactionPhase::RetryWithoutNative);
-                }
-                CompactionPhase::Done(outcome) => return Ok(CompactionPhase::Done(outcome)),
-            }
+            let instruction =
+                CompactionInstruction::for_ledger(measured.checkpoint.manifest().ledger());
+            let input = harness_compaction_input(&cut, identity.workflow_id, instruction)
+                .map_err(|error| compact_runtime_endpoint_error(&error))?;
+            (prefix, input, cut.identity(), Some(cut))
         };
+        let mut request = ModelRequest::from_parts(
+            prefix,
+            input,
+            RequestMetadata::for_session_workflow(
+                self.run_id,
+                identity.workflow_id,
+                identity.attempt_id,
+                runtime.clock.now(),
+            ),
+        )
+        .map_err(compact_runtime_endpoint_rejected)?;
         if measured.native && !measured.fits {
             let probe = ModelRequest::from_parts(
-                plan.request.stable_prefix().clone(),
-                plan.request.input().clone(),
+                request.stable_prefix().clone(),
+                request.input().clone(),
                 RequestMetadata::for_session_workflow(
                     self.run_id,
                     identity.workflow_id,
@@ -119,41 +134,33 @@ impl Driver {
             }
         }
         if let Some(cut) = cut {
-            let instruction =
-                CompactionInstruction::for_ledger(measured.checkpoint.manifest().ledger());
-            // With no tool results and an identical portable input there is
-            // nothing to fit beyond the separately admitted dispatch request.
-            let has_distinct_candidate = harness_compaction_reduction_count(&cut) > 1
-                || harness_compaction_input_at_depth(&cut, identity.workflow_id, 1, instruction)
-                    .map_err(|error| compact_runtime_endpoint_error(&error))?
-                    != *plan.request.input();
-            if has_distinct_candidate {
-                self.fit_harness_summary_depth(
-                    runtime,
-                    identity.workflow_id,
-                    &measured.cache_affinity,
-                    &cut,
-                    &mut plan.request,
-                    instruction,
-                )
-                .await?;
-            }
+            self.fit_harness_summary_depth(
+                runtime,
+                identity.workflow_id,
+                &measured.cache_affinity,
+                &cut,
+                &mut request,
+            )
+            .await?;
         }
-        Ok(CompactionPhase::Next(plan))
+        self.prepare_compaction_dispatch(
+            attempt,
+            runtime,
+            measured,
+            request,
+            cut_identity,
+            committed_detail,
+        )
+        .await
     }
 
-    /// The harness summary request over the sealed cut of this pass's source,
-    /// or the free rung when no summary can make a fitting successor.
-    async fn harness_compaction_request(
+    /// A missing cut or an oversized retained tail leaves only the free rung.
+    async fn harness_compaction_cut(
         &mut self,
         attempt: &CompactionAttempt<'_>,
         runtime: &ExactCompactionRuntime,
         measured: &MeasuredSource,
-        committed_detail: &mut CompactionDetail,
-    ) -> Result<
-        CompactionPhase<(CompactionRequestPlan, SemanticCompactionCut)>,
-        AgentSessionEndpointError,
-    > {
+    ) -> Result<Option<SemanticCompactionCut>, AgentSessionEndpointError> {
         let identity = attempt.identity;
         let plan = ContextHistoryPlan::for_semantic_compaction(
             &measured.projection,
@@ -163,23 +170,7 @@ impl Driver {
         let cut = match SemanticCompactionCut::seal(&measured.projection, &plan) {
             Ok(cut) => cut,
             Err(plakous_model::SemanticCompactionCutError::NoEligibleSelectedPrefix) => {
-                // Ladder rung three. The native facet is not enrolled on
-                // this route and protection leaves no older intent group
-                // to fold, which is the single-turn shape where the whole
-                // session is the latest intent and its causal tail. Replace
-                // the oldest completed tool-result bodies instead of
-                // refusing; `NoEligibleRange` still comes back when even
-                // that cannot fit, keeping the existing refusal.
-                return Ok(CompactionPhase::Done(
-                    self.compaction_source_placeholders(
-                        attempt,
-                        runtime,
-                        measured,
-                        false,
-                        committed_detail,
-                    )
-                    .await,
-                ));
+                return Ok(None);
             }
             Err(error) => return Err(compact_runtime_endpoint_rejected(error)),
         };
@@ -212,43 +203,9 @@ impl Driver {
                 )
                 .await
         {
-            return Ok(CompactionPhase::Done(
-                self.compaction_source_placeholders(
-                    attempt,
-                    runtime,
-                    measured,
-                    false,
-                    committed_detail,
-                )
-                .await,
-            ));
+            return Ok(None);
         }
-        let prefix = harness_compaction_prefix(
-            measured.checkpoint.manifest().canonical().stable_prefix(),
-            runtime.provider_configuration.selected_identity(),
-            runtime.provider_configuration.effective_identity(),
-        )
-        .map_err(|error| compact_runtime_endpoint_error(&error))?;
-        let instruction =
-            CompactionInstruction::for_ledger(measured.checkpoint.manifest().ledger());
-        let input = harness_compaction_input(&cut, identity.workflow_id, instruction)
-            .map_err(|error| compact_runtime_endpoint_error(&error))?;
-        let plan = CompactionRequestPlan {
-            request: ModelRequest::from_parts(
-                prefix,
-                input,
-                RequestMetadata::for_session_workflow(
-                    self.run_id,
-                    identity.workflow_id,
-                    identity.attempt_id,
-                    runtime.clock.now(),
-                ),
-            )
-            .map_err(compact_runtime_endpoint_rejected)?,
-            cut_identity: cut.identity(),
-            record_version: 2_u32,
-        };
-        Ok(CompactionPhase::Next((plan, cut)))
+        Ok(Some(cut))
     }
 
     /// Replaces `request` with the shallowest summary depth whose paid input fits.
@@ -259,18 +216,24 @@ impl Driver {
         cache_affinity: &ModelCacheAffinity,
         cut: &SemanticCompactionCut,
         request: &mut ModelRequest,
-        instruction: CompactionInstruction,
     ) -> Result<(), AgentSessionEndpointError> {
+        let mut reductions = harness_reductions(cut, request.input()).peekable();
+        // No separate admission probe if R1 is identical and there is no R2.
+        if reductions.len() == 1
+            && let Some(portable) = reductions.peek()
+            && portable.as_ref().map_err(compact_runtime_endpoint_error)? == request.input()
+        {
+            return Ok(());
+        }
         // Measure each candidate with its own offline attempt identity.
         // Only the selected request is prepared with the provider attempt
         // below, persisted, and dispatched. A refusal during a fit probe
         // must never consume or reuse that dispatch capability.
-        for depth in 0..=harness_compaction_reduction_count(cut) {
-            let input = harness_compaction_input_at_depth(cut, workflow_id, depth, instruction)
-                .map_err(|error| compact_runtime_endpoint_error(&error))?;
+        let original = Ok(request.input().clone());
+        for (depth, input) in std::iter::once(original).chain(reductions).enumerate() {
             let candidate = ModelRequest::from_parts(
                 request.stable_prefix().clone(),
-                input,
+                input.map_err(|error| compact_runtime_endpoint_error(&error))?,
                 request.metadata(),
             )
             .map_err(compact_runtime_endpoint_rejected)?;
@@ -295,30 +258,19 @@ impl Driver {
                     runtime.clock.now(),
                 )
                 .await;
-            match measurement {
-                Ok((status, _)) => {
-                    *request = candidate;
-                    if !matches!(
-                        status.kind(),
-                        ContextStatusKind::WouldOverflow(_)
-                            | ContextStatusKind::ProtectedOverflow(_)
-                    ) {
-                        break;
-                    }
-                }
+            *request = candidate;
+            let overflow = match measurement {
+                Ok((status, _)) => matches!(
+                    status.kind(),
+                    ContextStatusKind::WouldOverflow(_) | ContextStatusKind::ProtectedOverflow(_)
+                ),
                 // A lowering can refuse capacity without a ContextStatus,
                 // including when its prepared record exceeds the size bound.
                 // No dispatch exists, so try the next source-derived depth.
-                Err(error) if error.model_kind() == Some(ModelErrorKind::ContextLimit) => {
-                    *request = candidate;
-                }
-                // Unrelated preparation failures do not authorize further
-                // elision. The unchanged preparation/fallback path below
-                // reports the actual failure with no paid dispatch.
-                Err(_) => {
-                    *request = candidate;
-                    break;
-                }
+                Err(error) => error.model_kind() == Some(ModelErrorKind::ContextLimit),
+            };
+            if !overflow {
+                break;
             }
         }
         Ok(())
@@ -339,8 +291,6 @@ impl Driver {
             runtime,
             attempt.identity,
             &attempt.request.operation_id,
-            attempt.source,
-            measured.projection.identity(),
             measured.harness_plan,
             measured.before,
             measured.occupancy_before,
@@ -352,19 +302,15 @@ impl Driver {
 
     /// Validates, authorizes and prepares the selected request. Preparation
     /// creates the workflow's sole dispatch capability; nothing is persisted yet.
-    pub(super) async fn prepare_compaction_dispatch(
+    async fn prepare_compaction_dispatch(
         &mut self,
         attempt: &CompactionAttempt<'_>,
         runtime: &ExactCompactionRuntime,
         measured: &MeasuredSource,
-        plan: CompactionRequestPlan,
+        mut compaction_request: ModelRequest,
+        cut_identity: plakous_model::Digest,
         committed_detail: &mut CompactionDetail,
-    ) -> Result<CompactionPhase<PreparedCompaction>, AgentSessionEndpointError> {
-        let CompactionRequestPlan {
-            request: mut compaction_request,
-            cut_identity,
-            record_version,
-        } = plan;
+    ) -> Result<CompactionPhase, AgentSessionEndpointError> {
         let descriptor = runtime
             .provider_configuration
             .effective()
@@ -451,18 +397,17 @@ impl Driver {
                         native_protected_history,
                         committed_detail,
                     )
-                    .await,
+                    .await?,
                 ));
             }
         };
-        Ok(CompactionPhase::Next(PreparedCompaction {
+        Ok(CompactionPhase::Next(Box::new(PreparedCompaction {
             request: compaction_request,
             cut_identity,
-            record_version,
             validated,
             prepared,
             native_protected_history,
-        }))
+        })))
     }
 
     /// The preparation context for the selected request and its portable
@@ -574,16 +519,7 @@ impl Driver {
         let provider_operation = self.take_operation_id()?;
         let compaction_request = compaction_operation_component(request_record)?;
         let provider_request = compaction_operation_component(prepared_record)?;
-        let (history, mut ledger, context, family) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
-            (
-                manifest.canonical().history().clone(),
-                manifest.ledger().clone(),
-                manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
-            )
-        };
+        let mut ledger = self.authority.checkpoint().manifest().ledger().clone();
         for record in [
             DurableOperationRecord::new(
                 compaction_operation.0,
@@ -617,14 +553,11 @@ impl Driver {
             ModelOperationRoot::SessionWorkflow(identity.workflow_id),
             &ledger,
         )?;
-        self.publish_checkpoint(
+        self.publish_ledger(
             StoreAdmission::Ordinary,
             identity.prepared_checkpoint,
             lifecycle,
-            history,
             ledger,
-            context,
-            family,
         )
         .await?;
         Ok((compaction_operation, provider_operation))
@@ -646,7 +579,7 @@ impl Driver {
                 "provider recovery locator belongs to another compaction stage or root",
             ));
         }
-        let (admission, history, ledger, context, family) = {
+        let (admission, ledger) = {
             let authority = self.authority.checkpoint();
             let manifest = authority.manifest();
             let provider = manifest
@@ -685,7 +618,6 @@ impl Driver {
             let target = DurableOperationState::LocatorBound(evidence);
             (
                 transition_admission(provider.state(), &target),
-                manifest.canonical().history().clone(),
                 manifest
                     .ledger()
                     .transition_operation(
@@ -693,24 +625,14 @@ impl Driver {
                         DurableOperationTransition::new(checkpoint_id, target),
                     )
                     .map_err(runtime_manifest_error)?,
-                manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
             )
         };
         let lifecycle = working_lifecycle_for_root(
             ModelOperationRoot::SessionWorkflow(identity.workflow_id),
             &ledger,
         )?;
-        self.publish_checkpoint(
-            admission,
-            checkpoint_id,
-            lifecycle,
-            history,
-            ledger,
-            context,
-            family,
-        )
-        .await?;
+        self.publish_ledger(admission, checkpoint_id, lifecycle, ledger)
+            .await?;
         Ok(())
     }
 }

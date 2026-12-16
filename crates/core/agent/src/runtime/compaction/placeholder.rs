@@ -28,16 +28,16 @@ use crate::{AgentError, AgentErrorKind, SessionWorkflowId};
 use plakous_model::{
     Actor, CallId, CanonicalHistory, CompactionBlock, ContentBlock, ConversationItem, EntryId,
     HistorySegment, HistorySegmentKind, PLACEHOLDER_NOTICE_LINE, Provenance, SemanticCompactionCut,
-    SummarizedTurns, TextBlock, ToolName, ToolResultBlock, ToolResultPart,
+    SummarizedTurns, TextBlock, ToolCallBlock, ToolCallState, ToolExecutionOwner, ToolName,
+    ToolResultBlock, ToolResultKind, ToolResultPart,
 };
+use plakous_tools::{EDIT_CAPABILITY_NAME, READ_CAPABILITY_NAME, WRITE_CAPABILITY_NAME};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 pub(in crate::runtime) use plakous_model::REPLACED_TOOL_RESULT_MARKER;
 
-/// Stage 1 masks only tool results at least this large. Production traces put
-/// 95.9 % of tool output bytes in results of 1 KiB or more; smaller ones save
-/// less than their placeholder costs.
+/// Stage 1's floor for results other than superseded reads.
 pub(in crate::runtime) const OBSERVATION_MASK_MIN_BYTES: u64 = 1024;
 
 /// Stage 1 keeps this many newest tool results whole, whatever their size:
@@ -55,13 +55,13 @@ pub(in crate::runtime) const OBSERVATION_MASK_TARGET_PERCENT: u64 = 75;
 pub(in crate::runtime) enum PlaceholderPass {
     /// Stage 1: cold observations anywhere in history, oldest first.
     Observation,
+    /// Replay only: earlier receipts skipped every result below the size floor.
+    SizeOnlyObservation,
     /// The last rung: the current turn's consumed results, with a harness note.
     Rescue,
 }
 
 impl PlaceholderPass {
-    pub(in crate::runtime) const ALL: [Self; 2] = [Self::Observation, Self::Rescue];
-
     /// This pass's candidates, oldest first.
     pub(in crate::runtime) fn candidates(
         self,
@@ -69,6 +69,9 @@ impl PlaceholderPass {
     ) -> Vec<PlaceholderCandidate> {
         match self {
             Self::Observation => collect_observation_candidates(history),
+            Self::SizeOnlyObservation => {
+                collect_from(history, 0, current_round_batch(history), self)
+            }
             Self::Rescue => collect_placeholder_candidates(history),
         }
     }
@@ -82,6 +85,23 @@ impl PlaceholderPass {
         workflow_id: SessionWorkflowId,
     ) -> Result<PlaceholderSuccessor, AgentError> {
         pass_successor(history, candidates, count, workflow_id, self)
+    }
+
+    pub(in crate::runtime) fn project(
+        self,
+        source: &CanonicalHistory,
+        input: &CanonicalHistory,
+        candidates: &[PlaceholderCandidate],
+        count: usize,
+        workflow_id: SessionWorkflowId,
+    ) -> Result<PlaceholderSuccessor, AgentError> {
+        if count == 0 {
+            replay_omission_successor(source, input, workflow_id)
+        } else if input.identity() != source.identity() {
+            portable_placeholder_successor(source, input, candidates, count, workflow_id)
+        } else {
+            self.successor(input, candidates, count, workflow_id)
+        }
     }
 }
 
@@ -107,9 +127,6 @@ pub(in crate::runtime) struct PlaceholderCandidate {
     /// know which result went and to reissue the same call.
     arguments: Option<String>,
     bytes: u64,
-    /// Whether every part is text. Stage 1 never masks an image, audio or
-    /// document result: only text can be read back by call id.
-    text_only: bool,
     /// Whether Stage 1 selected it, which picks the placeholder wording.
     observation: bool,
 }
@@ -154,35 +171,13 @@ fn already_replaced(result: &ToolResultBlock) -> bool {
     )
 }
 
-/// True when this segment carries semantic user intent.
-///
-/// This mirrors `is_semantic_user_intent` in the history planner exactly.
-/// Steering is deliberately excluded there and here: the harness note an
-/// placeholders leaves for the model is a steering segment, and counting it as
-/// intent would move the turn boundary forward and leave the next pass with
-/// nothing to replace.
-fn is_user_intent_segment(segment: &HistorySegment) -> bool {
-    segment.kind() == HistorySegmentKind::RecentIntent
-        || (segment.kind() == HistorySegmentKind::Conversation
-            && segment
-                .items()
-                .iter()
-                .any(|item| item.actor() == Actor::User))
-}
-
-/// The segment index at which the current turn's causal tail begins.
-///
-/// That is the last segment carrying user intent. In the single-turn shape the
-/// defect describes, this is the first segment after the stable prefix, so the
-/// eligible set is the whole protected tail.
-fn current_turn_start(history: &CanonicalHistory) -> usize {
-    let mut start = 0;
-    for (index, segment) in history.segments().iter().enumerate() {
-        if is_user_intent_segment(segment) {
-            start = index;
-        }
-    }
-    start
+pub(super) fn latest_intent(history: &CanonicalHistory) -> Option<usize> {
+    history
+        .segments()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, segment)| super::continuation::is_user_intent(segment).then_some(i))
+        .last()
 }
 
 /// The newest complete tool exchange while no model round has answered it:
@@ -194,27 +189,24 @@ fn current_turn_start(history: &CanonicalHistory) -> usize {
 /// before the fence ever runs. Once a later model round has answered it (the
 /// turn's final reply, seen at the idle fence) the batch is consumed like any
 /// older one, and it is the only body that idle fence can replace.
-fn current_round_batch(history: &CanonicalHistory) -> Option<usize> {
+pub(super) fn current_round_batch(history: &CanonicalHistory) -> Option<usize> {
     let mut newest = None;
-    let mut answered = false;
     for (index, segment) in history.segments().iter().enumerate() {
         if segment.kind() == HistorySegmentKind::ToolExchange {
             newest = Some(index);
-            answered = false;
-        } else if newest.is_some()
-            && matches!(
-                segment.kind(),
-                HistorySegmentKind::Conversation | HistorySegmentKind::ReasoningReplay
-            )
-            && segment
-                .items()
-                .iter()
-                .any(|item| item.actor() == Actor::Assistant)
+        }
+        if matches!(
+            segment.kind(),
+            HistorySegmentKind::Conversation | HistorySegmentKind::ReasoningReplay
+        ) && segment
+            .items()
+            .iter()
+            .any(|item| item.actor() == Actor::Assistant)
         {
-            answered = true;
+            newest = None;
         }
     }
-    newest.filter(|_| !answered)
+    newest
 }
 
 /// Collects replaceable tool-result bodies of the current turn, oldest first.
@@ -224,82 +216,104 @@ fn current_round_batch(history: &CanonicalHistory) -> Option<usize> {
 pub(in crate::runtime) fn collect_placeholder_candidates(
     history: &CanonicalHistory,
 ) -> Vec<PlaceholderCandidate> {
-    let calls = collect_calls(history);
-    let start = current_turn_start(history);
-    let newest_batch = current_round_batch(history);
-    // An unanswered newest batch has not yet been consumed by a model round.
-    // Replacing it merely makes the model reissue the same reads and can turn
-    // an irreducible overflow into an unbounded compact/read loop. Admission
-    // has already bounded the batch itself, so only consumed results are
-    // eligible here.
-    collect_from(history, &calls, start, newest_batch)
+    collect_from(
+        history,
+        latest_intent(history).unwrap_or(0),
+        current_round_batch(history),
+        PlaceholderPass::Rescue,
+    )
 }
 
-/// Stage 1's cold observations, oldest first: every result outside the hot
-/// tail and the unanswered newest batch, at least
-/// [`OBSERVATION_MASK_MIN_BYTES`] and larger than its own placeholder.
+/// Only cold text that shrinks when replaced. The warm tail can supersede
+/// older reads without becoming eligible itself.
 pub(in crate::runtime) fn collect_observation_candidates(
     history: &CanonicalHistory,
 ) -> Vec<PlaceholderCandidate> {
-    let mut results = history
-        .segments()
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| segment.kind() != HistorySegmentKind::Compaction)
-        .flat_map(|(segment_index, segment)| {
-            segment
-                .items()
-                .iter()
-                .enumerate()
-                .flat_map(move |(item_index, item)| {
-                    item.blocks()
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, block)| matches!(block, ContentBlock::ToolResult(_)))
-                        .map(move |(block_index, _)| (segment_index, item_index, block_index))
-                })
-        })
-        .collect::<Vec<_>>();
-    let hot = results.split_off(results.len().saturating_sub(OBSERVATION_HOT_TAIL_RESULTS));
     collect_from(
         history,
-        &collect_calls(history),
         0,
         current_round_batch(history),
+        PlaceholderPass::Observation,
     )
-    .into_iter()
-    .map(|candidate| PlaceholderCandidate {
-        observation: true,
-        ..candidate
-    })
-    .filter(|candidate| {
-        !hot.contains(&(
-            candidate.segment_index,
-            candidate.item_index,
-            candidate.block_index,
-        )) && candidate.text_only
-            && candidate.bytes >= OBSERVATION_MASK_MIN_BYTES
-            && u64::try_from(placeholder_body(candidate).len())
-                .is_ok_and(|placeholder| placeholder < candidate.bytes)
-    })
-    .collect()
 }
 
-fn collect_calls(history: &CanonicalHistory) -> BTreeMap<CallId, (ToolName, String)> {
-    let mut calls: BTreeMap<CallId, (ToolName, String)> = BTreeMap::new();
-    for segment in history.segments() {
-        for item in segment.items() {
-            for block in item.blocks() {
-                if let ContentBlock::ToolCall(call) = block {
-                    calls.insert(
-                        call.call_id(),
-                        (call.exposed_name().clone(), call.raw_arguments().to_owned()),
-                    );
-                }
-            }
+/// Scan backwards. Keep maximal pages per exact path, never a union of
+/// partially overlapping reads. A successful mutation covers every page.
+fn superseded_read<'a>(
+    later: &mut BTreeMap<&'a str, BTreeMap<u64, u64>>,
+    call: &'a ToolCallBlock,
+    result: &ToolResultBlock,
+) -> bool {
+    if result.kind() != ToolResultKind::Success
+        || call.state() != ToolCallState::Completed
+        || call.owner() != &ToolExecutionOwner::Local
+    {
+        return false;
+    }
+    let Some(args) = call.arguments() else {
+        return false;
+    };
+    let Some(path) = args
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    match call.canonical_name().as_str() {
+        EDIT_CAPABILITY_NAME | WRITE_CAPABILITY_NAME => {
+            later.insert(path, BTreeMap::from([(1, u64::MAX)]));
+            return false;
+        }
+        READ_CAPABILITY_NAME => {}
+        _ => return false,
+    }
+    let line = |key: &str, default| match args.get(key) {
+        Some(value) => value.as_u64().filter(|n| *n > 0),
+        None => Some(default),
+    };
+    let (Some(start), Some(limit)) = (line("offset", 1), line("limit", 2000)) else {
+        return false;
+    };
+    let Some(mut end) = start.checked_add(limit.min(2000) - 1) else {
+        return false;
+    };
+    // The file pack and observation budget can cut a page before its line
+    // limit. Recognize only their final continuation line.
+    if let [ToolResultPart::Text(text)] = result.parts()
+        && let Some(note) = text.text().lines().next_back()
+        && let Some(note) = note.strip_suffix(" to continue.]")
+    {
+        if note.starts_with("[Use offset=") {
+            return false;
+        }
+        if let Some((range, next)) = note
+            .strip_prefix("[Showing lines ")
+            .and_then(|s| s.split_once(". Use offset="))
+            && let Ok(next) = next.parse::<u64>()
+            && next > start
+            && range == format!("{start}-{}", next - 1)
+        {
+            end = end.min(next - 1);
         }
     }
-    calls
+    let pages = later.entry(path).or_default();
+    if pages
+        .range(..=start)
+        .next_back()
+        .is_some_and(|(_, last)| *last >= end)
+    {
+        return true;
+    }
+    // Endpoints increase with starts, so one predecessor suffices above.
+    while let Some((&first, &last)) = pages.range(start..).next() {
+        if last > end {
+            break;
+        }
+        pages.remove(&first);
+    }
+    pages.insert(start, end);
+    false
 }
 
 /// Summary-only elision uses the sealed selection, not the current-turn
@@ -314,7 +328,7 @@ pub(super) fn collect_compaction_reduction_candidates(
         .iter()
         .map(|segment| segment.identity().identity_bytes())
         .collect();
-    collect_from(history, &collect_calls(history), 0, None)
+    collect_from(history, 0, None, PlaceholderPass::Rescue)
         .into_iter()
         .filter(|candidate| {
             history
@@ -327,44 +341,81 @@ pub(super) fn collect_compaction_reduction_candidates(
 
 fn collect_from(
     history: &CanonicalHistory,
-    calls: &BTreeMap<CallId, (ToolName, String)>,
     start: usize,
     spare: Option<usize>,
+    pass: PlaceholderPass,
 ) -> Vec<PlaceholderCandidate> {
+    let calls: BTreeMap<_, _> = history
+        .segments()
+        .iter()
+        .flat_map(HistorySegment::items)
+        .flat_map(ConversationItem::blocks)
+        .filter_map(|block| match block {
+            ContentBlock::ToolCall(call) => Some((call.call_id(), call)),
+            _ => None,
+        })
+        .collect();
+    let observation = pass != PlaceholderPass::Rescue;
+    let mut later = BTreeMap::new();
+    let mut seen = 0;
     let mut candidates = Vec::new();
-    for (segment_index, segment) in history.segments().iter().enumerate() {
-        if segment_index < start
-            || segment.kind() == HistorySegmentKind::Compaction
-            || spare == Some(segment_index)
-        {
+    let segments = history
+        .segments()
+        .iter()
+        .enumerate()
+        .skip(start)
+        .collect::<Vec<_>>();
+    for (segment_index, segment) in segments.into_iter().rev() {
+        if segment.kind() == HistorySegmentKind::Compaction {
             continue;
         }
-        for (item_index, item) in segment.items().iter().enumerate() {
-            for (block_index, block) in item.blocks().iter().enumerate() {
+        for (item_index, item) in segment.items().iter().enumerate().rev() {
+            for (block_index, block) in item.blocks().iter().enumerate().rev() {
                 let ContentBlock::ToolResult(result) = block else {
                     continue;
                 };
-                if already_replaced(result) {
+                seen += 1;
+                if already_replaced(result)
+                    || (observation
+                        && !result
+                            .parts()
+                            .iter()
+                            .all(|part| matches!(part, ToolResultPart::Text(_))))
+                {
                     continue;
                 }
-                let call = calls.get(&result.call_id());
-                candidates.push(PlaceholderCandidate {
+                let call = calls.get(&result.call_id()).copied();
+                let superseded = pass == PlaceholderPass::Observation
+                    && call.is_some_and(|call| superseded_read(&mut later, call, result));
+                if spare == Some(segment_index)
+                    || (observation && seen <= OBSERVATION_HOT_TAIL_RESULTS)
+                {
+                    continue;
+                }
+                let bytes = tool_result_bytes(result);
+                if observation && !superseded && bytes < OBSERVATION_MASK_MIN_BYTES {
+                    continue;
+                }
+                let candidate = PlaceholderCandidate {
                     segment_index,
                     item_index,
                     block_index,
                     call_id: result.call_id(),
-                    tool: call.map(|(name, _)| name.clone()),
-                    arguments: call.map(|(_, arguments)| bounded_arguments(arguments)),
-                    bytes: tool_result_bytes(result),
-                    text_only: result
-                        .parts()
-                        .iter()
-                        .all(|part| matches!(part, ToolResultPart::Text(_))),
-                    observation: false,
-                });
+                    tool: call.map(|call| call.exposed_name().clone()),
+                    arguments: call.map(|call| bounded_arguments(call.raw_arguments())),
+                    bytes,
+                    observation,
+                };
+                if !observation
+                    || u64::try_from(placeholder_body(&candidate).len())
+                        .is_ok_and(|size| size < bytes)
+                {
+                    candidates.push(candidate);
+                }
             }
         }
     }
+    candidates.reverse();
     candidates
 }
 
@@ -404,16 +455,19 @@ pub(super) fn bounded_arguments(arguments: &str) -> String {
 /// session history tools, which only some agents have. The rescue and summary
 /// reduction wording is unchanged, so their receipts replay exactly.
 fn placeholder_body(candidate: &PlaceholderCandidate) -> String {
-    let tool = candidate
-        .tool
-        .as_ref()
-        .map_or_else(|| "unknown".to_owned(), |name| name.as_str().to_owned());
+    let (call_id, bytes) = (candidate.call_id, candidate.bytes);
+    if candidate.observation && bytes < OBSERVATION_MASK_MIN_BYTES {
+        // The paired call still carries the path and exact arguments.
+        return format!(
+            "{REPLACED_TOOL_RESULT_MARKER}\nSuperseded read. Recover by call_id: {call_id}"
+        );
+    }
+    let tool = candidate.tool.as_ref().map_or("unknown", ToolName::as_str);
     let arguments = candidate
         .arguments
         .as_deref()
         .filter(|arguments| !arguments.is_empty())
         .unwrap_or("{}");
-    let (call_id, bytes) = (candidate.call_id, candidate.bytes);
     if candidate.observation {
         return format!(
             "{REPLACED_TOOL_RESULT_MARKER}\n\
@@ -446,12 +500,11 @@ fn invalid(message: &'static str) -> AgentError {
 /// Rewrites one tool result in place, keeping its call pairing intact.
 fn replace_result_body(
     item: &ConversationItem,
-    block_index: usize,
     candidate: &PlaceholderCandidate,
 ) -> Result<ConversationItem, AgentError> {
     let mut blocks = item.blocks().to_vec();
     let block = blocks
-        .get_mut(block_index)
+        .get_mut(candidate.block_index)
         .ok_or_else(|| invalid("tool-result placeholders lost its exact block position"))?;
     let ContentBlock::ToolResult(result) = block else {
         return Err(invalid(
@@ -478,22 +531,50 @@ fn replace_result_body(
 
 /// Body rewrite only: no steering, notice, or canonical publication. Positions
 /// remain stable so source-derived candidates can be applied incrementally.
-pub(super) fn replace_compaction_result_body(
+pub(super) fn replace_compaction_results(
     history: &CanonicalHistory,
-    candidate: &PlaceholderCandidate,
+    selected: &[PlaceholderCandidate],
 ) -> Result<CanonicalHistory, AgentError> {
-    let mut segments = history.segments().to_vec();
-    let segment = segments
-        .get_mut(candidate.segment_index)
-        .ok_or_else(|| invalid("summary reduction lost its exact segment"))?;
-    let mut items = segment.items().to_vec();
-    let item = items
-        .get_mut(candidate.item_index)
-        .ok_or_else(|| invalid("summary reduction lost its exact item"))?;
-    *item = replace_result_body(item, candidate.block_index, candidate)?;
-    *segment = HistorySegment::new(segment.kind(), items)
-        .map_err(|_| invalid("summary reduction segment is invalid"))?;
+    let segments = rewrite_results(history, selected)?;
     CanonicalHistory::new(segments).map_err(|_| invalid("summary reduction history is invalid"))
+}
+
+fn rewrite_results(
+    history: &CanonicalHistory,
+    selected: &[PlaceholderCandidate],
+) -> Result<Vec<HistorySegment>, AgentError> {
+    rewrite_items(
+        history,
+        selected,
+        |c| (c.segment_index, c.item_index),
+        replace_result_body,
+    )
+}
+
+/// Selections use source coordinates. Rebuild each touched segment just once,
+/// before removing old notes or inserting a new notice shifts any position.
+pub(super) fn rewrite_items<T>(
+    source: &CanonicalHistory,
+    selected: &[T],
+    position: impl Fn(&T) -> (usize, usize),
+    rewrite: impl Fn(&ConversationItem, &T) -> Result<ConversationItem, AgentError>,
+) -> Result<Vec<HistorySegment>, AgentError> {
+    let mut segments = source.segments().to_vec();
+    for group in selected.chunk_by(|a, b| position(a).0 == position(b).0) {
+        let segment = segments
+            .get_mut(position(&group[0]).0)
+            .ok_or_else(|| invalid("rewrite segment missing"))?;
+        let mut items = segment.items().to_vec();
+        for selection in group {
+            let item = items
+                .get_mut(position(selection).1)
+                .ok_or_else(|| invalid("rewrite item missing"))?;
+            *item = rewrite(item, selection)?;
+        }
+        *segment = HistorySegment::new(segment.kind(), items)
+            .map_err(|_| invalid("invalid rewritten segment"))?;
+    }
+    Ok(segments)
 }
 
 /// The canonical summary text after this pass, given the prior summary.
@@ -629,7 +710,7 @@ pub(super) fn is_placeholder_harness_note(segment: &HistorySegment) -> bool {
 /// happened and asks it to write down what it still needs before it loses more.
 fn placeholders_harness_note_segment(
     workflow_id: SessionWorkflowId,
-    selected: &[&PlaceholderCandidate],
+    selected: &[PlaceholderCandidate],
 ) -> Result<HistorySegment, AgentError> {
     let entry_id = EntryId::try_from(compaction_uuid(workflow_id, b"placeholders-harness-note")?)
         .map_err(|error| AgentError::from_identity(&error))?;
@@ -720,121 +801,59 @@ fn pass_successor(
     let selected = candidates
         .get(..count)
         .ok_or_else(|| invalid("tool-result placeholders selected more results than exist"))?;
-    if selected.is_empty() {
+    let Some((first, _)) = selected.split_first() else {
         return Err(invalid(
             "tool-result placeholders require at least one result",
         ));
-    }
-    let selected_ordered: &[&PlaceholderCandidate] = &selected.iter().collect::<Vec<_>>();
-    let mut by_item: BTreeMap<(usize, usize), Vec<&PlaceholderCandidate>> = BTreeMap::new();
-    let mut replaced_bytes = 0_u64;
-    for candidate in selected {
-        by_item
-            .entry((candidate.segment_index, candidate.item_index))
-            .or_default()
-            .push(candidate);
-        replaced_bytes = replaced_bytes.saturating_add(candidate.bytes);
-    }
-    let mut segments = Vec::new();
-    let mut existing_in_segments = None;
-    let mut first_replaced_in_segments = None;
-    for (segment_index, segment) in history.segments().iter().enumerate() {
-        // A previous pass's note is stale the moment this one runs: it names
-        // results that are no longer the newest loss. One note, always at the
-        // tail, always current.
-        if is_placeholder_harness_note(segment) {
-            continue;
-        }
-        if segment.kind() == HistorySegmentKind::Compaction {
-            existing_in_segments = Some(segments.len());
-        }
-        let touched = by_item
-            .keys()
-            .any(|(candidate_segment, _)| *candidate_segment == segment_index);
-        if !touched {
-            segments.push(segment.clone());
-            continue;
-        }
-        if first_replaced_in_segments.is_none() {
-            first_replaced_in_segments = Some(segments.len());
-        }
-        let mut items = Vec::with_capacity(segment.items().len());
-        for (item_index, item) in segment.items().iter().enumerate() {
-            match by_item.get(&(segment_index, item_index)) {
-                None => items.push(item.clone()),
-                Some(candidates) => {
-                    let mut rewritten = item.clone();
-                    for candidate in candidates {
-                        rewritten =
-                            replace_result_body(&rewritten, candidate.block_index, candidate)?;
-                    }
-                    items.push(rewritten);
-                }
-            }
-        }
-        segments.push(
-            HistorySegment::new(segment.kind(), items)
-                .map_err(|_| invalid("replaced history segment is invalid"))?,
-        );
-    }
-    let selected_start = u32::try_from(
-        selected
-            .iter()
-            .map(PlaceholderCandidate::segment_index)
-            .min()
-            .unwrap_or(0),
-    )
-    .map_err(|_| invalid("placeholders selection start is out of range"))?;
-    let selected_end = u32::try_from(
-        selected
-            .iter()
-            .map(PlaceholderCandidate::segment_index)
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1),
-    )
-    .map_err(|_| invalid("placeholders selection end is out of range"))?;
-    let replaced_results =
-        u32::try_from(selected.len()).map_err(|_| invalid("placeholders count is out of range"))?;
-    let existing = existing_compaction_summary(history)?;
-    // Placeholders remove no turn: the merged notice records what the
-    // existing summary recorded, or nothing removed when there was none.
+    };
+    let segments = rewrite_results(history, selected)?;
     let notice = placeholders_notice_segment(
         workflow_id,
-        existing,
+        existing_compaction_summary(history)?,
         summarized_turns(history, segments.iter()),
     )?;
-    if let Some(index) = existing_in_segments {
-        let slot = segments
-            .get_mut(index)
-            .ok_or_else(|| invalid("tool-result placeholders lost the existing summary"))?;
+    let note = (pass == PlaceholderPass::Rescue)
+        .then(|| placeholders_harness_note_segment(workflow_id, selected))
+        .transpose()?;
+    let start = first.segment_index();
+    let end = selected[count - 1].segment_index() + 1;
+    Ok(PlaceholderSuccessor {
+        history: finish_rewrite(history, segments, Some(start), &notice, note)?,
+        notice,
+        selected_start: u32::try_from(start)
+            .map_err(|_| invalid("placeholders selection start is out of range"))?,
+        selected_end: u32::try_from(end)
+            .map_err(|_| invalid("placeholders selection end is out of range"))?,
+        replaced_results: u32::try_from(count)
+            .map_err(|_| invalid("placeholders count is out of range"))?,
+        replaced_bytes: selected
+            .iter()
+            .fold(0_u64, |total, c| total.saturating_add(c.bytes)),
+    })
+}
+
+/// The sole notice replaces an existing summary or follows the earliest
+/// change, preserving the untouched prefix. Only this pass's note survives.
+pub(super) fn finish_rewrite(
+    source: &CanonicalHistory,
+    mut segments: Vec<HistorySegment>,
+    first: Option<usize>,
+    notice: &HistorySegment,
+    note: Option<HistorySegment>,
+) -> Result<CanonicalHistory, AgentError> {
+    if let Some(slot) = segments
+        .iter_mut()
+        .find(|s| s.kind() == HistorySegmentKind::Compaction)
+    {
         *slot = notice.clone();
     } else {
-        let insert_at = first_replaced_in_segments.map_or(segments.len(), |index| {
-            index.saturating_add(1).min(segments.len())
-        });
-        segments.insert(insert_at, notice.clone());
+        segments.insert(first.map_or(segments.len(), |i| i + 1), notice.clone());
     }
-    // Exactly one note per rescue pass, published in the same commit as the
-    // placeholders, so a model can never see the placeholders without the note or
-    // the note without the placeholders.
-    if pass == PlaceholderPass::Rescue {
-        segments.push(placeholders_harness_note_segment(
-            workflow_id,
-            selected_ordered,
-        )?);
-    }
-    let history = CanonicalHistory::new(segments)
-        .and_then(|successor| successor.without_invalidated_reasoning(history))
-        .map_err(|_| invalid("tool-result placeholders successor is invalid"))?;
-    Ok(PlaceholderSuccessor {
-        history,
-        notice,
-        selected_start,
-        selected_end,
-        replaced_results,
-        replaced_bytes,
-    })
+    segments.retain(|s| !is_placeholder_harness_note(s));
+    segments.extend(note);
+    CanonicalHistory::new(segments)
+        .and_then(|h| h.without_invalidated_reasoning(source))
+        .map_err(|_| invalid("invalid rewritten history"))
 }
 
 pub(in crate::runtime) fn replay_omission_successor(

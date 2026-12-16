@@ -221,6 +221,8 @@ impl ProviderOutcome {
 pub(in crate::runtime) fn provider_outcome(
     record: &DurableOperationRecord,
 ) -> Result<Option<ProviderOutcome>, AgentError> {
+    use DurableOperationState::{Completed, Finalized, OutcomeUnknown, ProvenNotDispatched};
+
     if !matches!(
         record.kind(),
         DurableOperationKind::Provider {
@@ -230,26 +232,24 @@ pub(in crate::runtime) fn provider_outcome(
     ) {
         return Ok(None);
     }
-    let after_completed = record
-        .transitions()
-        .iter()
-        .rev()
-        .nth(1)
-        .is_some_and(|previous| matches!(previous.state(), DurableOperationState::Completed(_)));
-    match record.state() {
-        DurableOperationState::Completed(evidence) => required(evidence),
-        DurableOperationState::Finalized(evidence) if after_completed => required(evidence),
-        DurableOperationState::Finalized(evidence)
-        | DurableOperationState::ProvenNotDispatched(evidence)
-        | DurableOperationState::OutcomeUnknown(evidence) => ProviderOutcome::decode(evidence),
-        _ => Ok(None),
+    let (evidence, required) = match record.state() {
+        Completed(evidence) => (evidence, true),
+        Finalized(evidence) => (
+            evidence,
+            record
+                .transitions()
+                .iter()
+                .rev()
+                .nth(1)
+                .is_some_and(|previous| matches!(previous.state(), Completed(_))),
+        ),
+        ProvenNotDispatched(evidence) | OutcomeUnknown(evidence) => (evidence, false),
+        _ => return Ok(None),
+    };
+    match ProviderOutcome::decode(evidence)? {
+        None if required => Err(AgentError::from_store(SessionStoreError::corrupt())),
+        outcome => Ok(outcome),
     }
-}
-
-fn required(evidence: &ReconstructiveComponent) -> Result<Option<ProviderOutcome>, AgentError> {
-    ProviderOutcome::decode(evidence)?
-        .map(Some)
-        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))
 }
 
 /// The commit-valid response a round provider operation's current state

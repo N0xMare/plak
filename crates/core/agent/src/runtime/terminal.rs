@@ -406,24 +406,8 @@ impl TurnShared {
         apply_turn_transition(&mut lock_mutex(lifecycle), transition).map(|_| ())
     }
 
-    pub(super) fn begin_model_streaming(&self) -> Result<(), AgentError> {
-        self.transition(TurnTransition::BeginModelStreaming)
-    }
-
-    pub(super) fn begin_tools(&self) -> Result<(), AgentError> {
-        self.transition(TurnTransition::BeginTools)
-    }
-
-    pub(super) fn continue_after_model(&self) -> Result<(), AgentError> {
-        self.transition(TurnTransition::ContinueAfterModel)
-    }
-
     pub(super) fn begin_preparing(&self) -> Result<(), AgentError> {
         self.transition(TurnTransition::BeginPreparing)
-    }
-
-    pub(super) fn begin_commit(&self) -> Result<(), AgentError> {
-        self.transition(TurnTransition::BeginCommit)
     }
 
     pub(super) fn record_model_operation(&self, usage: Option<Usage>) -> Result<(), AgentError> {

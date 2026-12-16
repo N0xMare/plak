@@ -250,7 +250,9 @@ impl Driver {
             EventContext::turn(command.turn_id),
             AgentEventKind::OutputLimitRetry { bound },
         );
-        command.shared.continue_after_model()?;
+        command
+            .shared
+            .transition(crate::state::TurnTransition::ContinueAfterModel)?;
         Ok(())
     }
 
@@ -686,7 +688,9 @@ impl Driver {
                 None
             };
             continuation_baton = continuation_operation;
-            command.shared.begin_tools()?;
+            command
+                .shared
+                .transition(crate::state::TurnTransition::BeginTools)?;
             let observation_budget_before_batch = self.observation_budget;
             let execution = Box::pin(self.execute_tool_batch(
                 command,

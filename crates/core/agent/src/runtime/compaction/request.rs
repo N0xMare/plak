@@ -3,15 +3,14 @@
 use crate::compaction_verdict::input_headroom_tokens;
 use crate::runtime::AgentBuilder;
 use crate::runtime::admission::sealed_runtime_admission;
-use crate::runtime::compaction::fold::{compact_diagnostic, measure_compaction_successor};
+use crate::runtime::compaction::fold::compact_diagnostic;
 use crate::runtime::compaction::instruction::CompactionInstruction;
 use crate::runtime::compaction::placeholder::{
-    collect_compaction_reduction_candidates, replace_compaction_result_body,
+    collect_compaction_reduction_candidates, replace_compaction_results,
 };
-use crate::runtime::compaction::record::{compaction_attempt_id, compaction_uuid};
+use crate::runtime::compaction::record::compaction_uuid;
 use crate::runtime::compaction::{
-    DurableCompactionIdentity, DurableCompactionRequestRecord, ExactCompactionRuntime,
-    NATIVE_COMPACTION_NAMESPACE, NATIVE_COMPACTION_TRIGGER_V1,
+    ExactCompactionRuntime, NATIVE_COMPACTION_NAMESPACE, NATIVE_COMPACTION_TRIGGER_V1,
 };
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::durable::branch::validate_durable_builder;
@@ -21,18 +20,16 @@ use crate::{
     SessionWorkflowId,
 };
 use plakous_model::{
-    Actor, CanonicalHistory, CapacityRule, Clock, CompiledProviderConfiguration, ContentBlock,
+    Actor, CanonicalHistory, CapacityRule, CompiledProviderConfiguration, ContentBlock,
     ContextAdmissionRequirement, ContextAnchor, ContextStatus, ContextStatusKind, ConversationItem,
     ConversationView, Digest, DigestDomain, EffectiveProviderConfigurationId, EntryId,
-    GenerationLimits, HistorySegment, HistorySegmentKind, LanguageModel,
-    LocalDurabilityDisposition, ModelRequest, NamespaceId, NativeOptions, Provenance,
-    ReasoningPolicy, RequestMetadata, RunId, SelectedProviderConfigurationId,
+    GenerationLimits, HistorySegment, HistorySegmentKind, LocalDurabilityDisposition, NamespaceId,
+    NativeOptions, Provenance, ReasoningPolicy, RunId, SelectedProviderConfigurationId,
     SemanticCompactionCut, StableRequestPrefix, Support, TextBlock, ToolChoice, WorkingProjection,
     context_occupancy_tokens, semantic_compaction_output_bound,
 };
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 
 /// Fresh compaction has no replay authority. Keep portable semantics, never
 /// the unbound opaque envelope or private reasoning it cannot lower.
@@ -84,7 +81,7 @@ pub(in crate::runtime) fn portable_compaction_history(
     CanonicalHistory::new(segments)
         .map_err(|error| AgentError::new(AgentErrorKind::Internal, error.to_string()))
 }
-use std::time::Duration;
+
 pub(in crate::runtime) fn native_compaction_facet_enrolled(
     configuration: &CompiledProviderConfiguration,
 ) -> bool {
@@ -420,6 +417,7 @@ pub(in crate::runtime) fn harness_compaction_input(
 
 /// Maximum depth: the portable full input, then oldest-first result-body
 /// reductions on that portable input. R0 is the unchanged original input.
+#[cfg(test)]
 pub(in crate::runtime) fn harness_compaction_reduction_count(cut: &SemanticCompactionCut) -> usize {
     collect_compaction_reduction_candidates(cut).len() + 1
 }
@@ -428,7 +426,28 @@ pub(in crate::runtime) fn harness_compaction_reduction_count(cut: &SemanticCompa
 /// replaces one more oldest selected result on top of that portable history.
 /// Retained history and canonical source are unchanged.
 /// This is an offline request transformation, not a placeholder publication.
-pub(in crate::runtime) fn harness_compaction_input_at_depth(
+pub(in crate::runtime) fn harness_reductions(
+    cut: &SemanticCompactionCut,
+    input: &ConversationView,
+) -> impl ExactSizeIterator<Item = Result<ConversationView, AgentError>> + use<> {
+    let candidates = collect_compaction_reduction_candidates(cut);
+    let mut history = input.history().clone();
+    let depth_count = 1 + candidates.len(); // R1 plus one depth per result.
+    (0..depth_count).map(move |index| {
+        // Positions refer to the sealed history, before portable projection
+        // removes replay-only items. Advance only one source result per probe.
+        if index > 0 {
+            history = replace_compaction_results(&history, &candidates[index - 1..index])?;
+        }
+        Ok(ConversationView::from_shared(
+            portable_compaction_history(&history)?,
+            WorkingProjection::default(),
+        ))
+    })
+}
+
+#[cfg(test)]
+pub(super) fn harness_compaction_input_at_depth(
     cut: &SemanticCompactionCut,
     workflow_id: SessionWorkflowId,
     depth: usize,
@@ -438,25 +457,14 @@ pub(in crate::runtime) fn harness_compaction_input_at_depth(
     if depth == 0 {
         return Ok(input);
     }
-    let candidates = collect_compaction_reduction_candidates(cut);
-    if depth > harness_compaction_reduction_count(cut) {
-        return Err(AgentError::new(
-            AgentErrorKind::Internal,
-            "summary reduction depth is out of range",
-        ));
-    }
-    let selected = &candidates[..depth - 1];
-    let mut history = input.history().clone();
-    for candidate in selected {
-        history = replace_compaction_result_body(&history, candidate)?;
-    }
-    // Candidate positions belong to the sealed input. Apply independent body
-    // replacements there before portable projection removes replay-only items.
-    history = portable_compaction_history(&history)?;
-    Ok(ConversationView::from_shared(
-        history,
-        WorkingProjection::default(),
-    ))
+    harness_reductions(cut, &input)
+        .nth(depth - 1)
+        .ok_or_else(|| {
+            AgentError::new(
+                AgentErrorKind::Internal,
+                "summary reduction depth is out of range",
+            )
+        })?
 }
 
 /// Validates against the CLOSED source-derived sequence for both instructions.
@@ -469,37 +477,14 @@ pub(in crate::runtime) fn validate_harness_compaction_input(
     input: &ConversationView,
 ) -> Result<Option<usize>, AgentError> {
     for instruction in CompactionInstruction::ALL {
-        if let Some(depth) = validate_harness_instruction(cut, workflow_id, input, instruction)? {
-            return Ok(Some(depth));
+        let original = harness_compaction_input(cut, workflow_id, instruction)?;
+        if input == &original {
+            return Ok(Some(0));
         }
-    }
-    Ok(None)
-}
-
-fn validate_harness_instruction(
-    cut: &SemanticCompactionCut,
-    workflow_id: SessionWorkflowId,
-    input: &ConversationView,
-    instruction: CompactionInstruction,
-) -> Result<Option<usize>, AgentError> {
-    let mut expected = harness_compaction_input(cut, workflow_id, instruction)?;
-    if *input == expected {
-        return Ok(Some(0));
-    }
-    let candidates = collect_compaction_reduction_candidates(cut);
-    for depth in 0..=candidates.len() {
-        let portable = ConversationView::from_shared(
-            portable_compaction_history(expected.history())?,
-            WorkingProjection::default(),
-        );
-        if *input == portable {
-            return Ok(Some(depth + 1));
-        }
-        if let Some(candidate) = candidates.get(depth) {
-            expected = ConversationView::from_shared(
-                replace_compaction_result_body(expected.history(), candidate)?,
-                WorkingProjection::default(),
-            );
+        for (depth, reduced) in (1..).zip(harness_reductions(cut, &original)) {
+            if *input == reduced? {
+                return Ok(Some(depth));
+            }
         }
     }
     Ok(None)
@@ -632,73 +617,6 @@ pub(in crate::runtime) fn validate_compaction_builder(
         )
     })?;
     Ok(())
-}
-
-/// One offline native successor measurement.
-pub(super) struct NativeSuccessorAudit {
-    pub(super) after: ContextEvaluationAudit,
-    /// `None` when the successor could not be measured.
-    pub(super) occupancy: Option<u64>,
-    pub(super) fits: bool,
-}
-
-pub(super) async fn native_successor_audit(
-    model: Arc<dyn LanguageModel>,
-    manifest: &RuntimeManifest,
-    identity: &DurableCompactionIdentity,
-    request: &DurableCompactionRequestRecord,
-    current_configuration: &CompiledProviderConfiguration,
-    clock: &dyn Clock,
-    authority_timeout: Duration,
-    successor: &CanonicalHistory,
-    attempt_role: &[u8],
-) -> Result<NativeSuccessorAudit, AgentError> {
-    let source_context = manifest.canonical().context().retained_for_exact_resume();
-    let Ok(target_affinity) = source_context.compaction_affinity(request.target_affinity_entropy)
-    else {
-        return unmeasured_successor(successor);
-    };
-    let Ok(attempt_id) = compaction_attempt_id(identity.workflow_id, attempt_role) else {
-        return unmeasured_successor(successor);
-    };
-    let Ok(successor_request) = ModelRequest::from_parts(
-        manifest.canonical().stable_prefix().clone(),
-        ConversationView::from_shared(successor.clone(), WorkingProjection::default()),
-        RequestMetadata::for_session_workflow(
-            request.request.metadata().run_id(),
-            identity.workflow_id,
-            attempt_id,
-            request.request.metadata().created_at(),
-        ),
-    ) else {
-        return unmeasured_successor(successor);
-    };
-    match measure_compaction_successor(
-        model,
-        manifest,
-        current_configuration,
-        successor_request,
-        target_affinity,
-        clock,
-        authority_timeout,
-    )
-    .await
-    {
-        Ok((status, audit)) => Ok(NativeSuccessorAudit {
-            after: audit,
-            occupancy: status.unanchored_occupancy_tokens(),
-            fits: matches!(status.kind(), ContextStatusKind::Fits { .. }),
-        }),
-        Err(_) => unmeasured_successor(successor),
-    }
-}
-
-fn unmeasured_successor(successor: &CanonicalHistory) -> Result<NativeSuccessorAudit, AgentError> {
-    Ok(NativeSuccessorAudit {
-        after: unmeasured_native_compact_audit(successor.identity())?,
-        occupancy: None,
-        fits: false,
-    })
 }
 
 pub(in crate::runtime) fn unmeasured_native_compact_audit(

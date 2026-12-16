@@ -153,7 +153,9 @@ impl Driver {
             .await?;
         }
         let _ = self.apply_steering(command).await?;
-        command.shared.continue_after_model()?;
+        command
+            .shared
+            .transition(crate::state::TurnTransition::ContinueAfterModel)?;
         let tool_calls = usize::try_from(frame.tool_calls)
             .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
         self.run_turn_from_state(command, false, tool_calls, Some(continuation_operation))

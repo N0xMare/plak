@@ -1,7 +1,6 @@
 //! Mandatory aggregate-image admission, independent of optional pressure folds.
 
 use crate::runtime::PromptCommand;
-use crate::runtime::compaction::record::compaction_operation_component;
 use crate::runtime::compaction::residency::record::{
     ResidencyEvidence, ResidencyRequest, operation_identity, publication,
 };
@@ -13,8 +12,7 @@ use crate::runtime::driver::compaction::MANUAL_COMPACTION_REMEDY;
 use crate::runtime::durable::DurableSessionAddress;
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, CompactionEventOutcome, CompactionEventReason,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, EventContext, StoreAdmission, TelemetryObservationKind,
+    EventContext, TelemetryObservationKind,
 };
 use plakous_model::{ContentBlock, ContextStatusKind, ResidentImageBudget};
 use std::sync::Arc;
@@ -231,42 +229,17 @@ impl Driver {
                 )?)?,
             )
             .map_err(runtime_manifest_error)?;
-        let request_component = compaction_operation_component(&request)?;
-        let evidence_component = compaction_operation_component(&evidence)?;
-        let operation = self.take_operation_id()?;
-        let ledger = source
-            .manifest()
-            .ledger()
-            .clone()
-            .append_operation(
-                DurableOperationRecord::new(
-                    operation.0,
-                    DurableOperationKind::Compaction {
-                        workflow_id: identity.workflow_id,
-                    },
-                    request_component,
-                    vec![DurableOperationTransition::new(
-                        identity.success_checkpoint,
-                        DurableOperationState::Finalized(evidence_component),
-                    )],
-                )
-                .map_err(runtime_manifest_error)?,
-            )
-            .map_err(runtime_manifest_error)?;
-        self.context_anchor = None;
-        self.request_anchor = None;
+        let ledger = self.offline_compaction_ledger(identity, &request, &evidence)?;
         self.admitted_round = None;
-        self.publish_checkpoint(
-            StoreAdmission::Ordinary,
-            identity.success_checkpoint,
+        self.publish_compacted_history(
+            crate::StoreAdmission::Ordinary,
+            identity,
             source.manifest().lifecycle().clone(),
             successor.history,
             ledger,
             context,
-            None,
         )
         .await?;
-        self.last_compaction_successor = Some(evidence.successor_history);
         let context = EventContext::turn(command.turn_id)
             .with_feed_seq(self.authority.feed_seq_at(identity.success_checkpoint));
         let _ = command.shared.events.publish(

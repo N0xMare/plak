@@ -1,9 +1,6 @@
 //! Dispatching a prepared compaction and consuming its stream.
 
-use super::{
-    CompactionAttempt, CompactionDetail, MeasuredSource, PreparedCompaction,
-    compaction_provider_error,
-};
+use super::{CompactionAttempt, CompactionDetail, MeasuredSource, PreparedCompaction};
 use crate::runtime::OperationId;
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::live::{CompactionStreamError, LiveCompaction};
@@ -46,11 +43,11 @@ impl Driver {
         committed_detail: &mut CompactionDetail,
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
         let identity = attempt.identity;
-        let source = attempt.source;
+        let source = identity.source;
         let native_protected_history = prepared.native_protected_history;
         let prepared_record = prepared.prepared.record().clone();
         let record = DurableCompactionRequestRecord {
-            version: prepared.record_version,
+            version: if measured.native { 3 } else { 2 },
             workflow_id: identity.workflow_id,
             turn_fence: attempt.origin.is_turn_fence(),
             operation_id: attempt.request.operation_id.clone(),
@@ -114,30 +111,15 @@ impl Driver {
             committed_detail.idle_gap = self.note_provider_request();
             Box::pin(self.run_compaction_call(&mut live)).await
         };
-        match result {
-            Ok(response) => {
-                self.settle_compaction_response(
-                    attempt,
-                    measured,
-                    &mut live,
-                    &response,
-                    native_protected_history,
-                    committed_detail,
-                )
-                .await
-            }
-            Err(error) => {
-                self.settle_compaction_failure(
-                    attempt,
-                    measured,
-                    &mut live,
-                    &error,
-                    native_protected_history,
-                    committed_detail,
-                )
-                .await
-            }
-        }
+        self.settle_compaction(
+            attempt,
+            measured,
+            &mut live,
+            result,
+            native_protected_history,
+            committed_detail,
+        )
+        .await
     }
 
     /// The compaction summary is a model request too: it waits for a slot in
@@ -186,9 +168,9 @@ impl Driver {
         live: &mut LiveCompaction,
         parking: &plakous_model::ModelDispatchParking,
     ) -> Result<ModelResponse, AgentError> {
-        self.wait_for_placement(live.cancellation().clone()).await?;
+        self.wait_for_placement(live.cancellation.clone()).await?;
         self.request_slot = self
-            .take_compaction_request_slot(live.cancellation().clone())
+            .take_compaction_request_slot(live.cancellation.clone())
             .await?;
         let wait_elapsed_before = self.credential_wait_elapsed;
         let held_before = self.placement_wait_elapsed;
@@ -196,13 +178,13 @@ impl Driver {
         let context = context.with_dispatch_parking(parking.clone());
         let mut deadline_at;
         let mut slot_wait_elapsed = std::time::Duration::ZERO;
-        let identity = live.identity();
-        let (compaction_operation, provider_operation) = live.operations();
-        let cancellation = live.cancellation().clone();
-        let prepared_record = live.prepared_record().clone();
-        let plan = live.plan().clone();
-        let model = Arc::clone(&live.runtime().model);
-        let provider_configuration = Arc::clone(&live.runtime().provider_configuration);
+        let identity = live.identity;
+        let (compaction_operation, provider_operation) = live.operations;
+        let cancellation = live.cancellation.clone();
+        let prepared_record = live.prepared_record.clone();
+        let plan = live.plan.clone();
+        let model = Arc::clone(&live.runtime.model);
+        let provider_configuration = Arc::clone(&live.runtime.provider_configuration);
         let descriptor = provider_configuration.effective().descriptor().clone();
         let start = loop {
             self.wait_for_placement(cancellation.clone()).await?;
@@ -292,7 +274,7 @@ impl Driver {
             _ => crate::executor::sleep_until(deadline_at + parked),
         }));
         let mut stream = match start {
-            ModelStartAdmission::Ready(result) => result.map_err(compaction_provider_error)?,
+            ModelStartAdmission::Ready(result) => result.map_err(AgentError::from_model)?,
             ModelStartAdmission::Pending(mut start) => loop {
                 tokio::select! {
                     () = self.authority.lease_lost() => {
@@ -322,7 +304,7 @@ impl Driver {
                         };
                         Box::pin(self.handle_control(live.active(), control)).await;
                     }
-                    result = &mut start => break result.map_err(compaction_provider_error)?,
+                    result = &mut start => break result.map_err(AgentError::from_model)?,
                 }
             },
         };
@@ -354,7 +336,7 @@ impl Driver {
                 item = stream.next() => item,
             };
             let Some(item) = next else { break };
-            match item.map_err(compaction_provider_error)? {
+            match item.map_err(AgentError::from_model)? {
                 ModelStreamItem::RecoveryLocatorBound(locator) => {
                     let locator = match live.validate_locator(locator) {
                         Ok(locator) => locator,
@@ -395,7 +377,7 @@ impl Driver {
                     if let ModelEvent::PromptCacheDiagnosis(diagnosis) = &event {
                         self.emit_telemetry(
                             self.telemetry_context_for_turn(live.turn_id())
-                                .with_attempt(live.identity().attempt_id),
+                                .with_attempt(live.identity.attempt_id),
                             &TelemetryObservationKind::PromptCacheDiagnosis {
                                 reason: diagnosis.reason,
                                 missed_input_tokens: diagnosis.missed_input_tokens,
@@ -437,16 +419,7 @@ impl Driver {
                 admission = StoreAdmission::Settlement;
             }
         }
-        let (history, mut ledger, context, family) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
-            (
-                manifest.canonical().history().clone(),
-                manifest.ledger().clone(),
-                manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
-            )
-        };
+        let mut ledger = self.authority.checkpoint().manifest().ledger().clone();
         for operation in [compaction_operation, provider_operation] {
             ledger = ledger
                 .transition_operation(
@@ -459,16 +432,8 @@ impl Driver {
             ModelOperationRoot::SessionWorkflow(identity.workflow_id),
             &ledger,
         )?;
-        self.publish_checkpoint(
-            admission,
-            checkpoint_id,
-            lifecycle,
-            history,
-            ledger,
-            context,
-            family,
-        )
-        .await?;
+        self.publish_ledger(admission, checkpoint_id, lifecycle, ledger)
+            .await?;
         Ok(())
     }
 }

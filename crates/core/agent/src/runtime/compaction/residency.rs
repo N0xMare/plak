@@ -224,14 +224,8 @@ pub(in crate::runtime) fn evaluate(
 }
 
 fn eligible_images(history: &CanonicalHistory) -> Result<Vec<ImageSelection>, AgentError> {
-    let latest_intent = history
-        .segments()
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| is_intent(segment))
-        .map(|(index, _)| index)
-        .last();
-    let unanswered = current_round_batch(history);
+    let latest_intent = super::placeholder::latest_intent(history);
+    let unanswered = super::placeholder::current_round_batch(history);
     let mut candidates = Vec::new();
     for (segment_index, segment) in history.segments().iter().enumerate() {
         if Some(segment_index) == latest_intent
@@ -272,34 +266,6 @@ fn eligible_images(history: &CanonicalHistory) -> Result<Vec<ImageSelection>, Ag
         }
     }
     Ok(candidates)
-}
-
-fn is_intent(segment: &HistorySegment) -> bool {
-    segment.kind() == HistorySegmentKind::RecentIntent
-        || (segment.kind() == HistorySegmentKind::Conversation
-            && segment
-                .items()
-                .iter()
-                .any(|item| item.actor() == Actor::User))
-}
-
-fn current_round_batch(history: &CanonicalHistory) -> Option<usize> {
-    let mut batch = None;
-    for (index, segment) in history.segments().iter().enumerate() {
-        if segment.kind() == HistorySegmentKind::ToolExchange {
-            batch = Some(index);
-        } else if matches!(
-            segment.kind(),
-            HistorySegmentKind::Conversation | HistorySegmentKind::ReasoningReplay
-        ) && segment
-            .items()
-            .iter()
-            .any(|item| item.actor() == Actor::Assistant)
-        {
-            batch = None;
-        }
-    }
-    batch
 }
 
 pub(super) fn invalid(message: &str) -> AgentError {

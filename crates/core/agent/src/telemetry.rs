@@ -54,35 +54,38 @@ impl fmt::Debug for TelemetryToolName {
     }
 }
 
-/// Content-free classification of an exact compaction endpoint refusal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CompactionRefusalReason {
-    /// Actor ingress was full.
-    Backpressure,
-    /// The source had unsealed working content.
-    Busy,
-    /// The source checkpoint was no longer current.
-    Stale,
-    /// Preparation produced no inspectable status.
-    Unavailable,
-    /// The request failed canonical validation.
-    InvalidInput,
-    /// Preparation or the successor ladder rejected the source.
-    Rejected,
+macro_rules! telemetry_labels {
+    ($(#[$attr:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident => $label:literal),+ $(,)? }) => {
+        $(#[$attr])*
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum $name {
+            $($(#[$doc])* #[doc = concat!(" `", $label, "`.")] $variant,)+
+        }
+        impl $name {
+            /// Stable, content-free telemetry label.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $label,)+ }
+            }
+        }
+    };
 }
 
-impl CompactionRefusalReason {
-    /// Stable content-free storage and telemetry label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Backpressure => "backpressure",
-            Self::Busy => "busy",
-            Self::Stale => "stale",
-            Self::Unavailable => "unavailable",
-            Self::InvalidInput => "invalid_input",
-            Self::Rejected => "rejected",
-        }
+telemetry_labels! {
+    /// Content-free classification of an exact compaction endpoint refusal.
+    CompactionRefusalReason {
+        /// Actor ingress was full.
+        Backpressure => "backpressure",
+        /// The source had unsealed working content.
+        Busy => "busy",
+        /// The source checkpoint was no longer current.
+        Stale => "stale",
+        /// Preparation produced no inspectable status.
+        Unavailable => "unavailable",
+        /// The request failed canonical validation.
+        InvalidInput => "invalid_input",
+        /// Preparation or the successor ladder rejected the source.
+        Rejected => "rejected",
     }
 }
 
@@ -300,94 +303,47 @@ pub enum DurabilityAttemptOutcome {
     Joined,
 }
 
-/// Closed, content-free jobs classification.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum JobTool {
-    /// First process observation.
-    Start,
-    /// Nonblocking observation.
-    Poll,
-    /// Write followed by an observation window.
-    WriteWait,
-    /// Blocking await supplied by a tool adapter.
-    Await,
-}
-impl JobTool {
-    /// Stable provider-neutral analytics label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Poll => "poll",
-            Self::WriteWait => "write_wait",
-            Self::Await => "await",
-        }
+telemetry_labels! {
+    /// Kind of process observation.
+    JobTool {
+        /// First process observation.
+        Start => "start",
+        /// Nonblocking observation.
+        Poll => "poll",
+        /// Write followed by an observation window.
+        WriteWait => "write_wait",
+        /// Blocking await supplied by a tool adapter.
+        Await => "await",
     }
 }
 
-/// Source supplied by the tool adapter at lowering, independent of its vocabulary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum JobHintSource {
-    /// Construction-bound budget.
-    Default,
-    /// Explicit model observation hint.
-    ModelHint,
-    /// Background flag or an exact-dispatch human background edge.
-    Background,
-}
-impl JobHintSource {
-    /// Stable provider-neutral analytics label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::ModelHint => "model_hint",
-            Self::Background => "background",
-        }
+telemetry_labels! {
+    /// Source supplied by the tool adapter at lowering, independent of its vocabulary.
+    JobHintSource {
+        /// Construction-bound budget.
+        Default => "default",
+        /// Explicit model observation hint.
+        ModelHint => "model_hint",
+        /// Background flag or an exact-dispatch human background edge.
+        Background => "background",
     }
 }
 
-/// Closed, content-free jobs classification.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum JobPreemption {
-    /// `promoted`.
-    Promoted,
-    /// `superseded`.
-    Superseded,
-    /// `wait_yielded`.
-    WaitYielded,
-}
-impl JobPreemption {
-    /// Stable analytics label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Promoted => "preempt_promoted",
-            Self::Superseded => "preempt_superseded",
-            Self::WaitYielded => "preempt_wait_yielded",
-        }
+telemetry_labels! {
+    /// Reason a job observation ended early.
+    JobPreemption {
+        Promoted => "preempt_promoted",
+        Superseded => "preempt_superseded",
+        WaitYielded => "preempt_wait_yielded",
     }
 }
 
-/// Closed, content-free jobs classification.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum JobNoticeDelivery {
-    /// `boundary`.
-    Boundary,
-    /// `admission`.
-    Admission,
-    /// `idle_wake`.
-    IdleWake,
-}
-impl JobNoticeDelivery {
-    /// Stable analytics label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Boundary => "boundary",
-            Self::Admission => "admission",
-            Self::IdleWake => "idle_wake",
-        }
+telemetry_labels! {
+    /// Point at which the driver delivered a job notice.
+    JobNoticeDelivery {
+        Boundary => "boundary",
+        Admission => "admission",
+        IdleWake => "idle_wake",
     }
 }
 
@@ -692,85 +648,32 @@ pub enum CredentialRefreshPhase {
     Restored,
 }
 
-/// Closed, content-free sub-reason of a refresh failure (which local check
-/// rejected a received body, or why no request was sent).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum CredentialRefreshFailureReason {
-    /// `token_shape`.
-    TokenShape,
-    /// `response_too_large`.
-    ResponseTooLarge,
-    /// `expires_in`.
-    ExpiresIn,
-    /// `access_token_expired`.
-    AccessTokenExpired,
-    /// `missing_refresh_token`.
-    MissingRefreshToken,
-    /// `id_token_header`.
-    IdTokenHeader,
-    /// `id_token_unknown_kid`.
-    IdTokenUnknownKid,
-    /// `id_token_signing_key`.
-    IdTokenSigningKey,
-    /// `id_token_signature`.
-    IdTokenSignature,
-    /// `id_token_iss`.
-    IdTokenIss,
-    /// `id_token_aud`.
-    IdTokenAud,
-    /// `id_token_exp`.
-    IdTokenExp,
-    /// `id_token_iat`.
-    IdTokenIat,
-    /// `id_token_nbf`.
-    IdTokenNbf,
-    /// `id_token_azp`.
-    IdTokenAzp,
-    /// `id_token_sub`.
-    IdTokenSub,
-    /// `id_token_claims`.
-    IdTokenClaims,
-    /// `subject_mismatch`.
-    SubjectMismatch,
-    /// `selection_changed`.
-    SelectionChanged,
-    /// `retired_format`.
-    RetiredFormat,
-    /// `stored_credential`.
-    StoredCredential,
-    /// `provider_rejected`.
-    ProviderRejected,
-}
-
-impl CredentialRefreshFailureReason {
-    /// Stable `snake_case` label for logs and telemetry.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::TokenShape => "token_shape",
-            Self::ResponseTooLarge => "response_too_large",
-            Self::ExpiresIn => "expires_in",
-            Self::AccessTokenExpired => "access_token_expired",
-            Self::MissingRefreshToken => "missing_refresh_token",
-            Self::IdTokenHeader => "id_token_header",
-            Self::IdTokenUnknownKid => "id_token_unknown_kid",
-            Self::IdTokenSigningKey => "id_token_signing_key",
-            Self::IdTokenSignature => "id_token_signature",
-            Self::IdTokenIss => "id_token_iss",
-            Self::IdTokenAud => "id_token_aud",
-            Self::IdTokenExp => "id_token_exp",
-            Self::IdTokenIat => "id_token_iat",
-            Self::IdTokenNbf => "id_token_nbf",
-            Self::IdTokenAzp => "id_token_azp",
-            Self::IdTokenSub => "id_token_sub",
-            Self::IdTokenClaims => "id_token_claims",
-            Self::SubjectMismatch => "subject_mismatch",
-            Self::SelectionChanged => "selection_changed",
-            Self::RetiredFormat => "retired_format",
-            Self::StoredCredential => "stored_credential",
-            Self::ProviderRejected => "provider_rejected",
-        }
+telemetry_labels! {
+    /// Which local check rejected a refresh response, or why no request was sent.
+    #[non_exhaustive]
+    CredentialRefreshFailureReason {
+        TokenShape => "token_shape",
+        ResponseTooLarge => "response_too_large",
+        ExpiresIn => "expires_in",
+        AccessTokenExpired => "access_token_expired",
+        MissingRefreshToken => "missing_refresh_token",
+        IdTokenHeader => "id_token_header",
+        IdTokenUnknownKid => "id_token_unknown_kid",
+        IdTokenSigningKey => "id_token_signing_key",
+        IdTokenSignature => "id_token_signature",
+        IdTokenIss => "id_token_iss",
+        IdTokenAud => "id_token_aud",
+        IdTokenExp => "id_token_exp",
+        IdTokenIat => "id_token_iat",
+        IdTokenNbf => "id_token_nbf",
+        IdTokenAzp => "id_token_azp",
+        IdTokenSub => "id_token_sub",
+        IdTokenClaims => "id_token_claims",
+        SubjectMismatch => "subject_mismatch",
+        SelectionChanged => "selection_changed",
+        RetiredFormat => "retired_format",
+        StoredCredential => "stored_credential",
+        ProviderRejected => "provider_rejected",
     }
 }
 

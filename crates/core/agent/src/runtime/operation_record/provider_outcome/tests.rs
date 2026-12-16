@@ -304,71 +304,57 @@ fn each_enumerated_closure_tag_reads_as_no_outcome() -> TestResult {
     for tag in CLOSURE_TAGS {
         let evidence = tagged(tag)?;
         assert_eq!(ProviderOutcome::decode(&evidence)?, None, "{tag}");
-        for states in [
-            vec![
-                DurableOperationState::Dispatched,
-                DurableOperationState::OutcomeUnknown(evidence.clone()),
-                DurableOperationState::Finalized(evidence.clone()),
-            ],
-            vec![
-                DurableOperationState::Dispatched,
-                DurableOperationState::OutcomeUnknown(evidence.clone()),
-            ],
-            vec![
-                DurableOperationState::ProvenNotDispatched(evidence.clone()),
-                DurableOperationState::Finalized(evidence.clone()),
-            ],
-        ] {
-            assert_eq!(provider_outcome(&round_provider(states)?)?, None, "{tag}");
+        for record in provider_states(&evidence, false)? {
+            assert_eq!(provider_outcome(&record)?, None, "{tag}");
+        }
+        for record in provider_states(&evidence, true)? {
+            assert!(
+                provider_outcome(&record).is_err(),
+                "closure stood in for a completed outcome: {tag}"
+            );
         }
     }
     Ok(())
+}
+
+fn provider_states(
+    evidence: &ReconstructiveComponent,
+    completed: bool,
+) -> Result<Vec<DurableOperationRecord>, Box<dyn std::error::Error>> {
+    use DurableOperationState::{
+        Completed, Dispatched, Finalized, OutcomeUnknown, ProvenNotDispatched,
+    };
+    let paths = if completed {
+        vec![vec![Dispatched, Completed(evidence.clone())]]
+    } else {
+        vec![
+            vec![Dispatched, OutcomeUnknown(evidence.clone())],
+            vec![ProvenNotDispatched(evidence.clone())],
+        ]
+    };
+    let mut records = Vec::new();
+    for mut path in paths {
+        records.push(round_provider(path.clone())?);
+        path.push(Finalized(evidence.clone()));
+        records.push(round_provider(path)?);
+    }
+    Ok(records)
 }
 
 #[test]
 fn an_unknown_tag_is_corrupt_in_every_state() -> TestResult {
     let evidence = tagged("plakous-agent/unknown-closure-v1")?;
     assert!(ProviderOutcome::decode(&evidence).is_err());
-    for states in [
-        vec![
-            DurableOperationState::Dispatched,
-            DurableOperationState::OutcomeUnknown(evidence.clone()),
-        ],
-        vec![
-            DurableOperationState::Dispatched,
-            DurableOperationState::OutcomeUnknown(evidence.clone()),
-            DurableOperationState::Finalized(evidence.clone()),
-        ],
-        vec![DurableOperationState::ProvenNotDispatched(evidence.clone())],
-        vec![
-            DurableOperationState::Dispatched,
-            DurableOperationState::Completed(evidence.clone()),
-        ],
-    ] {
-        assert!(provider_outcome(&round_provider(states)?).is_err());
+    for completed in [true, false] {
+        for record in provider_states(&evidence, completed)? {
+            assert!(provider_outcome(&record).is_err());
+        }
     }
     Ok(())
 }
 
 #[test]
 fn completed_and_its_finalization_require_the_outcome_record() -> TestResult {
-    let closure = tagged("plakous-agent/abandoned-provider-attempt-v1")?;
-    for states in [
-        vec![
-            DurableOperationState::Dispatched,
-            DurableOperationState::Completed(closure.clone()),
-        ],
-        vec![
-            DurableOperationState::Dispatched,
-            DurableOperationState::Completed(closure.clone()),
-            DurableOperationState::Finalized(closure.clone()),
-        ],
-    ] {
-        assert!(
-            provider_outcome(&round_provider(states)?).is_err(),
-            "a closure tag stood in for provider-outcome-v2"
-        );
-    }
     let outcome = ProviderOutcome {
         result: ProviderAttemptResult::Response(response()?),
         usage: None,
@@ -376,22 +362,8 @@ fn completed_and_its_finalization_require_the_outcome_record() -> TestResult {
         budgets: TurnBudgets::default(),
         steering: Vec::new(),
     };
-    let record = outcome.component()?;
-    for states in [
-        vec![
-            DurableOperationState::Dispatched,
-            DurableOperationState::Completed(record.clone()),
-        ],
-        vec![
-            DurableOperationState::Dispatched,
-            DurableOperationState::Completed(record.clone()),
-            DurableOperationState::Finalized(record.clone()),
-        ],
-    ] {
-        assert_eq!(
-            provider_outcome(&round_provider(states)?)?,
-            Some(outcome.clone())
-        );
+    for record in provider_states(&outcome.component()?, true)? {
+        assert_eq!(provider_outcome(&record)?, Some(outcome.clone()));
     }
     Ok(())
 }

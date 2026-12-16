@@ -5,8 +5,7 @@ use crate::runtime::checkpoint::identity::{CheckpointCommitFacts, checkpoint_com
 use crate::runtime::compaction::continuation::with_turn_continuation_note;
 use crate::runtime::compaction::fold::{
     NativeSuccessorShape, compaction_summary_segment, fold_compaction_success,
-    fold_native_compaction_success, native_compaction_successor, reconstruct_compaction_cut,
-    record_summarized_turns,
+    native_compaction_successor, reconstruct_compaction_cut, record_summarized_turns,
 };
 use crate::runtime::compaction::placeholder::harness_note_segment;
 use crate::runtime::compaction::{
@@ -429,7 +428,7 @@ pub(in crate::runtime) fn validate_compaction_receipt(
             published_summary_footer(manifest.canonical().history()),
         )?;
         let native = operations.request.version >= 3;
-        let (summary, successor, expected_cut, expected) = if native {
+        let (summary, successor, cut) = if native {
             // Publication chose a source-derived shape by an
             // offline measurement; the receipt names which by its successor,
             // and nothing else is a valid native fold.
@@ -452,18 +451,7 @@ pub(in crate::runtime) fn validate_compaction_receipt(
             }
             let (summary, successor) =
                 published.ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-            let expected = fold_native_compaction_success(
-                previous_stored.checkpoint().manifest(),
-                identity,
-                operations.compaction,
-                operations.provider,
-                &operations.request,
-                &summary,
-                successor.clone(),
-                &response,
-                after,
-            )?;
-            (summary, successor, operations.request.cut, expected)
+            (summary, successor, None)
         } else {
             let cut = reconstruct_compaction_cut(source_manifest, identity, &operations.request)?;
             let successor = cut
@@ -472,26 +460,25 @@ pub(in crate::runtime) fn validate_compaction_receipt(
             let (summary, successor) =
                 record_summarized_turns(source_manifest.canonical().history(), summary, successor)
                     .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-            let expected = fold_compaction_success(
-                previous_stored.checkpoint().manifest(),
-                identity,
-                operations.compaction,
-                operations.provider,
-                &operations.request,
-                &cut,
-                &summary,
-                successor.clone(),
-                &response,
-                provenance.before_audit(),
-                after,
-            )?;
-            (summary, successor, cut.identity(), expected)
+            (summary, successor, Some(cut))
         };
+        let expected = fold_compaction_success(
+            previous_stored.checkpoint().manifest(),
+            identity,
+            operations.compaction,
+            operations.provider,
+            &operations.request,
+            cut.as_ref().map(|cut| (cut, provenance.before_audit())),
+            &summary,
+            successor.clone(),
+            &response,
+            after,
+        )?;
         if canonical_publication != *compaction_evidence
             || publication.version != 1
             || publication.workflow_id != identity.workflow_id
             || publication.source_checkpoint != identity.source.checkpoint_id
-            || publication.cut != expected_cut
+            || publication.cut != operations.request.cut
             || publication.successor_history != successor.identity()
             || provenance.source_checkpoint() != identity.source.checkpoint_id
             || provenance.source_history_identity() != operations.request.source_history

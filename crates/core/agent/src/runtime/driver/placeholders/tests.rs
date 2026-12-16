@@ -1,30 +1,38 @@
-use super::{AcceptedPlaceholders, PlaceholderPreference, SourceAudit};
+use super::SourceAudit;
 use crate::ContextEvaluationAudit;
 use plakous_model::{Digest, DigestDomain};
 
 fn choose(
     before: u64,
-    probes: impl IntoIterator<Item = (usize, bool, bool, u64)>,
-) -> (Option<usize>, usize) {
-    let mut preference = PlaceholderPreference::new(before);
-    let mut prepared = 0;
-    for (count, fits, clears, after) in probes {
-        prepared += 1;
-        if preference.observe(count, fits, clears, after) {
-            return (Some(count), prepared);
+    probes: &[(u64, bool)],
+) -> Result<(Option<usize>, usize), Box<dyn std::error::Error>> {
+    let digest = Digest::sha256(DigestDomain::ContextAdmission, 1, &[b"boundary"])?;
+    let measurement = Digest::sha256(DigestDomain::TokenMeasurement, 1, &[b"boundary"])?;
+    let source = SourceAudit::Fresh {
+        audit: ContextEvaluationAudit::new(measurement, digest, before)?,
+        occupancy: Some(before),
+    };
+    let mut best = None;
+    for (depth, &(after, clears)) in (1..).zip(probes) {
+        if source.prefers(after, clears, true, best.map(|(_, tokens)| tokens)) {
+            if clears {
+                return Ok((Some(depth), depth));
+            }
+            best = Some((depth, after));
         }
     }
-    (preference.smallest(), prepared)
+    Ok((best.map(|(depth, _)| depth), probes.len()))
 }
 
 #[test]
-fn near_null_placeholder_is_not_an_eligible_fold() {
-    for clears in [false, true] {
-        assert_eq!(choose(1_000, [(1, true, clears, 951)]), (None, 1));
-        assert_eq!(choose(1_000, [(1, true, clears, 950)]), (Some(1), 1));
+fn near_null_placeholder_is_not_an_eligible_fold() -> Result<(), Box<dyn std::error::Error>> {
+    for before in [1000, 1001] {
+        for clears in [false, true] {
+            assert_eq!(choose(before, &[(951, clears)])?, (None, 1));
+            assert_eq!(choose(before, &[(950, clears)])?, (Some(1), 1));
+        }
     }
-    assert_eq!(choose(1_001, [(1, true, false, 951)]), (None, 1));
-    assert_eq!(choose(1_001, [(1, true, false, 950)]), (Some(1), 1));
+    Ok(())
 }
 
 #[test]
@@ -54,52 +62,26 @@ fn fresh_source_audit_enforces_the_minimum_even_below_the_landing_fence()
             "no unbound-replay rescue successor prepares below the landing fence"
         );
     }
-    for (after, eligible) in [(951, false), (950, true)] {
-        let candidate = AcceptedPlaceholders {
-            pass: super::PlaceholderPass::Rescue,
-            count: 1,
-            after: ContextEvaluationAudit::new(measurement, digest, after)?,
-            occupancy_after: Some(after),
-            wire_digest: Some(digest),
-            clears_fence: true,
-        };
-        assert_eq!(source.accepts(&candidate), eligible);
+    for clears in [true, false] {
+        for wire in [true, false] {
+            assert_eq!(rescue.prefers(951, clears, wire, None), clears && wire);
+            assert!(!source.prefers(951, clears, wire, None));
+            assert!(source.prefers(950, clears, wire, None));
+        }
     }
     Ok(())
 }
 
 #[test]
-fn anchored_fence_does_not_make_expansion_useful_and_depths_are_non_monotone() {
-    assert_eq!(
-        choose(
-            100,
-            [
-                (1, true, false, 104),
-                (2, true, true, 90),
-                (3, true, false, 96),
-            ],
-        ),
-        (Some(2), 2),
-        "the shallowest fence-clearing successor stops later preparations"
-    );
-    assert_eq!(
-        // `clears_fence` can be true because publication would discard the
-        // source anchor. Admission pressure still compares the two
-        // independently measured requests and rejects net expansion.
-        choose(100, [(1, true, true, 104), (2, true, true, 101)]),
-        (None, 2),
-        "fitting or fence-clearing expansion is not useful shrink"
-    );
-    assert_eq!(
-        choose(
-            100,
-            [
-                (1, true, false, 90),
-                (2, true, false, 80),
-                (3, true, false, 85)
-            ],
-        ),
-        (Some(2), 3),
-        "when no depth clears the fence, every non-monotone depth is prepared and the smallest fitting successor wins"
-    );
+fn anchored_fence_does_not_make_expansion_useful_and_depths_are_non_monotone()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (probes, expected) in [
+        (&[(104, false), (90, true), (96, false)][..], (Some(2), 2)),
+        (&[(104, true), (101, true)], (None, 2)),
+        (&[(90, false), (80, false), (85, false)], (Some(2), 3)),
+        (&[(80, false), (90, true), (70, true)], (Some(2), 2)),
+    ] {
+        assert_eq!(choose(100, probes)?, expected, "{probes:?}");
+    }
+    Ok(())
 }

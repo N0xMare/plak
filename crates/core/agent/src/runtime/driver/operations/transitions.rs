@@ -42,71 +42,22 @@ impl Driver {
         retry: Option<plakous_model::ModelDispatchRetry>,
     ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
         let checkpoint_id = self.checkpoint_id()?;
-        let runner_terminal = self.runner_terminal_call(operation_id, &state);
-        let (history, ledger, context, family) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
-            // A queued root can have been admitted while its predecessor was
-            // live. Its dispatch, not that earlier admission, starts accounting.
-            let ledger = if matches!(state, DurableOperationState::Dispatched)
-                && self.active_root.as_ref().is_some_and(|root| {
-                    root.turn_id == turn_id && root.operation_id == operation_id
-                })
-                && manifest
-                    .ledger()
-                    .retired_counter()
-                    .is_some_and(|(root, _)| root != turn_id)
-            {
-                manifest
-                    .ledger()
-                    .clone()
-                    .with_retired_attempts(None)
-                    .map_err(runtime_manifest_error)?
-            } else {
-                manifest.ledger().clone()
-            };
-            (
-                manifest.canonical().history().clone(),
-                ledger
-                    .transition_operation(
-                        operation_id.0,
-                        match locator {
-                            Some(locator) => {
-                                let transition = DurableOperationTransition::relay_dispatch(
-                                    checkpoint_id,
-                                    locator,
-                                );
-                                match retry {
-                                    Some(retry) => transition.with_relay_retry(retry),
-                                    None => transition,
-                                }
-                            }
-                            None => DurableOperationTransition::new(checkpoint_id, state),
-                        },
-                    )
-                    .map_err(runtime_manifest_error)?,
-                manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
-            )
+        let transition = if let Some(locator) = locator {
+            let dispatch = DurableOperationTransition::relay_dispatch(checkpoint_id, locator);
+            match retry {
+                Some(retry) => dispatch.with_relay_retry(retry),
+                None => dispatch,
+            }
+        } else {
+            DurableOperationTransition::new(checkpoint_id, state)
         };
-        let lifecycle = working_lifecycle(turn_id, &ledger)?;
-        let published = self
-            .publish_checkpoint(
-                admission,
-                checkpoint_id,
-                lifecycle,
-                history,
-                ledger,
-                context,
-                family,
-            )
-            .await?;
-        if let Some((call, attempt)) = runner_terminal {
-            self.tools
-                .environment()
-                .driver_operation_settled(call, attempt);
-        }
-        Ok(published)
+        self.commit_transitions(
+            admission,
+            turn_id,
+            checkpoint_id,
+            [(operation_id, transition)],
+        )
+        .await
     }
 
     /// Transitions several operations atomically; the commit is ordinary
@@ -124,56 +75,56 @@ impl Driver {
                 admission = StoreAdmission::Settlement;
             }
         }
-        self.transition_operations_as(admission, turn_id, transitions)
-            .await
-    }
-
-    pub(in crate::runtime::driver) async fn transition_operations_as(
-        &mut self,
-        admission: StoreAdmission,
-        turn_id: TurnId,
-        transitions: Vec<(OperationId, DurableOperationState)>,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
         if transitions.is_empty() {
             return Ok(self.authority.checkpoint());
         }
         let checkpoint_id = self.checkpoint_id()?;
-        let runner_terminals = transitions
-            .iter()
-            .filter_map(|(id, state)| self.runner_terminal_call(*id, state))
-            .collect::<Vec<_>>();
-        let (history, ledger, context, family) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
-            let mut ledger = manifest.ledger().clone();
-            for (operation_id, state) in transitions {
+        self.commit_transitions(
+            admission,
+            turn_id,
+            checkpoint_id,
+            transitions
+                .into_iter()
+                .map(|(id, state)| (id, DurableOperationTransition::new(checkpoint_id, state))),
+        )
+        .await
+    }
+
+    async fn commit_transitions(
+        &mut self,
+        admission: StoreAdmission,
+        turn_id: TurnId,
+        checkpoint_id: crate::CheckpointId,
+        transitions: impl IntoIterator<Item = (OperationId, DurableOperationTransition)> + Send,
+    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+        let mut ledger = self.authority.checkpoint().manifest().ledger().clone();
+        let mut terminals = Vec::new();
+        for (id, transition) in transitions {
+            // A queued root starts accounting at dispatch, not at admission
+            // while its predecessor may still be running.
+            if matches!(transition.state(), DurableOperationState::Dispatched)
+                && self
+                    .active_root
+                    .as_ref()
+                    .is_some_and(|root| root.turn_id == turn_id && root.operation_id == id)
+                && ledger
+                    .retired_counter()
+                    .is_some_and(|(root, _)| root != turn_id)
+            {
                 ledger = ledger
-                    .transition_operation(
-                        operation_id.0,
-                        DurableOperationTransition::new(checkpoint_id, state),
-                    )
+                    .with_retired_attempts(None)
                     .map_err(runtime_manifest_error)?;
             }
-            (
-                manifest.canonical().history().clone(),
-                ledger,
-                manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
-            )
-        };
+            terminals.extend(self.runner_terminal_call(id, transition.state()));
+            ledger = ledger
+                .transition_operation(id.0, transition)
+                .map_err(runtime_manifest_error)?;
+        }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;
         let published = self
-            .publish_checkpoint(
-                admission,
-                checkpoint_id,
-                lifecycle,
-                history,
-                ledger,
-                context,
-                family,
-            )
+            .publish_ledger(admission, checkpoint_id, lifecycle, ledger)
             .await?;
-        for (call, attempt) in runner_terminals {
+        for (call, attempt) in terminals {
             self.tools
                 .environment()
                 .driver_operation_settled(call, attempt);

@@ -858,10 +858,7 @@ impl AgentSessionEndpoint {
                 },
                 reply,
             })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => AgentSessionEndpointError::Backpressure,
-                mpsc::error::TrySendError::Closed(_) => AgentSessionEndpointError::Unavailable,
-            })?;
+            .map_err(|error| endpoint_ingress_error(&error))?;
         crate::executor::timeout(SESSION_ENDPOINT_REPLY_TIMEOUT, receiver)
             .await
             .ok()
@@ -886,10 +883,7 @@ impl AgentSessionEndpoint {
                 request: Box::new(request),
                 reply,
             })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => AgentSessionEndpointError::Backpressure,
-                mpsc::error::TrySendError::Closed(_) => AgentSessionEndpointError::Unavailable,
-            })?;
+            .map_err(|error| endpoint_ingress_error(&error))?;
         receiver
             .await
             .unwrap_or(Err(AgentSessionEndpointError::OutcomeUnknown))
@@ -1115,22 +1109,7 @@ impl TurnControl {
     ///
     /// Returns a typed ingress failure or an error if this turn is no longer active.
     pub async fn notice(&self) -> Result<(), ControlError> {
-        let (reply, receiver) = oneshot::channel();
-        self.controls
-            .try_send(ActorControl::Notice {
-                turn_id: self.turn_id,
-                observed_checkpoint: None,
-                unread_mail: false,
-                reply,
-            })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => ControlError::new(
-                    ControlErrorKind::Backpressure,
-                    "agent command ingress is full",
-                ),
-                mpsc::error::TrySendError::Closed(_) => control_shutdown(),
-            })?;
-        receiver.await.map_err(|_| {
+        self.enqueue_notice(None)?.await.map_err(|_| {
             ControlError::new(
                 ControlErrorKind::OutcomeUnknown,
                 "notice acknowledgement was lost",
@@ -1147,21 +1126,22 @@ impl TurnControl {
         &self,
         checkpoint: CheckpointId,
     ) -> Result<oneshot::Receiver<Result<(), ControlError>>, ControlError> {
+        self.enqueue_notice(Some(checkpoint))
+    }
+
+    fn enqueue_notice(
+        &self,
+        observed_checkpoint: Option<CheckpointId>,
+    ) -> Result<oneshot::Receiver<Result<(), ControlError>>, ControlError> {
         let (reply, receiver) = oneshot::channel();
         self.controls
             .try_send(ActorControl::Notice {
                 turn_id: self.turn_id,
-                observed_checkpoint: Some(checkpoint),
-                unread_mail: true,
+                observed_checkpoint,
+                unread_mail: observed_checkpoint.is_some(),
                 reply,
             })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => ControlError::new(
-                    ControlErrorKind::Backpressure,
-                    "agent command ingress is full",
-                ),
-                mpsc::error::TrySendError::Closed(_) => control_shutdown(),
-            })?;
+            .map_err(|error| control_ingress_error(&error))?;
         Ok(receiver)
     }
 
@@ -1179,13 +1159,7 @@ impl TurnControl {
                 turn_id: self.turn_id,
                 reply,
             })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => ControlError::new(
-                    ControlErrorKind::Backpressure,
-                    "agent command ingress is full",
-                ),
-                mpsc::error::TrySendError::Closed(_) => control_shutdown(),
-            })?;
+            .map_err(|error| control_ingress_error(&error))?;
         receiver.await.map_err(|_| {
             ControlError::new(
                 ControlErrorKind::OutcomeUnknown,
@@ -1278,13 +1252,7 @@ pub(crate) async fn submit_actor_command(
     let (reply, receiver) = oneshot::channel();
     controls
         .try_send(ActorControl::Command { command, reply })
-        .map_err(|error| match error {
-            mpsc::error::TrySendError::Full(_) => ControlError::new(
-                ControlErrorKind::Backpressure,
-                "agent command ingress is full",
-            ),
-            mpsc::error::TrySendError::Closed(_) => control_shutdown(),
-        })?;
+        .map_err(|error| control_ingress_error(&error))?;
     enqueued();
     receiver.await.map_err(|_| {
         ControlError::new(
@@ -1292,6 +1260,25 @@ pub(crate) async fn submit_actor_command(
             "command acknowledgement was lost",
         )
     })
+}
+
+fn control_ingress_error(error: &mpsc::error::TrySendError<ActorControl>) -> ControlError {
+    match error {
+        mpsc::error::TrySendError::Full(_) => ControlError::new(
+            ControlErrorKind::Backpressure,
+            "agent command ingress is full",
+        ),
+        mpsc::error::TrySendError::Closed(_) => control_shutdown(),
+    }
+}
+
+fn endpoint_ingress_error(
+    error: &mpsc::error::TrySendError<ActorControl>,
+) -> AgentSessionEndpointError {
+    match error {
+        mpsc::error::TrySendError::Full(_) => AgentSessionEndpointError::Backpressure,
+        mpsc::error::TrySendError::Closed(_) => AgentSessionEndpointError::Unavailable,
+    }
 }
 
 pub(crate) fn control_shutdown() -> ControlError {

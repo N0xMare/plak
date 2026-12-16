@@ -41,7 +41,9 @@ impl Driver {
                 .map_err(ModelError::from)
                 .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?,
         );
-        command.shared.begin_model_streaming()?;
+        command
+            .shared
+            .transition(crate::state::TurnTransition::BeginModelStreaming)?;
         command
             .shared
             .mark_telemetry_started(crate::executor::now());
@@ -95,7 +97,9 @@ impl Driver {
             self.check_dispatch_allowed(&command)?;
             match frame {
                 RestoredContinuationFrame::EffectDecision(frame) => {
-                    command.shared.begin_tools()?;
+                    command
+                        .shared
+                        .transition(crate::state::TurnTransition::BeginTools)?;
                     self.observation_budget = frame.observation_budget;
                     let RestoredEffectDecision {
                         invocation,
@@ -113,7 +117,9 @@ impl Driver {
                     .await
                 }
                 RestoredContinuationFrame::ToolBatch(frame) => {
-                    command.shared.begin_tools()?;
+                    command
+                        .shared
+                        .transition(crate::state::TurnTransition::BeginTools)?;
                     Box::pin(self.resume_hosted_tool_batch(&command, *frame)).await
                 }
                 RestoredContinuationFrame::ServerPause(frame) => {

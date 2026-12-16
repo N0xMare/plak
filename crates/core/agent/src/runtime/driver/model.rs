@@ -663,7 +663,9 @@ impl Driver {
                 .map_err(ModelError::from)
                 .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
             self.authority.check_heartbeat()?;
-            command.shared.begin_model_streaming()?;
+            command
+                .shared
+                .transition(crate::state::TurnTransition::BeginModelStreaming)?;
             let mut context = ModelCallContext::new(attempt_id, command.cancellation.clone(), None)
                 .with_ordinary_round()
                 .with_dispatch_timeout(self.config.model_operation_timeout)

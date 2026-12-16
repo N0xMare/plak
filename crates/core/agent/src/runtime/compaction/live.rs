@@ -4,7 +4,6 @@ use crate::runtime::compaction::{
     ExactCompactionRuntime,
 };
 use crate::runtime::driver::model_cleanup::ambiguous_compaction_error;
-use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::{OperationId, PromptCommand};
 use crate::{AgentError, AgentErrorKind};
 use plakous_model::{
@@ -15,15 +14,15 @@ use plakous_model::{
 /// Canonical publication remains with Driver. This owner retains only the
 /// one-shot provider capability, fixed call budget and observed stream evidence.
 pub(in super::super) struct LiveCompaction {
-    origin: CompactOrigin,
+    pub(in crate::runtime) origin: CompactOrigin,
     active: Option<PromptCommand>,
-    cancellation: CancellationToken,
-    identity: DurableCompactionIdentity,
-    operations: (OperationId, OperationId),
-    record: DurableCompactionRequestRecord,
-    prepared_record: PreparedCallRecord,
-    plan: ValidatedRequestPlan,
-    runtime: ExactCompactionRuntime,
+    pub(in crate::runtime) cancellation: CancellationToken,
+    pub(in crate::runtime) identity: DurableCompactionIdentity,
+    pub(in crate::runtime) operations: (OperationId, OperationId),
+    pub(in crate::runtime) record: DurableCompactionRequestRecord,
+    pub(in crate::runtime) prepared_record: PreparedCallRecord,
+    pub(in crate::runtime) plan: ValidatedRequestPlan,
+    pub(in crate::runtime) runtime: ExactCompactionRuntime,
     deadline: Option<Instant>,
     learned_locator: Option<ProviderCallRecoveryLocator>,
     phase: Phase,
@@ -192,33 +191,7 @@ impl LiveCompaction {
     pub(in super::super) fn active(&self) -> Option<&PromptCommand> {
         self.active.as_ref()
     }
-    pub(in super::super) fn cancellation(&self) -> &CancellationToken {
-        &self.cancellation
-    }
-    pub(in super::super) fn identity(&self) -> DurableCompactionIdentity {
-        self.identity
-    }
-    pub(in super::super) fn operations(&self) -> (OperationId, OperationId) {
-        self.operations
-    }
-    pub(in super::super) fn prepared_record(&self) -> &PreparedCallRecord {
-        &self.prepared_record
-    }
-    pub(in super::super) fn plan(&self) -> &ValidatedRequestPlan {
-        &self.plan
-    }
-    pub(in super::super) fn runtime(&self) -> &ExactCompactionRuntime {
-        &self.runtime
-    }
-    pub(in super::super) fn record(&self) -> &DurableCompactionRequestRecord {
-        &self.record
-    }
-    pub(in super::super) fn origin(&self) -> CompactOrigin {
-        self.origin
-    }
-    pub(in super::super) fn source(&self) -> DurableSessionAddress {
-        self.identity.source
-    }
+
     pub(in super::super) fn turn_id(&self) -> Option<TurnId> {
         self.active.as_ref().map(|command| command.turn_id)
     }

@@ -334,197 +334,124 @@ impl AgentEventKind {
     }
 
     pub(in crate::event) fn projected(&self, visibility: EventVisibility) -> Self {
+        use AgentEventKind::{
+            AgentClosed, CompactionFinished, CompactionStarted, ConversationCommitted,
+            EffectDecisionRequired, EffectDecisionResolved, JobFinished, JobPromoted, Model,
+            ModelCredentialWait, ModelDispatchStarted, ModelRequestQueued, ModelStarted,
+            ObservationClipped, ObservationReplaced, OperationBudgetExhausted,
+            OutputBoundRederived, OutputLimitRetry, RequestPrepared, ResponseSettled,
+            SteeringApplied, SteeringQueued, ToolAuthorized, ToolCompleted,
+            ToolPreparationRejected, ToolProgress, ToolResultsReplaced, ToolStarted, TurnCompleted,
+            TurnFailed, TurnStarted,
+        };
+        // Model payloads need sanitizing even for content subscribers. Never
+        // clone a raw model event or conversation just to discard its content.
         match self {
-            Self::JobPromoted { number } => Self::JobPromoted { number: *number },
-            Self::JobFinished { number } => Self::JobFinished { number: *number },
-            // Two integers naming a budget: nothing to redact at any visibility.
-            Self::OutputBoundRederived { previous, current } => Self::OutputBoundRederived {
-                previous: *previous,
-                current: *current,
-            },
-            Self::Model { kind, event } => Self::Model {
+            Model { kind, event } => Model {
                 kind: *kind,
-                event: if visibility == EventVisibility::Content {
-                    event
+                event: match visibility {
+                    EventVisibility::Content => event
                         .as_deref()
                         .and_then(presentation_safe_model_event)
-                        .map(Box::new)
-                } else {
-                    None
+                        .map(Box::new),
+                    EventVisibility::Metadata => None,
                 },
             },
-            Self::EffectDecisionRequired {
+            _ if visibility == EventVisibility::Content => self.clone(),
+            EffectDecisionRequired {
                 identity,
                 decision,
-                prompt,
+                prompt: _,
                 expires_at,
-            } => Self::EffectDecisionRequired {
+            } => EffectDecisionRequired {
                 identity: identity.clone(),
                 decision: decision.clone(),
-                prompt: (visibility == EventVisibility::Content)
-                    .then(|| prompt.clone())
-                    .flatten(),
+                prompt: None,
                 expires_at: *expires_at,
             },
-            Self::ConversationCommitted { item_count, items } => Self::ConversationCommitted {
+            ConversationCommitted {
+                item_count,
+                items: _,
+            } => ConversationCommitted {
                 item_count: *item_count,
-                items: (visibility == EventVisibility::Content)
-                    .then(|| items.clone())
-                    .flatten(),
+                items: None,
             },
-            Self::EffectDecisionResolved {
-                identity,
-                decision,
-                resolution,
-            } => Self::EffectDecisionResolved {
-                identity: identity.clone(),
-                decision: decision.clone(),
-                resolution: *resolution,
-            },
-            Self::SteeringQueued { position } => Self::SteeringQueued {
-                position: *position,
-            },
-            Self::ToolAuthorized { identity, lineage } => Self::ToolAuthorized {
-                identity: identity.clone(),
-                lineage: lineage.clone(),
-            },
-            Self::ToolStarted {
+            ToolStarted {
                 identity,
                 lineage,
-                observation,
-            } => Self::ToolStarted {
+                observation: _,
+            } => ToolStarted {
                 identity: identity.clone(),
                 lineage: lineage.clone(),
-                observation: (visibility == EventVisibility::Content)
-                    .then(|| observation.clone())
-                    .flatten(),
+                observation: None,
             },
-            Self::ToolProgress {
+            ToolProgress {
                 identity,
                 lineage,
                 summary,
-                progress,
-            } => Self::ToolProgress {
+                progress: _,
+            } => ToolProgress {
                 identity: identity.clone(),
                 lineage: lineage.clone(),
                 summary: *summary,
-                progress: (visibility == EventVisibility::Content)
-                    .then(|| progress.clone())
-                    .flatten(),
+                progress: None,
             },
-            Self::ToolPreparationRejected {
+            ToolPreparationRejected {
                 attempt,
                 lineage,
                 reason,
-                detail,
-                observation,
-            } => Self::ToolPreparationRejected {
+                detail: _,
+                observation: _,
+            } => ToolPreparationRejected {
                 attempt: attempt.clone(),
                 lineage: lineage.clone(),
                 reason: *reason,
-                detail: (visibility == EventVisibility::Content)
-                    .then(|| detail.clone())
-                    .flatten(),
-                observation: (visibility == EventVisibility::Content)
-                    .then(|| observation.clone())
-                    .flatten(),
+                detail: None,
+                observation: None,
             },
-            Self::ToolCompleted {
+            ToolCompleted {
                 identity,
                 lineage,
-                observation,
-            } => Self::ToolCompleted {
+                observation: _,
+            } => ToolCompleted {
                 identity: identity.clone(),
                 lineage: lineage.clone(),
-                observation: (visibility == EventVisibility::Content)
-                    .then(|| observation.clone())
-                    .flatten(),
+                observation: None,
             },
-            Self::TurnFailed { kind, usage } => Self::TurnFailed {
-                kind: *kind,
-                usage: *usage,
-            },
-            Self::AgentClosed => Self::AgentClosed,
-            Self::TurnStarted => Self::TurnStarted,
-            Self::ModelStarted => Self::ModelStarted,
-            Self::ModelDispatchStarted => Self::ModelDispatchStarted,
-            Self::ResponseSettled { discardable } => Self::ResponseSettled {
-                discardable: *discardable,
-            },
-            Self::RequestPrepared {
+            RequestPrepared {
                 input_parts,
                 occupied_tokens,
                 prepared_input_upper_bound,
-                tool_names,
-            } => Self::RequestPrepared {
+                tool_names: _,
+            } => RequestPrepared {
                 input_parts: *input_parts,
                 occupied_tokens: *occupied_tokens,
                 prepared_input_upper_bound: *prepared_input_upper_bound,
-                tool_names: if visibility == EventVisibility::Content {
-                    tool_names.clone()
-                } else {
-                    Vec::new()
-                },
+                tool_names: Vec::new(),
             },
-            Self::SteeringApplied => Self::SteeringApplied,
-            Self::OperationBudgetExhausted => Self::OperationBudgetExhausted,
-            Self::ModelRequestQueued { slots } => Self::ModelRequestQueued {
-                slots: slots.clone(),
-            },
-            Self::ModelCredentialWait { waiting } => {
-                Self::ModelCredentialWait { waiting: *waiting }
-            }
-            Self::OutputLimitRetry { bound } => Self::OutputLimitRetry { bound: *bound },
-            Self::ToolResultsReplaced {
-                results,
-                bytes,
-                tokens_before,
-                tokens_after,
-            } => Self::ToolResultsReplaced {
-                results: *results,
-                bytes: *bytes,
-                tokens_before: *tokens_before,
-                tokens_after: *tokens_after,
-            },
-            Self::ObservationClipped {
-                name,
-                bytes_kept,
-                bytes_dropped,
-                bound,
-            } => Self::ObservationClipped {
-                name: Arc::clone(name),
-                bytes_kept: *bytes_kept,
-                bytes_dropped: *bytes_dropped,
-                bound: *bound,
-            },
-            Self::ObservationReplaced {
-                bytes_before,
-                bytes_after,
-            } => Self::ObservationReplaced {
-                bytes_before: *bytes_before,
-                bytes_after: *bytes_after,
-            },
-            Self::CompactionStarted {
-                workflow_id,
-                reason,
-            } => Self::CompactionStarted {
-                workflow_id: *workflow_id,
-                reason: *reason,
-            },
-            Self::CompactionFinished {
-                workflow_id,
-                outcome,
-                elapsed_ms,
-                summary,
-                detail,
-            } => Self::CompactionFinished {
-                workflow_id: *workflow_id,
-                outcome: *outcome,
-                elapsed_ms: *elapsed_ms,
-                summary: *summary,
-                detail: detail.clone(),
-            },
-            Self::TurnCompleted { usage } => Self::TurnCompleted { usage: *usage },
+            JobPromoted { .. }
+            | JobFinished { .. }
+            | OutputBoundRederived { .. }
+            | EffectDecisionResolved { .. }
+            | SteeringQueued { .. }
+            | ToolAuthorized { .. }
+            | TurnFailed { .. }
+            | AgentClosed
+            | TurnStarted
+            | ModelStarted
+            | ModelDispatchStarted
+            | ResponseSettled { .. }
+            | SteeringApplied
+            | OperationBudgetExhausted
+            | ModelRequestQueued { .. }
+            | ModelCredentialWait { .. }
+            | OutputLimitRetry { .. }
+            | ToolResultsReplaced { .. }
+            | ObservationClipped { .. }
+            | ObservationReplaced { .. }
+            | CompactionStarted { .. }
+            | CompactionFinished { .. }
+            | TurnCompleted { .. } => self.clone(),
         }
     }
 

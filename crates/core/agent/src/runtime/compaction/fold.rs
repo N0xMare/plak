@@ -9,8 +9,7 @@ use crate::runtime::compaction::record::{
 };
 use crate::runtime::compaction::request::{
     compaction_recency_ceiling, context_status_audit, harness_compaction_prefix_for_receipt,
-    native_successor_audit, validate_compaction_provider_configuration,
-    validate_harness_compaction_input,
+    validate_compaction_provider_configuration, validate_harness_compaction_input,
 };
 use crate::runtime::compaction::{
     CompactionCompletionError, CompactionSuccessFold, DurableCompactionIdentity,
@@ -22,8 +21,8 @@ use crate::runtime::driver::model_cleanup::ambiguous_compaction_error;
 use crate::runtime::driver::turn_position::summarized_turns;
 use crate::{
     AgentError, AgentErrorKind, ContextEvaluationAudit, DurableOperationState,
-    DurableOperationTransition, ReconstructiveComponent, RuntimeComponentKind, RuntimeManifest,
-    RuntimeOperationLedger, SemanticCompactionPublication,
+    DurableOperationTransition, RuntimeComponentKind, RuntimeManifest,
+    SemanticCompactionPublication,
 };
 use plakous_model::{
     Actor, CanonicalHistory, Clock, CompactionBlock, CompiledProviderConfiguration, ContentBlock,
@@ -405,7 +404,7 @@ pub(in crate::runtime) fn native_compaction_successor(
     })
 }
 
-pub(super) async fn measure_compaction_successor(
+async fn measure_compaction_successor(
     model: Arc<dyn LanguageModel>,
     source: &RuntimeManifest,
     provider_configuration: &CompiledProviderConfiguration,
@@ -612,57 +611,50 @@ pub(in crate::runtime) fn reconstruct_compaction_cut(
     Ok(cut)
 }
 
-fn completed_provider_evidence(
-    ledger: &RuntimeOperationLedger,
-    operation: OperationId,
-    response: &ModelResponse,
-) -> Result<ReconstructiveComponent, AgentError> {
-    let expected = compaction_operation_component(response)?;
-    let actual = ledger
-        .operation(operation.0)
-        .and_then(|candidate| match candidate.state() {
-            DurableOperationState::Completed(evidence) => Some(evidence.clone()),
-            _ => None,
-        })
-        .ok_or_else(|| {
-            ambiguous_compaction_error("compaction completion lacks proven provider evidence")
-        })?;
-    if actual != expected {
-        return Err(ambiguous_compaction_error(
-            "compaction completion response contradicts durable provider evidence",
-        ));
-    }
-    Ok(actual)
-}
-
 pub(super) fn fold_compaction_success(
     manifest: &RuntimeManifest,
     identity: DurableCompactionIdentity,
     compaction: OperationId,
     provider: OperationId,
     request: &DurableCompactionRequestRecord,
-    cut: &SemanticCompactionCut,
+    semantic: Option<(&SemanticCompactionCut, ContextEvaluationAudit)>,
     summary: &HistorySegment,
     successor: CanonicalHistory,
     response: &ModelResponse,
-    before: ContextEvaluationAudit,
     after: ContextEvaluationAudit,
 ) -> Result<CompactionSuccessFold, AgentError> {
-    let provider_evidence = completed_provider_evidence(manifest.ledger(), provider, response)?;
-    let compaction_evidence_before_publication =
-        completed_provider_evidence(manifest.ledger(), compaction, response)?;
-    if provider_evidence != compaction_evidence_before_publication {
-        return Err(ambiguous_compaction_error(
-            "compaction and provider completion evidence disagree",
-        ));
+    let provider_evidence = compaction_operation_component(response)?;
+    for id in [provider, compaction] {
+        match manifest
+            .ledger()
+            .operation(id.0)
+            .map(crate::DurableOperationRecord::state)
+        {
+            Some(DurableOperationState::Completed(actual)) if actual == &provider_evidence => {}
+            Some(DurableOperationState::Completed(_)) => {
+                return Err(ambiguous_compaction_error(
+                    "compaction completion response contradicts durable provider evidence",
+                ));
+            }
+            _ => {
+                return Err(ambiguous_compaction_error(
+                    "compaction completion lacks proven provider evidence",
+                ));
+            }
+        }
     }
+    let domain: &[u8] = if semantic.is_some() {
+        b"plakous-agent/session-compaction-publication-v1"
+    } else {
+        b"plakous-agent/session-native-compaction-publication-v1"
+    };
     let operation = Digest::sha256(
         DigestDomain::ProviderOperation,
         3,
         &[
-            b"plakous-agent/session-compaction-publication-v1",
+            domain,
             identity.workflow_id.as_bytes(),
-            &cut.identity().identity_bytes(),
+            &request.cut.identity_bytes(),
             &response.plan_digest().identity_bytes(),
             &summary.identity().identity_bytes(),
         ],
@@ -683,116 +675,23 @@ pub(super) fn fold_compaction_success(
             .map_err(runtime_manifest_error)?,
         manifest.binding().model_binding(),
         request.source_harness_plan,
-        before,
+        match semantic {
+            Some((_, proof)) => proof,
+            None => request.before_audit()?,
+        },
         after,
         response.usage(),
     )
     .map_err(runtime_manifest_error)?;
-    let context = source_context
-        .successful_semantic_compaction(
+    let context = match semantic {
+        Some((cut, _)) => source_context.successful_semantic_compaction(
             &publication,
             cut,
             summary,
             &successor,
             request.target_affinity_entropy,
-        )
-        .map_err(runtime_manifest_error)?;
-    let compaction_evidence = runtime_component(
-        RuntimeComponentKind::Operation,
-        serde_json::to_vec(&DurableCompactionPublicationEvidence {
-            version: 1,
-            workflow_id: identity.workflow_id,
-            source_checkpoint: request.source_checkpoint,
-            cut: cut.identity(),
-            operation,
-            successor_history: successor.identity(),
-            after_measurement: after.measurement_identity(),
-            after_status: after.status_identity(),
-            after_input_tokens: after.input_tokens(),
-        })
-        .map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "compaction publication evidence could not be encoded",
-            )
-        })?,
-    )?;
-    let mut ledger = manifest.ledger().clone();
-    for (operation_id, evidence) in [
-        (compaction, compaction_evidence),
-        (provider, provider_evidence),
-    ] {
-        ledger = ledger
-            .transition_operation(
-                operation_id.0,
-                DurableOperationTransition::new(
-                    identity.success_checkpoint,
-                    DurableOperationState::Finalized(evidence),
-                ),
-            )
-            .map_err(runtime_manifest_error)?;
-    }
-    Ok(CompactionSuccessFold {
-        history: successor,
-        ledger,
-        context,
-        occupancy_tokens_after: None,
-    })
-}
-
-pub(super) fn fold_native_compaction_success(
-    manifest: &RuntimeManifest,
-    identity: DurableCompactionIdentity,
-    compaction: OperationId,
-    provider: OperationId,
-    request: &DurableCompactionRequestRecord,
-    summary: &HistorySegment,
-    successor: CanonicalHistory,
-    response: &ModelResponse,
-    after: ContextEvaluationAudit,
-) -> Result<CompactionSuccessFold, AgentError> {
-    let provider_evidence = completed_provider_evidence(manifest.ledger(), provider, response)?;
-    let compaction_evidence_before_publication =
-        completed_provider_evidence(manifest.ledger(), compaction, response)?;
-    if provider_evidence != compaction_evidence_before_publication {
-        return Err(ambiguous_compaction_error(
-            "compaction and provider completion evidence disagree",
-        ));
-    }
-    let operation = Digest::sha256(
-        DigestDomain::ProviderOperation,
-        3,
-        &[
-            b"plakous-agent/session-native-compaction-publication-v1",
-            identity.workflow_id.as_bytes(),
-            &request.cut.identity_bytes(),
-            &response.plan_digest().identity_bytes(),
-            &summary.identity().identity_bytes(),
-        ],
-    )
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Identity,
-            "native compaction publication identity failed",
-        )
-    })?;
-    let source_context = manifest.canonical().context().retained_for_exact_resume();
-    let publication = SemanticCompactionPublication::new(
-        request.source_checkpoint,
-        operation,
-        manifest
-            .binding()
-            .route_binding_identity()
-            .map_err(runtime_manifest_error)?,
-        manifest.binding().model_binding(),
-        request.source_harness_plan,
-        request.before_audit()?,
-        after,
-        response.usage(),
-    )
-    .map_err(runtime_manifest_error)?;
-    let context = source_context
-        .successful_native_compaction(
+        ),
+        None => source_context.successful_native_compaction(
             &publication,
             summary,
             &successor,
@@ -800,8 +699,9 @@ pub(super) fn fold_native_compaction_success(
             request.cut,
             request.target_affinity_entropy,
             manifest.canonical().history().segments().len(),
-        )
-        .map_err(runtime_manifest_error)?;
+        ),
+    }
+    .map_err(runtime_manifest_error)?;
     let compaction_evidence = runtime_component(
         RuntimeComponentKind::Operation,
         serde_json::to_vec(&DurableCompactionPublicationEvidence {
@@ -818,7 +718,7 @@ pub(super) fn fold_native_compaction_success(
         .map_err(|_| {
             AgentError::new(
                 AgentErrorKind::Internal,
-                "native compaction publication evidence could not be encoded",
+                "compaction publication evidence could not be encoded",
             )
         })?,
     )?;
@@ -858,6 +758,7 @@ pub(in crate::runtime) async fn build_compaction_success_fold(
     clock: &dyn Clock,
     authority_timeout: Duration,
 ) -> Result<CompactionSuccessFold, CompactionCompletionError> {
+    use CompactionCompletionError::Semantic;
     if response.plan_digest() != prepared.projection().plan() {
         return Err(CompactionCompletionError::recovery(
             ambiguous_compaction_error(
@@ -865,234 +766,128 @@ pub(in crate::runtime) async fn build_compaction_success_fold(
             ),
         ));
     }
-    if request.version >= 3 {
-        return build_native_success_fold(
-            manifest,
-            identity,
-            compaction,
-            provider,
-            request,
-            response,
-            model,
-            current_configuration,
-            clock,
-            authority_timeout,
-        )
-        .await;
-    }
-    let cut = reconstruct_compaction_cut(manifest, identity, request)
-        .map_err(CompactionCompletionError::recovery)?;
-    let summary = compaction_summary_segment(identity, response, true)
-        .map_err(CompactionCompletionError::semantic)?;
-    let successor = cut.build_successor(&summary).map_err(|_| {
-        CompactionCompletionError::semantic(AgentError::new(
-            AgentErrorKind::Model,
-            "compaction summary cannot build its exact successor",
-        ))
-    })?;
-    let (summary, successor) =
-        record_summarized_turns(manifest.canonical().history(), summary, successor)
-            .map_err(CompactionCompletionError::semantic)?;
-    let source_context = manifest.canonical().context().retained_for_exact_resume();
-    let target_affinity = source_context
-        .compaction_affinity(request.target_affinity_entropy)
-        .map_err(runtime_manifest_error)
-        .map_err(CompactionCompletionError::recovery)?;
-    let successor_request = ModelRequest::from_parts(
-        manifest.canonical().stable_prefix().clone(),
-        ConversationView::from_shared(successor.clone(), WorkingProjection::default()),
-        RequestMetadata::for_session_workflow(
-            request.request.metadata().run_id(),
-            identity.workflow_id,
-            compaction_attempt_id(identity.workflow_id, b"successor-measurement")
-                .map_err(CompactionCompletionError::recovery)?,
-            request.request.metadata().created_at(),
-        ),
-    )
-    .map_err(|_| {
-        CompactionCompletionError::recovery(AgentError::new(
-            AgentErrorKind::Model,
-            "compaction successor request is invalid",
-        ))
-    })?;
-    let (status, after) = measure_compaction_successor(
-        Arc::clone(&model),
-        manifest,
-        current_configuration,
-        successor_request,
-        target_affinity.clone(),
-        clock,
-        authority_timeout,
-    )
-    .await
-    .map_err(CompactionCompletionError::recovery)?;
-    if !matches!(status.kind(), ContextStatusKind::Fits { .. }) {
-        return Err(CompactionCompletionError::semantic(AgentError::new(
-            AgentErrorKind::Model,
-            "compaction successor does not independently fit",
-        )));
-    }
-    // The admission-time before and this successor audit are not one basis
-    // (anchor, prefix, counter). Re-measure the source with the same call
-    // the successor just used, and publish that audit as the provenance
-    // before so the proof and the logged figures name the same numbers.
-    let source_request = ModelRequest::from_parts(
-        manifest.canonical().stable_prefix().clone(),
-        ConversationView::from_shared(
-            manifest.canonical().history().clone(),
-            WorkingProjection::default(),
-        ),
-        RequestMetadata::for_session_workflow(
-            request.request.metadata().run_id(),
-            identity.workflow_id,
-            compaction_attempt_id(identity.workflow_id, b"source-proof-measurement")
-                .map_err(CompactionCompletionError::recovery)?,
-            request.request.metadata().created_at(),
-        ),
-    )
-    .map_err(|_| {
-        CompactionCompletionError::recovery(AgentError::new(
-            AgentErrorKind::Model,
-            "compaction source proof request is invalid",
-        ))
-    })?;
-    // Classified like the successor measurement above: a capacity denial
-    // is a measurement, anything else (authority, infrastructure) fences
-    // recovery rather than discarding a paid response as failed.
-    let (_source_status, proof_before) = measure_compaction_successor(
-        model,
-        manifest,
-        current_configuration,
-        source_request,
-        target_affinity,
-        clock,
-        authority_timeout,
-    )
-    .await
-    .map_err(CompactionCompletionError::recovery)?;
-    // A source that overflows on this basis (a capacity denial carries
-    // its audit) is above the capacity the successor Fits in, so the
-    // strict comparison holds for it as well; reopen checks the same rule.
-    if after.input_tokens() >= proof_before.input_tokens() {
-        return Err(CompactionCompletionError::semantic(AgentError::new(
-            AgentErrorKind::Model,
-            "compaction successor did not prove net input shrink",
-        )));
-    }
-    let fold = fold_compaction_success(
-        manifest,
-        identity,
-        compaction,
-        provider,
-        request,
-        &cut,
-        &summary,
-        successor,
-        response,
-        proof_before,
-        after,
-    )
-    .map_err(CompactionCompletionError::recovery)?;
-    Ok(CompactionSuccessFold {
-        occupancy_tokens_after: status.unanchored_occupancy_tokens(),
-        ..fold
-    })
-}
-
-/// Publishes the first acceptable native successor shape from one compaction
-/// item: the retained current-round tail when its successor is measurable,
-/// Fits and strictly shrinks; otherwise the tail-less successor under today's
-/// measurable strict-shrink rule. Both candidates are measured offline; the
-/// paid dispatch already happened once.
-async fn build_native_success_fold(
-    manifest: &RuntimeManifest,
-    identity: DurableCompactionIdentity,
-    compaction: OperationId,
-    provider: OperationId,
-    request: &DurableCompactionRequestRecord,
-    response: &ModelResponse,
-    model: Arc<dyn LanguageModel>,
-    current_configuration: &CompiledProviderConfiguration,
-    clock: &dyn Clock,
-    authority_timeout: Duration,
-) -> Result<CompactionSuccessFold, CompactionCompletionError> {
     let source = manifest.canonical().history();
-    let item = compaction_summary_segment(identity, response, true)
-        .map_err(CompactionCompletionError::semantic)?;
-    let mut selected = None;
-    let mut measured = None;
-    for shape in request.native_successor_shapes() {
-        let attempt_role: &[u8] = match shape {
-            NativeSuccessorShape::WithTail(_) => b"successor-tail-measurement",
-            NativeSuccessorShape::WithNewestExchange if request.legacy_paid_policy() => {
-                b"successor-tail-measurement"
-            }
-            NativeSuccessorShape::WithNewestExchange => b"successor-newest-exchange-measurement",
-            NativeSuccessorShape::WithoutTail => b"successor-measurement",
-        };
-        let Some(successor) = native_compaction_successor(source, item.clone(), shape)
-            .map_err(CompactionCompletionError::semantic)?
-        else {
-            continue;
-        };
-        if measured == Some(successor.identity()) {
-            continue;
-        }
-        measured = Some(successor.identity());
-        let (summary, successor) = record_summarized_turns(source, item.clone(), successor)
-            .map_err(CompactionCompletionError::semantic)?;
-        let audit = native_successor_audit(
+    let measure = async |history: &CanonicalHistory, role: &[u8]| {
+        let affinity = manifest
+            .canonical()
+            .context()
+            .retained_for_exact_resume()
+            .compaction_affinity(request.target_affinity_entropy)
+            .map_err(runtime_manifest_error)?;
+        let metadata = request.request.metadata();
+        let probe = ModelRequest::from_parts(
+            manifest.canonical().stable_prefix().clone(),
+            ConversationView::from_shared(history.clone(), WorkingProjection::default()),
+            RequestMetadata::for_session_workflow(
+                metadata.run_id(),
+                identity.workflow_id,
+                compaction_attempt_id(identity.workflow_id, role)?,
+                metadata.created_at(),
+            ),
+        )
+        .map_err(|_| {
+            AgentError::new(
+                AgentErrorKind::Model,
+                "compaction successor request is invalid",
+            )
+        })?;
+        measure_compaction_successor(
             Arc::clone(&model),
             manifest,
-            &identity,
-            request,
             current_configuration,
+            probe,
+            affinity,
             clock,
             authority_timeout,
-            &successor,
-            attempt_role,
         )
         .await
-        .map_err(CompactionCompletionError::semantic)?;
-        let shrinks =
-            audit.occupancy.is_some() && audit.after.input_tokens() < request.before_input_tokens;
-        let acceptable = match shape {
-            NativeSuccessorShape::WithTail(_) | NativeSuccessorShape::WithNewestExchange => {
-                shrinks && audit.fits
-            }
-            NativeSuccessorShape::WithoutTail => shrinks,
-        };
-        if acceptable {
-            selected = Some((summary, successor, audit));
-            break;
-        }
-    }
-    let Some((summary, successor, audit)) = selected else {
-        return Err(CompactionCompletionError::semantic(AgentError::new(
+    };
+    let no_shrink = || {
+        Semantic(AgentError::new(
             AgentErrorKind::Model,
             "compaction successor did not prove net input shrink",
-        )));
+        ))
     };
-    let fold = fold_native_compaction_success(
-        manifest,
-        identity,
-        compaction,
-        provider,
-        request,
-        &summary,
-        successor,
-        response,
-        audit.after,
+    let cut = (request.version < 3)
+        .then(|| reconstruct_compaction_cut(manifest, identity, request))
+        .transpose()
+        .map_err(CompactionCompletionError::recovery)?;
+    let item = compaction_summary_segment(identity, response, true).map_err(Semantic)?;
+    let (summary, successor, status, after, semantic) = if let Some(cut) = &cut {
+        let successor = cut.build_successor(&item).map_err(|_| {
+            Semantic(AgentError::new(
+                AgentErrorKind::Model,
+                "compaction summary cannot build its exact successor",
+            ))
+        })?;
+        let (summary, successor) =
+            record_summarized_turns(source, item, successor).map_err(Semantic)?;
+        let (status, after) = measure(&successor, b"successor-measurement")
+            .await
+            .map_err(CompactionCompletionError::recovery)?;
+        if !matches!(status.kind(), ContextStatusKind::Fits { .. }) {
+            return Err(Semantic(AgentError::new(
+                AgentErrorKind::Model,
+                "compaction successor does not independently fit",
+            )));
+        }
+        // Only a fresh source on the same basis as the successor proves shrink.
+        let (_, before) = measure(source, b"source-proof-measurement")
+            .await
+            .map_err(CompactionCompletionError::recovery)?;
+        if after.input_tokens() >= before.input_tokens() {
+            return Err(no_shrink());
+        }
+        (summary, successor, status, after, Some((cut, before)))
+    } else {
+        // Try alternate tails offline from the same paid item. A tail-less
+        // successor needs measurable shrink, but no independent Fits verdict.
+        let mut measured = None;
+        let mut selected = None;
+        for shape in request.native_successor_shapes() {
+            let role: &[u8] = match shape {
+                NativeSuccessorShape::WithTail(_) => b"successor-tail-measurement",
+                NativeSuccessorShape::WithNewestExchange if request.legacy_paid_policy() => {
+                    b"successor-tail-measurement"
+                }
+                NativeSuccessorShape::WithNewestExchange => {
+                    b"successor-newest-exchange-measurement"
+                }
+                NativeSuccessorShape::WithoutTail => b"successor-measurement",
+            };
+            let Some(successor) =
+                native_compaction_successor(source, item.clone(), shape).map_err(Semantic)?
+            else {
+                continue;
+            };
+            if measured.replace(successor.identity()) == Some(successor.identity()) {
+                continue;
+            }
+            let (summary, successor) =
+                record_summarized_turns(source, item.clone(), successor).map_err(Semantic)?;
+            if let Ok((status, after)) = measure(&successor, role).await
+                && status.unanchored_occupancy_tokens().is_some()
+                && after.input_tokens() < request.before_input_tokens
+                && (matches!(shape, NativeSuccessorShape::WithoutTail)
+                    || matches!(status.kind(), ContextStatusKind::Fits { .. }))
+            {
+                selected = Some((summary, successor, status, after, None));
+                break;
+            }
+        }
+        selected.ok_or_else(no_shrink)?
+    };
+    let mut fold = fold_compaction_success(
+        manifest, identity, compaction, provider, request, semantic, &summary, successor, response,
+        after,
     )
     .map_err(|error| {
-        if error.kind() == AgentErrorKind::OutcomeUnknown {
+        if semantic.is_some() || error.kind() == AgentErrorKind::OutcomeUnknown {
             CompactionCompletionError::recovery(error)
         } else {
-            CompactionCompletionError::semantic(error)
+            Semantic(error)
         }
     })?;
-    Ok(CompactionSuccessFold {
-        occupancy_tokens_after: audit.occupancy,
-        ..fold
-    })
+    fold.occupancy_tokens_after = status.unanchored_occupancy_tokens();
+    Ok(fold)
 }

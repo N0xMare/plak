@@ -1,7 +1,7 @@
 use super::{ImageSelection, ResidencyPlan, invalid};
 use crate::runtime::compaction::placeholder::{
-    bounded_arguments, harness_note_segment, is_placeholder_harness_note,
-    placeholders_notice_segment,
+    bounded_arguments, finish_rewrite, harness_note_segment, placeholders_notice_segment,
+    rewrite_items,
 };
 use crate::runtime::compaction::record::compaction_uuid;
 use crate::runtime::driver::turn_position::summarized_turns;
@@ -25,72 +25,55 @@ pub(in crate::runtime) fn residency_successor(
     workflow: SessionWorkflowId,
 ) -> Result<ResidencySuccessor, AgentError> {
     plan.validate_source(source)?;
-    let mut segments = source.segments().to_vec();
-    for selection in &plan.selection {
-        let segment = segments
-            .get_mut(selection.segment as usize)
-            .ok_or_else(|| invalid("image residency segment missing"))?;
-        let mut items = segment.items().to_vec();
-        let item = items
-            .get_mut(selection.item as usize)
-            .ok_or_else(|| invalid("image residency item missing"))?;
-        *item = rewrite_item(source, item, selection)?;
-        *segment = HistorySegment::new(segment.kind(), items)
-            .map_err(|_| invalid("image residency segment invalid"))?;
-    }
-    let first_replaced_source = plan
-        .selection
-        .iter()
-        .map(|selected| selected.segment as usize)
-        .min();
-    let existing: Vec<_> = segments
+    let segments = rewrite_items(
+        source,
+        &plan.selection,
+        |s| (s.segment as usize, s.item as usize),
+        |item, s| rewrite_item(source, item, s),
+    )?;
+    let first = plan.selection.iter().map(|s| s.segment as usize).min();
+    let mut summaries = segments
         .iter()
         .enumerate()
-        .filter(|(_, segment)| segment.kind() == HistorySegmentKind::Compaction)
-        .collect();
-    if existing.len() > 1 {
+        .filter(|(_, s)| s.kind() == HistorySegmentKind::Compaction);
+    let existing = summaries.next();
+    if summaries.next().is_some() {
         return Err(invalid(
             "image residency requires a single compaction segment",
         ));
     }
-    let notice = match existing.first() {
-        Some((_, segment)) if segment.items().iter().flat_map(ConversationItem::blocks).any(|block| matches!(block, ContentBlock::Compaction(compaction) if compaction.native_item().is_some())) => (*segment).clone(),
-        previous => {
-            let summary = previous.and_then(|(position, segment)| segment.items().iter().flat_map(ConversationItem::blocks).find_map(|block| match block {
-                ContentBlock::Compaction(compaction) => Some((compaction.summary(), plakous_model::is_placeholder_notice_segment(segment, *position))), _ => None,
-            }));
-            placeholders_notice_segment(workflow, summary, summarized_turns(source, segments.iter()))?
+    let mut previous = None;
+    let mut native = None;
+    if let Some((position, segment)) = existing {
+        for block in segment.items().iter().flat_map(ConversationItem::blocks) {
+            if let ContentBlock::Compaction(summary) = block {
+                if summary.native_item().is_some() {
+                    native = Some(segment.clone());
+                    break;
+                }
+                previous.get_or_insert((
+                    summary.summary(),
+                    plakous_model::is_placeholder_notice_segment(segment, position),
+                ));
+            }
         }
+    }
+    let notice = match native {
+        Some(segment) => segment,
+        None => placeholders_notice_segment(
+            workflow,
+            previous,
+            summarized_turns(source, segments.iter()),
+        )?,
     };
-    let mut filtered = Vec::with_capacity(segments.len().saturating_add(2));
-    let mut existing_in_segments = None;
-    let mut first_replaced_in_segments = None;
-    for (source_index, segment) in segments.into_iter().enumerate() {
-        if is_placeholder_harness_note(&segment) {
-            continue;
-        }
-        if segment.kind() == HistorySegmentKind::Compaction {
-            existing_in_segments = Some(filtered.len());
-        }
-        if first_replaced_source == Some(source_index) {
-            first_replaced_in_segments = Some(filtered.len());
-        }
-        filtered.push(segment);
-    }
-    let mut segments = filtered;
-    if let Some(index) = existing_in_segments {
-        segments[index] = notice.clone();
-    } else {
-        let insert_at = first_replaced_in_segments.map_or(segments.len(), |index| {
-            index.saturating_add(1).min(segments.len())
-        });
-        segments.insert(insert_at, notice.clone());
-    }
-    segments.push(note(source, plan, workflow)?);
     Ok(ResidencySuccessor {
-        history: CanonicalHistory::new(segments)
-            .and_then(|successor| successor.without_invalidated_reasoning(source))
-            .map_err(|_| invalid("image residency successor invalid"))?,
+        history: finish_rewrite(
+            source,
+            segments,
+            first,
+            &notice,
+            Some(note(source, plan, workflow)?),
+        )?,
         notice,
     })
 }

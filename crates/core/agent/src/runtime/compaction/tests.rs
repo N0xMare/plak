@@ -173,47 +173,25 @@ fn fence_base_is_the_tighter_of_window_and_admitted_ceiling() {
 #[test]
 fn should_schedule_mid_turn_compaction_matches_spec_thresholds() {
     let overflow = fixture_overflow();
-    assert!(
-        tool_group_fence_verdict(
-            &ContextStatusKind::WouldOverflow(overflow),
-            None,
-            None,
-            false,
-            0
-        )
-        .is_due()
-    );
-    assert!(
-        tool_group_fence_verdict(
-            &ContextStatusKind::ProtectedOverflow(overflow),
-            None,
-            None,
-            false,
-            0
-        )
-        .is_due()
-    );
-    // The ladder gained the placeholder rung, so protected overflow schedules on
-    // a route with no native facet too; the rung, not the fence, decides what
-    // can actually be done with it.
-    assert!(
-        tool_group_fence_verdict(
-            &ContextStatusKind::ProtectedOverflow(overflow),
-            None,
-            None,
-            false,
-            0
-        )
-        .is_due()
-    );
+    for status in [
+        ContextStatusKind::WouldOverflow(overflow),
+        ContextStatusKind::ProtectedOverflow(overflow),
+    ] {
+        assert!(tool_group_fence_verdict(&status, None, None, false, 0).is_due());
+    }
     let fits = ContextStatusKind::Fits {
         headroom: ContextHeadroom::Shared(QualifiedTokens::Exact(10_000)),
     };
-    assert!(!tool_group_fence_verdict(&fits, None, None, false, 0).is_due());
-    assert!(!tool_group_fence_verdict(&fits, None, None, false, 0).is_due());
-    assert!(!tool_group_fence_verdict(&fits, None, None, false, 0).is_due());
-    assert!(tool_group_fence_verdict(&fits, Some(400_000), Some(400_000), false, 0).is_due());
-    assert!(!tool_group_fence_verdict(&fits, Some(399_000), Some(400_000), false, 0).is_due());
+    for (occupied, trigger, due) in [
+        (None, None, false),
+        (Some(400_000), Some(400_000), true),
+        (Some(399_000), Some(400_000), false),
+    ] {
+        assert_eq!(
+            tool_group_fence_verdict(&fits, occupied, trigger, false, 0).is_due(),
+            due
+        );
+    }
 }
 
 #[test]
@@ -266,15 +244,18 @@ mod placeholders {
         SessionWorkflowId::new([7_u8; 32]).expect("workflow identity")
     }
 
+    fn pass(
+        history: &CanonicalHistory,
+        count: usize,
+        id: SessionWorkflowId,
+    ) -> super::super::placeholder::PlaceholderSuccessor {
+        placeholder_successor(history, &collect_placeholder_candidates(history), count, id)
+            .expect("placeholder pass")
+    }
+
     #[test]
     fn placeholder_notice_pins_reason_neutral_context_and_size_wording() {
-        let successor = placeholder_successor(
-            &fixture(),
-            &collect_placeholder_candidates(&fixture()),
-            1,
-            workflow(),
-        )
-        .expect("successor");
+        let successor = pass(&fixture(), 1, workflow());
         let ContentBlock::Compaction(block) = &successor.notice.items()[0].blocks()[0] else {
             panic!("notice");
         };
@@ -341,13 +322,7 @@ mod placeholders {
                     .expect("segment"),
             )
             .expect("append");
-        let successor = placeholder_successor(
-            &source,
-            &collect_placeholder_candidates(&source),
-            1,
-            workflow(),
-        )
-        .expect("successor");
+        let successor = pass(&source, 1, workflow());
         assert!(
             !successor
                 .history
@@ -471,6 +446,22 @@ mod placeholders {
     }
 
     fn result(entry: u128, call_id: u128, body: &str) -> ConversationItem {
+        result_with(
+            entry,
+            call_id,
+            ToolResultKind::Success,
+            vec![ToolResultPart::Text(
+                TextBlock::new(body, None).expect("text"),
+            )],
+        )
+    }
+
+    fn result_with(
+        entry: u128,
+        call_id: u128,
+        kind: ToolResultKind,
+        parts: Vec<ToolResultPart>,
+    ) -> ConversationItem {
         ConversationItem::new(
             EntryId::try_from(Uuid::from_u128(entry)).expect("entry"),
             Actor::Tool,
@@ -478,10 +469,8 @@ mod placeholders {
                 ToolResultBlock::new(
                     CallId::try_from(Uuid::from_u128(call_id)).expect("call"),
                     ToolExecutionOwner::Local,
-                    ToolResultKind::Success,
-                    vec![ToolResultPart::Text(
-                        TextBlock::new(body, None).expect("text"),
-                    )],
+                    kind,
+                    parts,
                     correlation(),
                 )
                 .expect("result block"),
@@ -595,8 +584,115 @@ mod placeholders {
         .expect("history")
     }
 
-    /// Stage 1 masks only cold results of at least 1 KiB: the ten newest stay
-    /// whole whatever their size, and so does anything under the floor.
+    #[test]
+    fn only_superseded_cold_reads_can_bypass_the_size_floor() {
+        use super::super::placeholder::{OBSERVATION_HOT_TAIL_RESULTS, PlaceholderPass};
+        use ToolResultKind::{Failure, Success};
+        let small = "x".repeat(512);
+        let large = "y".repeat(1024);
+        let clipped = format!("{small}\n\n[Showing lines 1-3. Use offset=4 to continue.]");
+        let short = "z".repeat(128);
+        let calls = [
+            (
+                "read",
+                r#"{"path":"a","offset":5,"limit":6}"#,
+                Success,
+                &small,
+            ),
+            (
+                "read",
+                r#"{"path":"a","offset":5,"limit":7}"#,
+                Success,
+                &small,
+            ),
+            (
+                "read",
+                r#"{"path":"a","offset":1,"limit":9}"#,
+                Success,
+                &small,
+            ),
+            ("read", r#"{"path":"b"}"#, Success, &small),
+            ("read", r#"{"path":"c"}"#, Success, &small),
+            ("read", r#"{"path":"d"}"#, Success, &small),
+            ("read", r#"{"path":"e"}"#, Success, &small),
+            ("read", r#"{"path":"other"}"#, Success, &large),
+            ("read", r#"{"path":"f"}"#, Success, &short),
+            ("read", r#"{"path":"g","limit":4}"#, Success, &small),
+            ("read", r#"{"path":"g","limit":3}"#, Success, &small),
+            ("read", r#"{"path":"g"}"#, Success, &clipped),
+            // The warm tail supplies evidence but is never rewritten.
+            ("read", r#"{"path":"f"}"#, Success, &small),
+            ("read", r#"{"path":"f"}"#, Success, &small),
+            (
+                "read",
+                r#"{"path":"a","offset":2,"limit":9}"#,
+                Success,
+                &small,
+            ),
+            ("edit", r#"{"path":"b"}"#, Success, &small),
+            ("write", r#"{"path":"c"}"#, Success, &small),
+            ("edit", r#"{"path":"d"}"#, Failure, &small),
+            ("read", r#"{"path":"d"}"#, Failure, &small),
+            ("write", r#"{"path":"E"}"#, Success, &small),
+            ("read", r#"{"path":"e","limit":1999}"#, Success, &small),
+            ("read", r#"{"path":"a","offset":20}"#, Success, &large),
+        ];
+        let history = CanonicalHistory::new(
+            (1_u128..)
+                .zip(calls)
+                .map(|(i, (tool, args, kind, body))| {
+                    HistorySegment::new(
+                        HistorySegmentKind::ToolExchange,
+                        vec![
+                            call(2 * i, i, tool, args),
+                            result_with(
+                                2 * i + 1,
+                                i,
+                                kind,
+                                vec![ToolResultPart::Text(
+                                    TextBlock::new(body, None).expect("text"),
+                                )],
+                            ),
+                        ],
+                    )
+                    .expect("exchange")
+                })
+                .collect(),
+        )
+        .expect("history");
+        for (pass, ids) in [
+            (PlaceholderPass::Observation, &[1_u128, 4, 5, 8, 9, 11][..]),
+            (PlaceholderPass::SizeOnlyObservation, &[8][..]),
+        ] {
+            let candidates = pass.candidates(&history);
+            let masked = pass
+                .successor(&history, &candidates, candidates.len(), workflow())
+                .expect("mask")
+                .history;
+            let bodies = placeholder_bodies(&masked);
+            assert_eq!(bodies.len(), ids.len());
+            for (body, id) in bodies.iter().zip(ids) {
+                assert!(
+                    body.contains(&format!(
+                        "call_id: {}",
+                        CallId::try_from(Uuid::from_u128(*id)).expect("id")
+                    )),
+                    "{body}"
+                );
+            }
+            assert_eq!(
+                masked
+                    .segments()
+                    .to_vec()
+                    .last_chunk::<OBSERVATION_HOT_TAIL_RESULTS>(),
+                history
+                    .segments()
+                    .to_vec()
+                    .last_chunk::<OBSERVATION_HOT_TAIL_RESULTS>()
+            );
+        }
+    }
+
     #[test]
     fn observation_masking_keeps_the_hot_tail_and_small_results() {
         use crate::runtime::compaction::placeholder::{
@@ -617,27 +713,15 @@ mod placeholders {
             )
             .expect("image"),
         );
-        let mixed = ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(97)).expect("entry"),
-            Actor::Tool,
-            vec![ContentBlock::ToolResult(
-                ToolResultBlock::new(
-                    CallId::try_from(Uuid::from_u128(499)).expect("call"),
-                    ToolExecutionOwner::Local,
-                    ToolResultKind::Success,
-                    vec![
-                        ToolResultPart::Text(
-                            TextBlock::new("m".repeat(6_000), None).expect("text"),
-                        ),
-                        image.clone(),
-                    ],
-                    correlation(),
-                )
-                .expect("result block"),
-            )],
-            Provenance::ToolExecution,
-        )
-        .expect("result item");
+        let mixed = result_with(
+            97,
+            499,
+            ToolResultKind::Success,
+            vec![
+                ToolResultPart::Text(TextBlock::new("m".repeat(6_000), None).expect("text")),
+                image.clone(),
+            ],
+        );
         let mut segments = vec![
             HistorySegment::new(HistorySegmentKind::RecentIntent, vec![user(1, "read them")])
                 .expect("intent"),
@@ -906,7 +990,7 @@ mod placeholders {
     #[test]
     fn portable_summary_precedes_tool_elision_but_keeps_the_closed_result_order() {
         use crate::runtime::compaction::placeholder::{
-            collect_compaction_reduction_candidates, replace_compaction_result_body,
+            collect_compaction_reduction_candidates, replace_compaction_results,
         };
         use crate::runtime::compaction::request::{
             harness_compaction_input_at_depth, portable_compaction_history,
@@ -949,7 +1033,7 @@ mod placeholders {
                 .expect("full input");
         let candidates = collect_compaction_reduction_candidates(&cut);
         let second_only =
-            replace_compaction_result_body(full.history(), &candidates[1]).expect("second only");
+            replace_compaction_results(full.history(), &candidates[1..2]).expect("second only");
         let skipped = ConversationView::from_shared(
             portable_compaction_history(&second_only).expect("portable non-prefix input"),
             WorkingProjection::default(),
@@ -964,7 +1048,7 @@ mod placeholders {
     #[test]
     fn summary_reduction_validation_rejects_non_prefix_and_tampered_inputs() {
         use crate::runtime::compaction::placeholder::{
-            collect_compaction_reduction_candidates, replace_compaction_result_body,
+            collect_compaction_reduction_candidates, replace_compaction_results,
         };
         use crate::runtime::compaction::request::{
             harness_compaction_input, harness_compaction_input_at_depth,
@@ -976,7 +1060,7 @@ mod placeholders {
             .expect("R0");
         let candidates = collect_compaction_reduction_candidates(&cut);
         let subset = ConversationView::from_shared(
-            replace_compaction_result_body(zero.history(), &candidates[1]).expect("second only"),
+            replace_compaction_results(zero.history(), &candidates[1..2]).expect("second only"),
             WorkingProjection::default(),
         );
         assert_eq!(
@@ -1085,7 +1169,7 @@ mod placeholders {
     #[test]
     fn summary_reductions_include_older_turns_and_skip_existing_placeholders() {
         use crate::runtime::compaction::placeholder::{
-            collect_compaction_reduction_candidates, replace_compaction_result_body,
+            collect_compaction_reduction_candidates, replace_compaction_results,
         };
         use crate::runtime::compaction::request::{
             harness_compaction_input_at_depth, harness_compaction_reduction_count,
@@ -1127,7 +1211,7 @@ mod placeholders {
         // The cut's summary positions are the original source positions in
         // this older-turn-only shape, so rewrite the first source result.
         let candidates = collect_compaction_reduction_candidates(&cut);
-        let history = replace_compaction_result_body(&history, &candidates[0])
+        let history = replace_compaction_results(&history, &candidates[..1])
             .expect("already replaced source");
         let source = ConversationView::from_shared(history, WorkingProjection::default());
         let plan = ContextHistoryPlan::new(&source).expect("plan");
@@ -1191,14 +1275,7 @@ mod placeholders {
         assert_eq!(indexes(&unanswered), vec![1, 2]);
         assert_eq!(indexes(&answered), vec![1, 2, 3]);
         // A harness note after the batch is not a model round: still unanswered.
-        let noted = placeholder_successor(
-            &unanswered,
-            &collect_placeholder_candidates(&unanswered),
-            2,
-            workflow(),
-        )
-        .expect("successor")
-        .history;
+        let noted = pass(&unanswered, 2, workflow()).history;
         assert_eq!(
             collect_placeholder_candidates(&noted),
             [] as [PlaceholderCandidate; 0]
@@ -1222,13 +1299,7 @@ mod placeholders {
             .expect("fresh exchange"),
         ])
         .expect("history");
-        let successor = placeholder_successor(
-            &history,
-            &collect_placeholder_candidates(&history),
-            1,
-            workflow(),
-        )
-        .expect("successor");
+        let successor = pass(&history, 1, workflow());
         assert!(
             successor.history.retained_bytes_upper_bound() > history.retained_bytes_upper_bound(),
             "the placeholder and notices cost more than the two-byte result"
@@ -1238,9 +1309,7 @@ mod placeholders {
     #[test]
     fn placeholders_keeps_every_call_and_result_paired_and_only_replaces_the_body() {
         let history = fixture();
-        let candidates = collect_placeholder_candidates(&history);
-        let successor =
-            placeholder_successor(&history, &candidates, 1, workflow()).expect("successor");
+        let successor = pass(&history, 1, workflow());
         // Four source segments, the notice placed immediately after the first
         // replaced exchange (index 2, leaving position 0 intact), and the
         // harness note at the tail.
@@ -1390,10 +1459,7 @@ mod placeholders {
             .expect("current batch"),
         ])
         .expect("history");
-
-        let candidates = collect_placeholder_candidates(&history);
-        let successor =
-            placeholder_successor(&history, &candidates, 1, workflow()).expect("successor");
+        let successor = pass(&history, 1, workflow());
         assert_eq!(
             successor.history.segments()[0],
             history.segments()[0],
@@ -1427,8 +1493,7 @@ mod placeholders {
     #[test]
     fn a_second_pass_skips_bodies_already_replaced() {
         let history = fixture();
-        let candidates = collect_placeholder_candidates(&history);
-        let first = placeholder_successor(&history, &candidates, 1, workflow()).expect("successor");
+        let first = pass(&history, 1, workflow());
         let next = collect_placeholder_candidates(&first.history);
         assert_eq!(
             next.len(),
@@ -1450,9 +1515,7 @@ mod placeholders {
     #[test]
     fn the_placeholder_names_the_tool_and_the_arguments_the_model_sent() {
         let history = fixture();
-        let candidates = collect_placeholder_candidates(&history);
-        let successor =
-            placeholder_successor(&history, &candidates, 2, workflow()).expect("successor");
+        let successor = pass(&history, 2, workflow());
         let bodies = placeholder_bodies(&successor.history);
         assert_eq!(bodies.len(), 2);
 
@@ -1461,11 +1524,11 @@ mod placeholders {
             bodies[0],
             format!(
                 "{REPLACED_TOOL_RESULT_MARKER}\nThis is not the tool's output. The output of this \
-                 call was removed from the conversation to fit the context window; it is no \
-                 longer available to you here.\ntool: read_file\narguments: \
-                 {{\"path\":\"a.txt\",\"offset\":0,\"limit\":200}}\ncall_id: {}\n\
-                 removed_bytes: 4000\nIf you still need this content, call read_file again with \
-                 the same arguments. Do not guess or reconstruct what it said.",
+             call was removed from the conversation to fit the context window; it is no \
+             longer available to you here.\ntool: read_file\narguments: \
+             {{\"path\":\"a.txt\",\"offset\":0,\"limit\":200}}\ncall_id: {}\n\
+             removed_bytes: 4000\nIf you still need this content, call read_file again with \
+             the same arguments. Do not guess or reconstruct what it said.",
                 CallId::try_from(Uuid::from_u128(20)).expect("call")
             )
         );
@@ -1512,9 +1575,7 @@ mod placeholders {
             .expect("current batch"),
         ])
         .expect("history");
-        let candidates = collect_placeholder_candidates(&history);
-        let successor =
-            placeholder_successor(&history, &candidates, 1, workflow()).expect("successor");
+        let successor = pass(&history, 1, workflow());
         let body = &placeholder_bodies(&successor.history)[0];
         assert!(body.contains('…'), "over-long arguments are truncated");
         assert!(
@@ -1528,13 +1589,7 @@ mod placeholders {
     #[test]
     fn each_pass_leaves_exactly_one_harness_note_naming_what_it_removed() {
         let history = fixture();
-        let first = placeholder_successor(
-            &history,
-            &collect_placeholder_candidates(&history),
-            1,
-            workflow(),
-        )
-        .expect("first pass");
+        let first = pass(&history, 1, workflow());
         let notes = harness_notes(&first.history);
         assert_eq!(notes.len(), 1, "exactly one note per pass");
         assert!(notes[0].contains("read_file"));
@@ -1553,13 +1608,11 @@ mod placeholders {
         assert_eq!(last.kind(), HistorySegmentKind::Steering);
 
         // A second pass supersedes the first note rather than stacking.
-        let second = placeholder_successor(
+        let second = pass(
             &first.history,
-            &collect_placeholder_candidates(&first.history),
             1,
             SessionWorkflowId::new([9_u8; 32]).expect("workflow"),
-        )
-        .expect("second pass");
+        );
         let notes = harness_notes(&second.history);
         assert_eq!(notes.len(), 1, "the stale note is replaced, not stacked");
         assert!(
@@ -1578,20 +1631,12 @@ mod placeholders {
     #[test]
     fn a_second_pass_keeps_exactly_one_compaction_segment() {
         let history = fixture();
-        let first = placeholder_successor(
-            &history,
-            &collect_placeholder_candidates(&history),
-            1,
-            workflow(),
-        )
-        .expect("first pass");
-        let second = placeholder_successor(
+        let first = pass(&history, 1, workflow());
+        let second = pass(
             &first.history,
-            &collect_placeholder_candidates(&first.history),
             1,
             SessionWorkflowId::new([9_u8; 32]).expect("second workflow"),
-        )
-        .expect("second pass");
+        );
         assert_eq!(
             compaction_segments(&second.history),
             1,
@@ -1674,13 +1719,7 @@ mod placeholders {
     #[test]
     fn the_harness_note_is_instruction_provenance_in_a_steering_segment() {
         let history = fixture();
-        let successor = placeholder_successor(
-            &history,
-            &collect_placeholder_candidates(&history),
-            1,
-            workflow(),
-        )
-        .expect("successor");
+        let successor = pass(&history, 1, workflow());
         let segments = successor.history.segments();
         let note = segments
             .get(segments.len().saturating_sub(1))
@@ -1720,13 +1759,7 @@ mod placeholders {
     fn the_harness_note_does_not_move_the_turn_boundary() {
         let history = fixture();
         let before = collect_placeholder_candidates(&history).len();
-        let successor = placeholder_successor(
-            &history,
-            &collect_placeholder_candidates(&history),
-            1,
-            workflow(),
-        )
-        .expect("successor");
+        let successor = pass(&history, 1, workflow());
         let after = collect_placeholder_candidates(&successor.history).len();
         assert_eq!(
             after,
@@ -1772,9 +1805,7 @@ mod placeholders {
                 .collect(),
         )
         .expect("folded history");
-        let candidates = collect_placeholder_candidates(&folded);
-        let successor =
-            placeholder_successor(&folded, &candidates, 1, workflow()).expect("successor");
+        let successor = pass(&folded, 1, workflow());
         assert_eq!(compaction_segments(&successor.history), 1);
         assert_eq!(
             successor.history.segments().len(),
@@ -1792,9 +1823,7 @@ mod placeholders {
     #[test]
     fn selection_evidence_spans_exactly_the_touched_segments() {
         let history = fixture();
-        let candidates = collect_placeholder_candidates(&history);
-        let successor =
-            placeholder_successor(&history, &candidates, 2, workflow()).expect("successor");
+        let successor = pass(&history, 2, workflow());
         assert_eq!(successor.selected_start, 1);
         assert_eq!(successor.selected_end, 3);
         assert_eq!(successor.replaced_results, 2);
