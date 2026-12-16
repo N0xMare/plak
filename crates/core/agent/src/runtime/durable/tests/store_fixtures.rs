@@ -246,31 +246,12 @@ impl TestCreateStore {
         self.lose_commit_ack_on.store(call, Ordering::Release);
     }
 
-    pub(super) fn force_recover_commit_not_found(&self) {
-        self.force_recover_commit_not_found
-            .store(true, Ordering::Release);
-    }
-
     pub(super) fn hang_release_on(&self, call: usize) {
         self.hang_release_on.store(call, Ordering::Release);
     }
 
     /// Makes every renewal extend the active lease, exactly as the release
     /// stores do, and hold inside the store until [`Self::renew_gate`] fires.
-    pub(super) fn extend_lease_on_renew(&self) {
-        self.extend_lease_on_renew.store(true, Ordering::Release);
-    }
-
-    /// Fires once a gated renewal has entered the store.
-    pub(super) fn renew_started(&self) -> Arc<Notify> {
-        Arc::clone(&self.renew_started)
-    }
-
-    /// Releases a gated renewal that is holding inside the store.
-    pub(super) fn renew_gate(&self) -> Arc<Notify> {
-        Arc::clone(&self.renew_gate)
-    }
-
     pub(super) fn active_lease(&self) -> Option<BranchLease> {
         lock_mutex(&self.state).active_lease.clone()
     }
@@ -300,17 +281,6 @@ impl TestCreateStore {
             .store(true, Ordering::Release);
     }
 
-    pub(super) fn block_after_promoted_hosted_skipping(&self, skip: usize) {
-        self.skip_promoted_hosted.store(skip, Ordering::Release);
-        self.block_after_promoted_hosted
-            .store(true, Ordering::Release);
-    }
-
-    pub(super) fn block_after_resolved_hosted_decision(&self) {
-        self.block_after_resolved_hosted_decision
-            .store(true, Ordering::Release);
-    }
-
     pub(super) fn block_after_hosted_effect_count(&self, completed: usize) {
         self.block_after_hosted_effect_count
             .store(completed.saturating_add(1), Ordering::Release);
@@ -319,11 +289,6 @@ impl TestCreateStore {
     pub(super) fn resume_commits(&self) {
         self.commits_halted.store(false, Ordering::Release);
         self.commits_blocked.store(false, Ordering::Release);
-    }
-
-    pub(super) fn fail_atomic_queued_cancel(&self) {
-        self.fail_atomic_queued_cancel
-            .store(true, Ordering::Release);
     }
 
     pub(super) fn fail_quiescent_terminal(&self) {

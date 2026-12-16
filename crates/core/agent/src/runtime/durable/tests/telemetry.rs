@@ -250,30 +250,6 @@ async fn driver_cleanup_emits_each_phase_timing() -> TestResult {
     }
     Ok(())
 }
-
-fn durability_telemetry_groups(
-    observations: &[TelemetryObservation],
-) -> Vec<(
-    Vec<(DurabilityAttemptKind, DurabilityAttemptOutcome)>,
-    TelemetryTerminalStatus,
-)> {
-    let mut groups = Vec::new();
-    let mut attempts = Vec::new();
-    for observation in observations {
-        match observation.kind() {
-            TelemetryObservationKind::DurabilityAttemptFinished {
-                attempt, outcome, ..
-            } => attempts.push((attempt, outcome)),
-            TelemetryObservationKind::DurabilityFinished { status, .. } => {
-                groups.push((attempts.clone(), status));
-                attempts.clear();
-            }
-            _ => {}
-        }
-    }
-    groups
-}
-
 pub(super) async fn telemetry_durability_test_agent(
     store: Arc<TestCreateStore>,
     telemetry: Arc<TelemetryEmitter>,
@@ -291,93 +267,6 @@ pub(super) async fn telemetry_durability_test_agent(
             durable_artifact_test_builder(workspace, model).telemetry(telemetry),
         )
         .await?)
-}
-
-#[tokio::test]
-async fn runtime_telemetry_durability_recovers_lost_commit_ack() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = Arc::new(TestCreateStore::default());
-    let sink = Arc::new(RecordingTelemetrySink {
-        observations: Mutex::new(Vec::new()),
-    });
-    let telemetry = Arc::new(TelemetryEmitter::enabled(sink.clone()));
-    let agent =
-        telemetry_durability_test_agent(Arc::clone(&store), telemetry, Arc::clone(&workspace))
-            .await?;
-    let commits_before = store.commit_calls.load(Ordering::Acquire);
-    store.lose_commit_ack_on(commits_before.saturating_add(1));
-    let result = agent.prompt("durability recovery").await?.result().await?;
-    assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-    {
-        let observations = lock_mutex(&sink.observations);
-        let groups = durability_telemetry_groups(&observations);
-        assert!(
-            groups.iter().any(|(attempts, status)| {
-                attempts
-                    == &[
-                        (
-                            DurabilityAttemptKind::InitialCommit,
-                            DurabilityAttemptOutcome::Failed,
-                        ),
-                        (
-                            DurabilityAttemptKind::InitialAcknowledgementRecovery,
-                            DurabilityAttemptOutcome::RecoveredAcknowledgement,
-                        ),
-                    ]
-                    && *status == TelemetryTerminalStatus::Completed
-            }),
-            "missing lost-ack recovery durability telemetry group: {groups:?}"
-        );
-    }
-    agent.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn runtime_telemetry_durability_fails_when_recovery_misses() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = Arc::new(TestCreateStore::default());
-    let sink = Arc::new(RecordingTelemetrySink {
-        observations: Mutex::new(Vec::new()),
-    });
-    let telemetry = Arc::new(TelemetryEmitter::enabled(sink.clone()));
-    let agent =
-        telemetry_durability_test_agent(Arc::clone(&store), telemetry, Arc::clone(&workspace))
-            .await?;
-    let commits_before = store.commit_calls.load(Ordering::Acquire);
-    store.lose_commit_ack_on(commits_before.saturating_add(1));
-    store.force_recover_commit_not_found();
-    if let Ok(turn) = agent.prompt("durability failure").await {
-        assert!(
-            turn.result().await.is_err(),
-            "lost acknowledgement with missing recovery must not settle"
-        );
-    }
-    {
-        let observations = lock_mutex(&sink.observations);
-        let groups = durability_telemetry_groups(&observations);
-        assert!(
-            groups.iter().any(|(attempts, status)| {
-                attempts
-                    == &[
-                        (
-                            DurabilityAttemptKind::InitialCommit,
-                            DurabilityAttemptOutcome::Failed,
-                        ),
-                        (
-                            DurabilityAttemptKind::InitialAcknowledgementRecovery,
-                            DurabilityAttemptOutcome::Failed,
-                        ),
-                    ]
-                    && *status == TelemetryTerminalStatus::Failed
-            }),
-            "missing failed recovery durability telemetry group: {groups:?}"
-        );
-    }
-    agent.shutdown().await?;
-    Ok(())
 }
 
 #[tokio::test]

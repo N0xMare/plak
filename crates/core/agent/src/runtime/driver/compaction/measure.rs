@@ -1,6 +1,6 @@
 //! Measuring a compaction source and its candidate successors.
 
-use super::{CompactionAttempt, CompactionDetail, CompactionFitBasis, MeasuredSource};
+use super::{CompactionAttempt, CompactionDetail, MeasuredSource};
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::fold::compact_diagnostic;
 use crate::runtime::compaction::record::compaction_attempt_id;
@@ -51,11 +51,6 @@ impl Driver {
         )?;
         let native =
             native_allowed && native_compaction_facet_enrolled(&runtime.provider_configuration);
-        committed_detail.rung = Some(if native {
-            "native facet"
-        } else {
-            "harness summary"
-        });
         let scheduled_pending_qualified = if request.reason == AgentCompactionReason::Scheduled
             && let Some(qualification_request) = qualification_request
         {
@@ -63,7 +58,6 @@ impl Driver {
                 .measure_compaction_projection(
                     runtime,
                     qualification_request,
-                    CompactionFitBasis::ActiveHead,
                     None,
                     runtime.clock.now(),
                 )
@@ -75,13 +69,7 @@ impl Driver {
             false
         };
         let measured = self
-            .measure_compaction_projection(
-                runtime,
-                source_request,
-                CompactionFitBasis::ActiveHead,
-                None,
-                runtime.clock.now(),
-            )
+            .measure_compaction_projection(runtime, source_request, None, runtime.clock.now())
             .await;
         let (before, occupancy_before, fits) = match measured {
             Ok((source_status, before)) => (
@@ -113,6 +101,14 @@ impl Driver {
                 )));
             }
         };
+        // The native endpoint needs the whole projection. Select the sealed
+        // summary up front when that projection already exceeds the window.
+        let native = native && fits;
+        committed_detail.rung = Some(if native {
+            "native facet"
+        } else {
+            "harness summary"
+        });
         *measured_source_tokens = Some(before.input_tokens());
         let harness_plan = checkpoint
             .manifest()
@@ -232,30 +228,22 @@ impl Driver {
         ) else {
             return false;
         };
-        self.measure_compaction_projection(
-            runtime,
-            request,
-            CompactionFitBasis::OfflineSuccessor,
-            Some(affinity),
-            runtime.clock.now(),
-        )
-        .await
-        .is_ok_and(|(status, _)| !matches!(status.kind(), ContextStatusKind::Fits { .. }))
+        self.measure_compaction_projection(runtime, request, Some(affinity), runtime.clock.now())
+            .await
+            .is_ok_and(|(status, _)| !matches!(status.kind(), ContextStatusKind::Fits { .. }))
     }
 
     pub(in crate::runtime::driver) async fn measure_compaction_projection(
         &mut self,
         runtime: &ExactCompactionRuntime,
         request: ModelRequest,
-        basis: CompactionFitBasis,
-        explicit_affinity: Option<ModelCacheAffinity>,
+        successor_affinity: Option<ModelCacheAffinity>,
         prepared_at: Timestamp,
     ) -> Result<(ContextStatus, ContextEvaluationAudit), AgentError> {
         self.measure_compaction_projection_with_wire_digest(
             runtime,
             request,
-            basis,
-            explicit_affinity,
+            successor_affinity,
             prepared_at,
         )
         .await
@@ -266,8 +254,7 @@ impl Driver {
         &mut self,
         runtime: &ExactCompactionRuntime,
         request: ModelRequest,
-        basis: CompactionFitBasis,
-        explicit_affinity: Option<ModelCacheAffinity>,
+        successor_affinity: Option<ModelCacheAffinity>,
         prepared_at: Timestamp,
     ) -> Result<(ContextStatus, ContextEvaluationAudit, Option<Digest>), AgentError> {
         let descriptor = runtime
@@ -298,35 +285,21 @@ impl Driver {
         let mut context = self.with_completed_history_prefix(
             &plan,
             ModelPreparationContext::new(authority, prepared_at).with_request_anchor(
-                if basis == CompactionFitBasis::OfflineSuccessor {
+                if successor_affinity.is_some() {
                     None
                 } else {
                     self.request_anchor.clone()
                 },
             ),
         );
-        if basis == CompactionFitBasis::ActiveHead {
+        if let Some(affinity) = successor_affinity {
+            context = context.with_cache_affinity(affinity);
+        } else {
             context = self.with_previous_response_metadata(&plan, context)?;
             let (artifact, affinity) = self.active_model_preparation_state()?;
             context = context.with_cache_affinity(affinity);
             if let Some(artifact) = artifact {
                 context = context.with_active_family_artifact(artifact);
-            }
-        } else {
-            if matches!(
-                basis,
-                CompactionFitBasis::PaidFoldInput | CompactionFitBasis::NativeFoldInput
-            ) {
-                context = context.with_required_input_bound();
-            }
-            if basis == CompactionFitBasis::NativeFoldInput {
-                let (artifact, _) = self.active_model_preparation_state()?;
-                if let Some(artifact) = artifact {
-                    context = context.with_active_family_artifact(artifact);
-                }
-            }
-            if let Some(affinity) = explicit_affinity {
-                context = context.with_cache_affinity(affinity);
             }
         }
         let mut wire_digest = None;

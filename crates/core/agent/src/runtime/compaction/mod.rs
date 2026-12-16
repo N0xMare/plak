@@ -34,12 +34,6 @@ const NATIVE_COMPACTION_NAMESPACE: &str = "plakous.compaction";
 
 const NATIVE_COMPACTION_TRIGGER_V1: &str = "native_responses_trigger_v1";
 
-/// Placeholder successor must land at or below this percent of the window so
-/// the next tool group cannot immediately re-trigger. Grok Build's compact is
-/// a full-replace summary (thousands of tokens); this is the unpaid rung's
-/// equivalent of "dramatically reduce" without inventing a second fold.
-pub(in crate::runtime) const PLACEHOLDER_LANDING_PERCENT: u8 = 50;
-
 #[derive(Clone, Copy)]
 pub(in crate::runtime) struct DurableCompactionIdentity {
     pub(in crate::runtime) source: DurableSessionAddress,
@@ -174,9 +168,7 @@ pub(in crate::runtime) enum FenceTrigger {
     ProviderOverflow,
     /// Exhausted observation capacity.
     CapacityPressure,
-    /// The committed segment count alone. Placeholder and replay-omission
-    /// successors keep every segment, so only a fold or native successor
-    /// relieves it.
+    /// Masking keeps every segment, so segment pressure requires a summary.
     SegmentPressure,
 }
 

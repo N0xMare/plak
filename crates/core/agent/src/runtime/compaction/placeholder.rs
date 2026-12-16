@@ -1,35 +1,13 @@
-//! Offline replacement of tool-result bodies with placeholders.
-//!
-//! Two passes use it. [`PlaceholderPass::Observation`] is Stage 1 of every
-//! automatic compaction: at the trigger, before any paid rung, it masks cold
-//! tool outputs across the whole history and stops there when that lands
-//! occupancy at or below [`OBSERVATION_MASK_TARGET_PERCENT`] of the trigger.
-//! It fires only at that batched boundary, never per tool call, so the prompt
-//! cache prefix breaks at most once per compaction. [`PlaceholderPass::Rescue`]
-//! is the last rung below the provider-native facet and the semantic fold: the
-//! single-turn shape where the latest user intent and its whole causal tail are
-//! the entire session.
-//!
-//! The transformation is deterministic and offline: no model call, no paid
-//! dispatch. Oldest completed tool results lose their bodies first; each
-//! call-and-result group stays whole and paired, and only the result body is
-//! replaced by a bounded placeholder naming the tool, the arguments, the call
-//! id, the original size in bytes and how to read the original back. A
-//! placeholder-only pass never changes user intent, assistant text or committed
-//! compaction outputs. Native reasoning invalidated by the rewritten prefix is
-//! omitted, never flattened into text.
-//! An explicitly authorized portable pass also records replay loss with a
-//! steering note and the full source range. The history's sole compaction
-//! segment records the pass, rather than leaving a silent deletion.
+//! Cold observation masking and single-result overflow clipping.
 
 use crate::runtime::compaction::record::compaction_uuid;
 use crate::runtime::driver::turn_position::summarized_turns;
 use crate::{AgentError, AgentErrorKind, SessionWorkflowId};
 use plakous_model::{
     Actor, CallId, CanonicalHistory, CompactionBlock, ContentBlock, ConversationItem, EntryId,
-    HistorySegment, HistorySegmentKind, PLACEHOLDER_NOTICE_LINE, Provenance, SemanticCompactionCut,
-    SummarizedTurns, TextBlock, ToolCallBlock, ToolCallState, ToolExecutionOwner, ToolName,
-    ToolResultBlock, ToolResultKind, ToolResultPart,
+    HistorySegment, HistorySegmentKind, PLACEHOLDER_NOTICE_LINE, Provenance, SummarizedTurns,
+    TextBlock, ToolCallBlock, ToolCallState, ToolExecutionOwner, ToolName, ToolResultBlock,
+    ToolResultKind, ToolResultPart,
 };
 use plakous_tools::{EDIT_CAPABILITY_NAME, READ_CAPABILITY_NAME, WRITE_CAPABILITY_NAME};
 use std::collections::BTreeMap;
@@ -57,8 +35,8 @@ pub(in crate::runtime) enum PlaceholderPass {
     Observation,
     /// Replay only: earlier receipts skipped every result below the size floor.
     SizeOnlyObservation,
-    /// The last rung: the current turn's consumed results, with a harness note.
-    Rescue,
+    /// Clip one oversized, consumed result from the current turn.
+    OverflowClip,
 }
 
 impl PlaceholderPass {
@@ -72,7 +50,12 @@ impl PlaceholderPass {
             Self::SizeOnlyObservation => {
                 collect_from(history, 0, current_round_batch(history), self)
             }
-            Self::Rescue => collect_placeholder_candidates(history),
+            Self::OverflowClip => collect_placeholder_candidates(history)
+                .into_iter()
+                .filter(|candidate| candidate.bytes >= OBSERVATION_MASK_MIN_BYTES)
+                .max_by_key(|candidate| candidate.bytes)
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -85,23 +68,6 @@ impl PlaceholderPass {
         workflow_id: SessionWorkflowId,
     ) -> Result<PlaceholderSuccessor, AgentError> {
         pass_successor(history, candidates, count, workflow_id, self)
-    }
-
-    pub(in crate::runtime) fn project(
-        self,
-        source: &CanonicalHistory,
-        input: &CanonicalHistory,
-        candidates: &[PlaceholderCandidate],
-        count: usize,
-        workflow_id: SessionWorkflowId,
-    ) -> Result<PlaceholderSuccessor, AgentError> {
-        if count == 0 {
-            replay_omission_successor(source, input, workflow_id)
-        } else if input.identity() != source.identity() {
-            portable_placeholder_successor(source, input, candidates, count, workflow_id)
-        } else {
-            self.successor(input, candidates, count, workflow_id)
-        }
     }
 }
 
@@ -148,20 +114,14 @@ pub(in crate::runtime) struct PlaceholderSuccessor {
     pub(in crate::runtime) replaced_bytes: u64,
 }
 
-fn tool_result_part_bytes(part: &ToolResultPart) -> u64 {
-    match part {
-        ToolResultPart::Text(text) => u64::try_from(text.text().len()).unwrap_or(u64::MAX),
-        other => serde_json::to_vec(other)
-            .map_or(0, |bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
-    }
-}
-
-fn tool_result_bytes(result: &ToolResultBlock) -> u64 {
+fn text_bytes(result: &ToolResultBlock) -> Option<u64> {
     result
         .parts()
         .iter()
-        .map(tool_result_part_bytes)
-        .fold(0, u64::saturating_add)
+        .try_fold(0_u64, |bytes, part| match part {
+            ToolResultPart::Text(text) => bytes.checked_add(u64::try_from(text.text().len()).ok()?),
+            _ => None,
+        })
 }
 
 fn already_replaced(result: &ToolResultBlock) -> bool {
@@ -220,7 +180,7 @@ pub(in crate::runtime) fn collect_placeholder_candidates(
         history,
         latest_intent(history).unwrap_or(0),
         current_round_batch(history),
-        PlaceholderPass::Rescue,
+        PlaceholderPass::OverflowClip,
     )
 }
 
@@ -334,29 +294,6 @@ fn superseded_read<'a>(
     false
 }
 
-/// Summary-only elision uses the sealed selection, not the current-turn
-/// placeholder rung. The newest batch is already retained by the planner;
-/// neither the prior summary nor a copied latest intent is selected here.
-pub(super) fn collect_compaction_reduction_candidates(
-    cut: &SemanticCompactionCut,
-) -> Vec<PlaceholderCandidate> {
-    let history = cut.summary_input().history();
-    let selected: std::collections::BTreeSet<_> = cut
-        .selected_segments()
-        .iter()
-        .map(|segment| segment.identity().identity_bytes())
-        .collect();
-    collect_from(history, 0, None, PlaceholderPass::Rescue)
-        .into_iter()
-        .filter(|candidate| {
-            history
-                .segments()
-                .get(candidate.segment_index)
-                .is_some_and(|segment| selected.contains(&segment.identity().identity_bytes()))
-        })
-        .collect()
-}
-
 fn collect_from(
     history: &CanonicalHistory,
     start: usize,
@@ -373,7 +310,7 @@ fn collect_from(
             _ => None,
         })
         .collect();
-    let observation = pass != PlaceholderPass::Rescue;
+    let observation = pass != PlaceholderPass::OverflowClip;
     let mut later = BTreeMap::new();
     let mut seen = 0;
     let mut candidates = Vec::new();
@@ -393,15 +330,12 @@ fn collect_from(
                     continue;
                 };
                 seen += 1;
-                if already_replaced(result)
-                    || (observation
-                        && !result
-                            .parts()
-                            .iter()
-                            .all(|part| matches!(part, ToolResultPart::Text(_))))
-                {
+                if already_replaced(result) {
                     continue;
                 }
+                let Some(bytes) = text_bytes(result) else {
+                    continue;
+                };
                 let call = calls.get(&result.call_id()).copied();
                 let superseded = pass == PlaceholderPass::Observation
                     && call.is_some_and(|call| superseded_read(&mut later, call, result));
@@ -410,7 +344,6 @@ fn collect_from(
                 {
                     continue;
                 }
-                let bytes = tool_result_bytes(result);
                 if observation && !superseded && bytes < OBSERVATION_MASK_MIN_BYTES {
                     continue;
                 }
@@ -470,8 +403,7 @@ pub(super) fn bounded_arguments(arguments: &str) -> String {
 /// reads as a fact about the conversation.
 ///
 /// Stage 1 adds where a host may keep the original: by call id, through
-/// session history tools, which only some agents have. The rescue and summary
-/// reduction wording is unchanged, so their receipts replay exactly.
+/// session history tools, which only some agents have.
 fn placeholder_body(candidate: &PlaceholderCandidate) -> String {
     let (call_id, bytes) = (candidate.call_id, candidate.bytes);
     if candidate.observation && bytes < OBSERVATION_MASK_MIN_BYTES {
@@ -547,14 +479,31 @@ fn replace_result_body(
         .map_err(|_| invalid("replaced tool-result item is invalid"))
 }
 
-/// Body rewrite only: no steering, notice, or canonical publication. Positions
-/// remain stable so source-derived candidates can be applied incrementally.
-pub(super) fn replace_compaction_results(
-    history: &CanonicalHistory,
-    selected: &[PlaceholderCandidate],
+/// Only the sealed summary range can be clipped. Retained groups must stay exact.
+pub(super) fn clip_summary_input(
+    cut: &plakous_model::SemanticCompactionCut,
 ) -> Result<CanonicalHistory, AgentError> {
-    let segments = rewrite_results(history, selected)?;
-    CanonicalHistory::new(segments).map_err(|_| invalid("summary reduction history is invalid"))
+    let history = cut.summary_input().history();
+    let selected: std::collections::BTreeSet<_> = cut
+        .selected_segments()
+        .iter()
+        .map(|segment| segment.identity().identity_bytes())
+        .collect();
+    let largest = collect_from(history, 0, None, PlaceholderPass::OverflowClip)
+        .into_iter()
+        .filter(|candidate| {
+            candidate.bytes >= OBSERVATION_MASK_MIN_BYTES
+                && history
+                    .segments()
+                    .get(candidate.segment_index)
+                    .is_some_and(|segment| selected.contains(&segment.identity().identity_bytes()))
+        })
+        .max_by_key(|candidate| candidate.bytes);
+    let Some(candidate) = largest else {
+        return Ok(history.clone());
+    };
+    CanonicalHistory::new(rewrite_results(history, &[candidate])?)
+        .map_err(|_| invalid("clipped summary input is invalid"))
 }
 
 fn rewrite_results(
@@ -652,9 +601,7 @@ pub(super) fn placeholders_notice_segment(
 /// native compaction item would silently drop ciphertext the family contract
 /// requires to be replayed byte-exactly — and prepending a second segment
 /// instead would make the history unplannable. Failing closed is the only
-/// correct answer. The rescue rung never meets one, since a route with the
-/// native facet takes the facet branch first; Stage 1 does, and then publishes
-/// nothing and leaves the paid rungs to run.
+/// correct answer. Stage 1 then publishes nothing and leaves the native item intact.
 fn existing_compaction_summary(
     history: &CanonicalHistory,
 ) -> Result<Option<(&str, bool)>, AgentError> {
@@ -791,6 +738,7 @@ pub(crate) fn harness_note_segment(
 /// earlier prompt prefix cache and native reasoning survive untouched. A second
 /// compaction segment would make the whole history unplannable, so the rung
 /// would work exactly once.
+#[cfg(test)]
 pub(in crate::runtime) fn placeholder_successor(
     history: &CanonicalHistory,
     candidates: &[PlaceholderCandidate],
@@ -802,11 +750,11 @@ pub(in crate::runtime) fn placeholder_successor(
         candidates,
         count,
         workflow_id,
-        PlaceholderPass::Rescue,
+        PlaceholderPass::OverflowClip,
     )
 }
 
-/// [`placeholder_successor`] for either pass. Only the rescue pass leaves a
+/// [`placeholder_successor`] for either pass. Only overflow clipping leaves a
 /// harness note: Stage 1 masks cold results at a scheduled boundary, and each
 /// placeholder already says how to read its original back.
 fn pass_successor(
@@ -830,7 +778,7 @@ fn pass_successor(
         existing_compaction_summary(history)?,
         summarized_turns(history, segments.iter()),
     )?;
-    let note = (pass == PlaceholderPass::Rescue)
+    let note = (pass == PlaceholderPass::OverflowClip)
         .then(|| placeholders_harness_note_segment(workflow_id, selected))
         .transpose()?;
     let start = first.segment_index();
@@ -872,101 +820,4 @@ pub(super) fn finish_rewrite(
     CanonicalHistory::new(segments)
         .and_then(|h| h.without_invalidated_reasoning(source))
         .map_err(|_| invalid("invalid rewritten history"))
-}
-
-pub(in crate::runtime) fn replay_omission_successor(
-    source: &CanonicalHistory,
-    history: &CanonicalHistory,
-    workflow_id: SessionWorkflowId,
-) -> Result<PlaceholderSuccessor, AgentError> {
-    if source.identity() == history.identity() {
-        return Err(invalid(
-            "replay omission requires a distinct portable history",
-        ));
-    }
-    let mut segments = history.segments().to_vec();
-    let existing = segments
-        .iter()
-        .position(|segment| segment.kind() == HistorySegmentKind::Compaction);
-    // An existing native compaction item remains byte-exact. The steering note
-    // and offline provenance describe this pass without altering its ciphertext.
-    let notice = if let Some(index) = existing {
-        segments[index].clone()
-    } else {
-        let entry = EntryId::try_from(compaction_uuid(workflow_id, b"replay-omission-notice")?)
-            .map_err(|error| AgentError::from_identity(&error))?;
-        let mut block = CompactionBlock::new(
-            "Earlier unbound opaque replay and reasoning were omitted to fit the context window. Portable tool calls and results are retained.",
-        ).map_err(|_| invalid("replay omission notice is invalid"))?;
-        if let Some(turns) = summarized_turns(history, segments.iter()) {
-            block = block.with_summarized_turns(turns);
-        }
-        let item = ConversationItem::new(
-            entry,
-            Actor::Assistant,
-            vec![ContentBlock::Compaction(block)],
-            Provenance::ModelOutput,
-        )
-        .map_err(|_| invalid("replay omission item is invalid"))?;
-        let notice = HistorySegment::new(HistorySegmentKind::Compaction, vec![item])
-            .map_err(|_| invalid("replay omission segment is invalid"))?;
-        segments.insert(0, notice.clone());
-        notice
-    };
-    segments.push(replay_omission_note_segment(workflow_id, false)?);
-    Ok(PlaceholderSuccessor {
-        history: CanonicalHistory::new(segments)
-            .map_err(|_| invalid("replay omission successor is invalid"))?,
-        notice,
-        selected_start: 0,
-        selected_end: u32::try_from(source.segments().len())
-            .map_err(|_| invalid("replay omission range is invalid"))?,
-        replaced_results: 0,
-        replaced_bytes: 0,
-    })
-}
-
-/// A portable pass records the whole source range, including replay removed
-/// outside the selected result bodies. The same successor is measured and published.
-pub(in crate::runtime) fn portable_placeholder_successor(
-    source: &CanonicalHistory,
-    history: &CanonicalHistory,
-    candidates: &[PlaceholderCandidate],
-    count: usize,
-    workflow_id: SessionWorkflowId,
-) -> Result<PlaceholderSuccessor, AgentError> {
-    if source.identity() == history.identity() {
-        return Err(invalid(
-            "portable placeholders require a distinct portable history",
-        ));
-    }
-    let mut successor = placeholder_successor(history, candidates, count, workflow_id)?;
-    let mut segments = successor.history.segments().to_vec();
-    segments.push(replay_omission_note_segment(workflow_id, true)?);
-    successor.history = CanonicalHistory::new(segments)
-        .map_err(|_| invalid("portable placeholders successor is invalid"))?;
-    successor.selected_start = 0;
-    successor.selected_end = u32::try_from(source.segments().len())
-        .map_err(|_| invalid("portable placeholders source range is invalid"))?;
-    Ok(successor)
-}
-
-fn replay_omission_note_segment(
-    workflow_id: SessionWorkflowId,
-    replaced_results: bool,
-) -> Result<HistorySegment, AgentError> {
-    let entry = EntryId::try_from(compaction_uuid(workflow_id, b"replay-omission-steering")?)
-        .map_err(|error| AgentError::from_identity(&error))?;
-    let retained = if replaced_results {
-        "Portable tool calls and unreplaced results remain available."
-    } else {
-        "Every portable tool call and result remains available."
-    };
-    let item = ConversationItem::new(entry, Actor::User,
-        vec![ContentBlock::Text(TextBlock::new(
-            format!("[plak: earlier reasoning dropped to fit]\nEarlier unbound opaque replay and reasoning were dropped to fit the context window. {retained} Continue from those observations; do not guess at omitted reasoning."), None,
-        ).map_err(|_| invalid("replay omission steering text is invalid"))?)], Provenance::Instruction)
-        .map_err(|_| invalid("replay omission steering item is invalid"))?;
-    HistorySegment::new(HistorySegmentKind::Steering, vec![item])
-        .map_err(|_| invalid("replay omission steering segment is invalid"))
 }

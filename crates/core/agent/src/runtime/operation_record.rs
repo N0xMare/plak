@@ -85,11 +85,6 @@ pub(super) use retirement::{
     has_retirement_boundary, ledger_matches_retirement, retire_live_ledger,
     validate_live_retirement,
 };
-#[cfg(test)]
-pub(in crate::runtime) use retirement::{
-    retire_test_ledger,
-    tests::{retirement_fixture, retirement_leaf, retirement_round},
-};
 
 impl TurnRecoveryOperationId {
     /// Returns the durable operation sequence within its session runtime.

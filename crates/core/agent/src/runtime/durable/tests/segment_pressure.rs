@@ -47,7 +47,6 @@ fn small_turns(segments: usize, entry_base: u128) -> TestResult<CanonicalHistory
 
 struct Seeded {
     sessions: DurableSessionRuntime,
-    store: Arc<TestCreateStore>,
     agent: Agent,
     model: Arc<ArtifactModel>,
     workspace: Arc<WorkspacePolicy>,
@@ -112,7 +111,6 @@ async fn seeded_on(name: &str, segments: usize, route: Route) -> TestResult<Seed
     assert_eq!(head_segments(&agent.checkpoint()), segments);
     Ok(Seeded {
         sessions,
-        store,
         agent,
         model,
         workspace,
@@ -284,83 +282,6 @@ async fn segment_pressure_uses_the_harness_cut_on_a_native_route() -> TestResult
 /// A turn that crosses the threshold with a tool group folds at the
 /// tool-group fence and continues on the successor.
 #[tokio::test]
-async fn segment_pressure_folds_at_the_tool_group_fence() -> TestResult {
-    let seeded = seeded(
-        "segment-pressure:tool-group",
-        SEGMENT_PRESSURE_SEGMENTS - 2,
-        true,
-        &[0],
-    )
-    .await?;
-    let result = seeded.agent.prompt("probe once").await?.result().await?;
-    assert!(
-        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
-        "{:?}",
-        result.outcome()
-    );
-    assert_eq!(result.model_rounds(), 2);
-    // Prompt then the tool group reached the threshold; the fold ran between
-    // the two ordinary rounds.
-    assert_eq!(*lock_mutex(&seeded.model.paid_compaction_rounds), vec![1]);
-    assert_eq!(compaction_workflow_count(result.checkpoint()), 1);
-    assert!(head_segments(result.checkpoint()) < 16);
-    seeded.agent.shutdown().await?;
-    Ok(())
-}
-
-/// Failed segment folds follow the paid-fold backoff of one long turn: the
-/// fold before the prompt fails and the next is due only two rounds later.
-/// Neither commits a placeholder successor, which would keep every segment.
-/// The later doubling and the per-turn cap are pinned by the long-turn
-/// compaction tests.
-#[tokio::test]
-async fn failed_segment_folds_follow_the_paid_fold_backoff() -> TestResult {
-    const TOOL_ROUNDS: &[usize] = &[0, 1, 2];
-    let seeded = seeded(
-        "segment-pressure:failed-folds",
-        SEGMENT_PRESSURE_SEGMENTS + 1,
-        true,
-        TOOL_ROUNDS,
-    )
-    .await?;
-    seeded.model.fail_compaction_call();
-    let result = seeded.agent.prompt("probe often").await?.result().await?;
-    assert!(
-        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
-        "{:?}",
-        result.outcome()
-    );
-    assert_eq!(result.model_rounds(), TOOL_ROUNDS.len() + 1);
-    // Ordinary rounds finished before each paid fold: 0 at the turn's own
-    // fence, then 2 rounds of backoff; the second failure's 4 rounds outlast
-    // the turn.
-    assert_eq!(
-        *lock_mutex(&seeded.model.paid_compaction_rounds),
-        vec![0, 2]
-    );
-    let checkpoint = result.checkpoint();
-    assert!(
-        !checkpoint
-            .manifest()
-            .canonical()
-            .history()
-            .segments()
-            .iter()
-            .any(|segment| segment.kind() == HistorySegmentKind::Compaction)
-    );
-    // Prompt, every tool group and the answer: nothing replaced or rewritten.
-    assert_eq!(
-        head_segments(checkpoint),
-        SEGMENT_PRESSURE_SEGMENTS + 1 + TOOL_ROUNDS.len() + 2
-    );
-    seeded.agent.shutdown().await?;
-    Ok(())
-}
-
-/// With compaction disabled, a turn at the refusal limit fails before its
-/// prompt appends, so repeated prompts never grow the head; the session stays
-/// quiescent, reopens, and an explicit compact relieves it.
-#[tokio::test]
 async fn segment_refusal_without_compaction_leaves_the_head_reopenable() -> TestResult {
     let seeded = seeded(
         "segment-refusal:disabled",
@@ -440,187 +361,6 @@ async fn segment_refusal_without_compaction_leaves_the_head_reopenable() -> Test
 /// A turn whose tool group reaches the limit is refused before its next
 /// round: the terminal appends its note under the bound, and the next turn is
 /// refused without growing the head.
-#[tokio::test]
-async fn segment_refusal_stops_the_next_round_of_a_running_turn() -> TestResult {
-    let seeded = seeded(
-        "segment-refusal:mid-turn",
-        SEGMENT_REFUSAL_SEGMENTS - 1,
-        false,
-        &[0],
-    )
-    .await?;
-    let result = seeded.agent.prompt("probe once").await?.result().await?;
-    assert_segment_refusal(&result, false);
-    assert_eq!(seeded.model.calls.load(Ordering::Acquire), 1);
-    // Prompt, tool group and the failure note.
-    let ended = head_segments(result.checkpoint());
-    assert_eq!(ended, SEGMENT_REFUSAL_SEGMENTS + 2);
-    assert!(ended < MAX_RUNTIME_RECORDS);
-    let again = seeded.agent.prompt("refused").await?.result().await?;
-    assert_segment_refusal(&again, false);
-    assert_eq!(head_segments(again.checkpoint()), ended);
-    let source = seeded.agent.checkpoint();
-    assert_exportable(&source);
-    seeded.agent.shutdown().await?;
-    let (reopened, model) = reopen(
-        &seeded.sessions,
-        &seeded.workspace,
-        &source,
-        "open:segment-refusal:mid-turn",
-    )
-    .await?;
-    assert_exportable(&reopened.checkpoint());
-    assert_eq!(head_segments(&reopened.checkpoint()), ended);
-    assert_segment_refusal(&reopened.prompt("refused").await?.result().await?, false);
-    assert_eq!(model.calls.load(Ordering::Acquire), 0);
-    reopened.shutdown().await?;
-    Ok(())
-}
-
-/// With compaction enabled but its folds failing, a running turn is refused
-/// at the limit too: the fold before the prompt is paid once, backoff keeps
-/// the tool-group fence from paying again, and the refusal names the
-/// compaction-enabled remedy.
-#[tokio::test]
-async fn segment_refusal_stops_a_running_turn_with_compaction_enabled() -> TestResult {
-    let seeded = seeded(
-        "segment-refusal:mid-turn-compaction",
-        SEGMENT_REFUSAL_SEGMENTS - 1,
-        true,
-        &[0],
-    )
-    .await?;
-    seeded.model.fail_compaction_call();
-    let result = seeded.agent.prompt("probe once").await?.result().await?;
-    assert_segment_refusal(&result, true);
-    assert_eq!(*lock_mutex(&seeded.model.paid_compaction_rounds), vec![0]);
-    assert_eq!(
-        head_segments(result.checkpoint()),
-        SEGMENT_REFUSAL_SEGMENTS + 2
-    );
-    assert_exportable(result.checkpoint());
-    seeded.agent.shutdown().await?;
-    Ok(())
-}
-
-/// The refusal never withholds a prompt, but a genuine token overflow just
-/// under the limit still does: the history fits without the prompt, so the
-/// prompt is replaced by its note and the remedy is to resend it shorter.
-#[tokio::test]
-async fn an_oversized_prompt_just_under_the_limit_is_still_withheld() -> TestResult {
-    let segments = SEGMENT_REFUSAL_SEGMENTS - 1;
-    let history_tokens =
-        u64::try_from(small_turns(segments, 0x5e6_0000_0000)?.retained_bytes_upper_bound())?
-            .div_ceil(4);
-    let ceiling = history_tokens + 10_000;
-    let seeded = seeded_on(
-        "segment-limit:withheld",
-        segments,
-        Route {
-            ceiling,
-            ..Route::new(false, &[])
-        },
-    )
-    .await?;
-    // The fixture counts a request's history at a quarter of its retained
-    // bytes, and a text group retains about twice its text.
-    let oversized = "x".repeat(160_000);
-    let result = seeded.agent.prompt(oversized).await?.result().await?;
-    let TurnResultOutcome::Failed(error) = result.outcome() else {
-        return Err(format!("expected a capacity failure: {:?}", result.outcome()).into());
-    };
-    assert_eq!(error.model_kind(), Some(ModelErrorKind::ContextLimit));
-    assert!(!error.message().contains("-segment limit"), "{error:?}");
-    assert_eq!(
-        result.context_overflow_remedy(),
-        Some(crate::ContextOverflowRemedy::ResendShorter)
-    );
-    assert_eq!(seeded.model.calls.load(Ordering::Acquire), 0);
-    // The note took the prompt's place.
-    assert_eq!(head_segments(result.checkpoint()), segments + 1);
-    seeded.agent.shutdown().await?;
-    Ok(())
-}
-
-/// A process lost right after the tool group that reaches the limit leaves a
-/// Working head under the bound. Reopening closes the turn with its
-/// abandonment note, still under the bound, and the next prompt is refused
-/// cleanly.
-#[tokio::test]
-async fn a_crash_after_the_tool_group_at_the_limit_reopens() -> TestResult {
-    let seeded = seeded(
-        "segment-refusal:crash",
-        SEGMENT_REFUSAL_SEGMENTS - 1,
-        false,
-        &[0],
-    )
-    .await?;
-    // Prompt then tool group: the store keeps nothing after that commit.
-    seeded
-        .store
-        .halt_at_history_segments
-        .store(SEGMENT_REFUSAL_SEGMENTS + 1, Ordering::Release);
-    let turn = seeded.agent.prompt("probe once").await?;
-    // The refused turn's terminal cannot publish: the store keeps nothing
-    // after the tool group, so the turn ends recovery-required in memory.
-    let outcome = tokio::time::timeout(Duration::from_secs(5), turn.result())
-        .await
-        .map_err(|_| "the halted turn never ended")??;
-    assert!(
-        matches!(outcome.outcome(), TurnResultOutcome::RecoveryRequired(_)),
-        "{:?}",
-        outcome.outcome()
-    );
-    let head = seeded.agent.checkpoint();
-    assert_eq!(head_segments(&head), SEGMENT_REFUSAL_SEGMENTS + 1);
-    assert!(matches!(
-        head.manifest().lifecycle(),
-        RuntimeLifecycle::Working { .. }
-    ));
-    // The exact durable prefix survives as a SIGKILL would leave it.
-    let crashed = Arc::new(TestCreateStore::default());
-    *lock_mutex(&crashed.state) = lock_mutex(&seeded.store.state).clone();
-    *lock_mutex(&crashed.genesis) = lock_mutex(&seeded.store.genesis).clone();
-    *lock_mutex(&crashed.feed_records) = lock_mutex(&seeded.store.feed_records).clone();
-    crashed.feed_retained_from.store(
-        seeded.store.feed_retained_from.load(Ordering::Acquire),
-        Ordering::Release,
-    );
-    lock_mutex(&crashed.state).active_lease = None;
-    seeded.agent.begin_abandon();
-    seeded.agent.abort_driver_for_test();
-    drop(seeded.agent);
-    let sessions = DurableSessionRuntime::current(
-        crashed,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
-    let (reopened, model) = reopen(
-        &sessions,
-        &seeded.workspace,
-        &head,
-        "open:segment-refusal:crash",
-    )
-    .await?;
-    let recovered = reopened.checkpoint();
-    assert_exportable(&recovered);
-    let recovered_segments = head_segments(&recovered);
-    assert!(
-        (SEGMENT_REFUSAL_SEGMENTS + 1..MAX_RUNTIME_RECORDS).contains(&recovered_segments),
-        "{recovered_segments}"
-    );
-    let refused = reopened.prompt("refused").await?.result().await?;
-    assert_segment_refusal(&refused, false);
-    assert_eq!(head_segments(refused.checkpoint()), recovered_segments);
-    assert_eq!(model.calls.load(Ordering::Acquire), 0);
-    reopened.shutdown().await?;
-    Ok(())
-}
-
-/// Heads at the checkpoint bound still run. One segment under it is the shape
-/// an earlier build wedged: the prompt appended at the bound and the answer's
-/// publication then exceeded it, leaving the turn parked. Now the turn fence
-/// folds such a head when compaction is enabled, and without compaction the
 /// turn is refused before its prompt appends and the head stays put.
 async fn head_at_the_checkpoint_bound(segments: usize, compaction: bool) -> TestResult {
     let seeded = seeded("segment-bound:full", segments, compaction, &[]).await?;
@@ -663,31 +403,4 @@ async fn a_head_at_the_checkpoint_bound_compacts() -> TestResult {
 #[tokio::test]
 async fn a_head_at_the_checkpoint_bound_refuses_cleanly() -> TestResult {
     head_at_the_checkpoint_bound(MAX_RUNTIME_RECORDS, false).await
-}
-
-/// With compaction enabled but its fold failing, the refusal names the
-/// compaction-enabled remedy and the failed fold is not paid for again until
-/// a model round has run.
-#[tokio::test]
-async fn failed_fold_at_the_limit_refuses_without_repeating_it() -> TestResult {
-    let seeded = seeded(
-        "segment-refusal:failed-fold",
-        SEGMENT_REFUSAL_SEGMENTS,
-        true,
-        &[],
-    )
-    .await?;
-    seeded.model.fail_compaction_call();
-    for _ in 0..2 {
-        let result = seeded.agent.prompt("refused").await?.result().await?;
-        assert_segment_refusal(&result, true);
-        assert_eq!(head_segments(result.checkpoint()), SEGMENT_REFUSAL_SEGMENTS);
-    }
-    assert_eq!(
-        seeded.model.paid_compaction_calls.load(Ordering::Acquire),
-        1
-    );
-    assert_eq!(compaction_workflow_count(&seeded.agent.checkpoint()), 1);
-    seeded.agent.shutdown().await?;
-    Ok(())
 }

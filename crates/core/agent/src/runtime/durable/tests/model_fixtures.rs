@@ -69,14 +69,6 @@ fn native_fixture_error(error: impl fmt::Display) -> ModelError {
     ModelError::new(ModelErrorKind::InvalidEvent, error.to_string())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SummaryCapacityRefusal {
-    BareContextLimit,
-    RecordTooLarge,
-    InvalidConfiguration,
-    CapacityThenInvalidConfiguration,
-}
-
 #[allow(
     clippy::struct_excessive_bools,
     reason = "the private poison fixture exposes independent orthogonal failure switches to prove Driver fences"
@@ -111,11 +103,8 @@ pub(super) struct ArtifactModel {
     pub(super) observed_affinities: Mutex<Vec<Option<ModelCacheAffinity>>>,
     pub(super) observed_prepare_contexts: Mutex<Vec<PrepareContextObservation>>,
     pub(super) observed_request_texts: Mutex<Vec<Vec<String>>>,
-    pub(super) produced_affinities: Mutex<Vec<Option<Digest>>>,
-    pub(super) dispatch_probe: Option<Arc<AtomicBool>>,
     pub(super) entry_base: u128,
     pub(super) tamper_coverage: bool,
-    pub(super) tamper_affinity: bool,
     pub(super) tamper_run: bool,
     pub(super) tool_call_on: Option<usize>,
     pub(super) tool_owner: ToolExecutionOwner,
@@ -125,7 +114,6 @@ pub(super) struct ArtifactModel {
     pub(super) scripted_tool_calls: BTreeMap<usize, (String, String)>,
     pub(super) script_tools_by_ordinary_call: AtomicBool,
     pub(super) ordinary_calls: AtomicUsize,
-    pub(super) reject_round_dispatch: AtomicBool,
     /// Ends every ordinary round with an unknown provider outcome.
     pub(super) unknown_round_outcome: AtomicBool,
     /// Ends every ordinary round from this call on with an unknown provider
@@ -162,10 +150,6 @@ pub(super) struct ArtifactModel {
     pub(super) context_token_multiplier: AtomicUsize,
     /// Exercises a summary-only envelope tighter than ordinary round input.
     pub(super) summary_context_overhead: AtomicUsize,
-    pub(super) native_context_overhead: AtomicUsize,
-    pub(super) native_artifact_binding: Mutex<Option<Digest>>,
-    pub(super) summary_capacity_refusal: Mutex<Option<SummaryCapacityRefusal>>,
-    pub(super) summary_preparation_errors: Mutex<Vec<ModelPreparationError>>,
     pub(super) ordinary_context_overhead: AtomicUsize,
     pub(super) tool_successor_capacity_loss: AtomicUsize,
     pub(super) capacity_loss_after_fold: AtomicBool,
@@ -176,27 +160,12 @@ pub(super) struct ArtifactModel {
     /// so the compaction could not be prepared at all.
     pub(super) fail_compaction_prepare: AtomicBool,
     pub(super) opaque_tool_history: AtomicBool,
-    pub(super) tiny_reasoning_history: AtomicBool,
-    /// Replay-bearing reasoning on a tool-call response, so a later semantic
-    /// fold omits it and the retained-tail digest changes.
-    pub(super) replay_tool_reasoning: AtomicBool,
-    pub(super) artifact_gated_reasoning_bytes: AtomicUsize,
-    pub(super) gated_fresh_wires: Mutex<Vec<(Digest, Digest, bool)>>,
-    pub(super) refuse_native_until_round: AtomicUsize,
     pub(super) opaque_repeats: AtomicUsize,
-    pub(super) native_protected_prepare: AtomicBool,
     pub(super) allow_unbound_opaque: AtomicBool,
-    pub(super) native_protected_history_refusals: AtomicUsize,
-    pub(super) native_protected_refusal_attempts: Mutex<Vec<RequestMetadata>>,
     pub(super) paid_compaction_calls: AtomicUsize,
     /// Dispatches the compaction's own request, then fails it definitely.
     pub(super) fail_compaction_call: AtomicBool,
-    pub(super) compaction_failure_kind: Mutex<ModelErrorKind>,
     pub(super) fail_first_compaction_call: AtomicBool,
-    pub(super) fail_compaction_calls: Mutex<BTreeSet<usize>>,
-    pub(super) reject_compaction_calls: Mutex<BTreeSet<usize>>,
-    pub(super) compaction_starts: AtomicUsize,
-    pub(super) compaction_start_rounds: Mutex<Vec<usize>>,
     pub(super) paid_compaction_rounds: Mutex<Vec<usize>>,
     /// Makes a provider-successful compaction result fail the net-shrink proof.
     pub(super) compaction_response_bytes: AtomicUsize,
@@ -217,12 +186,9 @@ pub(super) struct ArtifactModel {
     pub(super) ttft_content_delay: Duration,
     /// Calls the provider refuses as over its context window.
     pub(super) overflow_calls: BTreeSet<usize>,
-    pub(super) overflow_from_call: AtomicUsize,
     pub(super) overflow_once_at_call: AtomicUsize,
     pub(super) foreign_overflow: AtomicBool,
     pub(super) item_context: AtomicBool,
-    pub(super) require_input_bound: AtomicBool,
-    pub(super) ordinary_capacity_refusals: AtomicUsize,
     pub(super) item_system_bytes: AtomicUsize,
     pub(super) item_provider_input_tokens: AtomicUsize,
     pub(super) usage_suppressed_until: AtomicUsize,
@@ -257,11 +223,8 @@ impl ArtifactModel {
             observed_affinities: Mutex::new(Vec::new()),
             observed_prepare_contexts: Mutex::new(Vec::new()),
             observed_request_texts: Mutex::new(Vec::new()),
-            produced_affinities: Mutex::new(Vec::new()),
-            dispatch_probe: None,
             entry_base,
             tamper_coverage,
-            tamper_affinity: false,
             tamper_run: false,
             tool_call_on: None,
             tool_owner: ToolExecutionOwner::Local,
@@ -271,7 +234,6 @@ impl ArtifactModel {
             scripted_tool_calls: BTreeMap::new(),
             script_tools_by_ordinary_call: AtomicBool::new(false),
             ordinary_calls: AtomicUsize::new(0),
-            reject_round_dispatch: AtomicBool::new(false),
             unknown_round_outcome: AtomicBool::new(false),
             unknown_outcome_from_call: AtomicUsize::new(usize::MAX),
             provider_pause_calls: BTreeSet::new(),
@@ -296,33 +258,16 @@ impl ArtifactModel {
             byte_derived_context_tokens: false,
             context_token_multiplier: AtomicUsize::new(1),
             summary_context_overhead: AtomicUsize::new(0),
-            native_context_overhead: AtomicUsize::new(0),
-            native_artifact_binding: Mutex::new(None),
-            summary_capacity_refusal: Mutex::new(None),
-            summary_preparation_errors: Mutex::new(Vec::new()),
             ordinary_context_overhead: AtomicUsize::new(0),
             tool_successor_capacity_loss: AtomicUsize::new(0),
             capacity_loss_after_fold: AtomicBool::new(false),
             fail_compaction_prepare: AtomicBool::new(false),
             opaque_tool_history: AtomicBool::new(false),
-            tiny_reasoning_history: AtomicBool::new(false),
-            replay_tool_reasoning: AtomicBool::new(false),
-            artifact_gated_reasoning_bytes: AtomicUsize::new(0),
-            gated_fresh_wires: Mutex::new(Vec::new()),
-            refuse_native_until_round: AtomicUsize::new(0),
             opaque_repeats: AtomicUsize::new(512),
-            native_protected_prepare: AtomicBool::new(false),
             allow_unbound_opaque: AtomicBool::new(false),
-            native_protected_history_refusals: AtomicUsize::new(0),
-            native_protected_refusal_attempts: Mutex::new(Vec::new()),
             paid_compaction_calls: AtomicUsize::new(0),
             fail_compaction_call: AtomicBool::new(false),
-            compaction_failure_kind: Mutex::new(ModelErrorKind::RateLimited),
             fail_first_compaction_call: AtomicBool::new(false),
-            fail_compaction_calls: Mutex::new(BTreeSet::new()),
-            reject_compaction_calls: Mutex::new(BTreeSet::new()),
-            compaction_starts: AtomicUsize::new(0),
-            compaction_start_rounds: Mutex::new(Vec::new()),
             paid_compaction_rounds: Mutex::new(Vec::new()),
             compaction_response_bytes: AtomicUsize::new(0),
             empty_refusal: false,
@@ -335,12 +280,9 @@ impl ArtifactModel {
             ttft_probe: false,
             ttft_content_delay: Duration::from_millis(50),
             overflow_calls: BTreeSet::new(),
-            overflow_from_call: AtomicUsize::new(usize::MAX),
             overflow_once_at_call: AtomicUsize::new(usize::MAX),
             foreign_overflow: AtomicBool::new(false),
             item_context: AtomicBool::new(false),
-            require_input_bound: AtomicBool::new(false),
-            ordinary_capacity_refusals: AtomicUsize::new(0),
             item_system_bytes: AtomicUsize::new(0),
             item_provider_input_tokens: AtomicUsize::new(0),
             usage_suppressed_until: AtomicUsize::new(0),
@@ -464,16 +406,6 @@ impl ArtifactModel {
         self
     }
 
-    pub(super) fn with_tampered_affinity(mut self) -> Self {
-        self.tamper_affinity = true;
-        self
-    }
-
-    pub(super) fn with_dispatch_probe(mut self, probe: Arc<AtomicBool>) -> Self {
-        self.dispatch_probe = Some(probe);
-        self
-    }
-
     pub(super) fn with_terminal_only(mut self, duplicate_terminal: bool) -> Self {
         self.terminal_only = true;
         self.duplicate_terminal = duplicate_terminal;
@@ -543,10 +475,6 @@ impl ArtifactModel {
         lock_mutex(&self.observed_request_texts).clone()
     }
 
-    pub(super) fn produced_affinities(&self) -> Vec<Option<Digest>> {
-        lock_mutex(&self.produced_affinities).clone()
-    }
-
     pub(super) fn prepared_records(&self) -> Vec<PreparedCallRecord> {
         lock_mutex(&self.prepared_records).clone()
     }
@@ -603,11 +531,6 @@ impl LanguageModel for ArtifactModel {
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        let context = if self.require_input_bound.load(Ordering::Acquire) {
-            context.with_required_input_bound()
-        } else {
-            context
-        };
         let scheduling_measurement = matches!(
             plan.request().metadata().root(),
             ModelOperationRoot::Turn(_)
@@ -674,42 +597,6 @@ impl LanguageModel for ArtifactModel {
         if paid_compaction_request {
             lock_mutex(&self.observed_compaction_contexts).push(context.clone());
         }
-        if native_compaction_request
-            && let Some(expected) = *lock_mutex(&self.native_artifact_binding)
-            && context
-                .active_family_artifact()
-                .is_some_and(|artifact| artifact.binding() != expected)
-        {
-            return Err(ModelPreparationError::rejected(
-                ModelPreparationErrorKind::ArtifactReuse,
-                "native family artifact belongs to a foreign replay binding",
-            ));
-        }
-        if native_compaction_request
-            && self.ordinary_calls.load(Ordering::Acquire)
-                < self.refuse_native_until_round.load(Ordering::Acquire)
-        {
-            return Err(ModelPreparationError::rejected(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "first pressure native input is not admitted",
-            ));
-        }
-        if native_compaction_request
-            && self.native_protected_prepare.load(Ordering::Acquire)
-            && plan.request().input().items().iter().any(|item| {
-                item.blocks().iter().any(|block| {
-                    matches!(block, ContentBlock::Opaque(_) | ContentBlock::Reasoning(_))
-                })
-            })
-        {
-            self.native_protected_history_refusals
-                .fetch_add(1, Ordering::AcqRel);
-            lock_mutex(&self.native_protected_refusal_attempts).push(plan.request().metadata());
-            return Err(ModelPreparationError::rejected(
-                ModelPreparationErrorKind::ProtectedHistory,
-                "native replay cannot be bound",
-            ));
-        }
         if self.fail_compaction_prepare.load(Ordering::Acquire) && paid_compaction_request {
             return Err(ModelPreparationError::rejected(
                 ModelPreparationErrorKind::InvalidConfiguration,
@@ -725,11 +612,6 @@ impl LanguageModel for ArtifactModel {
                     .any(|block| matches!(block, ContentBlock::Opaque(_)))
             })
         {
-            if native_compaction_request {
-                self.native_protected_history_refusals
-                    .fetch_add(1, Ordering::AcqRel);
-                lock_mutex(&self.native_protected_refusal_attempts).push(plan.request().metadata());
-            }
             return Err(ModelPreparationError::rejected(
                 ModelPreparationErrorKind::ProtectedHistory,
                 "unbound opaque Code Mode replay",
@@ -764,57 +646,19 @@ impl LanguageModel for ArtifactModel {
         let active_artifact_integrity = active_artifact
             .as_ref()
             .map(ActiveFamilyArtifact::integrity);
-        let gated_replay = self.artifact_gated_reasoning_bytes.load(Ordering::Acquire) > 0;
-        let lowered_items = plan
-            .request()
-            .input()
-            .items()
-            .iter()
-            .map(|item| {
-                let blocks = item
-                    .blocks()
-                    .iter()
-                    .filter(|block| {
-                        !(gated_replay
-                            && active_artifact.is_none()
-                            && matches!(block, ContentBlock::Reasoning(_)))
-                    })
-                    .collect::<Vec<_>>();
-                let role = match item.actor() {
-                    Actor::Assistant => "assistant",
-                    Actor::Tool => "tool",
-                    _ => "user",
-                };
-                serde_json::json!({"role": role, "content": blocks})
-            })
-            .filter(|item| !item["content"].as_array().is_some_and(Vec::is_empty))
-            .collect::<Vec<_>>();
-        let lowered_bytes =
-            serde_json::to_vec(&lowered_items).map_err(|_| PreparedCallError::Serialization)?;
         let plan_digest = plan.digest();
         let wire_digest = Digest::sha256(
             DigestDomain::Blob,
             1,
             &[
                 b"plakous-agent/artifact-model-wire-v1",
-                if gated_replay {
-                    lowered_bytes.as_slice()
-                } else {
-                    plan_digest.bytes()
-                },
+                plan_digest.bytes(),
                 active_artifact_integrity
                     .as_ref()
                     .map_or(&[][..], |integrity| integrity.bytes().as_slice()),
             ],
         )
         .map_err(PreparedCallError::from)?;
-        if gated_replay && active_artifact.is_none() {
-            lock_mutex(&self.gated_fresh_wires).push((
-                plan.request().input().history().identity(),
-                wire_digest,
-                plan.request().metadata().turn_id().is_some(),
-            ));
-        }
         let wire_size = u64::try_from(wire_digest.bytes().len())
             .map_err(|_| PreparedCallError::InvalidWireSize)?;
         let mut counted_tokens = if self.byte_derived_context_tokens {
@@ -843,18 +687,11 @@ impl LanguageModel for ArtifactModel {
                     }
                 })
         };
-        if gated_replay {
-            counted_tokens = (lowered_bytes.len() as u64).div_ceil(4);
-        }
         counted_tokens = counted_tokens
             .saturating_mul(self.context_token_multiplier.load(Ordering::Acquire) as u64);
         if compaction_request {
             counted_tokens = counted_tokens
                 .saturating_add(self.summary_context_overhead.load(Ordering::Acquire) as u64);
-        }
-        if native_compaction_request {
-            counted_tokens = counted_tokens
-                .saturating_add(self.native_context_overhead.load(Ordering::Acquire) as u64);
         }
         if !compaction_request {
             counted_tokens = counted_tokens
@@ -913,7 +750,20 @@ impl LanguageModel for ArtifactModel {
             parts_body.as_bytes(),
         ));
         if self.item_context.load(Ordering::Acquire) {
-            let messages = lowered_items;
+            let messages = plan
+                .request()
+                .input()
+                .items()
+                .iter()
+                .map(|item| {
+                    let role = match item.actor() {
+                        Actor::Assistant => "assistant",
+                        Actor::Tool => "tool",
+                        _ => "user",
+                    };
+                    json!({"role": role, "content": item.blocks()})
+                })
+                .collect::<Vec<_>>();
             let body = serde_json::to_vec(&serde_json::json!({"system": "x".repeat(self.item_system_bytes.load(Ordering::Acquire).saturating_add(successor_capacity_loss.saturating_mul(4)).saturating_add(if compaction_request { self.summary_context_overhead.load(Ordering::Acquire) } else { 0 })), "messages": messages}))
                 .map_err(|_| PreparedCallError::Serialization)?;
             if compaction_request {
@@ -969,80 +819,15 @@ impl LanguageModel for ArtifactModel {
             cache_use,
             output_limit,
         )?;
-        if paid_compaction_request
-            && *lock_mutex(&self.summary_capacity_refusal)
-                == Some(SummaryCapacityRefusal::CapacityThenInvalidConfiguration)
-            && plan
-                .request()
-                .input()
-                .history()
-                .retained_bytes_upper_bound()
-                < 32_000
-        {
-            let error = ModelPreparationError::rejected(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "reduced summary input is not configured",
-            );
-            lock_mutex(&self.summary_preparation_errors).push(error.clone());
-            return Err(error);
-        }
         let record =
-            PreparedCallRecord::for_prepared(&self.descriptor, &plan, projection, &context)
-                .map_err(|error| {
-                    if !paid_compaction_request
-                        && matches!(
-                            plan.request().metadata().root(),
-                            ModelOperationRoot::Turn(_)
-                        )
-                        && ModelError::from(error.clone()).kind() == ModelErrorKind::ContextLimit
-                    {
-                        self.ordinary_capacity_refusals
-                            .fetch_add(1, Ordering::AcqRel);
-                    }
-                    if !paid_compaction_request
-                        || ModelError::from(error.clone()).kind() != ModelErrorKind::ContextLimit
-                    {
-                        return error;
-                    }
-                    // Exercise the same over-capacity input with adapter errors
-                    // that do not carry a reconstructable ContextStatus.
-                    let error = match (*lock_mutex(&self.summary_capacity_refusal), error) {
-                        (
-                            Some(SummaryCapacityRefusal::BareContextLimit),
-                            ModelPreparationError::ContextAdmissionDenied { error, .. },
-                        ) => ModelPreparationError::ContextAdmission(error),
-                        (Some(SummaryCapacityRefusal::RecordTooLarge), _) => {
-                            PreparedCallError::RecordTooLarge.into()
-                        }
-                        (Some(SummaryCapacityRefusal::InvalidConfiguration), _) => {
-                            ModelPreparationError::rejected(
-                                ModelPreparationErrorKind::InvalidConfiguration,
-                                "ContextLimit text is not a capacity refusal",
-                            )
-                        }
-                        (_, error) => error,
-                    };
-                    lock_mutex(&self.summary_preparation_errors).push(error.clone());
-                    error
-                })?;
+            PreparedCallRecord::for_prepared(&self.descriptor, &plan, projection, &context)?;
         let cache_affinity = context.cache_affinity().map(ModelCacheAffinity::identity);
         lock_mutex(&self.prepared_records).push(record.clone());
         let failing_compaction =
             paid_compaction_request && self.fail_compaction_call.load(Ordering::Acquire);
-        let rejection = ModelError::new(ModelErrorKind::ResourceLimit, "local admission rejected")
-            .with_dispatch_rejection(plakous_model::ModelDispatchRejection::for_prepared_call(
-                plakous_model::ModelDispatchRejectionClass::Admission,
-                plakous_model::ModelDispatchRejectionPhase::Revalidation,
-                record.identity(),
-                plan.request().metadata().attempt_id(),
-            ))
-            .expect("exact dispatch rejection proof");
         Ok(PreparedModelCall::new(record, move |call_context| {
             assert!(!self.panic_call, "injected active model panic");
             let call = self.calls.fetch_add(1, Ordering::AcqRel);
-            if !compaction_request && self.reject_round_dispatch.load(Ordering::Acquire) {
-                return Box::pin(async move { Err(rejection) });
-            }
             if !compaction_request
                 && (self.unknown_round_outcome.load(Ordering::Acquire)
                     || call >= self.unknown_outcome_from_call.load(Ordering::Acquire))
@@ -1061,39 +846,25 @@ impl LanguageModel for ArtifactModel {
                     ))
                 });
             }
-            let compaction_call = if paid_compaction_request {
-                let start = self.compaction_starts.fetch_add(1, Ordering::AcqRel) + 1;
-                lock_mutex(&self.compaction_start_rounds)
-                    .push(self.ordinary_calls.load(Ordering::Acquire));
-                if lock_mutex(&self.reject_compaction_calls).contains(&start) {
-                    return Box::pin(async move { Err(rejection) });
-                }
-                start
-            } else {
-                0
-            };
             if paid_compaction_request {
                 self.paid_compaction_calls.fetch_add(1, Ordering::AcqRel);
                 lock_mutex(&self.paid_compaction_rounds)
                     .push(self.ordinary_calls.load(Ordering::Acquire));
             }
             if failing_compaction
-                || lock_mutex(&self.fail_compaction_calls).contains(&compaction_call)
                 || paid_compaction_request
                     && self
                         .fail_first_compaction_call
                         .swap(false, Ordering::AcqRel)
             {
-                let kind = *lock_mutex(&self.compaction_failure_kind);
                 return Box::pin(async move {
                     Err(ModelError::new(
-                        kind,
+                        ModelErrorKind::RateLimited,
                         "provider refused the dispatched compaction",
                     ))
                 });
             }
             if self.overflow_calls.contains(&call)
-                || call >= self.overflow_from_call.load(Ordering::Acquire)
                 || self
                     .overflow_once_at_call
                     .compare_exchange(call, usize::MAX, Ordering::AcqRel, Ordering::Acquire)
@@ -1140,18 +911,6 @@ impl LanguageModel for ArtifactModel {
                 return Box::pin(async move {
                     call_context.cancellation().cancelled().await;
                     Err(ModelError::cancelled())
-                });
-            }
-            if self
-                .dispatch_probe
-                .as_ref()
-                .is_some_and(|probe| !probe.load(Ordering::Acquire))
-            {
-                return Box::pin(async {
-                    Err(ModelError::new(
-                        ModelErrorKind::Protocol,
-                        "prepared call started before its Dispatched checkpoint",
-                    ))
                 });
             }
             if let Some(joined) = self.join_cancellation.clone() {
@@ -1269,49 +1028,6 @@ impl LanguageModel for ArtifactModel {
                         )
                         .expect("fixture opaque"),
                     ));
-                }
-                if tool_call && self.artifact_gated_reasoning_bytes.load(Ordering::Acquire) > 0 {
-                    blocks.push(ContentBlock::Reasoning(
-                        ReasoningBlock::new(
-                            ReasoningVisibility::Visible,
-                            Some("r".repeat(
-                                self.artifact_gated_reasoning_bytes.load(Ordering::Acquire),
-                            )),
-                            None,
-                        )
-                        .expect("fixture artifact-gated reasoning"),
-                    ));
-                }
-                if tool_call && self.tiny_reasoning_history.load(Ordering::Acquire) {
-                    blocks.push(ContentBlock::Reasoning(
-                        ReasoningBlock::new(
-                            ReasoningVisibility::Visible,
-                            Some("r".to_owned()),
-                            None,
-                        )
-                        .expect("fixture tiny reasoning"),
-                    ));
-                }
-                if tool_call && self.replay_tool_reasoning.load(Ordering::Acquire) {
-                    let replay = plakous_model::ReplayEnvelope::new(
-                        ProtocolId::new("fixture.protocol").expect("fixture protocol"),
-                        None,
-                        plakous_model::ReplayScope::Protocol,
-                        plakous_model::ReplayKindId::new("fixture.reasoning")
-                            .expect("fixture kind"),
-                        1,
-                        plakous_model::DataClassification::Sensitive,
-                        serde_json::value::RawValue::from_string("\"synthetic\"".into())
-                            .expect("fixture replay"),
-                    )
-                    .expect("fixture envelope");
-                    blocks.insert(
-                        0,
-                        ContentBlock::Reasoning(
-                            ReasoningBlock::new(ReasoningVisibility::Omitted, None, Some(replay))
-                                .expect("fixture replay reasoning"),
-                        ),
-                    );
                 }
                 if tool_call && self.opaque_tool_history.load(Ordering::Acquire) {
                     blocks.push(ContentBlock::Reasoning(
@@ -1512,29 +1228,11 @@ impl LanguageModel for ArtifactModel {
                                 "artifact fixture source is invalid",
                             )
                         })?;
-                    let producer_cache_affinity = if self.tamper_affinity {
-                        Some(
-                            Digest::sha256(
-                                DigestDomain::CacheAffinity,
-                                1,
-                                &[b"foreign-artifact-cache-affinity"],
-                            )
-                            .map_err(|_| {
-                                ModelError::new(
-                                    ModelErrorKind::InvalidEvent,
-                                    "artifact fixture affinity is invalid",
-                                )
-                            })?,
-                        )
-                    } else {
-                        cache_affinity
-                    };
-                    lock_mutex(&self.produced_affinities).push(producer_cache_affinity);
                     let producer = FamilyArtifactProducerFacts::new(
                         request.identity(),
                         request.model_input_identity(),
                         plan.digest(),
-                        producer_cache_affinity,
+                        cache_affinity,
                         if self.tamper_run {
                             RunId::try_from(uuid::Uuid::from_u128(0xE8C_FFFF))
                                 .map_err(native_fixture_error)?
@@ -1763,10 +1461,8 @@ impl LanguageModel for ArtifactModel {
 #[derive(Clone)]
 pub(super) enum CompactionFixtureOutcome {
     Summary,
-    OversizedResponse,
     LengthSummary,
     EmptySummary,
-    InvalidSummary,
     DefiniteFailure(ModelError),
     ProviderError(ModelError),
     AmbiguousFailure(ModelError),
@@ -1776,17 +1472,12 @@ pub(super) enum CompactionFixtureOutcome {
 
 pub(super) struct RecoveryCompactionModel {
     pub(super) scripted: Arc<plakous_test_support::ScriptedModel>,
-    pub(super) dispatch_authority: Mutex<Option<RuntimeModelAuthority>>,
-    pub(super) authority_checks: AtomicUsize,
     pub(super) outcome: CompactionFixtureOutcome,
     pub(super) fail_prepare_on: Option<usize>,
     pub(super) prepares: AtomicUsize,
     pub(super) prepared_requests: Mutex<Vec<Vec<u8>>>,
     pub(super) starts: AtomicUsize,
     pub(super) recover_calls: AtomicUsize,
-    pub(super) omit_locator: AtomicBool,
-    pub(super) stall_successor_authority: AtomicBool,
-    pub(super) slow_body: AtomicBool,
 }
 
 impl RecoveryCompactionModel {
@@ -1813,26 +1504,13 @@ impl RecoveryCompactionModel {
             .with_call_recovery(recovery);
         Ok(Arc::new(Self {
             scripted: Arc::new(scripted),
-            dispatch_authority: Mutex::new(None),
-            authority_checks: AtomicUsize::new(0),
             outcome,
             fail_prepare_on,
             prepares: AtomicUsize::new(0),
             prepared_requests: Mutex::new(Vec::new()),
             starts: AtomicUsize::new(0),
             recover_calls: AtomicUsize::new(0),
-            omit_locator: AtomicBool::new(false),
-            stall_successor_authority: AtomicBool::new(false),
-            slow_body: AtomicBool::new(false),
         }))
-    }
-
-    pub(super) fn omit_recovery_locator(&self) {
-        self.omit_locator.store(true, Ordering::Release);
-    }
-
-    pub(super) fn drift_final_dispatch_authority(&self, authority: RuntimeModelAuthority) {
-        *lock_mutex(&self.dispatch_authority) = Some(authority);
     }
 }
 
@@ -1841,20 +1519,6 @@ impl LanguageModel for RecoveryCompactionModel {
         self: Arc<Self>,
         checked_at: Timestamp,
     ) -> RuntimeModelAuthorityOperation {
-        if self.stall_successor_authority.load(Ordering::Acquire)
-            && self.starts.load(Ordering::Acquire) > 0
-        {
-            return Box::pin(std::future::pending());
-        }
-        let check = self
-            .authority_checks
-            .fetch_add(1, Ordering::AcqRel)
-            .saturating_add(1);
-        if check >= 4
-            && let Some(authority) = lock_mutex(&self.dispatch_authority).clone()
-        {
-            return Box::pin(async move { Ok(authority) });
-        }
         Arc::clone(&self.scripted).revalidate_runtime_authority(checked_at)
     }
 
@@ -1883,18 +1547,8 @@ impl LanguageModel for RecoveryCompactionModel {
                 "fixture successor measurement infrastructure is unavailable",
             ));
         }
-        let record_context = context.clone();
         let inert = Arc::clone(&self.scripted).prepare_call(plan.clone(), context)?;
-        let record = if self.omit_locator.load(Ordering::Acquire) {
-            PreparedCallRecord::for_prepared(
-                self.scripted.descriptor(),
-                &plan,
-                inert.record().projection().clone(),
-                &record_context,
-            )?
-        } else {
-            inert.record().clone()
-        };
+        let record = inert.record().clone();
         let fixture = Arc::clone(&self);
         Ok(PreparedModelCall::new(record, move |call_context| {
             Box::pin(async move {
@@ -1902,8 +1556,6 @@ impl LanguageModel for RecoveryCompactionModel {
                 if let CompactionFixtureOutcome::DispatchRejected(error) = &fixture.outcome {
                     return Err(error.clone());
                 }
-                let hard_deadline = call_context.deadline();
-                let dispatch_timeout = call_context.dispatch_timeout();
                 let mut inert_stream = inert.start(call_context).await?;
                 while let Some(event) = inert_stream.next().await {
                     event?;
@@ -1932,14 +1584,7 @@ impl LanguageModel for RecoveryCompactionModel {
                         })?,
                     )
                 } else {
-                    // JSON escaping makes one valid canonical text block exceed
-                    // the operation bound without constructing dozens of blocks.
-                    let summary =
-                        if matches!(fixture.outcome, CompactionFixtureOutcome::OversizedResponse) {
-                            "\0".repeat((64 * 1024 * 1024) / 6 + 1)
-                        } else {
-                            "bounded semantic summary".to_owned()
-                        };
+                    let summary = "bounded semantic summary";
                     ContentBlock::Text(TextBlock::new(summary, None).map_err(|_| {
                         ModelError::new(
                             ModelErrorKind::InvalidEvent,
@@ -1966,11 +1611,9 @@ impl LanguageModel for RecoveryCompactionModel {
                 })?;
                 let finish = match fixture.outcome {
                     CompactionFixtureOutcome::Summary
-                    | CompactionFixtureOutcome::OversizedResponse
                     | CompactionFixtureOutcome::EmptySummary
                     | CompactionFixtureOutcome::DefiniteFailure(_) => FinishReason::Stop,
                     CompactionFixtureOutcome::LengthSummary => FinishReason::Length,
-                    CompactionFixtureOutcome::InvalidSummary => FinishReason::ToolCalls,
                     CompactionFixtureOutcome::AmbiguousFailure(_)
                     | CompactionFixtureOutcome::ProviderError(_)
                     | CompactionFixtureOutcome::DispatchRejected(_) => unreachable!(),
@@ -1988,10 +1631,8 @@ impl LanguageModel for RecoveryCompactionModel {
                         )
                     })?,
                     CompactionFixtureOutcome::Summary
-                    | CompactionFixtureOutcome::OversizedResponse
                     | CompactionFixtureOutcome::LengthSummary
-                    | CompactionFixtureOutcome::EmptySummary
-                    | CompactionFixtureOutcome::InvalidSummary => plan.digest(),
+                    | CompactionFixtureOutcome::EmptySummary => plan.digest(),
                     CompactionFixtureOutcome::AmbiguousFailure(_)
                     | CompactionFixtureOutcome::ProviderError(_)
                     | CompactionFixtureOutcome::DispatchRejected(_) => unreachable!(),
@@ -2005,14 +1646,6 @@ impl LanguageModel for RecoveryCompactionModel {
                     plan_digest,
                 );
                 Ok(Box::pin(futures_util::stream::once(async move {
-                    if fixture.slow_body.load(Ordering::Acquire) {
-                        assert_eq!(dispatch_timeout, Some(Duration::from_millis(10)));
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        assert!(
-                            hard_deadline.is_none(),
-                            "paid body must not inherit the dispatch deadline"
-                        );
-                    }
                     Ok(ModelEvent::ResponseCompleted(response))
                 })) as ModelStream)
             })

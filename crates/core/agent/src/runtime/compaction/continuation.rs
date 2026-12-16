@@ -56,7 +56,7 @@ fn harness_note_text(segment: &HistorySegment) -> Option<&str> {
 
 /// Whether a native successor leaves `segment` out of the groups it retains
 /// ahead of its compaction item: a harness note such as the continuation,
-/// plan restoration, placeholder or replay-omission note, which the server's
+/// plan restoration or placeholder note, which the server's
 /// compaction item covers and which is not user intent. A process-notice
 /// batch is kept: it carries facts delivered once (exit codes, output tails,
 /// the unknown-outcome warning) that nothing appends again.

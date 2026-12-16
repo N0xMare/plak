@@ -552,20 +552,8 @@ impl TurnShared {
     }
 
     #[cfg(test)]
-    pub(super) fn inject_binding_lookup_fault(&self) {
-        self.binding_lookup_fault.store(true, Ordering::Release);
-    }
-
-    #[cfg(test)]
     pub(super) fn published_result_count(&self) -> u64 {
         self.published_results.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub(super) fn assert_terminal_authority_consistent(&self) {
-        assert!(self.has_published_result());
-        assert!(self.is_terminal());
-        assert_eq!(*self.settlement.borrow(), TurnSettlement::Terminalized);
     }
 
     pub(super) fn emit_terminal_telemetry(&self, outcome: TurnTerminalOutcome, usage: TurnUsage) {
@@ -1287,48 +1275,6 @@ pub(in crate::runtime) struct PendingTerminalResultRecord {
 #[must_use]
 pub(crate) fn checkpoint_recovers_an_abandoned_turn(checkpoint: &RuntimeCheckpoint) -> bool {
     crate::runtime::durable::turn_recovery::reopen_abandons_working_turn(checkpoint)
-}
-
-/// Whether exact reopen can locally finalize this command's unfinished root.
-///
-/// # Errors
-/// Returns typed integrity errors from matching local terminal evidence.
-#[cfg(test)]
-pub(crate) fn checkpoint_finalizes_root_turn(
-    checkpoint: &RuntimeCheckpoint,
-    command_id: &CommandId,
-) -> Result<bool, AgentError> {
-    let manifest = checkpoint.manifest();
-    let crate::RuntimeLifecycle::Working {
-        root: crate::RuntimeWorkingRoot::Turn { turn_id, .. },
-        recovery_phase: crate::WorkingRecoveryPhase::Finalization,
-        ..
-    } = manifest.lifecycle()
-    else {
-        return Ok(false);
-    };
-    let records = manifest.ledger().commands();
-    let Some(command) = records.into_iter().find(|record| {
-        record.command_id() == command_id.as_str()
-            && record.turn_id() == Some(*turn_id)
-            && crate::runtime::operation_record::is_accepted_root(record)
-    }) else {
-        return Ok(false);
-    };
-    if manifest.ledger().operations().into_iter().any(|record| {
-        record.request().bytes() == command.command_component().bytes()
-            && matches!(record.state(), crate::DurableOperationState::Finalized(_))
-    }) {
-        return Ok(false);
-    }
-    match crate::runtime::durable::turn_recovery::verdict_closure(checkpoint) {
-        Ok(Some(closure)) => Ok(closure
-            .terminal()
-            .is_some_and(|fold| fold.command_id == *command_id)),
-        Ok(None) => Ok(false),
-        Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 /// Build the exact history group before promising a terminal consequence.

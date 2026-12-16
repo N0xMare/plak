@@ -5,9 +5,6 @@ use crate::runtime::AgentBuilder;
 use crate::runtime::admission::sealed_runtime_admission;
 use crate::runtime::compaction::fold::compact_diagnostic;
 use crate::runtime::compaction::instruction::CompactionInstruction;
-use crate::runtime::compaction::placeholder::{
-    collect_compaction_reduction_candidates, replace_compaction_results,
-};
 use crate::runtime::compaction::record::compaction_uuid;
 use crate::runtime::compaction::{
     ExactCompactionRuntime, NATIVE_COMPACTION_NAMESPACE, NATIVE_COMPACTION_TRIGGER_V1,
@@ -20,67 +17,16 @@ use crate::{
     SessionWorkflowId,
 };
 use plakous_model::{
-    Actor, CanonicalHistory, CapacityRule, CompiledProviderConfiguration, ContentBlock,
-    ContextAdmissionRequirement, ContextAnchor, ContextStatus, ContextStatusKind, ConversationItem,
-    ConversationView, Digest, DigestDomain, EffectiveProviderConfigurationId, EntryId,
-    GenerationLimits, HistorySegment, HistorySegmentKind, LocalDurabilityDisposition, NamespaceId,
-    NativeOptions, Provenance, ReasoningPolicy, RunId, SelectedProviderConfigurationId,
-    SemanticCompactionCut, StableRequestPrefix, Support, TextBlock, ToolChoice, WorkingProjection,
+    Actor, CapacityRule, CompiledProviderConfiguration, ContentBlock, ContextAdmissionRequirement,
+    ContextAnchor, ContextStatus, ContextStatusKind, ConversationItem, ConversationView, Digest,
+    DigestDomain, EffectiveProviderConfigurationId, EntryId, GenerationLimits, HistorySegment,
+    HistorySegmentKind, LocalDurabilityDisposition, NamespaceId, NativeOptions, Provenance,
+    ReasoningPolicy, RunId, SelectedProviderConfigurationId, SemanticCompactionCut,
+    StableRequestPrefix, Support, TextBlock, ToolChoice, WorkingProjection,
     context_occupancy_tokens, semantic_compaction_output_bound,
 };
 use std::collections::BTreeMap;
 use std::fmt;
-
-/// Fresh compaction has no replay authority. Keep portable semantics, never
-/// the unbound opaque envelope or private reasoning it cannot lower.
-pub(in crate::runtime) fn portable_compaction_history(
-    history: &CanonicalHistory,
-) -> Result<CanonicalHistory, AgentError> {
-    use plakous_model::{ContentBlock, HistorySegment, HistorySegmentKind, OpaqueFallback};
-
-    let mut segments = Vec::new();
-    for segment in history.segments() {
-        let mut items = Vec::new();
-        for item in segment.items() {
-            let blocks = item
-                .blocks()
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Opaque(opaque) => match opaque.fallback() {
-                        OpaqueFallback::SemanticSummary(text) => TextBlock::new(text.clone(), None)
-                            .ok()
-                            .map(ContentBlock::Text),
-                        _ => None,
-                    },
-                    ContentBlock::Reasoning(_) => None,
-                    _ => Some(block.clone()),
-                })
-                .collect::<Vec<_>>();
-            if !blocks.is_empty() {
-                items.push(
-                    ConversationItem::new(item.id(), item.actor(), blocks, item.provenance())
-                        .map_err(|error| {
-                            AgentError::new(AgentErrorKind::Internal, error.to_string())
-                        })?,
-                );
-            }
-        }
-        if items.is_empty() {
-            continue;
-        }
-        let kind = if segment.kind() == HistorySegmentKind::ReasoningReplay {
-            HistorySegmentKind::Conversation
-        } else {
-            segment.kind()
-        };
-        segments.push(
-            HistorySegment::new(kind, items)
-                .map_err(|error| AgentError::new(AgentErrorKind::Internal, error.to_string()))?,
-        );
-    }
-    CanonicalHistory::new(segments)
-        .map_err(|error| AgentError::new(AgentErrorKind::Internal, error.to_string()))
-}
 
 pub(in crate::runtime) fn native_compaction_facet_enrolled(
     configuration: &CompiledProviderConfiguration,
@@ -147,28 +93,6 @@ pub(in crate::runtime) fn total_context_window_tokens(rule: CapacityRule) -> Opt
         CapacityRule::Separate { input, .. } => Some(input.lower_bound()),
         _ => None,
     }
-}
-
-/// Working envelope: the tighter of reported window and admitted input.
-pub(in crate::runtime) fn compaction_fence_base_tokens(rule: CapacityRule) -> Option<u64> {
-    let window = total_context_window_tokens(rule)?;
-    let ceiling = match rule {
-        CapacityRule::ProviderReservedInput {
-            maximum_projected_input,
-            ..
-        } => maximum_projected_input,
-        _ => window,
-    };
-    Some(window.min(ceiling).max(1))
-}
-
-pub(in crate::runtime) fn occupancy_gauge_percent(occupied: u64, total_window: u64) -> Option<u8> {
-    if total_window == 0 {
-        return None;
-    }
-    let occupied = u128::from(occupied);
-    let window = u128::from(total_window);
-    u8::try_from(((occupied * 100 + window / 2) / window).min(100)).ok()
 }
 
 /// Occupied tokens at the tool-group boundary: the context measure of the
@@ -372,6 +296,7 @@ pub(in crate::runtime) fn harness_compaction_input(
     cut: &SemanticCompactionCut,
     workflow_id: SessionWorkflowId,
     instruction: CompactionInstruction,
+    overflow: bool,
 ) -> Result<ConversationView, AgentError> {
     let entry_id = EntryId::try_from(compaction_uuid(workflow_id, b"compact-user-instruction")?)
         .map_err(|error| AgentError::from_identity(&error))?;
@@ -403,7 +328,12 @@ pub(in crate::runtime) fn harness_compaction_input(
         })?;
     // sealed cut plus one trailing user on this request, not
     // session working. Reconstruct uses this same function.
-    let history = cut.summary_input().history().append(segment).map_err(|_| {
+    let input = if overflow {
+        super::placeholder::clip_summary_input(cut)?
+    } else {
+        cut.summary_input().history().clone()
+    };
+    let history = input.append(segment).map_err(|_| {
         AgentError::new(
             AgentErrorKind::Internal,
             "compaction user instruction history is invalid",
@@ -415,79 +345,19 @@ pub(in crate::runtime) fn harness_compaction_input(
     ))
 }
 
-/// Maximum depth: the portable full input, then oldest-first result-body
-/// reductions on that portable input. R0 is the unchanged original input.
-#[cfg(test)]
-pub(in crate::runtime) fn harness_compaction_reduction_count(cut: &SemanticCompactionCut) -> usize {
-    collect_compaction_reduction_candidates(cut).len() + 1
-}
-
-/// R0 is the original input; R1 is its portable projection. Each later depth
-/// replaces one more oldest selected result on top of that portable history.
-/// Retained history and canonical source are unchanged.
-/// This is an offline request transformation, not a placeholder publication.
-pub(in crate::runtime) fn harness_reductions(
-    cut: &SemanticCompactionCut,
-    input: &ConversationView,
-) -> impl ExactSizeIterator<Item = Result<ConversationView, AgentError>> + use<> {
-    let candidates = collect_compaction_reduction_candidates(cut);
-    let mut history = input.history().clone();
-    let depth_count = 1 + candidates.len(); // R1 plus one depth per result.
-    (0..depth_count).map(move |index| {
-        // Positions refer to the sealed history, before portable projection
-        // removes replay-only items. Advance only one source result per probe.
-        if index > 0 {
-            history = replace_compaction_results(&history, &candidates[index - 1..index])?;
-        }
-        Ok(ConversationView::from_shared(
-            portable_compaction_history(&history)?,
-            WorkingProjection::default(),
-        ))
-    })
-}
-
-#[cfg(test)]
-pub(super) fn harness_compaction_input_at_depth(
-    cut: &SemanticCompactionCut,
-    workflow_id: SessionWorkflowId,
-    depth: usize,
-    instruction: CompactionInstruction,
-) -> Result<ConversationView, AgentError> {
-    let input = harness_compaction_input(cut, workflow_id, instruction)?;
-    if depth == 0 {
-        return Ok(input);
-    }
-    harness_reductions(cut, &input)
-        .nth(depth - 1)
-        .ok_or_else(|| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "summary reduction depth is out of range",
-            )
-        })?
-}
-
-/// Validates against the CLOSED source-derived sequence for both instructions.
-/// Never recognizes a reduction by trusting a marker or replacement
-/// text. Incremental rewriting avoids rebuilding earlier depths on recovery.
-/// No provider measurement or dispatch is performed here.
 pub(in crate::runtime) fn validate_harness_compaction_input(
     cut: &SemanticCompactionCut,
     workflow_id: SessionWorkflowId,
     input: &ConversationView,
-) -> Result<Option<usize>, AgentError> {
+) -> Result<bool, AgentError> {
     for instruction in CompactionInstruction::ALL {
-        let original = harness_compaction_input(cut, workflow_id, instruction)?;
-        if input == &original {
-            return Ok(Some(0));
-        }
-        for (depth, reduced) in (1..).zip(harness_reductions(cut, &original)) {
-            if *input == reduced? {
-                return Ok(Some(depth));
-            }
+        if input == &harness_compaction_input(cut, workflow_id, instruction, false)?
+            || input == &harness_compaction_input(cut, workflow_id, instruction, true)?
+        {
+            return Ok(true);
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
 pub(in crate::runtime) fn context_status_audit(

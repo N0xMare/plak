@@ -170,7 +170,7 @@ impl Driver {
                 .is_some_and(|status| has_zero_headroom(&status))
         {
             let diagnostic = format!(
-                "context capacity exhausted: rung=placeholders/replay_omission outcome={outcome:?} refusal={refusal:?}; next-round headroom is 0"
+                "context capacity exhausted: rung=observation masking outcome={outcome:?} refusal={refusal:?}; next-round headroom is 0"
             );
             return Err(self.project_model_error(
                 ModelError::new(ModelErrorKind::ContextLimit, diagnostic),
@@ -486,7 +486,7 @@ impl Driver {
             )
             .is_empty()
         {
-            self.last_compaction_diagnostic = Some("last compaction: rung=placeholders/replay_omission outcome=NoEligibleRange refusal=None; no consumed tool-result candidates".into());
+            self.last_compaction_diagnostic = Some("last compaction: rung=observation masking outcome=NoEligibleRange refusal=None; no consumed tool-result candidates".into());
             return Ok(TurnCompactionOutcome::Exhausted {
                 outcome: CompactionEventOutcome::NoEligibleRange,
                 refusal: None,
@@ -505,7 +505,6 @@ impl Driver {
             reason: AgentCompactionReason::Scheduled,
             pending_user_input,
             runtime: None,
-            fallback_of: None,
         };
         let workflow_id = DurableCompactionIdentity::new(
             &request.operation_id,
@@ -535,9 +534,7 @@ impl Driver {
         .await;
         self.last_compaction_diagnostic = Some(format!(
             "last compaction: rung={} outcome={:?} refusal={:?}{}",
-            committed_detail
-                .rung
-                .unwrap_or("placeholders/replay_omission"),
+            committed_detail.rung.unwrap_or("observation masking"),
             compaction_session_event_outcome(&outcome),
             outcome.as_ref().err().map(compaction_refusal_reason),
             committed_detail

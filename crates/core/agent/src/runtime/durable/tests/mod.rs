@@ -23,8 +23,6 @@ mod admission_occupancy;
 mod admitted_round;
 #[path = "../artifact_prefix_tests.rs"]
 mod artifact_prefix_tests;
-#[path = "../atomic_transition_tests.rs"]
-mod atomic_transition_tests;
 mod cancel_ack;
 mod cancelled_steer;
 mod cleanup_precedence;
@@ -36,15 +34,10 @@ mod command_feed_open;
 mod command_retention;
 #[path = "../content_filter_tests.rs"]
 mod content_filter_tests;
-mod credential_wait_recovery;
 mod driver_live_paths;
 mod driver_reliability;
 #[path = "../feed_fact_tests.rs"]
 mod feed_fact_tests;
-#[path = "../finalization_artifact_tests.rs"]
-mod finalization_artifact;
-#[path = "../finish_parity_tests.rs"]
-mod finish_parity;
 #[path = "../idle_retention_tests.rs"]
 mod idle_retention;
 mod jobs;
@@ -55,10 +48,7 @@ pub(super) mod landed_round_abandonment;
 mod ledger_retirement;
 mod long_turn_compaction;
 mod native_anchor_tests;
-mod native_capacity_tests;
 mod native_prefix_compaction;
-mod native_tail_tests;
-mod note_receipt;
 mod observation_budget;
 mod observation_masking;
 mod placement_hold;
@@ -69,25 +59,18 @@ mod relay_recovery;
 #[path = "../reresolution_tests.rs"]
 mod reresolution_tests;
 mod residency;
-mod retained_tail_receipt;
 mod round_limit;
 mod saturated_retask;
 mod scheduling_diagnostics;
 mod storage_outage;
 mod store_growth;
 mod terminal_enrichment;
-mod turn_fence_workflow;
-#[path = "../workflow_abandonment_tests.rs"]
-mod workflow_abandonment;
 #[path = "../workflow_closure_tests.rs"]
 mod workflow_closure_tests;
-mod working_prune;
 
 mod capacity_fence;
-mod capacity_replacement;
 mod checkpoint_fixtures;
 mod compaction_admission;
-mod compaction_fallback;
 mod compaction_instruction;
 mod compaction_recovery_cases;
 mod continuation_refusal;
@@ -95,8 +78,6 @@ mod continuation_reopen;
 mod descriptor_fixtures;
 mod dispatch_parking;
 mod fence_compaction;
-mod historical_compaction;
-mod lease_permits;
 mod ledger_helpers;
 mod line_owner;
 mod live_abandon;
@@ -104,8 +85,6 @@ mod model_fixtures;
 mod pending_decisions;
 mod placeholders;
 mod provenance;
-mod publication_goldens;
-mod publication_protocol;
 mod record_tests;
 mod reopen_and_lease;
 mod retired_composition;
@@ -124,30 +103,23 @@ use crate::profile::{
     ProfileSemanticVersion, ReasoningPreferenceStrategy, ToolExposureStrategy,
 };
 use crate::runtime::admission::{
-    SealedRuntimeAdmission, recorded_admission_authority, sealed_runtime_admission,
-    validate_configuration_runtime_authority,
+    SealedRuntimeAdmission, sealed_runtime_admission, validate_configuration_runtime_authority,
 };
 use crate::runtime::build::{
     compile_explicit_runtime_profile, resolve_construction_harness_plan,
     validate_reopened_projection,
 };
 use crate::runtime::checkpoint::identity::{
-    CHECKPOINT_COMMIT_IDENTITY_REVISION, CheckpointCommitFacts, checkpoint_commit_identity,
-    deterministic_checkpoint_id,
+    CheckpointCommitFacts, checkpoint_commit_identity, deterministic_checkpoint_id,
 };
 use crate::runtime::checkpoint::io::recovered_commit_matches_exact;
-use crate::runtime::compaction::fold::{
-    NativeSuccessorShape, build_compaction_success_fold, compaction_summary_segment,
-    native_compaction_successor,
-};
+use crate::runtime::compaction::fold::{build_compaction_success_fold, compaction_summary_segment};
 use crate::runtime::compaction::record::compaction_attempt_id;
 use crate::runtime::compaction::request::{
     compaction_runtime_matches_source_operation, harness_compaction_prefix,
     native_compaction_facet_enrolled,
 };
-use crate::runtime::compaction::{
-    CompactionSuccessFold, DurableCompactionIdentity, DurableCompactionPublicationEvidence,
-};
+use crate::runtime::compaction::{CompactionSuccessFold, DurableCompactionIdentity};
 use crate::runtime::config::{AgentConfig, AgentRequestPolicy};
 use crate::runtime::continuation::{
     RestoredContinuationFrame, decode_await_effect_decision_continuation,
@@ -165,41 +137,36 @@ use crate::runtime::durable::{
     DurableCompactionReceipt, DurableCompactionRecoveryOutcome, DurableGenesisIdentities,
     DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime,
 };
-use crate::runtime::operation_record::{
-    compaction_receipt_lifecycle_ok, operation_binding_component, operation_turn_id,
-    provider_terminal_state, working_lifecycle, working_lifecycle_for_root,
-};
+use crate::runtime::operation_record::{working_lifecycle, working_lifecycle_for_root};
 use crate::runtime::terminal::{
     DurableAgentError, DurableSessionStoreError, DurableTerminalOutcome,
     PendingTerminalResultRecord, TERMINAL_RESULT_RECORD_VERSION, TerminalRecordRejection,
-    decode_pending_terminal_record, decode_terminal_result_record, encode_pending_terminal_record,
-    finalized_operation_evidence, lock_mutex, read_terminal_result_record,
-    tool_error_kind_from_durable,
+    decode_terminal_result_record, encode_pending_terminal_record, finalized_operation_evidence,
+    lock_mutex, read_terminal_result_record, tool_error_kind_from_durable,
 };
 use crate::runtime::{
     Agent, AgentBuilder, DurableActorCommandEffect, DurableCommandEnvelope, OperationId,
     ToolPresentation, TurnResult, TurnResultOutcome,
 };
 use crate::session::{StoreAdmission, StoreCapacityBound, StoreInvalidReason};
-use crate::tool_runtime::{ToolRuntime, ToolRuntimeConfig, ToolScheduler};
+use crate::tool_runtime::ToolRuntime;
 use crate::{
     AcquireBranch, AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
-    AgentError, AgentErrorKind, AgentEventKind, AgentSessionEndpointError, BindingReference,
-    BranchHead, BranchLease, BranchRevision, CancellationStatus, CheckpointId, CheckpointObjectRef,
-    CommandAck, CommandAckDisposition, CommandId, CommitCheckpoint, CommitOperation, CommitReceipt,
+    AgentError, AgentErrorKind, AgentEventKind, AgentSessionEndpointError, BranchHead, BranchLease,
+    BranchRevision, CancellationStatus, CheckpointId, CheckpointObjectRef, CommandAck,
+    CommandAckDisposition, CommandId, CommitCheckpoint, CommitOperation, CommitReceipt,
     CommittedCheckpoint, CompactionEventOutcome, CompactionEventReason, ControlError,
     ControlErrorKind, CreateSession, DurabilityAttemptKind, DurabilityAttemptOutcome,
     DurableCommandDisposition, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
     DurableOperationState, DurableOperationTransition, EffectDecisionStatus, ForkBranch,
-    ForkReceipt, RUNTIME_FORMAT_EPOCH, ReconstructiveComponent, RecoverFork, RecoveryAction,
-    RecoveryHandlerSignature, RecoveryObligation, RecoveryObligationKind, ResumeOutcome,
+    ForkReceipt, RUNTIME_FORMAT_EPOCH, ReconstructiveComponent, RecoverFork, ResumeOutcome,
     RuntimeCanonicalState, RuntimeCheckpoint, RuntimeCheckpointCodec, RuntimeComponentKind,
     RuntimeDurability, RuntimeLifecycle, RuntimeManifest, RuntimeObjectAddress, RuntimeObjectKind,
     RuntimeOperationLedger, RuntimeRehydration, RuntimeRevalidationWitness, RuntimeTopology,
-    RuntimeWorkingRoot, SessionRef, SessionStore, SessionStoreError, SessionWorkflowId,
-    StoredCheckpoint, TelemetryEmitter, TelemetryObservation, TelemetryObservationKind,
-    TelemetrySink, TelemetrySinkError, TelemetryTerminalStatus, TurnCommand, TurnEvents, TurnUsage,
-    ViewError, ViewRequest, WorkingRecoveryPhase,
+    RuntimeWorkingRoot, SessionRef, SessionStore, SessionStoreError, StoredCheckpoint,
+    TelemetryEmitter, TelemetryObservation, TelemetryObservationKind, TelemetrySink,
+    TelemetrySinkError, TelemetryTerminalStatus, TurnCommand, TurnEvents, TurnUsage, ViewError,
+    ViewRequest, WorkingRecoveryPhase,
 };
 use futures_util::StreamExt;
 use plakous::tools::ProcessSessionTools;
@@ -228,13 +195,12 @@ use plakous_model::{
     ReplayDisposition, RequestMetadata, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
     ResponseStarted, ResponseStateDisposition, RetentionDisposition, RouteId, RunId,
     RuntimeModelAuthority, RuntimeModelAuthorityOperation, SafeLimit,
-    SealedFamilyArtifactCandidate, SelectedProviderConfiguration, SessionId, SessionWorkflowRootId,
-    StableRequestPrefix, Support, SystemIdGenerator, TextBlock, TextDelta, Timestamp,
-    ToolCallBlock, ToolCallState, ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition,
-    ToolEffect, ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolName,
-    ToolOutputContract, ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart,
-    TurnId, TurnPosition, Usage, UsageUpdate, ValidatedRequestPlan, ValidationMode,
-    WorkingProjection,
+    SealedFamilyArtifactCandidate, SelectedProviderConfiguration, SessionId, StableRequestPrefix,
+    Support, SystemIdGenerator, TextBlock, TextDelta, Timestamp, ToolCallBlock, ToolCallState,
+    ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect,
+    ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract,
+    ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, TurnPosition,
+    Usage, UsageUpdate, ValidatedRequestPlan, ValidationMode, WorkingProjection,
 };
 use plakous_tools::{
     AlwaysAllowPolicy, EffectDecisionAuditId, EffectDecisionPrompt, ExecutionEnvironment,
@@ -251,7 +217,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 

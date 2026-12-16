@@ -25,9 +25,9 @@ use plakous_model::{
     Actor, CancellationToken, ConversationItem, Digest, HistorySegment, HistorySegmentKind,
     Provenance, TurnId,
 };
-use std::sync::atomic::Ordering;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::watch;
 fn update_dispatch_preempt(
@@ -147,17 +147,6 @@ impl Driver {
         &self,
         command: &PromptCommand,
     ) -> Result<OperationId, AgentError> {
-        #[cfg(test)]
-        if command
-            .shared
-            .binding_lookup_fault
-            .swap(false, Ordering::AcqRel)
-        {
-            return Err(AgentError::new(
-                AgentErrorKind::OutcomeUnknown,
-                "injected missing durable root operation binding",
-            ));
-        }
         let admission = self
             .command_ledger
             .get(&command.command_id)
@@ -1086,8 +1075,6 @@ impl Driver {
             terminal_fault: AtomicU64::new(0),
             #[cfg(test)]
             published_results: AtomicU64::new(0),
-            #[cfg(test)]
-            binding_lookup_fault: AtomicBool::new(false),
         });
         let command = PreparedPromptCommand {
             instruction: false,

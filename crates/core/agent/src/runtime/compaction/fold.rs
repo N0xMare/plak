@@ -564,12 +564,10 @@ pub(in crate::runtime) fn reconstruct_compaction_cut(
         request.provider_configuration.effective_identity(),
         request.legacy_paid_policy(),
     )?;
-    if validate_harness_compaction_input(&cut, identity.workflow_id, request.request.input())?
-        .is_none()
-    {
+    if !validate_harness_compaction_input(&cut, identity.workflow_id, request.request.input())? {
         return Err(AgentError::new(
             AgentErrorKind::Session,
-            "persisted compaction input is not an exact source-derived reduction",
+            "persisted compaction input is not a sealed source selection",
         ));
     }
     let exact_request = ModelRequest::from_parts(

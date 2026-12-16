@@ -4,12 +4,11 @@
 )]
 
 use crate::runtime::compaction::request::{
-    apply_completed_model_round_occupancy, compaction_fence_base_tokens, occupancy_gauge_percent,
-    tool_group_fence_occupied_tokens, tool_group_fence_verdict, total_context_window_tokens,
+    apply_completed_model_round_occupancy, tool_group_fence_occupied_tokens,
+    tool_group_fence_verdict,
 };
 use plakous_model::{
-    CapacityRule, ContextAnchor, ContextHeadroom, ContextOverflow, ContextStatusKind,
-    QualifiedTokens,
+    ContextAnchor, ContextHeadroom, ContextOverflow, ContextStatusKind, QualifiedTokens,
 };
 
 fn fixture_overflow() -> ContextOverflow {
@@ -38,14 +37,6 @@ fn compact_unknown_error_with_diagnostic_stays_unknown() {
         super::request::compact_runtime_endpoint_error(&error),
         crate::AgentSessionEndpointError::OutcomeUnknown,
     );
-}
-
-#[test]
-fn occupancy_gauge_percent_rounds_to_nearest_whole_percent() {
-    assert_eq!(occupancy_gauge_percent(850_000, 1_000_000), Some(85));
-    assert_eq!(occupancy_gauge_percent(849_999, 1_000_000), Some(85));
-    assert_eq!(occupancy_gauge_percent(840_000, 1_000_000), Some(84));
-    assert_eq!(occupancy_gauge_percent(0, 0), None);
 }
 
 /// While the measure is unanchored (before a session's first completed
@@ -107,70 +98,6 @@ fn tool_group_fence_is_anchored_on_the_last_provider_input() {
 /// input ceiling. Grok's 500k window / 400k envelope is the case that
 /// overflowed every round when the fence was the window.
 #[test]
-fn fence_base_is_the_tighter_of_window_and_admitted_ceiling() {
-    use plakous_model::SafeLimit;
-    assert_eq!(
-        total_context_window_tokens(CapacityRule::ProviderReservedInput {
-            reported_context_window: Some(272_000),
-            maximum_projected_input: 258_400,
-            auto_compact_input: None,
-        }),
-        Some(272_000)
-    );
-    assert_eq!(
-        compaction_fence_base_tokens(CapacityRule::ProviderReservedInput {
-            reported_context_window: Some(272_000),
-            maximum_projected_input: 258_400,
-            auto_compact_input: None,
-        }),
-        Some(258_400)
-    );
-    assert_eq!(
-        compaction_fence_base_tokens(CapacityRule::ProviderReservedInput {
-            reported_context_window: Some(500_000),
-            maximum_projected_input: 500_000,
-            auto_compact_input: Some(400_000),
-        }),
-        Some(500_000)
-    );
-    assert_eq!(
-        compaction_fence_base_tokens(CapacityRule::ProviderReservedInput {
-            reported_context_window: None,
-            maximum_projected_input: 64_000,
-            auto_compact_input: None,
-        }),
-        Some(64_000)
-    );
-    assert_eq!(
-        CapacityRule::ProviderReservedInput {
-            reported_context_window: Some(500_000),
-            maximum_projected_input: 500_000,
-            auto_compact_input: Some(400_000),
-        }
-        .compaction_trigger_tokens(0, 0, 8192),
-        400_000
-    );
-    assert_eq!(
-        compaction_fence_base_tokens(CapacityRule::SharedWindowWithOutputCap {
-            total: SafeLimit::Exact(1_000_000),
-            output: SafeLimit::Exact(128_000),
-        }),
-        Some(1_000_000)
-    );
-    assert_eq!(
-        compaction_fence_base_tokens(CapacityRule::Separate {
-            input: SafeLimit::GuaranteedLowerBound(90_000),
-            output: SafeLimit::Exact(10_000),
-        }),
-        Some(90_000)
-    );
-    assert_eq!(occupancy_gauge_percent(219_640, 258_400), Some(85));
-    assert_eq!(occupancy_gauge_percent(216_000, 258_400), Some(84));
-    assert_eq!(occupancy_gauge_percent(340_000, 400_000), Some(85));
-    assert_eq!(occupancy_gauge_percent(850_000, 1_000_000), Some(85));
-}
-
-#[test]
 fn should_schedule_mid_turn_compaction_matches_spec_thresholds() {
     let overflow = fixture_overflow();
     for status in [
@@ -227,7 +154,6 @@ fn a_round_re_anchors_only_on_a_positive_provider_count_with_its_request_estimat
 
 mod placeholders {
     use crate::SessionWorkflowId;
-    use crate::runtime::compaction::instruction::CompactionInstruction;
     use crate::runtime::compaction::placeholder::{
         PLACEHOLDER_HARNESS_NOTE_MARKER, PlaceholderCandidate, REPLACED_TOOL_RESULT_MARKER,
         collect_placeholder_candidates, placeholder_successor,
@@ -262,27 +188,6 @@ mod placeholders {
         assert_eq!(
             block.summary(),
             "Tool result placeholders: tool result bodies and images in this conversation may have been replaced with bounded placeholders to fit this request's context and size limits. Every tool call and its result remain paired; ask for a new attachment or safely reissue the identified tool to see removed content again."
-        );
-    }
-
-    #[test]
-    fn zero_result_placeholder_pass_requires_a_distinct_replay_projection() {
-        let history = CanonicalHistory::new(vec![
-            HistorySegment::new(
-                HistorySegmentKind::RecentIntent,
-                vec![user(980_001, "retain intent")],
-            )
-            .expect("segment"),
-        ])
-        .expect("history");
-        assert!(placeholder_successor(&history, &[], 0, workflow()).is_err());
-        assert!(
-            crate::runtime::compaction::placeholder::replay_omission_successor(
-                &history,
-                &history,
-                workflow(),
-            )
-            .is_err()
         );
     }
 
@@ -342,72 +247,6 @@ mod placeholders {
     /// Pins the projection that the Responses wire family's
     /// `fresh_codex_body_matches_portable_reasoning_projection` reproduces:
     /// reasoning is dropped and an item left without blocks is elided.
-    #[test]
-    fn portable_history_drops_reasoning_and_elides_reasoning_only_items() {
-        use plakous_model::{ReasoningBlock, ReasoningVisibility};
-        let reasoning = || {
-            ContentBlock::Reasoning(
-                ReasoningBlock::new(
-                    ReasoningVisibility::Visible,
-                    Some("thinking".to_owned()),
-                    None,
-                )
-                .expect("reasoning"),
-            )
-        };
-        let assistant = |entry: u128, blocks: Vec<ContentBlock>| {
-            ConversationItem::new(
-                EntryId::try_from(Uuid::from_u128(entry)).expect("entry"),
-                Actor::Assistant,
-                blocks,
-                Provenance::ModelOutput,
-            )
-            .expect("assistant item")
-        };
-        let mut mixed_blocks = vec![
-            reasoning(),
-            ContentBlock::Text(TextBlock::new("answer", None).expect("text")),
-        ];
-        mixed_blocks.extend(
-            call(990_003, 990_004, "exec_command", "{}")
-                .blocks()
-                .iter()
-                .cloned(),
-        );
-        let history = CanonicalHistory::new(vec![
-            HistorySegment::new(HistorySegmentKind::RecentIntent, vec![user(990_000, "go")])
-                .expect("intent segment"),
-            HistorySegment::new(
-                HistorySegmentKind::ToolExchange,
-                vec![
-                    assistant(990_001, vec![reasoning()]),
-                    assistant(990_002, mixed_blocks),
-                    result(990_005, 990_004, "ok"),
-                ],
-            )
-            .expect("exchange segment"),
-        ])
-        .expect("history");
-        let portable = crate::runtime::compaction::request::portable_compaction_history(&history)
-            .expect("portable history");
-        let items = portable
-            .segments()
-            .iter()
-            .flat_map(|segment| segment.items().iter())
-            .collect::<Vec<_>>();
-        assert_eq!(items.len(), 3, "the reasoning-only item is elided");
-        assert!(matches!(
-            items[1].blocks(),
-            [ContentBlock::Text(_), ContentBlock::ToolCall(_)]
-        ));
-        assert!(items.iter().all(|item| {
-            !item
-                .blocks()
-                .iter()
-                .any(|block| matches!(block, ContentBlock::Reasoning(_)))
-        }));
-    }
-
     fn correlation() -> ToolCorrelation {
         ToolCorrelation::new(None, None, plakous_model::ToolCallerLineage::Direct)
             .expect("correlation")
@@ -814,430 +653,20 @@ mod placeholders {
         );
     }
 
-    fn reduction_cut() -> plakous_model::SemanticCompactionCut {
-        use plakous_model::{
-            ContextHistoryPlan, ConversationView, ReasoningBlock, ReasoningVisibility,
-            SemanticCompactionCut, WorkingProjection,
-        };
-        let summary = HistorySegment::new(
-            HistorySegmentKind::Compaction,
-            vec![
-                ConversationItem::new(
-                    EntryId::try_from(Uuid::from_u128(99)).expect("entry"),
-                    Actor::Assistant,
-                    vec![ContentBlock::Compaction(
-                        CompactionBlock::new("prior summary").expect("summary"),
-                    )],
-                    Provenance::ModelOutput,
-                )
-                .expect("summary item"),
-            ],
-        )
-        .expect("summary segment");
-        let prose = HistorySegment::new(
-            HistorySegmentKind::ReasoningReplay,
-            vec![
-                ConversationItem::new(
-                    EntryId::try_from(Uuid::from_u128(100)).expect("entry"),
-                    Actor::Assistant,
-                    vec![
-                        ContentBlock::Text(TextBlock::new("assistant text", None).expect("text")),
-                        ContentBlock::Reasoning(
-                            ReasoningBlock::new(
-                                ReasoningVisibility::Visible,
-                                Some("reasoning text".to_owned()),
-                                None,
-                            )
-                            .expect("reasoning"),
-                        ),
-                    ],
-                    Provenance::ModelOutput,
-                )
-                .expect("prose item"),
-            ],
-        )
-        .expect("prose segment");
+    #[test]
+    fn overflow_clips_only_the_largest_consumed_result() {
+        use super::super::placeholder::PlaceholderPass;
         let history = fixture();
-        let mut segments = vec![summary];
-        segments.extend(history.segments().iter().take(3).cloned());
-        segments.push(prose);
-        segments.push(history.segments()[3].clone());
-        let source = ConversationView::from_shared(
-            CanonicalHistory::new(segments).expect("source"),
-            WorkingProjection::default(),
-        );
-        let plan = ContextHistoryPlan::new(&source).expect("plan");
-        SemanticCompactionCut::seal(&source, &plan).expect("cut")
-    }
-
-    #[test]
-    fn recovery_accepts_exactly_both_instruction_variants_at_every_depth() {
-        use crate::runtime::compaction::request::{
-            harness_compaction_input_at_depth, harness_compaction_reduction_count,
-            validate_harness_compaction_input,
-        };
-        let cut = reduction_cut();
-        for instruction in CompactionInstruction::ALL {
-            for depth in 0..=harness_compaction_reduction_count(&cut) {
-                let input = harness_compaction_input_at_depth(&cut, workflow(), depth, instruction)
-                    .expect("closed input");
-                assert_eq!(
-                    validate_harness_compaction_input(&cut, workflow(), &input).expect("validate"),
-                    Some(depth)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn summary_reductions_preserve_r0_and_everything_but_selected_bodies() {
-        use crate::runtime::compaction::request::{
-            harness_compaction_input, harness_compaction_input_at_depth,
-            harness_compaction_reduction_count, validate_harness_compaction_input,
-        };
-        let cut = reduction_cut();
-        let original = harness_compaction_input(&cut, workflow(), CompactionInstruction::Standard)
-            .expect("R0");
-        let zero =
-            harness_compaction_input_at_depth(&cut, workflow(), 0, CompactionInstruction::Standard)
-                .expect("depth zero");
-        assert_eq!(
-            serde_json::to_vec(&zero).expect("bytes"),
-            serde_json::to_vec(&original).expect("original bytes")
-        );
-        assert_eq!(harness_compaction_reduction_count(&cut), 3);
-        let retained = cut.retained_segments().to_vec();
-        for depth in 0_usize..=3 {
-            let input = harness_compaction_input_at_depth(
-                &cut,
-                workflow(),
-                depth,
-                CompactionInstruction::Standard,
-            )
-            .expect("input");
-            assert_eq!(
-                validate_harness_compaction_input(&cut, workflow(), &input).expect("validate"),
-                Some(depth)
-            );
-            assert_eq!(
-                placeholder_bodies(input.history()).len(),
-                depth.saturating_sub(1)
-            );
-            assert_eq!(
-                input.history().segments().len(),
-                original.history().segments().len()
-            );
-            assert_eq!(
-                input.history().segments()[0],
-                original.history().segments()[0],
-                "prior summary"
-            );
-            assert_eq!(
-                input.history().segments()[1],
-                original.history().segments()[1],
-                "copied latest intent"
-            );
-            assert_eq!(
-                input.history().segments()[4].items()[0].blocks()[0],
-                original.history().segments()[4].items()[0].blocks()[0],
-                "assistant prose"
-            );
-            assert_eq!(
-                input.history().segments()[4].items()[0].blocks().len(),
-                if depth == 0 { 2 } else { 1 },
-                "private reasoning is portable-first"
-            );
-            assert_eq!(
-                input.history().segments().iter().last(),
-                original.history().segments().iter().last(),
-                "instruction"
-            );
-            for index in 2..=3 {
-                let before = &original.history().segments()[index];
-                let after = &input.history().segments()[index];
-                assert_eq!(before.items()[0], after.items()[0], "call metadata");
-                let ContentBlock::ToolResult(old) = &before.items()[1].blocks()[0] else {
-                    panic!("result")
-                };
-                let ContentBlock::ToolResult(new) = &after.items()[1].blocks()[0] else {
-                    panic!("result")
-                };
-                assert_eq!(old.call_id(), new.call_id());
-                assert_eq!(old.owner(), new.owner());
-                assert_eq!(old.kind(), new.kind());
-                assert_eq!(old.correlation(), new.correlation());
-                if index - 2 >= depth.saturating_sub(1) {
-                    assert_eq!(before, after);
-                }
-            }
-        }
-        assert_eq!(
-            cut.retained_segments(),
-            retained,
-            "fresh exchange and retained intent"
-        );
-        assert!(
-            harness_compaction_input_at_depth(&cut, workflow(), 4, CompactionInstruction::Standard)
-                .is_err()
-        );
-        let first =
-            harness_compaction_input_at_depth(&cut, workflow(), 2, CompactionInstruction::Standard)
-                .expect("portable R1");
-        assert!(placeholder_bodies(first.history())[0].contains("tool: read_file"));
-        assert_eq!(harness_notes(first.history()), [] as [String; 0]);
-    }
-
-    #[test]
-    fn portable_summary_precedes_tool_elision_but_keeps_the_closed_result_order() {
-        use crate::runtime::compaction::placeholder::{
-            collect_compaction_reduction_candidates, replace_compaction_results,
-        };
-        use crate::runtime::compaction::request::{
-            harness_compaction_input_at_depth, portable_compaction_history,
-            validate_harness_compaction_input,
-        };
-        use plakous_model::{ConversationView, WorkingProjection};
-        let cut = reduction_cut();
-        let retained = cut.retained_segments().to_vec();
-        let deepest =
-            harness_compaction_input_at_depth(&cut, workflow(), 0, CompactionInstruction::Standard)
-                .expect("original input");
-        let portable =
-            harness_compaction_input_at_depth(&cut, workflow(), 1, CompactionInstruction::Standard)
-                .expect("portable candidate");
-        assert_eq!(
-            validate_harness_compaction_input(&cut, workflow(), &portable).expect("validate"),
-            Some(1)
-        );
-        assert_eq!(placeholder_bodies(portable.history()).len(), 0);
-        for index in 0..=3 {
-            assert_eq!(
-                portable.history().segments()[index],
-                deepest.history().segments()[index],
-                "prior summary, intent and paired exchanges stay exact"
-            );
-        }
-        let prose = &portable.history().segments()[4];
-        assert_eq!(prose.kind(), HistorySegmentKind::Conversation);
-        assert!(
-            matches!(prose.items()[0].blocks(), [ContentBlock::Text(text)] if text.text() == "assistant text")
-        );
-        assert_eq!(
-            portable.history().segments().iter().last(),
-            deepest.history().segments().iter().last(),
-            "instruction"
-        );
-        assert_eq!(cut.retained_segments(), retained);
-        let full =
-            harness_compaction_input_at_depth(&cut, workflow(), 0, CompactionInstruction::Standard)
-                .expect("full input");
-        let candidates = collect_compaction_reduction_candidates(&cut);
-        let second_only =
-            replace_compaction_results(full.history(), &candidates[1..2]).expect("second only");
-        let skipped = ConversationView::from_shared(
-            portable_compaction_history(&second_only).expect("portable non-prefix input"),
-            WorkingProjection::default(),
-        );
-        assert_eq!(
-            validate_harness_compaction_input(&cut, workflow(), &skipped).expect("validate"),
-            None,
-            "portable projection does not authorize non-prefix result elision"
-        );
-    }
-
-    #[test]
-    fn summary_reduction_validation_rejects_non_prefix_and_tampered_inputs() {
-        use crate::runtime::compaction::placeholder::{
-            collect_compaction_reduction_candidates, replace_compaction_results,
-        };
-        use crate::runtime::compaction::request::{
-            harness_compaction_input, harness_compaction_input_at_depth,
-            validate_harness_compaction_input,
-        };
-        use plakous_model::{ConversationView, WorkingProjection};
-        let cut = reduction_cut();
-        let zero = harness_compaction_input(&cut, workflow(), CompactionInstruction::Standard)
-            .expect("R0");
-        let candidates = collect_compaction_reduction_candidates(&cut);
-        let subset = ConversationView::from_shared(
-            replace_compaction_results(zero.history(), &candidates[1..2]).expect("second only"),
-            WorkingProjection::default(),
-        );
-        assert_eq!(
-            validate_harness_compaction_input(&cut, workflow(), &subset).expect("validate"),
-            None
-        );
-        let one =
-            harness_compaction_input_at_depth(&cut, workflow(), 2, CompactionInstruction::Standard)
-                .expect("portable R1");
-        for (from, to) in [
-            ("removed_bytes: 4000", "removed_bytes: 3999"),
-            (REPLACED_TOOL_RESULT_MARKER, "[plak: forged marker]"),
-            ("prior summary", "tampered prior summary"),
-            ("read them", "different user intent"),
-            ("assistant text", "tampered assistant text"),
-            ("reasoning text", "tampered reasoning"),
-        ] {
-            // Rebuild identities so rejection is by the closed candidate
-            // validator, not by the history codec's integrity check.
-            let mut changed = false;
-            let base = if from == "reasoning text" {
-                &zero
-            } else {
-                &one
-            };
-            let segments = base
-                .history()
-                .segments()
-                .iter()
-                .map(|segment| {
-                    let items = segment
-                        .items()
-                        .iter()
-                        .map(|item| {
-                            let blocks = item
-                                .blocks()
-                                .iter()
-                                .map(|block| {
-                                    let encoded =
-                                        serde_json::to_string(block).expect("block bytes");
-                                    changed |= encoded.contains(from);
-                                    serde_json::from_str(&encoded.replace(from, to)).expect("block")
-                                })
-                                .collect();
-                            ConversationItem::new(
-                                item.id(),
-                                item.actor(),
-                                blocks,
-                                item.provenance(),
-                            )
-                            .expect("item")
-                        })
-                        .collect();
-                    HistorySegment::new(segment.kind(), items).expect("segment")
-                })
-                .collect();
-            assert!(changed);
-            let tampered = ConversationView::from_shared(
-                CanonicalHistory::new(segments).expect("history"),
-                WorkingProjection::default(),
-            );
-            assert_eq!(
-                validate_harness_compaction_input(&cut, workflow(), &tampered).expect("validate"),
-                None,
-                "{from}"
-            );
-        }
-        let mut segments = one.history().segments().to_vec();
-        segments.swap(2, 3);
-        let reordered = ConversationView::from_shared(
-            CanonicalHistory::new(segments).expect("reordered"),
-            WorkingProjection::default(),
-        );
-        assert_eq!(
-            validate_harness_compaction_input(&cut, workflow(), &reordered).expect("validate"),
-            None
-        );
-        let mut segments = one.history().segments().to_vec();
-        let _ = segments.pop();
-        segments.push(
-            HistorySegment::new(
-                HistorySegmentKind::RecentIntent,
-                vec![user(900, "forged instruction")],
-            )
-            .expect("instruction"),
-        );
-        let instruction = ConversationView::from_shared(
-            CanonicalHistory::new(segments).expect("instruction history"),
-            WorkingProjection::default(),
-        );
-        assert_eq!(
-            validate_harness_compaction_input(&cut, workflow(), &instruction).expect("validate"),
-            None
-        );
-        assert_eq!(
-            validate_harness_compaction_input(
-                &cut,
-                SessionWorkflowId::new([8; 32]).expect("workflow"),
-                &one
-            )
-            .expect("validate"),
-            None
-        );
-    }
-
-    #[test]
-    fn summary_reductions_include_older_turns_and_skip_existing_placeholders() {
-        use crate::runtime::compaction::placeholder::{
-            collect_compaction_reduction_candidates, replace_compaction_results,
-        };
-        use crate::runtime::compaction::request::{
-            harness_compaction_input_at_depth, harness_compaction_reduction_count,
-            validate_harness_compaction_input,
-        };
-        use plakous_model::{
-            ContextHistoryPlan, ConversationView, SemanticCompactionCut, WorkingProjection,
-        };
-        let mut segments = fixture().segments().to_vec();
-        segments.push(
-            HistorySegment::new(
-                HistorySegmentKind::RecentIntent,
-                vec![user(101, "next turn")],
-            )
-            .expect("latest intent"),
-        );
-        segments.push(
-            HistorySegment::new(
-                HistorySegmentKind::ToolExchange,
-                vec![call(102, 103, "probe", "{}"), result(104, 103, "fresh")],
-            )
-            .expect("fresh"),
-        );
-        let history = CanonicalHistory::new(segments).expect("history");
-        assert!(
-            collect_placeholder_candidates(&history).is_empty(),
-            "current-turn rung has no eligible bodies"
-        );
-        let source = ConversationView::from_shared(history.clone(), WorkingProjection::default());
-        let plan = ContextHistoryPlan::new(&source).expect("plan");
-        let cut = SemanticCompactionCut::seal(&source, &plan).expect("cut");
-        assert_eq!(harness_compaction_reduction_count(&cut), 4);
-        let reduced =
-            harness_compaction_input_at_depth(&cut, workflow(), 4, CompactionInstruction::Standard)
-                .expect("portable R3");
-        assert_eq!(placeholder_bodies(reduced.history()).len(), 3);
-        assert_eq!(cut.retained_segments().len(), 2);
-        assert_eq!(cut.retained_segments()[1], history.segments()[5]);
-        // The cut's summary positions are the original source positions in
-        // this older-turn-only shape, so rewrite the first source result.
-        let candidates = collect_compaction_reduction_candidates(&cut);
-        let history = replace_compaction_results(&history, &candidates[..1])
-            .expect("already replaced source");
-        let source = ConversationView::from_shared(history, WorkingProjection::default());
-        let plan = ContextHistoryPlan::new(&source).expect("plan");
-        let cut = SemanticCompactionCut::seal(&source, &plan).expect("cut");
-        assert_eq!(harness_compaction_reduction_count(&cut), 3);
-        let reduced =
-            harness_compaction_input_at_depth(&cut, workflow(), 3, CompactionInstruction::Standard)
-                .expect("portable R2");
-        assert_eq!(placeholder_bodies(reduced.history()).len(), 3);
-        assert_eq!(
-            validate_harness_compaction_input(&cut, workflow(), &reduced).expect("validate"),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn candidates_are_oldest_first_and_carry_their_tool_name_and_size() {
-        let history = fixture();
-        let candidates = collect_placeholder_candidates(&history);
-        assert_eq!(candidates.len(), 2);
-        assert_eq!(candidates[0].segment_index(), 1);
-        assert_eq!(candidates[1].segment_index(), 2);
-        let successor =
-            placeholder_successor(&history, &candidates, 1, workflow()).expect("successor");
+        let pass = PlaceholderPass::OverflowClip;
+        let candidates = pass.candidates(&history);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].segment_index(), 2);
+        let successor = pass
+            .successor(&history, &candidates, 1, workflow())
+            .expect("successor");
         assert_eq!(successor.replaced_results, 1);
-        assert_eq!(successor.replaced_bytes, 4_000);
+        assert_eq!(successor.replaced_bytes, 6_000);
+        assert_eq!(successor.history.segments()[1], history.segments()[1]);
     }
 
     /// At the idle fence the turn's final reply has already answered its
@@ -1519,7 +948,6 @@ mod placeholders {
         let bodies = placeholder_bodies(&successor.history);
         assert_eq!(bodies.len(), 2);
 
-        // The rescue wording is exactly 0.0.6's, so its receipts replay.
         assert_eq!(
             bodies[0],
             format!(

@@ -1,20 +1,7 @@
 //! Exact-open closure and local terminal recovery.
 
-#[cfg(test)]
-#[path = "turn_recovery_review_tests.rs"]
-pub(in crate::runtime::durable) mod review_tests;
-
-#[cfg(test)]
-mod landed_control_guard_tests;
-
-#[cfg(test)]
-mod closure_parity_tests;
-
 mod abandonment;
 mod abandonment_rows;
-#[cfg(test)]
-#[path = "turn_recovery/admission_compaction_tests.rs"]
-mod admission_compaction;
 pub(in crate::runtime) mod controls;
 mod fold_rows;
 mod in_turn_compaction;
@@ -22,6 +9,9 @@ mod live_cancel;
 mod publication;
 mod relay;
 mod replay;
+#[cfg(test)]
+#[path = "turn_recovery_review_tests.rs"]
+pub(in crate::runtime::durable) mod review_tests;
 mod terminal;
 mod terminal_siblings;
 mod verdict;
@@ -181,14 +171,6 @@ impl RootClosure {
             Self::Abandon { fold, .. } => &fold.command_id,
         }
     }
-
-    #[cfg(test)]
-    pub(in crate::runtime) fn terminal(&self) -> Option<&LocalTerminalRecoveryFold> {
-        match self {
-            Self::FinalizeRecorded { terminal, .. } | Self::Complete(terminal) => Some(terminal),
-            Self::Abandon { .. } => None,
-        }
-    }
 }
 
 /// Pure decision over the exact durable cut. The guards retain the current
@@ -329,17 +311,6 @@ pub(crate) fn reopen_closes_working_turn_at(
     recovery_verdict(RecoveryEvidence::head(checkpoint).with_barrier(barrier)).closes()
 }
 
-/// The closure the one predicate assigns to this head: `None` for a head it
-/// does not close, an error for a refusal.
-#[cfg(test)]
-pub(in crate::runtime) fn verdict_closure(
-    checkpoint: &RuntimeCheckpoint,
-) -> Result<Option<RootClosure>, AgentError> {
-    verdict_closure_at(checkpoint, DecisionBarrier::Restore)
-}
-
-/// [`verdict_closure`] for an open that treats an effect-decision barrier as
-/// `barrier` says.
 pub(in crate::runtime) fn verdict_closure_at(
     checkpoint: &RuntimeCheckpoint,
     barrier: DecisionBarrier,

@@ -1,18 +1,16 @@
 //! Selecting and preparing the one paid compaction request of a pass.
 
 use super::{
-    CompactionAttempt, CompactionDetail, CompactionFitBasis, CompactionPhase, MeasuredSource,
-    PreparedCompaction,
+    CompactionAttempt, CompactionDetail, CompactionPhase, MeasuredSource, PreparedCompaction,
 };
 use crate::runtime::OperationId;
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::fold::compact_diagnostic;
 use crate::runtime::compaction::instruction::CompactionInstruction;
-use crate::runtime::compaction::record::{compaction_attempt_id, compaction_operation_component};
+use crate::runtime::compaction::record::compaction_operation_component;
 use crate::runtime::compaction::request::{
     compact_runtime_endpoint_error, compact_runtime_endpoint_rejected, compaction_recency_ceiling,
-    harness_compaction_input, harness_compaction_prefix, harness_reductions,
-    native_compaction_dispatch_prefix, portable_compaction_history,
+    harness_compaction_input, harness_compaction_prefix, native_compaction_dispatch_prefix,
 };
 use crate::runtime::compaction::{
     DurableCompactionIdentity, DurableCompactionRequestRecord, ExactCompactionRuntime,
@@ -28,17 +26,16 @@ use crate::{
     DurableOperationTransition, RuntimeComponentKind, StoreAdmission,
 };
 use plakous_model::{
-    ContextHistoryPlan, ContextStatusKind, ConversationView, ModelCacheAffinity, ModelError,
-    ModelErrorKind, ModelErrorPhase, ModelOperationRoot, ModelPreparationContext,
-    ModelPreparationError, ModelRequest, PreparedCallRecord, ProviderCallRecoveryLocator,
-    ProviderCallRecoveryLocatorStage, RequestMetadata, SemanticCompactionCut, ValidatedRequestPlan,
-    ValidationMode,
+    ContextHistoryPlan, ModelCacheAffinity, ModelError, ModelErrorKind, ModelErrorPhase,
+    ModelOperationRoot, ModelPreparationContext, ModelPreparationError, ModelRequest,
+    PreparedCallRecord, ProviderCallRecoveryLocator, ProviderCallRecoveryLocatorStage,
+    RequestMetadata, SemanticCompactionCut, ValidatedRequestPlan, ValidationMode,
 };
 use std::sync::Arc;
 
 impl Driver {
     /// Selects the paid request for this pass: the native facet over the whole
-    /// source, or the sealed harness cut at the shallowest fitting depth.
+    /// source, or a semantic summary of the sealed cut.
     pub(super) async fn select_compaction_request(
         &mut self,
         attempt: &CompactionAttempt<'_>,
@@ -48,14 +45,13 @@ impl Driver {
     ) -> Result<CompactionPhase, AgentSessionEndpointError> {
         let identity = attempt.identity;
         let prefix = measured.checkpoint.manifest().canonical().stable_prefix();
-        let (prefix, input, cut_identity, cut) = if measured.native {
+        let (prefix, input, cut_identity) = if measured.native {
             let prefix = native_compaction_dispatch_prefix(prefix)
                 .map_err(|error| compact_runtime_endpoint_error(&error))?;
             (
                 prefix,
                 measured.projection.clone(),
                 measured.projection.identity(),
-                None,
             )
         } else {
             let Some(cut) = self
@@ -63,13 +59,7 @@ impl Driver {
                 .await?
             else {
                 return self
-                    .compaction_source_placeholders(
-                        attempt,
-                        runtime,
-                        measured,
-                        false,
-                        committed_detail,
-                    )
+                    .compaction_source_placeholders(attempt, runtime, measured, committed_detail)
                     .await
                     .map(CompactionPhase::Done);
             };
@@ -81,11 +71,12 @@ impl Driver {
             .map_err(|error| compact_runtime_endpoint_error(&error))?;
             let instruction =
                 CompactionInstruction::for_ledger(measured.checkpoint.manifest().ledger());
-            let input = harness_compaction_input(&cut, identity.workflow_id, instruction)
-                .map_err(|error| compact_runtime_endpoint_error(&error))?;
-            (prefix, input, cut.identity(), Some(cut))
+            let input =
+                harness_compaction_input(&cut, identity.workflow_id, instruction, !measured.fits)
+                    .map_err(|error| compact_runtime_endpoint_error(&error))?;
+            (prefix, input, cut.identity())
         };
-        let mut request = ModelRequest::from_parts(
+        let request = ModelRequest::from_parts(
             prefix,
             input,
             RequestMetadata::for_session_workflow(
@@ -96,53 +87,6 @@ impl Driver {
             ),
         )
         .map_err(compact_runtime_endpoint_rejected)?;
-        if measured.native && !measured.fits {
-            let probe = ModelRequest::from_parts(
-                request.stable_prefix().clone(),
-                request.input().clone(),
-                RequestMetadata::for_session_workflow(
-                    self.run_id,
-                    identity.workflow_id,
-                    compaction_attempt_id(identity.workflow_id, b"native-fit")
-                        .map_err(|error| compact_runtime_endpoint_error(&error))?,
-                    runtime.clock.now(),
-                ),
-            )
-            .map_err(compact_runtime_endpoint_rejected)?;
-            if self
-                .measure_compaction_projection(
-                    runtime,
-                    probe,
-                    CompactionFitBasis::NativeFoldInput,
-                    Some(measured.cache_affinity.clone()),
-                    runtime.clock.now(),
-                )
-                .await
-                .is_ok_and(|(status, _)| {
-                    matches!(
-                        status.kind(),
-                        ContextStatusKind::WouldOverflow(_)
-                            | ContextStatusKind::ProtectedOverflow(_)
-                    )
-                })
-            {
-                committed_detail.diagnostic = Some(
-                    "native facet preparation refused for capacity; trying the sealed harness cut"
-                        .into(),
-                );
-                return Ok(CompactionPhase::RetryWithoutNative);
-            }
-        }
-        if let Some(cut) = cut {
-            self.fit_harness_summary_depth(
-                runtime,
-                identity.workflow_id,
-                &measured.cache_affinity,
-                &cut,
-                &mut request,
-            )
-            .await?;
-        }
         self.prepare_compaction_dispatch(
             attempt,
             runtime,
@@ -208,93 +152,21 @@ impl Driver {
         Ok(Some(cut))
     }
 
-    /// Replaces `request` with the shallowest summary depth whose paid input fits.
-    async fn fit_harness_summary_depth(
-        &mut self,
-        runtime: &ExactCompactionRuntime,
-        workflow_id: crate::SessionWorkflowId,
-        cache_affinity: &ModelCacheAffinity,
-        cut: &SemanticCompactionCut,
-        request: &mut ModelRequest,
-    ) -> Result<(), AgentSessionEndpointError> {
-        let mut reductions = harness_reductions(cut, request.input()).peekable();
-        // No separate admission probe if R1 is identical and there is no R2.
-        if reductions.len() == 1
-            && let Some(portable) = reductions.peek()
-            && portable.as_ref().map_err(compact_runtime_endpoint_error)? == request.input()
-        {
-            return Ok(());
-        }
-        // Measure each candidate with its own offline attempt identity.
-        // Only the selected request is prepared with the provider attempt
-        // below, persisted, and dispatched. A refusal during a fit probe
-        // must never consume or reuse that dispatch capability.
-        let original = Ok(request.input().clone());
-        for (depth, input) in std::iter::once(original).chain(reductions).enumerate() {
-            let candidate = ModelRequest::from_parts(
-                request.stable_prefix().clone(),
-                input.map_err(|error| compact_runtime_endpoint_error(&error))?,
-                request.metadata(),
-            )
-            .map_err(compact_runtime_endpoint_rejected)?;
-            let probe = ModelRequest::from_parts(
-                candidate.stable_prefix().clone(),
-                candidate.input().clone(),
-                RequestMetadata::for_session_workflow(
-                    self.run_id,
-                    workflow_id,
-                    compaction_attempt_id(workflow_id, format!("summary-fit-{depth}").as_bytes())
-                        .map_err(|error| compact_runtime_endpoint_error(&error))?,
-                    candidate.metadata().created_at(),
-                ),
-            )
-            .map_err(compact_runtime_endpoint_rejected)?;
-            let measurement = self
-                .measure_compaction_projection(
-                    runtime,
-                    probe,
-                    CompactionFitBasis::PaidFoldInput,
-                    Some(cache_affinity.clone()),
-                    runtime.clock.now(),
-                )
-                .await;
-            *request = candidate;
-            let overflow = match measurement {
-                Ok((status, _)) => matches!(
-                    status.kind(),
-                    ContextStatusKind::WouldOverflow(_) | ContextStatusKind::ProtectedOverflow(_)
-                ),
-                // A lowering can refuse capacity without a ContextStatus,
-                // including when its prepared record exceeds the size bound.
-                // No dispatch exists, so try the next source-derived depth.
-                Err(error) => error.model_kind() == Some(ModelErrorKind::ContextLimit),
-            };
-            if !overflow {
-                break;
-            }
-        }
-        Ok(())
-    }
-
     /// The free placeholder rung over this pass's measured source.
     pub(super) async fn compaction_source_placeholders(
         &mut self,
         attempt: &CompactionAttempt<'_>,
         runtime: &ExactCompactionRuntime,
         measured: &MeasuredSource,
-        native_protected_history: bool,
         committed_detail: &mut CompactionDetail,
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
-        Box::pin(self.replace_protected_tool_results(
+        Box::pin(self.clip_oversized_result(
             attempt.active,
             attempt.origin,
             runtime,
             attempt.identity,
             &attempt.request.operation_id,
             measured.harness_plan,
-            measured.before,
-            measured.occupancy_before,
-            native_protected_history,
             &mut committed_detail.no_eligible_detail,
         ))
         .await
@@ -307,7 +179,7 @@ impl Driver {
         attempt: &CompactionAttempt<'_>,
         runtime: &ExactCompactionRuntime,
         measured: &MeasuredSource,
-        mut compaction_request: ModelRequest,
+        compaction_request: ModelRequest,
         cut_identity: plakous_model::Digest,
         committed_detail: &mut CompactionDetail,
     ) -> Result<CompactionPhase, AgentSessionEndpointError> {
@@ -316,12 +188,12 @@ impl Driver {
             .effective()
             .descriptor()
             .clone();
-        let mut validated = descriptor
+        let validated = descriptor
             .validate_request(compaction_request.clone(), ValidationMode::Strict)
             .map_err(ModelError::from)
             .map_err(|error| self.compact_preparation_endpoint_error(error))?;
-        let (preparation, portable_preparation) = self
-            .compaction_preparation_contexts(
+        let preparation = self
+            .compaction_preparation_context(
                 runtime,
                 &descriptor,
                 &validated,
@@ -329,64 +201,9 @@ impl Driver {
                 measured.native,
             )
             .await?;
-        // Native compaction keeps the whole active head: its artifact preserves
-        // exact replay and the anchored wire-item identities. A harness cut or
-        // portable retry has different coverage and prepares without it. No
-        // compaction attaches a previous-response continuation.
-        let mut prepared =
-            Arc::clone(&runtime.model).prepare_call(validated.clone(), preparation.clone());
-        let native_protected_history = measured.native
-            && prepared.as_ref().is_err_and(|error| {
-                error.rejection_kind()
-                    == Some(plakous_model::ModelPreparationErrorKind::ProtectedHistory)
-            });
-        if native_protected_history {
-            let history = portable_compaction_history(compaction_request.input().history())
-                .map_err(|error| compact_runtime_endpoint_error(&error))?;
-            compaction_request = ModelRequest::from_parts(
-                compaction_request.stable_prefix().clone(),
-                ConversationView::from_shared(history, plakous_model::WorkingProjection::default()),
-                compaction_request.metadata(),
-            )
-            .map_err(compact_runtime_endpoint_rejected)?;
-            validated = descriptor
-                .validate_request(compaction_request.clone(), ValidationMode::Strict)
-                .map_err(ModelError::from)
-                .map_err(|error| self.compact_preparation_endpoint_error(error))?;
-            // The failed lowering created no dispatch capability. Retry fresh
-            // once; only this selected call can ever be persisted and paid.
-            prepared =
-                Arc::clone(&runtime.model).prepare_call(validated.clone(), portable_preparation);
-        }
-        let prepared = match prepared {
+        let prepared = match Arc::clone(&runtime.model).prepare_call(validated.clone(), preparation)
+        {
             Ok(prepared) => prepared,
-            Err(error)
-                if measured.native
-                    && error.rejection_kind()
-                        == Some(plakous_model::ModelPreparationErrorKind::ArtifactReuse) =>
-            {
-                let error =
-                    self.project_model_error(ModelError::from(error), ModelErrorPhase::Preparation);
-                committed_detail.diagnostic = Some(format!(
-                    "native facet artifact reuse refused: {}",
-                    compact_diagnostic(&error)
-                ));
-                return Ok(CompactionPhase::RetryWithoutNative);
-            }
-            Err(error)
-                if measured.native
-                    && ModelError::from(error.clone()).kind() == ModelErrorKind::ContextLimit =>
-            {
-                let error =
-                    self.project_model_error(ModelError::from(error), ModelErrorPhase::Preparation);
-                committed_detail.diagnostic = Some(format!(
-                    "native facet preparation refused for capacity: {}",
-                    compact_diagnostic(&error)
-                ));
-                // Preparation created no capability or durable operation. Keep
-                // this workflow's sole dispatch attempt and try its sealed cut.
-                return Ok(CompactionPhase::RetryWithoutNative);
-            }
             Err(error) => {
                 return Ok(CompactionPhase::Done(
                     self.compaction_preparation_unavailable(
@@ -394,7 +211,6 @@ impl Driver {
                         runtime,
                         measured,
                         error,
-                        native_protected_history,
                         committed_detail,
                     )
                     .await?,
@@ -406,20 +222,17 @@ impl Driver {
             cut_identity,
             validated,
             prepared,
-            native_protected_history,
         })))
     }
 
-    /// The preparation context for the selected request and its portable
-    /// variant without the completed-history prefix.
-    async fn compaction_preparation_contexts(
+    async fn compaction_preparation_context(
         &mut self,
         runtime: &ExactCompactionRuntime,
         descriptor: &plakous_model::ResolvedModelDescriptor,
         validated: &ValidatedRequestPlan,
         cache_affinity: ModelCacheAffinity,
         native: bool,
-    ) -> Result<(ModelPreparationContext, ModelPreparationContext), AgentSessionEndpointError> {
+    ) -> Result<ModelPreparationContext, AgentSessionEndpointError> {
         descriptor
             .preflight_context_admission_requirement(
                 validated.request().context_admission_requirement(),
@@ -445,7 +258,6 @@ impl Driver {
             .with_required_input_bound()
             .with_request_anchor(self.request_anchor.clone())
             .with_cache_affinity(cache_affinity);
-        let portable_preparation = preparation.clone();
         let mut preparation = self.with_completed_history_prefix(validated, preparation);
         if native {
             let (artifact, _) = self
@@ -455,24 +267,15 @@ impl Driver {
                 preparation = preparation.with_active_family_artifact(artifact);
             }
         }
-        Ok((preparation, portable_preparation))
+        Ok(preparation)
     }
 
-    /// The compaction's own request could not be prepared. Nothing has been
-    /// dispatched and nothing is owed, so this is not a terminal outcome for
-    /// the ladder: it is one rung being unavailable. Falling to placeholders
-    /// here is what stops the next round reaching the provider over the
-    /// window. The live Grok growth case did exactly that — two compactions
-    /// unavailable because an active Responses artifact no longer matched the
-    /// request's canonical coverage, then a provider capacity denial, with no
-    /// placeholder record anywhere.
     async fn compaction_preparation_unavailable(
         &mut self,
         attempt: &CompactionAttempt<'_>,
         runtime: &ExactCompactionRuntime,
         measured: &MeasuredSource,
         error: ModelPreparationError,
-        native_protected_history: bool,
         committed_detail: &mut CompactionDetail,
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
         let error = self.project_model_error(ModelError::from(error), ModelErrorPhase::Preparation);
@@ -484,7 +287,7 @@ impl Driver {
         let preparation_refusal =
             format!("{rung} preparation failed: {}", compact_diagnostic(&error));
         committed_detail.diagnostic = Some(preparation_refusal.clone());
-        self.compaction_source_placeholders(attempt, runtime, measured, native_protected_history, committed_detail)
+        self.compaction_source_placeholders(attempt, runtime, measured, committed_detail)
             .await
             .and_then(|outcome| match outcome {
                 // Placeholders could not act either; report the original

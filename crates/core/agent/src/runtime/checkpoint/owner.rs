@@ -10,9 +10,6 @@ use crate::runtime::checkpoint::io::{
     DurabilityCommitTelemetry, StoreCallError, StorePhase, capacity_store_call, cleanup_store_call,
     commit_with_acknowledgement_recovery, store_call,
 };
-#[cfg(test)]
-#[cfg(test)]
-use crate::runtime::checkpoint::owner::heartbeat::renew_shared_durable_lease;
 use crate::runtime::checkpoint::owner::heartbeat::{
     LeaseHeartbeat, renew_for_publication, renew_shared_durable_lease_under_gate,
 };
@@ -845,10 +842,6 @@ impl CheckpointReader {
         super::storage_pause::interrupted(&probe)
     }
 
-    #[cfg(test)]
-    pub(in crate::runtime) fn lease_lost_for_test(&self) -> bool {
-        self.heartbeat_lost.is_cancelled()
-    }
     pub(in crate::runtime) fn set_storage_interrupt(
         &self,
         probe: super::storage_pause::StorageInterrupt,
@@ -1041,10 +1034,6 @@ impl CheckpointReader {
         Some(StartAdmission {
             _guard: Some(branch.lease_gate.lock_owned().await),
         })
-    }
-    #[cfg(test)]
-    pub(in crate::runtime) async fn renew_lease(&self) -> Result<(), AgentError> {
-        renew_shared_durable_lease(&self.state).await
     }
 }
 

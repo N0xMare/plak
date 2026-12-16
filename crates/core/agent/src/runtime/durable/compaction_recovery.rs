@@ -176,10 +176,6 @@ impl DurableSessionRuntime {
         builder: AgentBuilder,
     ) -> Result<DurableCompactionRecoveryOutcome, AgentError> {
         let receipt = self.compaction_receipt(operation_id, source).await?;
-        if matches!(receipt, DurableCompactionReceipt::Failed { .. }) {
-            return Box::pin(self.continue_failed_compaction(operation_id, source, builder, None))
-                .await;
-        }
         if let Some(outcome) = finalized_outcome(receipt) {
             return Ok(outcome);
         }

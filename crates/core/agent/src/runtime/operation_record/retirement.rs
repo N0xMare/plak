@@ -15,15 +15,6 @@ use dependencies::{close_dependencies, record_dependencies};
 #[cfg(test)]
 pub(super) mod tests;
 
-#[cfg(test)]
-pub(in crate::runtime) fn retire_test_ledger(
-    ledger: &RuntimeOperationLedger,
-    turn: TurnId,
-    high_water: usize,
-) -> Result<RuntimeOperationLedger, AgentError> {
-    retire_at(ledger, turn, &BTreeSet::new(), high_water)
-}
-
 const HIGH_WATER: usize = 2_048;
 
 pub(in crate::runtime) fn has_retirement_boundary(

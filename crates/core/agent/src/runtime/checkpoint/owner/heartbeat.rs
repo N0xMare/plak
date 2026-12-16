@@ -227,15 +227,6 @@ fn storage_waiting(authority: &Arc<Mutex<CheckpointAuthority>>) -> bool {
     state.storage_pause.is_waiting()
 }
 
-#[cfg(test)]
-pub(super) async fn renew_shared_durable_lease(
-    authority: &Arc<Mutex<CheckpointAuthority>>,
-) -> Result<(), AgentError> {
-    renew_once(authority)
-        .await
-        .map_err(RenewalFailure::into_agent)
-}
-
 async fn renew_once(authority: &Arc<Mutex<CheckpointAuthority>>) -> Result<(), RenewalFailure> {
     let initial = lock_mutex(authority).durable.clone();
     let Some(initial) = initial else {

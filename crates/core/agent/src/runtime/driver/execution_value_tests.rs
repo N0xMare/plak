@@ -85,7 +85,6 @@ fn shared(turn_id: TurnId, events: EventPipeline) -> TestResult<Arc<TurnShared>>
         telemetry: None,
         terminal_fault: AtomicU64::new(0),
         published_results: AtomicU64::new(0),
-        binding_lookup_fault: AtomicBool::new(false),
     }))
 }
 

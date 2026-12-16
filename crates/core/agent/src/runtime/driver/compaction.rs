@@ -80,15 +80,11 @@ struct PreparedCompaction {
     cut_identity: Digest,
     validated: ValidatedRequestPlan,
     prepared: PreparedModelCall,
-    native_protected_history: bool,
 }
 
 /// How one compaction phase ended.
 enum CompactionPhase {
     Next(Box<PreparedCompaction>),
-    /// The native facet cannot hold this source; rerun the pass on the sealed
-    /// harness cut, keeping the workflow's sole dispatch attempt.
-    RetryWithoutNative,
     Done(AgentCompactSessionOutcome),
 }
 
@@ -174,15 +170,6 @@ fn has_zero_headroom(status: &ContextStatus) -> bool {
     }
 }
 
-/// Paid input needs a bound; an offline successor has ordinary next-round admission.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum CompactionFitBasis {
-    ActiveHead,
-    PaidFoldInput,
-    NativeFoldInput,
-    OfflineSuccessor,
-}
-
 impl Driver {
     pub(super) async fn compact_session(
         &mut self,
@@ -224,20 +211,6 @@ impl Driver {
                 branch_id: topology.branch_id,
                 checkpoint_id: topology.checkpoint_id,
             });
-        }
-        if let Some((operation_id, source)) = &request.fallback_of {
-            let identity = DurableCompactionIdentity::new(operation_id, *source)
-                .map_err(|_| AgentSessionEndpointError::InvalidInput)?;
-            let original = crate::runtime::durable::compaction_fallback::failed_endpoint_request(
-                &checkpoint,
-                identity,
-            )
-            .map_err(|error| compact_runtime_endpoint_error(&error))?;
-            if request.operation_id != format!("{operation_id}:placeholders")
-                || original.is_none_or(|original| original.operation_id != *operation_id)
-            {
-                return Err(AgentSessionEndpointError::InvalidInput);
-            }
         }
         let working_empty = checkpoint
             .manifest()
@@ -296,7 +269,7 @@ impl Driver {
             .map_err(|_| AgentSessionEndpointError::InvalidInput)?;
         let runtime = match (origin, request.runtime.take()) {
             (CompactOrigin::TurnFence { .. } | CompactOrigin::Endpoint, None)
-                if origin.is_turn_fence() || request.fallback_of.is_some() =>
+                if origin.is_turn_fence() =>
             {
                 ExactCompactionRuntime {
                     model: Arc::clone(&self.model),
@@ -414,7 +387,6 @@ impl Driver {
         // cold tool outputs offline and stops when that is enough. Manual
         // compaction is an explicit ask for a summary.
         if request.reason == AgentCompactionReason::Scheduled
-            && request.fallback_of.is_none()
             && origin.masks_observations_first()
             && let Some(outcome) =
                 Box::pin(self.mask_cold_observations(active, origin, &runtime, identity, &request))
@@ -425,50 +397,30 @@ impl Driver {
         }
         // A native successor keeps every newest user message its token budget
         // admits, so only the sealed harness cut bounds the segment count.
-        let mut native_allowed = !origin.segment_pressure_only();
-        loop {
-            let measured = self
-                .measure_compaction_source(
-                    &attempt,
-                    &runtime,
-                    native_allowed,
-                    measured_source_tokens,
-                    committed_detail,
-                )
-                .await?;
-            if request.fallback_of.is_some()
-                || (origin.is_turn_fence() && !self.paid_fold_admissible(origin.pressure_forced()))
-            {
-                return self
-                    .compaction_source_placeholders(
-                        &attempt,
-                        &runtime,
-                        &measured,
-                        false,
-                        committed_detail,
-                    )
-                    .await;
-            }
-            let prepared = match self
-                .select_compaction_request(&attempt, &runtime, &measured, committed_detail)
-                .await?
-            {
-                CompactionPhase::Next(prepared) => *prepared,
-                CompactionPhase::RetryWithoutNative => {
-                    native_allowed = false;
-                    continue;
-                }
-                CompactionPhase::Done(outcome) => return Ok(outcome),
-            };
-            return Box::pin(self.dispatch_compaction(
+        let native_allowed = !origin.segment_pressure_only();
+        let measured = self
+            .measure_compaction_source(
                 &attempt,
-                runtime,
-                &measured,
-                prepared,
+                &runtime,
+                native_allowed,
+                measured_source_tokens,
                 committed_detail,
-            ))
-            .await;
+            )
+            .await?;
+        if origin.is_turn_fence() && !self.paid_fold_admissible(origin.pressure_forced()) {
+            return self
+                .compaction_source_placeholders(&attempt, &runtime, &measured, committed_detail)
+                .await;
         }
+        let prepared = match self
+            .select_compaction_request(&attempt, &runtime, &measured, committed_detail)
+            .await?
+        {
+            CompactionPhase::Next(prepared) => *prepared,
+            CompactionPhase::Done(outcome) => return Ok(outcome),
+        };
+        Box::pin(self.dispatch_compaction(&attempt, runtime, &measured, prepared, committed_detail))
+            .await
     }
 }
 

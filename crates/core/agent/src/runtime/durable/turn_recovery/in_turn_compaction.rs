@@ -94,6 +94,3 @@ pub(super) fn finalize_completed_fold(
         .map(Some)
         .map_err(runtime_manifest_error)
 }
-
-#[cfg(test)]
-mod tests;

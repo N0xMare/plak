@@ -1,7 +1,6 @@
 //! Source-derived offline receipts, including exact history and context replay.
 
 use super::placeholder::{PlaceholderPass, PlaceholderSuccessor};
-use super::request::portable_compaction_history;
 use super::{
     DurableCompactionIdentity, DurablePlaceholderEvidence, DurablePlaceholderRequestRecord,
 };
@@ -14,7 +13,7 @@ use crate::{
 use plakous_model::{Digest, DigestDomain};
 
 impl PlaceholderSuccessor {
-    /// Publication and replay must bind the same input (possibly portable)
+    /// Publication and replay must bind the same input
     /// while recording the exact, unprojected source in the context.
     pub(in crate::runtime) fn publication(
         &self,
@@ -153,19 +152,14 @@ fn validate_successor(
     let source_manifest = source.manifest();
     let canonical = source_manifest.canonical();
     let history = canonical.history();
-    let portable = portable_compaction_history(history)?;
-    // Stage 1 runs on the unchanged history only; the rescue rung may also
-    // run on its portable projection.
-    let inputs = [
-        (history, PlaceholderPass::Observation),
-        (history, PlaceholderPass::SizeOnlyObservation),
-        (history, PlaceholderPass::Rescue),
-        (&portable, PlaceholderPass::Rescue),
-    ];
-    for (input, pass) in inputs {
+    for pass in [
+        PlaceholderPass::Observation,
+        PlaceholderPass::SizeOnlyObservation,
+        PlaceholderPass::OverflowClip,
+    ] {
         let count = usize::try_from(request.replaced_results).map_err(|_| refuse())?;
-        let candidates = pass.candidates(input);
-        let successor = pass.project(history, input, &candidates, count, identity.workflow_id);
+        let candidates = pass.candidates(history);
+        let successor = pass.successor(history, &candidates, count, identity.workflow_id);
         let Ok(successor) = successor else {
             continue;
         };
@@ -201,7 +195,7 @@ fn validate_successor(
             .publication(
                 source,
                 identity,
-                input.identity(),
+                history.identity(),
                 request.source_harness_plan,
                 before,
                 after,

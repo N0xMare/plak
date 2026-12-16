@@ -86,15 +86,10 @@ mod control;
 mod context;
 
 mod terminal;
-#[cfg(test)]
-use durable::checkpoint_can_abandon_compaction;
 pub use terminal::checkpoint_closes_on_reopen;
-pub(crate) use terminal::valid_terminal_enrichment;
 #[cfg(test)]
-pub(crate) use terminal::{
-    checkpoint_finalizes_root_turn, checkpoint_recovers_an_abandoned_turn,
-    checkpoint_root_terminal_result,
-};
+pub(crate) use terminal::checkpoint_recovers_an_abandoned_turn;
+pub(crate) use terminal::valid_terminal_enrichment;
 pub(crate) use terminal::{checkpoint_retained_history, history_prunable_at};
 
 mod agent;
@@ -706,8 +701,6 @@ pub(crate) struct TurnShared {
     terminal_fault: AtomicU64,
     #[cfg(test)]
     published_results: AtomicU64,
-    #[cfg(test)]
-    binding_lookup_fault: AtomicBool,
 }
 
 struct TurnTelemetry {

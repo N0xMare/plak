@@ -1,14 +1,3 @@
-//! The placeholder rung: offline, deterministic, unpaid compaction.
-//!
-//! Below the provider-native facet and below the semantic fold sits this
-//! third strategy. When the next model round would overflow the admitted
-//! ceiling, or the 85 % fence is crossed between rounds inside a turn, and
-//! neither the native facet nor the fold can act because the whole session is
-//! one protected intent group, the driver replaces the bodies of the oldest
-//! completed tool results with bounded placeholders until the projection fits.
-//! The same machinery runs Stage 1 first at the occupancy trigger
-//! ([`Driver::mask_cold_observations`]), masking cold results across history.
-//!
 //! No model call is made, so the operation is durably recorded as a single
 //! atomic `Finalized` transition in one lease-fenced CAS: there is never an
 //! ambiguous paid outcome to recover, and no checkpoint is named that the
@@ -24,20 +13,18 @@ use crate::runtime::PromptCommand;
 use crate::runtime::compaction::continuation::with_post_compaction_note;
 use crate::runtime::compaction::placeholder::{
     PlaceholderCandidate, PlaceholderPass, PlaceholderSuccessor, collect_observation_candidates,
-    collect_placeholder_candidates, observation_mask_target, placeholder_successor,
+    observation_mask_target,
 };
 use crate::runtime::compaction::record::compaction_attempt_id;
 use crate::runtime::compaction::request::{
-    compact_runtime_endpoint_error, compaction_fence_base_tokens, occupancy_gauge_percent,
-    portable_compaction_history, tool_group_fence_occupied_tokens,
+    compact_runtime_endpoint_error, tool_group_fence_occupied_tokens,
 };
 use crate::runtime::compaction::{
     DurableCompactionIdentity, DurablePlaceholderEvidence, DurablePlaceholderRequestRecord,
-    ExactCompactionRuntime, PLACEHOLDER_LANDING_PERCENT,
+    ExactCompactionRuntime,
 };
 use crate::runtime::context::pending_user_segment;
 use crate::runtime::driver::Driver;
-use crate::runtime::driver::compaction::CompactionFitBasis;
 use crate::runtime::observation::committed_compaction_summary;
 use crate::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentError, AgentEventKind,
@@ -52,81 +39,12 @@ use plakous_model::{
 struct AcceptedPlaceholders {
     successor: PlaceholderSuccessor,
     input: Digest,
-    count: usize,
     after: ContextEvaluationAudit,
     occupancy_after: Option<u64>,
-    wire_digest: Option<Digest>,
-    clears_fence: bool,
-}
-
-#[derive(Clone, Copy)]
-enum SourceAudit {
-    Fresh {
-        audit: ContextEvaluationAudit,
-        occupancy: Option<u64>,
-    },
-    UnboundRescue {
-        audit: ContextEvaluationAudit,
-        occupancy: Option<u64>,
-    },
-}
-
-impl SourceAudit {
-    fn no_eligible_detail(self, has_candidates: bool) -> &'static str {
-        match self {
-            Self::UnboundRescue { .. } => {
-                "no unbound-replay rescue successor prepares below the landing fence"
-            }
-            Self::Fresh { .. } if !has_candidates => {
-                "no consumed tool-result candidates or replay-omission successor"
-            }
-            Self::Fresh { .. } => "no offline successor meets the 5% reduction minimum and fits",
-        }
-    }
-
-    fn measurements(self) -> (ContextEvaluationAudit, Option<u64>) {
-        match self {
-            Self::Fresh { audit, occupancy } | Self::UnboundRescue { audit, occupancy } => {
-                (audit, occupancy)
-            }
-        }
-    }
-
-    fn prefers(self, after: u64, clears_fence: bool, has_wire: bool, best: Option<u64>) -> bool {
-        match self {
-            Self::Fresh { audit, .. } => {
-                let before = audit.input_tokens();
-                after < before
-                    && u128::from(after) * 100 <= u128::from(before) * 95
-                    && (clears_fence || best.is_none_or(|current| after < current))
-            }
-            // No comparable source wire exists. Only successful fresh
-            // preparation below the landing fence can rescue this history.
-            Self::UnboundRescue { .. } => clears_fence && has_wire,
-        }
-    }
-}
-
-impl AcceptedPlaceholders {
-    fn qualifies(&self, source: SourceAudit, best: Option<&Self>) -> bool {
-        source.prefers(
-            self.after.input_tokens(),
-            self.clears_fence,
-            self.wire_digest.is_some(),
-            best.map(|p| p.after.input_tokens()),
-        )
-    }
 }
 
 impl Driver {
-    /// Runs the placeholder rung against the live head.
-    ///
-    /// Returns `NoEligibleRange` when there is nothing to replace, or when even
-    /// replacing every tool-result body in the turn leaves the projection over
-    /// capacity, because the irreducible remainder — prefix, intent, calls,
-    /// placeholders, notice — does not fit. The caller keeps the existing
-    /// protected-overflow refusal for that case.
-    pub(super) async fn replace_protected_tool_results(
+    pub(super) async fn clip_oversized_result(
         &mut self,
         active: Option<&PromptCommand>,
         origin: super::super::compaction::CompactOrigin,
@@ -134,9 +52,6 @@ impl Driver {
         identity: DurableCompactionIdentity,
         operation_id: &str,
         source_harness_plan: Digest,
-        before: ContextEvaluationAudit,
-        occupancy_before: Option<u64>,
-        native_protected_history: bool,
         no_eligible_detail: &mut Option<&'static str>,
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
         // Placeholders keep every segment, so they never relieve segment pressure.
@@ -150,102 +65,27 @@ impl Driver {
             .canonical()
             .history()
             .clone();
-        // Both sides of the shrink proof use fresh lowering, without the live
-        // artifact or its request anchor. An active artifact may authorize
-        // historical replay that a fresh successor would not send.
-        let source_audit = match self
+        // A single outsized result may prevent even the summary from fitting.
+        // Never search progressively deeper into the hot tail.
+        let pass = PlaceholderPass::OverflowClip;
+        let candidates = pass.candidates(&source_history);
+        if candidates.is_empty() {
+            *no_eligible_detail = Some("no oversized consumed tool result");
+            return Ok(AgentCompactSessionOutcome::NoEligibleRange);
+        }
+        let (status, before, _) = self
             .measure_placeholder_successor_with_wire_digest(runtime, identity, 0, &source_history)
             .await
-        {
-            Ok((status, audit, _)) => SourceAudit::Fresh {
-                audit,
-                occupancy: status.unanchored_occupancy_tokens(),
-            },
-            Err(error) if error.model_kind() == Some(ModelErrorKind::ProtectedHistory) => {
-                let portable = portable_compaction_history(&source_history)
-                    .map_err(|error| compact_runtime_endpoint_error(&error))?;
-                if portable.identity() == source_history.identity() {
-                    return Err(compact_runtime_endpoint_error(&error));
-                }
-                // There is no fresh wire to compare when unbound replay cannot
-                // lower at all. Retain the unanchored source audit solely for
-                // this existing portable-rescue rung; a preparable source can
-                // never use the artifact-bearing audit.
-                SourceAudit::UnboundRescue {
-                    audit: before,
-                    occupancy: occupancy_before,
-                }
-            }
-            Err(error) => return Err(compact_runtime_endpoint_error(&error)),
-        };
-        let (before, occupancy_before) = source_audit.measurements();
-        let candidates = collect_placeholder_candidates(&source_history);
-        let mut has_candidates = !candidates.is_empty();
-        let unprojected = self
-            .search_placeholder_depth(
-                runtime,
-                identity,
-                &source_history,
-                &candidates,
-                source_audit,
-            )
-            .await;
-        let accepted = if !native_protected_history
-            && let Ok(Some(accepted)) = &unprojected
-            && let Some(accepted) = self
-                .portable_placeholder_with_identical_wire(
-                    runtime,
-                    identity,
-                    &source_history,
-                    accepted,
-                )
-                .await?
-            && accepted.qualifies(source_audit, None)
-        {
-            Some(accepted)
-        } else if native_protected_history || matches!(&unprojected, Err(_) | Ok(None)) {
-            // Only native refusal or no fitting depth permits a different wire.
-            let portable_history = portable_compaction_history(&source_history)
-                .map_err(|error| compact_runtime_endpoint_error(&error))?;
-            if portable_history.identity() == source_history.identity() {
-                unprojected?
-            } else {
-                has_candidates = true;
-                let portable_candidates = collect_placeholder_candidates(&portable_history);
-                let portable = self
-                    .search_placeholder_depth(
-                        runtime,
-                        identity,
-                        &portable_history,
-                        &portable_candidates,
-                        source_audit,
-                    )
-                    .await;
-                match (portable, unprojected) {
-                    // Portable replay loss is optional: neither a refusal nor
-                    // a larger notice invalidates an already accepted pass.
-                    (Ok(Some(accepted)), _) | (_, Ok(Some(accepted))) => Some(accepted),
-                    (Err(error), _) => return Err(error),
-                    // Replay-only omission is the last rung, used only when
-                    // neither placeholder search accepted a successor.
-                    (Ok(None), _) => self
-                        .probe_placeholder_depth(
-                            runtime,
-                            identity,
-                            &portable_history,
-                            &portable_candidates,
-                            0,
-                            PlaceholderPass::Rescue,
-                        )
-                        .await?
-                        .filter(|accepted| accepted.qualifies(source_audit, None)),
-                }
-            }
-        } else {
-            unprojected?
-        };
-        let Some(accepted) = accepted else {
-            *no_eligible_detail = Some(source_audit.no_eligible_detail(has_candidates));
+            .map_err(|error| compact_runtime_endpoint_error(&error))?;
+        let occupancy_before = status.unanchored_occupancy_tokens();
+        let accepted = self
+            .probe_placeholder_depth(runtime, identity, &source_history, &candidates, 1, pass)
+            .await?;
+        let Some(accepted) = accepted.filter(|candidate| {
+            u128::from(candidate.after.input_tokens()) * 100
+                < u128::from(before.input_tokens()) * 95
+        }) else {
+            *no_eligible_detail = Some("clipping the largest result cannot free 5% and fit");
             return Ok(AgentCompactSessionOutcome::NoEligibleRange);
         };
         self.publish_placeholders(
@@ -413,97 +253,6 @@ impl Driver {
         .map_err(|error| compact_runtime_endpoint_error(&error))
     }
 
-    // Fresh lowering can already omit replay while canonical history retains
-    // it. Compare without the loss note, then independently measure the full
-    // note-bearing successor before authorizing its publication.
-    async fn portable_placeholder_with_identical_wire(
-        &mut self,
-        runtime: &ExactCompactionRuntime,
-        identity: DurableCompactionIdentity,
-        source: &CanonicalHistory,
-        accepted: &AcceptedPlaceholders,
-    ) -> Result<Option<AcceptedPlaceholders>, AgentSessionEndpointError> {
-        let Some(unchanged_wire) = accepted.wire_digest else {
-            return Ok(None);
-        };
-        let portable = portable_compaction_history(source)
-            .map_err(|error| compact_runtime_endpoint_error(&error))?;
-        if portable.identity() == source.identity() {
-            return Ok(None);
-        }
-        let candidates = collect_placeholder_candidates(&portable);
-        let note_free =
-            placeholder_successor(&portable, &candidates, accepted.count, identity.workflow_id)
-                .map_err(|error| compact_runtime_endpoint_error(&error))?;
-        let measured = self
-            .measure_placeholder_successor_with_wire_digest(
-                runtime,
-                identity,
-                accepted.count,
-                &note_free.history,
-            )
-            .await;
-        if !matches!(measured, Ok((_, _, Some(wire))) if wire == unchanged_wire) {
-            return Ok(None);
-        }
-        let probe = self
-            .probe_placeholder_depth(
-                runtime,
-                identity,
-                &portable,
-                &candidates,
-                accepted.count,
-                PlaceholderPass::Rescue,
-            )
-            .await;
-        // A refused portable probe leaves the unchanged pass available.
-        Ok(probe.unwrap_or(None))
-    }
-
-    /// Finds a measured successor meeting the reduction minimum, preferring the shallowest one
-    /// that also lands below the fence.
-    ///
-    /// Placeholder text and the two notices have real size. Replacing another
-    /// small result can therefore grow the projection, so candidate depths are
-    /// not a monotone predicate and cannot be binary searched. Every accepted
-    /// depth is measured independently against the source. The first
-    /// qualifying depth that clears the fence is therefore the shallowest
-    /// qualifying depth and ends the search. If none clears the fence, every
-    /// depth is measured and the smallest fitting successor wins for a fresh
-    /// source. An unbound rescue has no comparable source wire and must clear
-    /// the landing fence; a merely fitting successor cannot win that search.
-    async fn search_placeholder_depth(
-        &mut self,
-        runtime: &ExactCompactionRuntime,
-        identity: DurableCompactionIdentity,
-        history: &CanonicalHistory,
-        candidates: &[PlaceholderCandidate],
-        source_audit: SourceAudit,
-    ) -> Result<Option<AcceptedPlaceholders>, AgentSessionEndpointError> {
-        let mut smallest: Option<AcceptedPlaceholders> = None;
-        for count in 1..=candidates.len() {
-            let probe = self
-                .probe_placeholder_depth(
-                    runtime,
-                    identity,
-                    history,
-                    candidates,
-                    count,
-                    PlaceholderPass::Rescue,
-                )
-                .await?;
-            let Some(accepted) = probe.filter(|p| p.qualifies(source_audit, smallest.as_ref()))
-            else {
-                continue;
-            };
-            if accepted.clears_fence {
-                return Ok(Some(accepted));
-            }
-            smallest = Some(accepted);
-        }
-        Ok(smallest)
-    }
-
     /// Measures one candidate depth offline.
     async fn probe_placeholder_depth(
         &mut self,
@@ -515,15 +264,9 @@ impl Driver {
         pass: PlaceholderPass,
     ) -> Result<Option<AcceptedPlaceholders>, AgentSessionEndpointError> {
         let successor = pass
-            .project(
-                self.authority.checkpoint().manifest().canonical().history(),
-                history,
-                candidates,
-                count,
-                identity.workflow_id,
-            )
+            .successor(history, candidates, count, identity.workflow_id)
             .map_err(|error| compact_runtime_endpoint_error(&error))?;
-        let (status, after, wire_digest) = self
+        let (status, after, _) = self
             .measure_placeholder_successor_with_wire_digest(
                 runtime,
                 identity,
@@ -540,14 +283,8 @@ impl Driver {
         Ok(Some(AcceptedPlaceholders {
             input: history.identity(),
             successor,
-            count,
-            clears_fence: placeholders_clear_the_fence(
-                &status,
-                occupancy.unwrap_or(after.input_tokens()),
-            ),
             after,
             occupancy_after: occupancy,
-            wire_digest,
         }))
     }
 
@@ -558,8 +295,6 @@ impl Driver {
         depth: usize,
         successor: &CanonicalHistory,
     ) -> Result<(ContextStatus, ContextEvaluationAudit, Option<Digest>), AgentError> {
-        // Unchanged and portable probes at the same depth lower different inputs
-        // and must never share an attempt identity.
         let mut measurement_key = format!("placeholder-measurement-{depth}").into_bytes();
         measurement_key.extend_from_slice(&successor.identity().identity_bytes());
         let attempt_id = compaction_attempt_id(identity.workflow_id, &measurement_key)?;
@@ -597,7 +332,6 @@ impl Driver {
         self.measure_compaction_projection_with_wire_digest(
             runtime,
             request,
-            CompactionFitBasis::OfflineSuccessor,
             Some(affinity),
             prepared_at,
         )
@@ -624,7 +358,6 @@ impl Driver {
             input,
             after,
             occupancy_after,
-            ..
         } = accepted;
         let (operation, context) = successor.publication(
             &checkpoint,
@@ -634,11 +367,7 @@ impl Driver {
             before,
             after,
         )?;
-        let version = if successor.replaced_results == 0 {
-            2
-        } else {
-            1
-        };
+        let version = 1;
         let request = DurablePlaceholderRequestRecord {
             version,
             workflow_id: identity.workflow_id,
@@ -718,28 +447,3 @@ impl Driver {
         })
     }
 }
-
-/// True when this successor has landed at or below 50 % of the window.
-///
-/// A window the descriptor does not report leaves only the admitted-ceiling
-/// fit to go on, which is the hard requirement the caller already checked.
-///
-/// This compares the successor's own unanchored measure to the window. The
-/// fence that scheduled the compact used the anchored measure
-/// (`tool_group_fence_occupied_tokens`); a committed compaction clears it, so
-/// until the next round re-anchors, the successor's
-/// unanchored estimate is what the meter reads and the fence cannot fire.
-/// This predicate asks where that reading lands.
-fn placeholders_clear_the_fence(status: &ContextStatus, occupied: u64) -> bool {
-    let Some(base) = status
-        .capacity()
-        .and_then(|capacity| compaction_fence_base_tokens(capacity.rule()))
-    else {
-        return true;
-    };
-    occupancy_gauge_percent(occupied, base)
-        .is_none_or(|percent| percent < PLACEHOLDER_LANDING_PERCENT)
-}
-
-#[cfg(test)]
-mod tests;

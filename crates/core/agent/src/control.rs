@@ -584,8 +584,6 @@ pub struct AgentCompactSessionRequest {
     pub(crate) reason: AgentCompactionReason,
     pub(crate) pending_user_input: Option<UserInput>,
     pub(crate) runtime: Option<AgentBuilder>,
-    /// Ephemeral authority to run only the derived unpaid continuation.
-    pub(crate) fallback_of: Option<(String, crate::internal::DurableSessionAddress)>,
 }
 
 impl AgentCompactSessionRequest {
@@ -631,7 +629,6 @@ impl AgentCompactSessionRequest {
             reason,
             pending_user_input,
             runtime: Some(runtime),
-            fallback_of: None,
         }
     }
 }
@@ -872,7 +869,7 @@ impl AgentSessionEndpoint {
         &self,
         request: AgentCompactSessionRequest,
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
-        if request.fallback_of.is_none() && request.operation_id.ends_with(":placeholders") {
+        if request.operation_id.ends_with(":placeholders") {
             return Err(AgentSessionEndpointError::Rejected {
                 reason: "compaction operation ID suffix :placeholders is reserved".to_owned(),
             });

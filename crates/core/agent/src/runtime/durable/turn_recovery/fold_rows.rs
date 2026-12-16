@@ -233,6 +233,3 @@ impl FoldRow {
         }
     }
 }
-
-#[cfg(test)]
-pub(super) mod tests;

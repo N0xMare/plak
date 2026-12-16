@@ -84,8 +84,6 @@ impl PreparedAgent {
                 terminal_fault: AtomicU64::new(0),
                 #[cfg(test)]
                 published_results: AtomicU64::new(0),
-                #[cfg(test)]
-                binding_lookup_fault: AtomicBool::new(false),
             });
             let result = TurnResultHandle {
                 turn_id: restored.frame.root().turn_id,

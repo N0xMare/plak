@@ -596,35 +596,6 @@ pub(super) fn artifact_authority(
     )?)
 }
 
-pub(super) fn tampered_artifact_test_model(entry_base: u128) -> TestResult<Arc<ArtifactModel>> {
-    let descriptor = durable_test_descriptor("test.route")?;
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"artifact-account"])?,
-        Digest::sha256(
-            DigestDomain::ModelBinding,
-            1,
-            &[b"artifact-credential-authority"],
-        )?,
-        1,
-        Timestamp::new(9, 0)?,
-        Some(Timestamp::new(20, 0)?),
-    )?;
-    Ok(Arc::new(ArtifactModel::new(
-        descriptor, authority, 1, entry_base, true,
-    )))
-}
-
-pub(super) fn foreign_affinity_artifact_test_model(
-    entry_base: u128,
-) -> TestResult<Arc<ArtifactModel>> {
-    let descriptor = durable_test_descriptor("test.route")?;
-    let authority = artifact_authority(&descriptor, 1)?;
-    Ok(Arc::new(
-        ArtifactModel::new(descriptor, authority, 1, entry_base, false).with_tampered_affinity(),
-    ))
-}
-
 pub(super) fn artifact_test_builder(
     workspace: Arc<WorkspacePolicy>,
     model: Arc<ArtifactModel>,

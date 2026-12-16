@@ -81,13 +81,6 @@ fn leaf(id: u64, turn: TurnId, finalized: bool) -> TestResult<DurableOperationRe
     )?)
 }
 
-pub(in crate::runtime) fn retirement_leaf(
-    id: u64,
-    turn: TurnId,
-) -> TestResult<DurableOperationRecord> {
-    leaf(id, turn, true)
-}
-
 pub(in crate::runtime) fn retirement_round(
     id: u64,
     turn: TurnId,

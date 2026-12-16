@@ -96,7 +96,6 @@ fn compact_endpoint_request() -> Result<AgentCompactSessionRequest, Box<dyn Erro
         reason: AgentCompactionReason::Manual,
         pending_user_input: None,
         runtime: None,
-        fallback_of: None,
     })
 }
 

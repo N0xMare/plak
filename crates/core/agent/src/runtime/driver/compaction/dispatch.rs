@@ -44,7 +44,6 @@ impl Driver {
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
         let identity = attempt.identity;
         let source = identity.source;
-        let native_protected_history = prepared.native_protected_history;
         let prepared_record = prepared.prepared.record().clone();
         let record = DurableCompactionRequestRecord {
             version: if measured.native { 3 } else { 2 },
@@ -111,15 +110,8 @@ impl Driver {
             committed_detail.idle_gap = self.note_provider_request();
             Box::pin(self.run_compaction_call(&mut live)).await
         };
-        self.settle_compaction(
-            attempt,
-            measured,
-            &mut live,
-            result,
-            native_protected_history,
-            committed_detail,
-        )
-        .await
+        self.settle_compaction(attempt, measured, &mut live, result, committed_detail)
+            .await
     }
 
     /// The compaction summary is a model request too: it waits for a slot in

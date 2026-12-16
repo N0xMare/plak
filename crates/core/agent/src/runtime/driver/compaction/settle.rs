@@ -22,7 +22,6 @@ impl Driver {
         measured: &MeasuredSource,
         live: &mut LiveCompaction,
         result: Result<ModelResponse, AgentError>,
-        native_protected_history: bool,
         committed_detail: &mut CompactionDetail,
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
         let identity = live.identity;
@@ -89,15 +88,7 @@ impl Driver {
                     .manifest()
                     .ledger()
                     .operation(provider.0)
-                    .is_some_and(|record| {
-                        super::possibly_billed(record)
-                            && !record.transitions().iter().any(|transition| {
-                                matches!(
-                                    transition.state(),
-                                    DurableOperationState::ProvenNotDispatched(_)
-                                )
-                            })
-                    });
+                    .is_some_and(super::possibly_billed);
             self.turn_budgets.paid_fold_spent |= billed;
             if !billed {
                 self.turn_budgets.pressure_fold_spent = false;
@@ -112,7 +103,6 @@ impl Driver {
             attempt,
             &live.runtime,
             measured,
-            native_protected_history,
             failed,
             committed_detail,
         )
@@ -126,7 +116,6 @@ impl Driver {
         attempt: &CompactionAttempt<'_>,
         runtime: &ExactCompactionRuntime,
         measured: &MeasuredSource,
-        native_protected_history: bool,
         failed: AgentCompactSessionOutcome,
         committed_detail: &mut CompactionDetail,
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
@@ -141,16 +130,13 @@ impl Driver {
         let Ok(fallback) = DurableCompactionIdentity::new(&fallback_operation, current) else {
             return Ok(failed);
         };
-        match Box::pin(self.replace_protected_tool_results(
+        match Box::pin(self.clip_oversized_result(
             attempt.active,
             attempt.origin,
             runtime,
             fallback,
             &fallback_operation,
             measured.harness_plan,
-            measured.before,
-            measured.occupancy_before,
-            native_protected_history,
             &mut committed_detail.no_eligible_detail,
         ))
         .await
