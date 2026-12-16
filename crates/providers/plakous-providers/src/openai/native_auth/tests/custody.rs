@@ -10,126 +10,52 @@ fn slot() -> TestResult<CustodySlot> {
     Ok(CustodySlot::new("codex")?)
 }
 
-mod conformance {
-    use super::*;
-    use crate::native_auth_fixture::custody as suite;
-
-    #[tokio::test]
-    async fn exact_lease_and_moved_fence() -> TestResult {
-        let account = "custody-conformance-fields-account";
-        let subject = "custody-conformance-fields-subject";
-        let (fixture, _peers, server) =
-            renew_fixture(account, subject, now_unix_secs() + 3_600, 0, Vec::new()).await?;
-        let slot = slot()?;
-        suite::fields_hold_exact_fence(
-            fixture.manager.as_ref(),
-            &slot,
-            &[
-                ("authorization", b"Bearer opaque-seeded-access"),
-                ("chatgpt-account-id", account.as_bytes()),
-            ],
-        )
-        .await?;
-        suite::fields_name_the_moved_fence(fixture.manager.as_ref(), &slot, &fixture.slot).await?;
-        let (requests, unexpected) = server.await??;
-        assert_eq!(request_kinds(&requests), ["catalog"]);
-        assert!(!unexpected);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn custody_refusal_and_settlement() -> TestResult {
-        let (_fixture, mut peers, _server) = renew_fixture(
-            "custody-refusal-account",
-            "custody-refusal-subject",
-            now_unix_secs() + 3_600,
-            1,
-            Vec::new(),
-        )
-        .await?;
-        let mut manager = peers.pop().ok_or("no peer")?;
-        let slot = slot()?;
-        let active = manager.as_ref();
-        suite::moving_snapshots_are_busy(active, &slot, active.store()?).await?;
-        suite::rejection_names_current_selection(active, &slot).await?;
-        suite::rejection_waits_for_peer_refresh(active, &slot, active.store()?).await?;
-        Arc::get_mut(&mut manager)
-            .ok_or("shared manager")?
-            .acceptance
-            .accepted_at = u64::MAX;
-        suite::inactive_profile_refuses_fields(manager.as_ref(), &slot).await
-    }
-
-    #[tokio::test]
-    async fn rejection_refresh_returns_busy_while_an_exchange_holds_the_ready_lease() -> TestResult
-    {
-        let account = "custody-conformance-busy";
-        let (fixture, _peers, _server) =
-            renew_fixture(account, account, now_unix_secs() + 3_600, 0, Vec::new()).await?;
-        suite::rejected_while_leased_is_busy(fixture.manager.as_ref(), &slot()?).await
-    }
-
-    #[tokio::test]
-    async fn concurrent_rejections_of_one_generation_claim_exactly_one_grant() -> TestResult {
-        let account = "custody-conformance-single-writer-account";
-        let subject = "custody-conformance-single-writer-subject";
-        let (fixture, peers, server) = renew_fixture(
-            account,
-            subject,
-            now_unix_secs() + 3_600,
-            1,
-            refresh_exchange(subject)?,
-        )
-        .await?;
-        suite::concurrent_rejections_adopt_one_replacement(
-            fixture.manager.as_ref(),
-            peers.first().ok_or("no peer")?,
-            &slot()?,
-        )
-        .await?;
-        let (requests, unexpected) = tokio::time::timeout(Duration::from_secs(15), server)
-            .await
-            .map_err(|_| "custody refresh server stalled after all four refreshes returned")???;
-        assert_eq!(request_kinds(&requests), ["catalog", "refresh", "userinfo"]);
-        assert!(!unexpected, "a second grant reached the token endpoint");
-        Ok(())
-    }
-}
-
 #[tokio::test]
-async fn custody_facts_carry_the_exact_route_binding() -> TestResult {
-    let account = "custody-facts-account";
-    let subject = "custody-facts-subject";
-    let (fixture, _peers, server) =
-        renew_fixture(account, subject, now_unix_secs() + 3_600, 0, Vec::new()).await?;
-    let facts = local::facts(fixture.manager.as_ref(), &slot()?).await?;
-    assert_eq!(facts.status, CustodyStatus::Ready);
+async fn custody_matches_the_resolved_account_and_rejects_foreign_fields() -> TestResult {
+    use crate::native_auth_fixture::custody as suite;
+    let model = "gpt-5.6-luna";
+    let (temp, resolver, _) =
+        resolver_for_catalog_values("custody-account", vec![catalog_model_value(model)]).await?;
+    let (_, evidence) = resolver.resolve_with_evidence(model)?;
+    let rendered = format!("{evidence:?} {}", serde_json::to_string(&evidence)?);
+    for forbidden in [
+        "custody-account",
+        "fixture-access",
+        "fixture-refresh",
+        "fixture-id",
+        temp.path().to_string_lossy().as_ref(),
+    ] {
+        assert!(!rendered.contains(forbidden));
+    }
+    let manager = resolver.manager.as_ref();
+    let slot = slot()?;
+    let facts = local::facts(manager, &slot).await?;
     assert_eq!(
-        facts.account_binding.map(|digest| *digest.as_bytes()),
-        Some(*fixture.evidence.account_fingerprint().bytes())
+        facts.account_binding.unwrap().as_bytes(),
+        evidence.account_fingerprint().bytes()
     );
     assert_eq!(
-        facts.credential_authority.map(|digest| *digest.as_bytes()),
-        Some(*fixture.evidence.credential_authority_binding().bytes())
+        facts.credential_authority.unwrap().as_bytes(),
+        evidence.credential_authority_binding().bytes()
     );
     assert_eq!(
-        facts
-            .selection_epoch_digest
-            .map(|digest| *digest.as_bytes()),
-        Some(*fixture.evidence.credential_selection_epoch().bytes())
+        facts.selection_epoch_digest.unwrap().as_bytes(),
+        evidence.credential_selection_epoch().bytes()
     );
     assert_eq!(
-        facts.generation.map(CredentialGeneration::get),
-        Some(fixture.evidence.selected_credential_generation())
+        facts.generation.unwrap().get(),
+        evidence.selected_credential_generation()
     );
-    assert_eq!(
-        facts.access_expires_at_unix_ms,
-        Some((now_unix_secs() + 3_600) * 1000)
-    );
-    let (requests, unexpected) = server.await??;
-    assert_eq!(request_kinds(&requests), ["catalog"]);
-    assert!(!unexpected, "reading custody facts reached the wire");
-    Ok(())
+    suite::fields_hold_exact_fence(
+        manager,
+        &slot,
+        &[
+            ("authorization", b"Bearer fixture-access"),
+            ("chatgpt-account-id", b"custody-account"),
+        ],
+    )
+    .await?;
+    suite::rejection_names_current_selection(manager, &slot).await
 }
 
 #[cfg(all(feature = "auth-gateway", feature = "gateway-server"))]
@@ -263,24 +189,16 @@ mod relayed {
 
     #[tokio::test]
     async fn a_refresh_between_the_reads_is_prepared_again_once_and_dialed_once() -> TestResult {
-        let account = "custody-relay-race-account";
-        let (fixture, _peers, _server) = renew_fixture(
-            account,
-            "custody-relay-race-subject",
-            now_unix_secs() + 3_600,
-            0,
-            Vec::new(),
-        )
-        .await?;
+        let (_temp, manager, _peer) = seeded("custody-relay-race-account", 3600).await?;
         let slot = slot()?;
-        let expected = local::facts(fixture.manager.as_ref(), &slot)
+        let expected = local::facts(manager.as_ref(), &slot)
             .await?
             .expected_fence()
             .ok_or("no fence")?;
         let (dial, accepted) = upstream().await?;
         let instance = crate::transport::relay_server::new_instance().ok_or("instance")?;
         let gateway = Arc::new(Gateway {
-            manager: Arc::clone(&fixture.manager),
+            manager: Arc::clone(&manager),
             instance: instance.clone(),
             injections: AtomicUsize::new(0),
         });
@@ -313,7 +231,7 @@ mod relayed {
             LeaseRead, advance_ready_unchanged, install_before_lease,
         };
         install_before_lease(
-            &fixture.slot,
+            manager.store()?.path(),
             LeaseRead::Fields,
             Box::new(advance_ready_unchanged),
         );

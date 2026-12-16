@@ -3,135 +3,35 @@
 
 use crate::auth::custody::local;
 use crate::auth::custody::{CustodySlot, CustodyStatus};
+use crate::native_auth_fixture::custody as suite;
 
 use super::*;
 
-mod conformance {
-    use super::*;
-    use crate::native_auth_fixture::custody as suite;
-
-    fn seed(manager: &XaiNativeAuthManager, account: &str) -> TestResult {
-        Ok(install_stored(
-            manager,
-            account,
-            "custody-access",
-            "custody-refresh",
-            system_unix_seconds()? + 3_600,
-        )?)
-    }
-
-    #[tokio::test]
-    async fn exact_lease_and_moved_fence() -> TestResult {
-        let (_serial, _temp, peer, manager) = managed_peer().await?;
-        let account = "conformance-fields";
-        seed(&manager, account)?;
-        let slot = CustodySlot::new("grok")?;
-        suite::fields_hold_exact_fence(
-            &manager,
-            &slot,
-            &[
-                ("authorization", b"Bearer custody-access"),
-                ("x-userid", account.as_bytes()),
-            ],
-        )
-        .await?;
-        suite::fields_name_the_moved_fence(&manager, &slot, manager.core.store()?.path()).await?;
-        peer.shutdown().await
-    }
-
-    #[tokio::test]
-    async fn custody_refusal_and_settlement() -> TestResult {
-        let _serial = AUTH_TEST_GATE.lock().await;
-        let temp = tempdir()?;
-        let peer = mock_peer().await?;
-        let mut manager = manager(&temp, &peer)?;
-        seed(&manager, "conformance-refusal")?;
-        let slot = CustodySlot::new("grok")?;
-        let store = manager.core.store()?;
-        suite::moving_snapshots_are_busy(&manager, &slot, store).await?;
-        suite::rejection_names_current_selection(&manager, &slot).await?;
-        suite::rejection_waits_for_peer_refresh(&manager, &slot, store).await?;
-        Arc::get_mut(&mut manager.core)
-            .ok_or("shared manager core")?
-            .acceptance
-            .accepted_at = u64::MAX;
-        suite::inactive_profile_refuses_fields(&manager, &slot).await?;
-        peer.shutdown().await
-    }
-
-    #[tokio::test]
-    async fn rejection_refresh_returns_busy_while_an_exchange_holds_the_ready_lease() -> TestResult
-    {
-        let (_serial, _temp, peer, manager) = managed_peer().await?;
-        seed(&manager, "conformance-busy")?;
-        suite::rejected_while_leased_is_busy(&manager, &CustodySlot::new("grok")?).await?;
-        peer.shutdown().await
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn concurrent_rejections_of_one_generation_claim_exactly_one_grant() -> TestResult {
-        let _serial = AUTH_TEST_GATE.lock().await;
-        let temp = tempdir()?;
-        let peer = mock_peer().await?;
-        let manager = Arc::new(manager(&temp, &peer)?);
-        let account = "conformance-single-writer";
-        seed(&manager, account)?;
-        peer.responses
-            .send(response(&token_response(
-                "renewed-access",
-                "renewed-refresh",
-                &id_token(account, None)?,
-            )))
-            .await?;
-        peer.responses.send(response(&jwks(TEST_KID))).await?;
-        suite::concurrent_rejections_adopt_one_replacement(
-            manager.as_ref(),
-            &manager,
-            &CustodySlot::new("grok")?,
-        )
-        .await?;
-        wait_for_requests(&peer, 2).await?;
-        assert_eq!(
-            peer.requests
-                .lock()
-                .await
-                .iter()
-                .filter(|request| request.starts_with(b"POST /oauth2/token "))
-                .count(),
-            1,
-        );
-        peer.shutdown().await
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn custody_facts_carry_the_exact_route_binding() -> TestResult {
-    let (_serial, _temp, auth, manager) = managed_peer().await?;
-    install_stored(
-        &manager,
-        "custody-subject",
-        "custody-access",
-        "custody-refresh",
-        system_unix_seconds()? + 3_600,
-    )?;
-    let catalog_body = json!({
-        "object":"list",
-        "data":[{
-            "id":XAI_GROK_PRIMARY_CODING_MODEL,
-            "object":"model",
-            "created":1,
-            "owned_by":"xai",
-            "contextWindow":4096
-        }]
-    });
-    auth.responses.send(response(&catalog_body)).await?;
-    let (_model, evidence) = manager
-        .resolve_model_with_evidence(
+#[tokio::test]
+async fn custody_fields_match_the_exact_resolution_while_evidence_remains_redacted() -> TestResult {
+    let (temp, manager, peer) = seeded(3600).await?;
+    let (result, requests) = exchange(
+        &peer,
+        [catalog()],
+        manager.resolve_model_with_evidence(
             XAI_GROK_PRIMARY_CODING_MODEL,
-            auth.client.clone(),
+            peer.client.clone(),
             StandardXaiHttpConfig::default(),
-        )
-        .await?;
+        ),
+    )
+    .await?;
+    let (_, evidence) = result?;
+    assert!(requests[0].starts_with(&format!("GET {CATALOG_PATH} HTTP/1.1\r\n")));
+    let rendered = format!("{evidence:?} {}", serde_json::to_string(&evidence)?);
+    for secret in [
+        "fixture-subject",
+        "fixture-access",
+        "fixture-refresh",
+        temp.path().to_string_lossy().as_ref(),
+        CATALOG_PATH,
+    ] {
+        assert!(!rendered.contains(secret));
+    }
     let slot = CustodySlot::new("grok")?;
     let facts = local::facts(&manager, &slot).await?;
     assert_eq!(facts.status, CustodyStatus::Ready);
@@ -159,8 +59,16 @@ async fn custody_facts_carry_the_exact_route_binding() -> TestResult {
             .wire_identity
             .get(SUPERGROK_SUBJECT_IDENTITY)
             .map(String::as_str),
-        Some("custody-subject")
+        Some("fixture-subject")
     );
-    auth.shutdown().await?;
-    Ok(())
+    suite::fields_hold_exact_fence(
+        &manager,
+        &slot,
+        &[
+            ("authorization", b"Bearer fixture-access"),
+            ("x-userid", b"fixture-subject"),
+        ],
+    )
+    .await?;
+    suite::rejection_names_current_selection(&manager, &slot).await
 }

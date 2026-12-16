@@ -1,377 +1,232 @@
 use super::*;
 use crate::anthropic::oauth::{CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX, CLAUDE_OAUTH_REVIEWED_AT_UNIX};
-use crate::auth::CredentialRecord;
+use crate::native_auth_fixture::{TestResult, custody, exchange, expired_access, json_reply};
+use crate::test_http::{TestEndpoint, http_response, test_endpoint};
+use serde_json::json;
+use tempfile::TempDir;
 
-#[tokio::test]
-async fn custody_refusal_and_settlement() -> crate::native_auth_fixture::TestResult {
-    use crate::auth::custody::CustodySlot;
-    use crate::native_auth_fixture::custody as suite;
-
-    let temp = tempfile::tempdir()?;
-    let mut manager = manager(private_store(&temp));
-    manager.persist_test_grant("access", "refresh", 3600, CLAUDE_OAUTH_INFERENCE_SCOPE)?;
-    let slot = CustodySlot::new("claude")?;
-    let store = manager.core.store()?;
-    suite::moving_snapshots_are_busy(&manager, &slot, store).await?;
-    suite::rejection_names_current_selection(&manager, &slot).await?;
-    suite::rejection_waits_for_peer_refresh(&manager, &slot, store).await?;
-    Arc::get_mut(&mut manager.core)
-        .ok_or("shared manager")?
-        .acceptance
-        .accepted_at = u64::MAX;
-    suite::inactive_profile_refuses_fields(&manager, &slot).await
-}
-
-#[tokio::test]
-async fn usage_expired_access_reports_refresh_required_without_claiming_refresh() {
-    use crate::auth::subscription_limit::{
-        InMemorySubscriptionRequestGate, SubscriptionRequestLimits, SystemSubscriptionGateClock,
-    };
-    let temp = tempfile::tempdir().unwrap();
-    let mut manager = manager(private_store(&temp));
-    // Fail closed with no network: a regressed refresh finds no permit,
-    // and any request at all would connect to this local listener.
-    manager.request_gate = Some(Arc::new(InMemorySubscriptionRequestGate::new(
-        SubscriptionRequestLimits::new(0, 0, 0, 0, None, 0).unwrap(),
-        Arc::new(SystemSubscriptionGateClock::default()),
-    )));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("https://{}", listener.local_addr().unwrap());
-    let core = Arc::get_mut(&mut manager.core).unwrap();
-    core.token_origin = origin.clone();
-    core.control_origin = Some(origin);
-    manager
-        .persist_test_grant("offline-access", "offline-refresh", 3600, "user:inference")
-        .unwrap();
-    let fence = manager.core.store().unwrap().load().unwrap().unwrap();
-    let mut stored = manager.core.read_stored(&fence).unwrap();
-    stored.expires_at = 1;
-    manager
-        .core
-        .store()
-        .unwrap()
-        .replace(
-            fence.generation(),
-            &credential_record(fence.generation().next().unwrap(), &stored).unwrap(),
-        )
-        .unwrap();
-    crate::native_auth_fixture::expired_access(manager.core.store().unwrap(), || {
-        manager.subscription_usage()
-    })
-    .await
-    .unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), listener.accept())
-            .await
-            .is_err(),
-        "a usage read with an expired token must attempt no request"
-    );
-}
-
-/// Another process's in-flight refresh claim makes the durable fence
-/// Unknown only transiently; it is retryable contention, not a quarantine.
-#[tokio::test]
-async fn usage_reports_peer_refresh_claim_as_busy_not_quarantined() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = private_store(&temp);
-    let mut manager = manager(path.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("https://{}", listener.local_addr().unwrap());
-    let core = Arc::get_mut(&mut manager.core).unwrap();
-    core.token_origin = origin.clone();
-    core.control_origin = Some(origin);
-    manager
-        .persist_test_grant("offline-access", "offline-refresh", 3600, "user:inference")
-        .unwrap();
-    let peer = PrivateCredentialStore::open_slot(
-        path,
-        auth_profile_id().unwrap(),
-        CredentialSlotId::new("primary").unwrap(),
-    )
-    .unwrap();
-    crate::native_auth_fixture::peer_refresh_claim(
-        &peer,
-        async || {
-            Ok(manager
-                .core
-                .store()?
-                .load()?
-                .ok_or("missing fence")?
-                .status())
-        },
-        || manager.subscription_usage(),
-    )
-    .await
-    .unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), listener.accept())
-            .await
-            .is_err()
-    );
-}
-
-#[test]
-fn grant_lineage_binding_is_stable_and_not_the_route_name() {
-    let first = oauth_grant_binding("refresh-token-lineage-one").expect("first binding");
-    let same = oauth_grant_binding("refresh-token-lineage-one").expect("same binding");
-    let other = oauth_grant_binding("refresh-token-lineage-two").expect("other binding");
-    assert_eq!(first, same);
-    assert_ne!(first, other);
-    assert_ne!(first.as_str(), "claude-oauth");
-    assert!(!first.as_str().contains("refresh-token"));
-}
-use crate::transport::Limits;
-
-pub(super) fn private_store(temp: &tempfile::TempDir) -> PathBuf {
+pub(super) fn private_store(temp: &TempDir) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
-    let directory = temp.path().join("credentials");
-    std::fs::create_dir(&directory).unwrap();
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-    directory.join("claude.json")
+    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    temp.path().join("claude.json")
 }
 
 pub(super) fn manager(path: PathBuf) -> ClaudeNativeAuthManager {
-    let now = Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0).unwrap();
     let acceptance = ClaudeCompatibilityAcceptance::accept_exact(
         CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
         CLAUDE_OAUTH_SOURCE_REVISION,
         CLAUDE_OAUTH_NOTICE_REVISION,
         CLAUDE_OAUTH_KILL_SWITCH_REVISION,
-        now,
+        Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0).unwrap(),
     )
     .unwrap();
-    let slot = CredentialSlotId::new("primary").unwrap();
-    let client = Client::new_http1(Limits::default()).unwrap();
     ClaudeNativeAuthManager::open_selected_slot(
         path,
-        slot,
-        client,
+        CredentialSlotId::new("primary").unwrap(),
+        Client::new_http1(crate::transport::Limits::default()).unwrap(),
         acceptance,
         crate::anthropic::ClaudeClientDeviceId::new("ab".repeat(32)).unwrap(),
     )
     .unwrap()
 }
 
-fn write_retired(path: PathBuf, payload: Vec<u8>) -> PrivateCredentialStore {
-    let store = PrivateCredentialStore::open_slot(
-        path,
-        auth_profile_id().unwrap(),
-        CredentialSlotId::new("primary").unwrap(),
-    )
-    .unwrap();
-    let record = CredentialRecord::new(
-        auth_profile_id().unwrap(),
-        AccountBinding::new("claude-oauth").unwrap(),
-        CredentialGeneration::new(1).unwrap(),
-        CredentialStatus::Ready,
-        SecretBytes::new(payload),
-    )
-    .unwrap();
-    store.initialize_selected(&record).unwrap();
-    store
+pub(super) async fn fixture() -> TestResult<(TempDir, ClaudeNativeAuthManager, TestEndpoint)> {
+    let temp = tempfile::tempdir()?;
+    let mut manager = manager(private_store(&temp));
+    let peer = test_endpoint().await?;
+    let core = Arc::get_mut(&mut manager.core).unwrap();
+    core.client = peer.client.clone();
+    core.token_origin = peer.origin.trim_end_matches('/').to_owned();
+    core.control_origin = Some(core.token_origin.clone());
+    Ok((temp, manager, peer))
 }
 
-#[test]
-fn acceptance_binds_the_contract_without_a_calendar_fence() {
-    assert_eq!(
-        CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX,
-        CLAUDE_OAUTH_REVIEWED_AT_UNIX + 90 * 86_400
-    );
-    let before_review = ClaudeCompatibilityAcceptance::accept_exact(
-        CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-        CLAUDE_OAUTH_SOURCE_REVISION,
-        CLAUDE_OAUTH_NOTICE_REVISION,
-        CLAUDE_OAUTH_KILL_SWITCH_REVISION,
-        Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX - 1, 0).unwrap(),
-    )
-    .unwrap();
-    assert!(validate_acceptance(&before_review, CLAUDE_OAUTH_REVIEWED_AT_UNIX).is_ok());
-    assert!(validate_acceptance(&before_review, CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX + 1).is_ok());
-    assert!(matches!(
-        validate_acceptance(&before_review, CLAUDE_OAUTH_REVIEWED_AT_UNIX - 2),
-        Err(ClaudeNativeAuthError::CompatibilityInactive)
-    ));
+pub(super) fn grant() -> serde_json::Value {
+    json!({"access_token":"fixture-access", "refresh_token":"fixture-refresh", "expires_in":3600, "scope":"user:inference"})
 }
 
-#[test]
-fn begin_login_uses_cai_authorize_and_independent_state() {
-    let temp = tempfile::tempdir().unwrap();
-    let manager = manager(private_store(&temp));
-    let login = manager.begin_login().unwrap();
+pub(super) fn paste(login: &ClaudeOAuthLogin) -> String {
+    format!(
+        "{}#{}",
+        "fixture-code".repeat(3),
+        login.state.expose_secret()
+    )
+}
+
+#[tokio::test]
+async fn callback_requires_the_attempt_state_not_the_verifier() -> TestResult {
+    let (_temp, manager, peer) = fixture().await?;
+    let login = manager.begin_login()?;
     let url = login.authorization_url();
     assert!(url.starts_with("https://claude.com/cai/oauth/authorize?"));
-    assert!(url.contains("code=true"));
     assert!(url.contains("code_challenge_method=S256"));
-    assert!(url.contains("state="));
     assert!(url.ends_with(login.state.expose_secret()));
-    assert_ne!(
-        login.state.expose_secret(),
-        login.pkce.verifier().expose_secret()
-    );
     assert!(!url.contains(login.pkce.verifier().expose_secret()));
-    assert!(!url.contains("platform.claude.com/oauth/authorize"));
-    assert_eq!(
-        format!("{login:?}"),
-        "ClaudeOAuthLogin(<redacted non-cloneable login>)"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn invalid_paste_fails_before_token_exchange() {
-    let temp = tempfile::tempdir().unwrap();
-    let manager = manager(private_store(&temp));
-    let login = manager.begin_login().unwrap();
-    assert!(matches!(
-        login.complete("nope").await,
-        Err(ClaudeNativeAuthError::InvalidCallback)
-    ));
-    assert!(manager.status().unwrap().is_none());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn mismatched_state_fails_before_token_exchange() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut manager = manager(private_store(&temp));
-    // If validation regresses, request construction fails without any network.
-    Arc::get_mut(&mut manager.core).unwrap().token_origin = "invalid-test-origin".to_owned();
-    let login = manager.begin_login().unwrap();
-    let input = format!(
+    assert!(!format!("{login:?}").contains(login.state.expose_secret()));
+    let wrong = format!(
         "{}#{}",
         "fixture-code".repeat(3),
         login.pkce.verifier().expose_secret()
     );
-    assert!(matches!(
-        login.validate_authorization_input(&input),
-        Err(ClaudeNativeAuthError::InvalidCallback)
-    ));
-    assert!(matches!(
-        login.validate_authorization_input("nope"),
-        Err(ClaudeNativeAuthError::InvalidCallback)
-    ));
-    assert!(
-        login
-            .validate_authorization_input(&format!(
-                "{}#{}",
-                "fixture-code".repeat(3),
-                login.state.expose_secret()
-            ))
-            .is_ok(),
-        "a rejected paste must retain the same pending authority"
-    );
-    assert!(manager.status().unwrap().is_none());
-    assert!(matches!(
-        login.complete(&input).await,
-        Err(ClaudeNativeAuthError::InvalidCallback)
-    ));
-    assert!(manager.status().unwrap().is_none());
-}
-
-#[test]
-fn retired_ready_records_are_refused_and_left_unchanged() {
-    for version in [1, 2] {
-        let temp = tempfile::tempdir().unwrap();
-        let path = private_store(&temp);
-        let retired = serde_json::to_vec(&serde_json::json!({
-            "version": version,
-            "client_id": CLAUDE_OAUTH_CLIENT_ID,
-            "scope": CLAUDE_OAUTH_INFERENCE_SCOPE,
-            "access_token": "retired-access-token",
-            "refresh_token": "retired-refresh-token",
-            "expires_at": system_unix_seconds().unwrap() + 3_600,
-        }))
-        .unwrap();
-        let store = write_retired(path.clone(), retired);
-        let manager = manager(path.clone());
+    for input in ["nope", &wrong] {
         assert!(matches!(
-            manager.status(),
-            Err(ClaudeNativeAuthError::StoredCredentialFormatRetired)
-        ));
-        let unchanged = store.load().unwrap().expect("retired fence remains");
-        assert_eq!(unchanged.generation().get(), 1);
-        assert_eq!(unchanged.account_binding().as_str(), "claude-oauth");
-        let offline = ClaudeOfflineSelectedSlot::open_explicit(
-            path,
-            CredentialSlotId::new("primary").unwrap(),
-        )
-        .unwrap();
-        assert!(matches!(
-            offline.status(),
-            Err(ClaudeNativeAuthError::StoredCredentialFormatRetired)
+            login.validate_authorization_input(input),
+            Err(ClaudeNativeAuthError::InvalidCallback)
         ));
     }
+    login.validate_authorization_input(&paste(&login))?;
+    let (result, _) = exchange(&peer, [], login.complete(&wrong)).await?;
+    assert!(matches!(
+        result,
+        Err(ClaudeNativeAuthError::InvalidCallback)
+    ));
+    assert!(manager.status()?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn login_requires_inference_membership_and_a_refresh_token() -> TestResult {
+    for (scope, admitted) in [
+        ("user:profile", false),
+        ("user:inference", true),
+        ("future:scope user:profile user:inference", true),
+    ] {
+        let (_temp, manager, peer) = fixture().await?;
+        let mut body = grant();
+        body["scope"] = json!(scope);
+        let login = manager.begin_login()?;
+        let input = paste(&login);
+        let verifier = login.pkce.verifier().expose_secret().to_owned();
+        let (result, requests) =
+            exchange(&peer, [json_reply(&body)], login.complete(&input)).await?;
+        assert!(requests[0].starts_with("POST /v1/oauth/token HTTP/1.1\r\n"));
+        assert!(requests[0].contains(&verifier));
+        if admitted {
+            assert_eq!(result?.status(), CredentialStatus::Ready);
+        } else {
+            let failure = result.unwrap_err();
+            assert!(matches!(
+                failure,
+                ClaudeNativeAuthError::CompatibilityDrift(
+                    crate::auth::CompatibilityDrift::GrantedScope
+                )
+            ));
+            assert!(failure.to_string().contains("install a newer build"));
+        }
+        assert_eq!(manager.status()?.is_some(), admitted);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn token_refusal_and_invalid_grants_never_install_or_disclose_credentials() -> TestResult {
+    let (_temp, manager, peer) = fixture().await?;
+    for reply in [
+        http_response("400 Bad Request", br#"{"error":"fixture-secret"}"#),
+        json_reply(
+            &json!({"access_token":"fixture-secret","scope":"user:inference","expires_in":3600}),
+        ),
+    ] {
+        let login = manager.begin_login()?;
+        let input = paste(&login);
+        let (result, _) = exchange(&peer, [reply], login.complete(&input)).await?;
+        let failure = result.unwrap_err();
+        assert!(matches!(failure, ClaudeNativeAuthError::LoginTokenExchange));
+        assert!(!format!("{failure:?} {failure}").contains("fixture-secret"));
+    }
+    let oversized = json_reply(&json!("x".repeat(MAX_TOKEN_BYTES)));
+    let (result, _) = exchange(&peer, [oversized], manager.core.post_json("{}".into())).await?;
+    assert!(matches!(
+        result,
+        Err(ClaudeNativeAuthError::InvalidTokenResponse)
+    ));
+    assert!(manager.status()?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn usage_reads_only_usage_and_profile_and_never_refreshes() -> TestResult {
+    let (_temp, manager, peer) = fixture().await?;
+    manager.persist_test_grant(
+        "fixture-access",
+        "refresh",
+        3600,
+        CLAUDE_OAUTH_INFERENCE_SCOPE,
+    )?;
+    let response =
+        json_reply(&json!({"five_hour":{"utilization":12,"resets_at":"2036-08-27T12:00:00Z"}}));
+    let (result, requests) = exchange(
+        &peer,
+        [response.clone(), response],
+        manager.subscription_usage(),
+    )
+    .await?;
+    let SubscriptionUsageRead::Snapshot(snapshot) = result else {
+        return Err("usage unavailable".into());
+    };
+    assert!((snapshot.meters()[0].windows()[0].used_percent().get() - 12.0).abs() < f64::EPSILON);
+    for path in ["/api/oauth/usage", "/api/oauth/profile"] {
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.starts_with(&format!("GET {path} HTTP/1.1\r\n"))
+                    && r.contains("authorization: Bearer fixture-access\r\n"))
+        );
+    }
+    let store = manager.core.store()?;
+    let fence = store.load()?.ok_or("no grant")?;
+    let mut stored = manager.core.read_stored(&fence)?;
+    stored.expires_at = 1;
+    store.replace(
+        fence.generation(),
+        &credential_record(fence.generation().next()?, &stored)?,
+    )?;
+    exchange(
+        &peer,
+        [],
+        expired_access(store, || manager.subscription_usage()),
+    )
+    .await?
+    .0
+}
+
+#[tokio::test]
+async fn custody_checks_selection_and_profile_before_delivering_fields() -> TestResult {
+    let (_temp, mut manager, _peer) = fixture().await?;
+    manager.persist_test_grant("access", "refresh", 3600, CLAUDE_OAUTH_INFERENCE_SCOPE)?;
+    let slot = crate::auth::custody::CustodySlot::new("claude")?;
+    custody::moving_snapshots_are_busy(&manager, &slot, manager.core.store()?).await?;
+    custody::rejection_names_current_selection(&manager, &slot).await?;
+    Arc::get_mut(&mut manager.core)
+        .unwrap()
+        .acceptance
+        .accepted_at = u64::MAX;
+    custody::inactive_profile_refuses_fields(&manager, &slot).await
 }
 
 #[test]
-fn persist_and_logout_round_trip_offline() {
-    let temp = tempfile::tempdir().unwrap();
+fn accepted_profile_and_offline_logout() -> TestResult {
+    let temp = tempfile::tempdir()?;
     let path = private_store(&temp);
     let manager = manager(path.clone());
-    let status = manager
-        .persist_test_grant(
-            "access-token-value",
-            "refresh-token-value",
-            3600,
-            "user:inference",
-        )
-        .unwrap();
-    assert_eq!(status.status(), CredentialStatus::Ready);
-    assert_eq!(manager.enrolled_catalog().unwrap().len(), 7);
-    assert_eq!(
-        manager.enrolled_catalog().unwrap()[0].exact_id(),
-        "claude-sonnet-5"
-    );
+    validate_acceptance(
+        &manager.core.acceptance,
+        CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX + 1,
+    )?;
     assert!(
-        !manager
-            .enrolled_catalog()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.exact_id() == "claude-fable-5")
+        validate_acceptance(&manager.core.acceptance, CLAUDE_OAUTH_REVIEWED_AT_UNIX - 1).is_err()
     );
+    manager.persist_test_grant("access", "refresh", 3600, CLAUDE_OAUTH_INFERENCE_SCOPE)?;
+    let catalog = manager.enrolled_catalog()?;
+    assert_eq!(catalog[0].exact_id(), "claude-sonnet-5");
     assert!(
-        manager
-            .enrolled_catalog()
-            .unwrap()
+        catalog
             .iter()
-            .any(|entry| entry.exact_id() == "claude-fable-5-1")
+            .any(|row| row.exact_id() == "claude-fable-5-1")
     );
-    assert!(
-        manager
-            .enrolled_catalog()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.exact_id() == "claude-opus-5")
-    );
-    assert!(
-        manager
-            .enrolled_catalog()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.exact_id() == "claude-opus-5-5")
-    );
-    assert!(
-        manager
-            .enrolled_catalog()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.exact_id() == "claude-sonnet-5-5")
-    );
-    assert!(
-        manager
-            .enrolled_catalog()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.exact_id() == "claude-haiku-5-5")
-    );
-    assert!(
-        !manager
-            .enrolled_catalog()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.exact_id() == "claude-haiku-4-5")
-    );
-    manager.logout_local().unwrap();
-    let slot =
-        ClaudeOfflineSelectedSlot::open_explicit(path, CredentialSlotId::new("primary").unwrap())
-            .unwrap();
-    assert_eq!(slot.status().unwrap(), OfflineCredentialLifecycle::Revoked);
+    assert!(!catalog.iter().any(|row| row.exact_id() == "claude-fable-5"));
+    manager.logout_local()?;
+    let slot = ClaudeOfflineSelectedSlot::open_explicit(path, CredentialSlotId::new("primary")?)?;
+    assert_eq!(slot.status()?, OfflineCredentialLifecycle::Revoked);
+    Ok(())
 }

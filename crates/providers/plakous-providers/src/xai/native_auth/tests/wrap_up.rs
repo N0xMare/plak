@@ -4,7 +4,17 @@
 //! binding leaves tool selection out of its prefix identity, so the wrap-up
 //! keeps the live artifact's bound replay and the next turn binds the
 //! wrap-up's own artifact. Any other stable-prefix difference lowers fresh.
-use plakous_model::{InstructionBlock, InstructionSource, ToolChoice};
+use futures_util::StreamExt as _;
+use plakous_model::{
+    ActiveFamilyArtifact, Actor, AttemptId, CanonicalHistory, ContentBlock, ConversationItem,
+    ConversationView, EntryId, GenerationLimits, HistorySegment, HistorySegmentKind,
+    InstructionBlock, InstructionSource, ModelCacheAffinity, ModelCallContext, ModelEvent,
+    ModelPreparationContext, ModelRequest, ModelResponse, PreparedModelCall, Provenance,
+    RequestMetadata, RunId, TextBlock, ToolChoice, ToolConcurrency, ToolDefinition, ToolEffect,
+    ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract, ToolResultBlock,
+    ToolResultKind, ToolResultPart, TurnId, ValidationMode, WorkingProjection,
+};
+use std::str::FromStr as _;
 
 use super::*;
 
@@ -134,7 +144,39 @@ fn protected_history_sse() -> String {
 }
 
 fn native_ok_sse() -> String {
-    success_sse().replace("grok-4.5", MODEL_REPORTED)
+    let message = text_message("msg_native", "native ok");
+    let mut events = vec![created(1, "resp_native")];
+    events.extend(message_events(2, 0, &message));
+    events.push(completed(7, "resp_native", vec![message]));
+    sse(events)
+}
+
+fn replies(first: String) -> [Vec<u8>; 3] {
+    [first, native_ok_sse(), native_ok_sse()]
+        .map(|body| response("200 OK", "text/event-stream", body.as_bytes(), ""))
+}
+
+fn captured_request_body(request: &str) -> TestResult<serde_json::Value> {
+    Ok(serde_json::from_str(
+        request
+            .split_once("\r\n\r\n")
+            .ok_or("missing request body")?
+            .1,
+    )?)
+}
+
+fn promote_responses_family_artifact(response: &ModelResponse) -> TestResult<ActiveFamilyArtifact> {
+    let candidate = response
+        .family_artifact_candidate()
+        .ok_or("missing replay artifact")?;
+    assert_eq!(candidate.family(), "responses");
+    Ok(ActiveFamilyArtifact::new(
+        candidate.family(),
+        candidate.schema_revision(),
+        candidate.codec_revision(),
+        candidate.binding(),
+        candidate.bytes().to_vec(),
+    )?)
 }
 
 fn user_item(entry: &str, text: &str) -> TestResult<ConversationItem> {
@@ -154,10 +196,29 @@ fn round_request(
     tool_choice: ToolChoice,
     instructions: Vec<InstructionBlock>,
 ) -> TestResult<ModelRequest> {
-    let (selected, effective) = provider_configuration_ids()?;
+    let configuration = |domain| -> TestResult<_> {
+        Ok(serde_json::to_value(Digest::sha256(
+            domain,
+            5,
+            &[b"fixture"],
+        )?)?)
+    };
+    let tool = ToolDefinition::new(
+        ToolName::new("fixture_tool")?,
+        "1.0.0",
+        "Read one deterministic fixture",
+        ToolInputContract::structured(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type":"object", "properties":{"path":{"type":"string"}},
+            "required":["path"], "additionalProperties":false
+        }))?,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::ReadOnly,
+    )?;
     Ok(ModelRequest::builder(
-        selected,
-        effective,
+        serde_json::from_value(configuration(DigestDomain::SelectedProviderConfiguration)?)?,
+        serde_json::from_value(configuration(DigestDomain::EffectiveProviderConfiguration)?)?,
         input,
         RequestMetadata::for_turn(
             RunId::from_str("00000000-0000-4000-8000-000000000425")?,
@@ -166,43 +227,67 @@ fn round_request(
             now_timestamp()?,
         ),
     )
-    .limits(test_generation_limits()?)
+    .limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?)
     .tools(vec![plakous_model::ConfiguredTool::new(
-        fixture_tool()?,
+        tool,
         plakous_model::ToolExecutionDisposition::Local,
         plakous_model::ToolCallerDisposition::DirectOnly,
     )])
     .instructions(instructions)
     .tool_choice(tool_choice)
-    .resolved_harness_plan_identity(test_harness_plan_identity()?)
+    .resolved_harness_plan_identity(Digest::sha256(
+        DigestDomain::ResolvedHarnessPlan,
+        1,
+        &[b"fixture"],
+    )?)
     .build()?)
 }
 
-async fn subscription_model(
-    temp: &TempDir,
-    auth: &MockPeer,
-    inference: &MockPeer,
-    subject: &str,
-) -> TestResult<(XaiNativeAuthManager, Arc<XaiLanguageModel>)> {
-    let manager = manager(temp, auth)?;
-    install_stored(
-        &manager,
-        subject,
-        &format!("{subject}-access"),
-        &format!("{subject}-refresh"),
-        system_unix_seconds()? + 3600,
-    )?;
-    admit_catalog(&manager, auth).await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
+async fn subscription_model() -> TestResult<(TempDir, Arc<XaiLanguageModel>, TestEndpoint)> {
+    let (temp, manager, peer) = seeded(3600).await?;
+    let catalog = json_reply(&json!({"object":"list","data":[{
+        "id":XAI_GROK_46_CODING_MODEL,"object":"model","created":1,"owned_by":"xai","contextWindow":4096
+    }]}));
+    exchange(&peer, [catalog], manager.refresh_catalog())
+        .await?
+        .0?;
+    let route = manager.test_subscription_route(crate::xai::XaiOrigin::new(
+        peer.origin.trim_end_matches('/').to_owned(),
+    )?)?;
     let resolved = XaiResolvedModel::new(
         route,
         XaiModel::new(ModelId::new(XAI_GROK_46_CODING_MODEL)?, None),
         GrokCodingProfile::pinned_compatibility(),
         now_timestamp()?,
-    )?;
-    let model = permitted_subscription_model(resolved, inference.client.clone())?;
-    Ok((manager, model))
+    )?
+    .with_test_context_contract(now_timestamp()?)?;
+    let model = XaiLanguageModel::new(resolved, peer.client.clone())?
+        .with_subscription_request_gate(subscription_gate()?)?;
+    Ok((temp, Arc::new(model), peer))
+}
+
+async fn prepare_model_call(
+    model: Arc<XaiLanguageModel>,
+    request: ModelRequest,
+    artifact: Option<ActiveFamilyArtifact>,
+) -> TestResult<PreparedModelCall> {
+    let at = request.metadata().created_at();
+    let plan = model
+        .descriptor()
+        .validate_request(request, ValidationMode::Strict)?;
+    let authority = model.clone().revalidate_runtime_authority(at).await?;
+    let mut context = ModelPreparationContext::new(authority, at).with_cache_affinity(
+        ModelCacheAffinity::from_runtime_entropy(
+            "00000000-0000-4000-8000-000000000501".parse()?,
+            "00000000-0000-4000-8000-000000000502".parse()?,
+            0,
+            [0x11; 32],
+        )?,
+    );
+    if let Some(artifact) = artifact {
+        context = context.with_active_family_artifact(artifact);
+    }
+    Ok(model.prepare_call(plan, context)?)
 }
 
 /// Prepares one round beside `artifact` and drives it to its terminal response.
@@ -210,26 +295,28 @@ async fn prepared_round(
     model: &Arc<XaiLanguageModel>,
     request: ModelRequest,
     attempt: &str,
-    artifact: ActiveFamilyArtifact,
+    artifact: Option<ActiveFamilyArtifact>,
 ) -> TestResult<ModelResponse> {
-    let integrity = artifact.integrity();
-    let prepared = prepare_model_call(Arc::clone(model), request, Some(artifact))
-        .await
-        .map_err(|error| std::io::Error::other(error.message().to_owned()))?;
-    assert_eq!(
-        prepared.record().projection().active_artifact(),
-        Some(integrity)
-    );
-    Ok(complete_prepared_model_round(
-        prepared,
-        ModelCallContext::new(
+    let integrity = artifact.as_ref().map(ActiveFamilyArtifact::integrity);
+    let prepared = prepare_model_call(Arc::clone(model), request, artifact).await?;
+    assert_eq!(prepared.record().projection().active_artifact(), integrity);
+    let plan = prepared.record().projection().plan();
+    let mut stream = prepared
+        .start(ModelCallContext::new(
             AttemptId::from_str(attempt)?,
             plakous_model::CancellationToken::new(),
             None,
-        ),
-    )
-    .await
-    .map_err(|error| std::io::Error::other(error.message().to_owned()))?)
+        ))
+        .await?;
+    while let Some(event) = stream.next().await {
+        if let ModelEvent::ResponseCompleted(response) = event? {
+            response.validate_for_commit()?;
+            assert_eq!(response.plan_digest(), plan);
+            assert!(stream.next().await.is_none());
+            return Ok(response);
+        }
+    }
+    Err("missing terminal response".into())
 }
 
 fn input_items(body: &serde_json::Value) -> TestResult<&Vec<serde_json::Value>> {
@@ -275,66 +362,70 @@ fn tool_exchange(
 /// fresh, with no encrypted reasoning.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_wrap_up_replays_the_live_artifact_and_other_drift_lowers_fresh() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let inference = mock_peer().await?;
-    for body in [
-        reasoning_message_function_call_sse(),
-        native_ok_sse(),
-        native_ok_sse(),
-    ] {
-        inference.responses.send(sse_response(body)).await?;
-    }
-    let (_manager, model) = subscription_model(&temp, &auth, &inference, "wrap-up-subject").await?;
-    let user = user_item("00000000-0000-4000-8000-000000000471", "read the fixture")?;
-    let first = complete_model_round(
-        Arc::clone(&model),
-        round_request(
-            ConversationView::from_items(vec![user.clone()])?,
-            "00000000-0000-4000-8000-000000000472",
-            ToolChoice::Auto,
-            Vec::new(),
-        )?,
-        "00000000-0000-4000-8000-000000000472",
-    )
-    .await?;
-    let live = promote_responses_family_artifact(&first)?;
-    let (result, output) = tool_exchange(&first, "00000000-0000-4000-8000-000000000473")?;
-    let history = tool_follow_up_view(user, &output, result)?;
+    let (_temp, model, peer) = subscription_model().await?;
+    let (result, requests) = exchange(
+        &peer,
+        replies(reasoning_message_function_call_sse()),
+        async {
+            let user = user_item("00000000-0000-4000-8000-000000000471", "read the fixture")?;
+            let first = prepared_round(
+                &model,
+                round_request(
+                    ConversationView::from_items(vec![user.clone()])?,
+                    "00000000-0000-4000-8000-000000000472",
+                    ToolChoice::Auto,
+                    Vec::new(),
+                )?,
+                "00000000-0000-4000-8000-000000000472",
+                None,
+            )
+            .await?;
+            let live = promote_responses_family_artifact(&first)?;
+            let (result, mut output) =
+                tool_exchange(&first, "00000000-0000-4000-8000-000000000473")?;
+            output.push(result);
+            let history = ConversationView::from_shared(
+                CanonicalHistory::new(vec![
+                    HistorySegment::new(HistorySegmentKind::RecentIntent, vec![user])?,
+                    HistorySegment::new(HistorySegmentKind::ToolExchange, output)?,
+                ])?,
+                WorkingProjection::default(),
+            );
 
-    let wrap_up = prepared_round(
-        &model,
-        round_request(
-            history.clone(),
-            "00000000-0000-4000-8000-000000000474",
-            ToolChoice::None,
-            Vec::new(),
-        )?,
-        "00000000-0000-4000-8000-000000000474",
-        live.clone(),
+            let wrap_up = prepared_round(
+                &model,
+                round_request(
+                    history.clone(),
+                    "00000000-0000-4000-8000-000000000474",
+                    ToolChoice::None,
+                    Vec::new(),
+                )?,
+                "00000000-0000-4000-8000-000000000474",
+                Some(live.clone()),
+            )
+            .await?;
+            promote_responses_family_artifact(&wrap_up)?;
+            let drifted = prepared_round(
+                &model,
+                round_request(
+                    history,
+                    "00000000-0000-4000-8000-000000000475",
+                    ToolChoice::None,
+                    vec![InstructionBlock::new(
+                        InstructionSource::System,
+                        "Answer briefly.",
+                    )?],
+                )?,
+                "00000000-0000-4000-8000-000000000475",
+                Some(live),
+            )
+            .await?;
+            assert!(serde_json::to_string(drifted.output())?.contains("native ok"));
+            TestResult::Ok(())
+        },
     )
     .await?;
-    assert_responses_family_artifact_candidate(&wrap_up)?;
-    let drifted = prepared_round(
-        &model,
-        round_request(
-            history,
-            "00000000-0000-4000-8000-000000000475",
-            ToolChoice::None,
-            vec![InstructionBlock::new(
-                InstructionSource::System,
-                "Answer briefly.",
-            )?],
-        )?,
-        "00000000-0000-4000-8000-000000000475",
-        live,
-    )
-    .await?;
-    assert_native_ok(&drifted);
-
-    wait_for_requests(&inference, 3).await?;
-    let requests = inference.requests.lock().await;
+    result?;
     let bound = captured_request_body(&requests[1])?;
     assert_eq!(bound["tool_choice"], "none");
     assert_eq!(bound["tools"][0]["name"], "fixture_tool");
@@ -383,9 +474,6 @@ async fn native_wrap_up_replays_the_live_artifact_and_other_drift_lowers_fresh()
             "fresh lowering lost the portable {kind} item carrying {needle}"
         );
     }
-    drop(requests);
-    auth.shutdown().await?;
-    inference.shutdown().await?;
     Ok(())
 }
 
@@ -396,92 +484,81 @@ async fn native_wrap_up_replays_the_live_artifact_and_other_drift_lowers_fresh()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_wrap_up_over_protected_history_keeps_bound_replay_into_the_next_turn() -> TestResult
 {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let inference = mock_peer().await?;
-    for body in [protected_history_sse(), native_ok_sse(), native_ok_sse()] {
-        inference.responses.send(sse_response(body)).await?;
-    }
-    let (_manager, model) =
-        subscription_model(&temp, &auth, &inference, "protected-subject").await?;
-    let user = user_item("00000000-0000-4000-8000-000000000481", "summarize the file")?;
-    let first = complete_model_round(
-        Arc::clone(&model),
-        round_request(
-            ConversationView::from_items(vec![user.clone()])?,
+    let (_temp, model, peer) = subscription_model().await?;
+    let (result, requests) = exchange(&peer, replies(protected_history_sse()), async {
+        let user = user_item("00000000-0000-4000-8000-000000000481", "summarize the file")?;
+        let first = prepared_round(
+            &model,
+            round_request(
+                ConversationView::from_items(vec![user.clone()])?,
+                "00000000-0000-4000-8000-000000000482",
+                ToolChoice::Auto,
+                Vec::new(),
+            )?,
             "00000000-0000-4000-8000-000000000482",
-            ToolChoice::Auto,
-            Vec::new(),
-        )?,
-        "00000000-0000-4000-8000-000000000482",
-    )
-    .await
-    .map_err(|error| {
-        let message = error
-            .downcast_ref::<ModelError>()
-            .map_or_else(|| error.to_string(), |model| model.message().to_string());
-        std::io::Error::other(format!("first round: {message}"))
-    })?;
-    let live = promote_responses_family_artifact(&first)?;
-    let mut segments = vec![
-        HistorySegment::new(HistorySegmentKind::RecentIntent, vec![user])?,
-        HistorySegment::new(HistorySegmentKind::ReasoningReplay, first.output().to_vec())?,
-    ];
-    let wrap_up_request = round_request(
-        ConversationView::from_shared(
-            CanonicalHistory::new(segments.clone())?,
-            WorkingProjection::default(),
-        ),
-        "00000000-0000-4000-8000-000000000483",
-        ToolChoice::None,
-        Vec::new(),
-    )?;
-    assert!(
-        prepare_model_call(Arc::clone(&model), wrap_up_request.clone(), None)
-            .await
-            .is_err(),
-        "this history must stay unpreparable without the bound replay"
-    );
-    let wrap_up = prepared_round(
-        &model,
-        wrap_up_request,
-        "00000000-0000-4000-8000-000000000483",
-        live,
-    )
-    .await?;
-    let wrap_up_artifact = promote_responses_family_artifact(&wrap_up)?;
-
-    segments.push(HistorySegment::new(
-        HistorySegmentKind::ReasoningReplay,
-        wrap_up.output().to_vec(),
-    )?);
-    segments.push(HistorySegment::new(
-        HistorySegmentKind::RecentIntent,
-        vec![user_item(
-            "00000000-0000-4000-8000-000000000484",
-            "next question",
-        )?],
-    )?);
-    let next = prepared_round(
-        &model,
-        round_request(
+            None,
+        )
+        .await?;
+        let live = promote_responses_family_artifact(&first)?;
+        let mut segments = vec![
+            HistorySegment::new(HistorySegmentKind::RecentIntent, vec![user])?,
+            HistorySegment::new(HistorySegmentKind::ReasoningReplay, first.output().to_vec())?,
+        ];
+        let wrap_up_request = round_request(
             ConversationView::from_shared(
-                CanonicalHistory::new(segments)?,
+                CanonicalHistory::new(segments.clone())?,
                 WorkingProjection::default(),
             ),
-            "00000000-0000-4000-8000-000000000485",
-            ToolChoice::Auto,
+            "00000000-0000-4000-8000-000000000483",
+            ToolChoice::None,
             Vec::new(),
-        )?,
-        "00000000-0000-4000-8000-000000000485",
-        wrap_up_artifact,
-    )
-    .await?;
-    assert_native_ok(&next);
+        )?;
+        assert!(
+            prepare_model_call(Arc::clone(&model), wrap_up_request.clone(), None)
+                .await
+                .is_err(),
+            "this history must stay unpreparable without the bound replay"
+        );
+        let wrap_up = prepared_round(
+            &model,
+            wrap_up_request,
+            "00000000-0000-4000-8000-000000000483",
+            Some(live),
+        )
+        .await?;
+        let wrap_up_artifact = promote_responses_family_artifact(&wrap_up)?;
 
-    wait_for_requests(&inference, 3).await?;
-    let requests = inference.requests.lock().await;
+        segments.push(HistorySegment::new(
+            HistorySegmentKind::ReasoningReplay,
+            wrap_up.output().to_vec(),
+        )?);
+        segments.push(HistorySegment::new(
+            HistorySegmentKind::RecentIntent,
+            vec![user_item(
+                "00000000-0000-4000-8000-000000000484",
+                "next question",
+            )?],
+        )?);
+        let next = prepared_round(
+            &model,
+            round_request(
+                ConversationView::from_shared(
+                    CanonicalHistory::new(segments)?,
+                    WorkingProjection::default(),
+                ),
+                "00000000-0000-4000-8000-000000000485",
+                ToolChoice::Auto,
+                Vec::new(),
+            )?,
+            "00000000-0000-4000-8000-000000000485",
+            Some(wrap_up_artifact),
+        )
+        .await?;
+        assert!(serde_json::to_string(next.output())?.contains("native ok"));
+        TestResult::Ok(())
+    })
+    .await?;
+    result?;
     let wrap_up_body = captured_request_body(&requests[1])?;
     let next_body = captured_request_body(&requests[2])?;
     assert_eq!(wrap_up_body["tool_choice"], "none");
@@ -506,8 +583,5 @@ async fn native_wrap_up_over_protected_history_keeps_bound_replay_into_the_next_
             .iter()
             .any(|item| { item["type"] == "message" && item.to_string().contains("native ok") })
     );
-    drop(requests);
-    auth.shutdown().await?;
-    inference.shutdown().await?;
     Ok(())
 }

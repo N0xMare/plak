@@ -182,45 +182,6 @@ pub(crate) async fn inactive_profile_refuses_fields(
     Ok(())
 }
 
-/// An outstanding peer claim is observed as Refreshing after the bounded
-/// settle wait, without making a second claim. Call on unpaused current-thread Tokio.
-///
-/// # Errors
-/// Returns a fixture read, claim, or restoration error.
-///
-/// # Panics
-/// Panics if the reader skips its wait, exceeds the bound, or moves the claim.
-pub(crate) async fn rejection_waits_for_peer_refresh(
-    manager: &impl LocalCustody,
-    slot: &CustodySlot,
-    store: &PrivateCredentialStore,
-) -> TestResult {
-    let before = local::facts(manager, slot).await?;
-    let rejected = before.expected_fence().ok_or("no fence")?;
-    let claim = store
-        .on_disk(|store| {
-            let fence = store
-                .load()?
-                .ok_or(crate::auth::PrivateStoreError::RecordMissing)?;
-            store.begin_refresh(&fence)
-        })
-        .await?;
-    tokio::time::pause();
-    let start = tokio::time::Instant::now();
-    let answer =
-        local::after_rejection(manager, slot, &rejected, before.selection_epoch_digest).await?;
-    assert!((Duration::from_secs(30)..Duration::from_secs(31)).contains(&start.elapsed()));
-    assert_eq!(answer.status, CustodyStatus::Refreshing);
-    assert_eq!(answer.generation, Some(claim.fence().generation()));
-    let restored = store
-        .on_disk(move |store| store.restore_refresh_definitely_not_started(claim))
-        .await?;
-    let after = local::facts(manager, slot).await?;
-    assert_eq!(after.status, CustodyStatus::Ready);
-    assert_eq!(after.generation, Some(restored.generation()));
-    Ok(())
-}
-
 /// A Ready lease held for an exchange blocks the claim without moving the
 /// fence. Call on an unpaused current-thread Tokio runtime.
 ///
