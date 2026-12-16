@@ -16,14 +16,11 @@ use crate::families::chat_completions::{
     ChatRetrievalOutcome, ChatRetrievalReasoning, ChatRetrievalRequest, ChatRetrievalRouting,
     ChatRetrievalTransport, run_chat_retrieval,
 };
-use crate::transport::{
-    HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
-    sensitive_header_value,
-};
+use crate::transport::{Method, Origin, Request, SensitiveBytes, sensitive_header_value};
 use plakous_model::{CancellationToken, Clock, Digest, DigestDomain};
 
 use crate::openrouter::chat::OPENROUTER_CHAT_COMPLETIONS_PATH;
-use crate::openrouter::wire::insert_attribution;
+use crate::openrouter::wire::stream_headers;
 use crate::openrouter::{
     OpenRouterChatBuildError, OpenRouterChatModelEvidence, OpenRouterChatRoute,
     OpenRouterKeyGeneration, OpenRouterReasoningFacts, OpenRouterRetentionPolicy,
@@ -158,17 +155,7 @@ impl OpenRouterRetrieval {
             .map_err(|_| unauthorized("side request authority is not current: credential"))?;
         let authorization = sensitive_header_value(key.into_header_bytes())
             .map_err(|_| unauthorized("OpenRouter authorization could not be represented"))?;
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            HeaderName::from_static("accept"),
-            HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            HeaderName::from_static("content-type"),
-            HeaderValue::from_static("application/json"),
-        );
-        headers.insert(HeaderName::from_static("authorization"), authorization);
-        insert_attribution(self.route.identity(), &mut headers);
+        let headers = stream_headers(self.route.identity(), authorization);
         Request::new(
             self.dial_origin.clone(),
             Method::POST,

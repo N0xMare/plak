@@ -796,15 +796,7 @@ impl OpenRouterChatRoute {
         operation: &Digest,
         expected: &OpenRouterKeyGeneration,
     ) -> Result<CredentialField, OpenRouterAuthError> {
-        if self.key_source.authority() != self.identity.credential_binding() {
-            return Err(OpenRouterAuthError::BindingMismatch);
-        }
-        let request = OpenRouterCredentialRequest::catalog(operation);
-        let current = credential_generation(self.key_source.as_ref(), &request)?;
-        if &current != expected {
-            return Err(OpenRouterAuthError::BindingMismatch);
-        }
-        resolve_credential(self.key_source.as_ref(), &request, expected)
+        self.credential(&OpenRouterCredentialRequest::catalog(operation), expected)
     }
 
     pub(in crate::openrouter) fn retrieval_credential(
@@ -812,15 +804,7 @@ impl OpenRouterChatRoute {
         operation: &Digest,
         expected: &OpenRouterKeyGeneration,
     ) -> Result<CredentialField, OpenRouterAuthError> {
-        if self.key_source.authority() != self.identity.credential_binding() {
-            return Err(OpenRouterAuthError::BindingMismatch);
-        }
-        let request = OpenRouterCredentialRequest::retrieval(operation);
-        let current = credential_generation(self.key_source.as_ref(), &request)?;
-        if &current != expected {
-            return Err(OpenRouterAuthError::BindingMismatch);
-        }
-        resolve_credential(self.key_source.as_ref(), &request, expected)
+        self.credential(&OpenRouterCredentialRequest::retrieval(operation), expected)
     }
 
     pub(in crate::openrouter) fn chat_credential(
@@ -828,15 +812,7 @@ impl OpenRouterChatRoute {
         physical: &ChatPhysicalRequestBinding,
         expected: &OpenRouterKeyGeneration,
     ) -> Result<CredentialField, OpenRouterAuthError> {
-        if self.key_source.authority() != self.identity.credential_binding() {
-            return Err(OpenRouterAuthError::BindingMismatch);
-        }
-        let request = OpenRouterCredentialRequest::chat(physical);
-        let current = credential_generation(self.key_source.as_ref(), &request)?;
-        if &current != expected {
-            return Err(OpenRouterAuthError::BindingMismatch);
-        }
-        resolve_credential(self.key_source.as_ref(), &request, expected)
+        self.credential(&OpenRouterCredentialRequest::chat(physical), expected)
     }
 
     pub(in crate::openrouter) fn messages_credential(
@@ -844,15 +820,7 @@ impl OpenRouterChatRoute {
         physical: &MessagesPhysicalRequestBinding,
         expected: &OpenRouterKeyGeneration,
     ) -> Result<CredentialField, OpenRouterAuthError> {
-        if self.key_source.authority() != self.identity.credential_binding() {
-            return Err(OpenRouterAuthError::BindingMismatch);
-        }
-        let request = OpenRouterCredentialRequest::messages(physical);
-        let current = credential_generation(self.key_source.as_ref(), &request)?;
-        if &current != expected {
-            return Err(OpenRouterAuthError::BindingMismatch);
-        }
-        resolve_credential(self.key_source.as_ref(), &request, expected)
+        self.credential(&OpenRouterCredentialRequest::messages(physical), expected)
     }
 
     pub(in crate::openrouter) fn responses_credential_generation_grant(
@@ -874,15 +842,22 @@ impl OpenRouterChatRoute {
         physical: &ResponsesPhysicalRequestBinding,
         expected: &OpenRouterKeyGeneration,
     ) -> Result<CredentialField, OpenRouterAuthError> {
+        self.credential(&OpenRouterCredentialRequest::responses(physical), expected)
+    }
+
+    fn credential(
+        &self,
+        request: &OpenRouterCredentialRequest<'_>,
+        expected: &OpenRouterKeyGeneration,
+    ) -> Result<CredentialField, OpenRouterAuthError> {
         if self.key_source.authority() != self.identity.credential_binding() {
             return Err(OpenRouterAuthError::BindingMismatch);
         }
-        let request = OpenRouterCredentialRequest::responses(physical);
-        let current = credential_generation(self.key_source.as_ref(), &request)?;
+        let current = credential_generation(self.key_source.as_ref(), request)?;
         if &current != expected {
             return Err(OpenRouterAuthError::BindingMismatch);
         }
-        resolve_credential(self.key_source.as_ref(), &request, expected)
+        resolve_credential(self.key_source.as_ref(), request, expected)
     }
 
     pub(in crate::openrouter) fn revalidate_responses_credential_generation(

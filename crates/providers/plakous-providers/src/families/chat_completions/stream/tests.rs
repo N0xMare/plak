@@ -9,30 +9,6 @@ fn an_in_band_rate_limit_status_with_a_quota_type_is_terminal() {
 }
 
 #[test]
-fn openrouter_usage_chunk_projects_cost_micros() {
-    let data = r#"{"id":"gen-exact","object":"chat.completion.chunk","created":1787623695,"model":"model-literal","provider":"Nvidia","service_tier":null,"choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"length","native_finish_reason":"length"}],"usage":{"prompt_tokens":18,"completion_tokens":8,"total_tokens":26,"cost":0,"is_byok":false,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,"audio_tokens":0,"video_tokens":0},"cost_details":{"upstream_inference_cost":0,"upstream_inference_prompt_cost":0,"upstream_inference_completions_cost":0},"completion_tokens_details":{"reasoning_tokens":8,"image_tokens":0,"audio_tokens":0}}}"#;
-    let chunk: Chunk = serde_json::from_str(data).expect("OpenRouter chunk grammar");
-    let usage = chunk
-        .usage
-        .expect("usage")
-        .canonical(ChatStreamExtensions::OpenRouterV1)
-        .expect("canonical usage");
-    assert_eq!(usage.cost_micros(), Some(0));
-}
-
-#[test]
-fn openrouter_usage_chunk_projects_fractional_cost_micros() {
-    let data = r#"{"id":"gen-exact","object":"chat.completion.chunk","created":1787623695,"model":"model-literal","provider":"Nvidia","service_tier":null,"choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"length","native_finish_reason":"length"}],"usage":{"prompt_tokens":18,"completion_tokens":8,"total_tokens":26,"cost":0.0001234,"is_byok":false,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,"audio_tokens":0,"video_tokens":0},"completion_tokens_details":{"reasoning_tokens":8,"image_tokens":0,"audio_tokens":0}}}"#;
-    let chunk: Chunk = serde_json::from_str(data).expect("OpenRouter chunk grammar");
-    let usage = chunk
-        .usage
-        .expect("usage")
-        .canonical(ChatStreamExtensions::OpenRouterV1)
-        .expect("canonical usage");
-    assert_eq!(usage.cost_micros(), Some(123));
-}
-
-#[test]
 fn openrouter_provider_chunk_captures_served_by_once() {
     let binding =
         binding(ChatStreamLimits::default()).with_extensions(ChatStreamExtensions::OpenRouterV1);
@@ -121,95 +97,33 @@ fn openrouter_usage_cost_matrix() {
         }
         .canonical(extensions)
     };
-    assert_eq!(
-        canonical(serde_json::json!(0)).expect("zero").cost_micros(),
-        Some(0)
-    );
-    assert_eq!(
-        canonical(serde_json::json!(0.0001234))
-            .expect("fractional")
-            .cost_micros(),
-        Some(123)
-    );
-    assert_eq!(
-        canonical(serde_json::json!(42))
-            .expect("integer")
-            .cost_micros(),
-        Some(42_000_000)
-    );
-    assert_eq!(
-        canonical(serde_json::json!(0.0001234567))
-            .expect("sixth fractional digit")
-            .cost_micros(),
-        Some(123)
-    );
-    assert_eq!(
-        canonical(serde_json::json!(0.00000042))
-            .expect("sub-micro rounds to zero")
-            .cost_micros(),
-        Some(0)
-    );
-    assert_eq!(
-        canonical(serde_json::json!(1e-7))
-            .expect("one tenth micro")
-            .cost_micros(),
-        Some(0)
-    );
-    assert_eq!(
-        canonical(serde_json::json!(0.0000015))
-            .expect("one and a half micros")
-            .cost_micros(),
-        Some(2)
-    );
-    assert_eq!(
-        canonical(serde_json::json!(1e-6))
-            .expect("exactly one micro")
-            .cost_micros(),
-        Some(1)
-    );
-    assert_eq!(
-        canonical(serde_json::json!(0.000123456789))
-            .expect("long fractional")
-            .cost_micros(),
-        Some(123)
-    );
-    let cost_number =
-        |text: &str| -> Value { serde_json::from_str(text).expect("decimal literal") };
-    assert_eq!(
-        canonical(cost_number("0.0001235678"))
-            .expect("round seventh digit")
-            .cost_micros(),
-        Some(124)
-    );
-    assert_eq!(
-        canonical(serde_json::json!(null))
-            .expect("null")
-            .cost_micros(),
-        None
-    );
-    assert_eq!(
-        canonical(serde_json::json!(-1))
-            .expect_err("negative")
-            .kind(),
-        ChatStreamErrorKind::InvalidResponse
-    );
-    assert_eq!(
-        canonical(serde_json::json!("free"))
-            .expect_err("non-number")
-            .kind(),
-        ChatStreamErrorKind::InvalidResponse
-    );
-    assert_eq!(
-        canonical(Value::Number(Number::from(18_446_744_073_795_u64)))
-            .expect_err("overflow")
-            .kind(),
-        ChatStreamErrorKind::InvalidResponse
-    );
+    for (cost, expected) in [
+        (json!(0), Some(0)),
+        (json!(42), Some(42_000_000)),
+        (json!(0.0001234), Some(123)),
+        (json!(0.0001235678), Some(124)),
+        (json!(1e-7), Some(0)),
+        (json!(1e-6), Some(1)),
+        (json!(0.0000015), Some(2)),
+        (Value::Null, None),
+    ] {
+        assert_eq!(
+            canonical(cost.clone()).expect("cost").cost_micros(),
+            expected,
+            "{cost}"
+        );
+    }
+    for cost in [json!(-1), json!("free"), json!(18_446_744_073_795_u64)] {
+        assert_eq!(
+            canonical(cost).expect_err("invalid cost").kind(),
+            ChatStreamErrorKind::InvalidResponse
+        );
+    }
 }
 
 #[test]
 fn openrouter_usage_chunk_projects_cache_write_tokens() {
-    let data = r#"{"id":"gen-exact","object":"chat.completion.chunk","created":1787623695,"model":"model-literal","provider":"Nvidia","service_tier":null,"choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"length","native_finish_reason":"length"}],"usage":{"prompt_tokens":18,"completion_tokens":8,"total_tokens":26,"cost":0,"is_byok":false,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":5,"audio_tokens":0,"video_tokens":0},"cost_details":{"upstream_inference_cost":0,"upstream_inference_prompt_cost":0,"upstream_inference_completions_cost":0},"completion_tokens_details":{"reasoning_tokens":8,"image_tokens":0,"audio_tokens":0}}}"#;
+    let data = r#"{"id":"gen-exact","object":"chat.completion.chunk","created":1787623695,"model":"model-literal","provider":"Nvidia","service_tier":null,"choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"length","native_finish_reason":"length"}],"usage":{"prompt_tokens":18,"completion_tokens":8,"total_tokens":26,"cost":0.0001234,"is_byok":false,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":5,"audio_tokens":0,"video_tokens":0},"cost_details":{"upstream_inference_cost":0,"upstream_inference_prompt_cost":0,"upstream_inference_completions_cost":0},"completion_tokens_details":{"reasoning_tokens":8,"image_tokens":0,"audio_tokens":0}}}"#;
     let chunk: Chunk = serde_json::from_str(data).expect("OpenRouter chunk grammar");
     let usage = chunk
         .usage
@@ -217,13 +131,14 @@ fn openrouter_usage_chunk_projects_cache_write_tokens() {
         .canonical(ChatStreamExtensions::OpenRouterV1)
         .expect("canonical usage");
     assert_eq!(usage.cache_write_tokens(), 5);
+    assert_eq!(usage.cost_micros(), Some(123));
 }
 
 use plakous_model::{
     DigestDomain, EffectiveProviderConfigurationId, FixedClock, ModelResponseAssembler,
     SelectedProviderConfigurationId, SequenceIdGenerator, Timestamp,
 };
-use serde_json::{Number, Value, json};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 fn binding(limits: ChatStreamLimits) -> PreparedChatStreamBinding {

@@ -712,38 +712,31 @@ pub fn lower_request(
     let reasoning = lower_reasoning(policy.reasoning, policy.disabled_reasoning_wire)?;
 
     let mut tools = lower_tools(plan, policy.emit_tool_strict)?;
-    let omit_tools =
-        matches!(request.tool_choice(), ToolChoice::None) && policy.tool_choice_none_omits_tools;
-    let wire_tools = if omit_tools {
-        Vec::new()
-    } else {
-        std::mem::take(&mut tools.wire)
-    };
-    let has_tools = !wire_tools.is_empty();
-    let tool_choice = if omit_tools {
-        None
-    } else {
-        match request.tool_choice() {
-            ToolChoice::Auto if policy.tool_choice_auto_uses_default => None,
-            ToolChoice::Auto => has_tools.then_some(ToolChoiceWire::Mode("auto")),
-            ToolChoice::None if has_tools => Some(ToolChoiceWire::Mode("none")),
-            ToolChoice::None => None,
-            ToolChoice::Required if has_tools => Some(ToolChoiceWire::Mode("required")),
-            ToolChoice::Specific(name) if tools.exposed_names.contains_key(name) => {
-                Some(ToolChoiceWire::Function {
-                    kind: "function",
-                    function: FunctionName {
-                        name: tools.exposed_names[name].clone(),
-                    },
-                })
-            }
-            ToolChoice::Required | ToolChoice::Specific(_) => {
-                return Err(invalid(
-                    "Chat tool choice does not name an exposed function",
-                ));
-            }
-            _ => return Err(unsupported("unknown tool choice is outside Chat V1")),
+    let has_tools = !tools.wire.is_empty();
+    let tool_choice = match request.tool_choice() {
+        ToolChoice::Auto if policy.tool_choice_auto_uses_default => None,
+        ToolChoice::Auto => has_tools.then_some(ToolChoiceWire::Mode("auto")),
+        ToolChoice::None if policy.tool_choice_none_omits_tools => {
+            // History still needs the exposures even when the request omits definitions.
+            tools.wire.clear();
+            None
         }
+        ToolChoice::None => has_tools.then_some(ToolChoiceWire::Mode("none")),
+        ToolChoice::Required if has_tools => Some(ToolChoiceWire::Mode("required")),
+        ToolChoice::Specific(name) if tools.exposed_names.contains_key(name) => {
+            Some(ToolChoiceWire::Function {
+                kind: "function",
+                function: FunctionName {
+                    name: tools.exposed_names[name].clone(),
+                },
+            })
+        }
+        ToolChoice::Required | ToolChoice::Specific(_) => {
+            return Err(invalid(
+                "Chat tool choice does not name an exposed function",
+            ));
+        }
+        _ => return Err(unsupported("unknown tool choice is outside Chat V1")),
     };
 
     let mut messages = Vec::new();
@@ -774,7 +767,7 @@ pub fn lower_request(
     let body = serde_json::to_vec(&RequestBody {
         model: policy.requested_model.as_str(),
         messages,
-        tools: wire_tools,
+        tools: tools.wire,
         tool_choice,
         max_tokens: matches!(policy.output_limit_field, ChatOutputLimitField::MaxTokens)
             .then_some(maximum),
@@ -927,60 +920,51 @@ fn lower_tools(
     emit_strict: bool,
 ) -> Result<LoweredTools, ChatRequestError> {
     let request = plan.request();
-    if let Some(projection) = request.tool_projection() {
-        let mut exposed_names = BTreeMap::new();
-        let mut ambiguous = BTreeSet::new();
-        let mut exposures = BTreeSet::new();
-        let wire = projection
-            .definitions()
-            .iter()
-            .map(|entry| {
-                if !is_chat_function_name(entry.exposed_name().as_str()) {
-                    return Err(invalid(
-                        "projected tool name is outside Chat function-name grammar",
-                    ));
-                }
-                let schema = entry
-                    .input_schema()
-                    .ok_or_else(|| unsupported("free-form tools are outside Chat V1"))?;
-                if !exposures.insert(entry.exposed_name().as_str().to_owned()) {
-                    return Err(invalid("one Chat function name is exposed twice"));
-                }
-                for canonical in entry.covered_canonical_names() {
-                    if exposed_names
-                        .insert(canonical.clone(), entry.exposed_name().as_str().to_owned())
-                        .is_some()
-                    {
-                        ambiguous.insert(canonical.clone());
-                    }
-                }
-                Ok(Tool {
-                    kind: "function",
-                    function: FunctionDefinition {
-                        name: entry.exposed_name().as_str().to_owned(),
-                        description: entry.description().to_owned(),
-                        parameters: schema.wire_document(),
-                        strict: emit_strict
-                            .then(|| chat_function_strict(schema.document().value().as_ref())),
-                    },
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        exposed_names.retain(|canonical, _| !ambiguous.contains(canonical));
-        return Ok(LoweredTools {
-            wire,
-            exposed_names,
-            exposures,
-        });
-    }
+    let function =
+        |name: &str, description: &str, schema: &plakous_model::PortableToolSchemaV2| Tool {
+            kind: "function",
+            function: FunctionDefinition {
+                name: name.to_owned(),
+                description: description.to_owned(),
+                parameters: schema.wire_document(),
+                strict: emit_strict
+                    .then(|| chat_function_strict(schema.document().value().as_ref())),
+            },
+        };
     let mut exposed_names = BTreeMap::new();
     let mut exposures = BTreeSet::new();
-    let wire = request
-        .tools()
-        .iter()
-        .map(|configured| {
+    let mut wire = Vec::new();
+    if let Some(projection) = request.tool_projection() {
+        let mut ambiguous = BTreeSet::new();
+        for entry in projection.definitions() {
+            let name = entry.exposed_name().as_str();
+            if !is_chat_function_name(name) {
+                return Err(invalid(
+                    "projected tool name is outside Chat function-name grammar",
+                ));
+            }
+            let schema = entry
+                .input_schema()
+                .ok_or_else(|| unsupported("free-form tools are outside Chat V1"))?;
+            if !exposures.insert(name.to_owned()) {
+                return Err(invalid("one Chat function name is exposed twice"));
+            }
+            for canonical in entry.covered_canonical_names() {
+                if exposed_names
+                    .insert(canonical.clone(), name.to_owned())
+                    .is_some()
+                {
+                    ambiguous.insert(canonical.clone());
+                }
+            }
+            wire.push(function(name, entry.description(), schema));
+        }
+        exposed_names.retain(|canonical, _| !ambiguous.contains(canonical));
+    } else {
+        for configured in request.tools() {
             let definition = configured.definition();
-            if !is_chat_function_name(definition.name().as_str()) {
+            let name = definition.name().as_str();
+            if !is_chat_function_name(name) {
                 return Err(invalid(
                     "configured tool name is outside Chat function-name grammar",
                 ));
@@ -988,23 +972,11 @@ fn lower_tools(
             let ToolInputContract::Structured(schema) = definition.input() else {
                 return Err(unsupported("free-form tools are outside Chat V1"));
             };
-            exposed_names.insert(
-                definition.name().clone(),
-                definition.name().as_str().to_owned(),
-            );
-            exposures.insert(definition.name().as_str().to_owned());
-            Ok(Tool {
-                kind: "function",
-                function: FunctionDefinition {
-                    name: definition.name().as_str().to_owned(),
-                    description: definition.description().to_owned(),
-                    parameters: schema.wire_document(),
-                    strict: emit_strict
-                        .then(|| chat_function_strict(schema.document().value().as_ref())),
-                },
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+            exposed_names.insert(definition.name().clone(), name.to_owned());
+            exposures.insert(name.to_owned());
+            wire.push(function(name, definition.description(), schema));
+        }
+    }
     Ok(LoweredTools {
         wire,
         exposed_names,

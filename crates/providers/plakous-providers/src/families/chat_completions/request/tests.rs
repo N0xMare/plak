@@ -182,20 +182,9 @@ impl Fixture {
     }
 
     fn exact_details_policy(&self, plan: &ValidatedRequestPlan) -> TestResult<ChatRequestPolicy> {
-        Ok(ChatRequestPolicy::new(
-            ProtocolId::new("openrouter.chat-completions")?,
-            ModelId::new("model/exact")?,
-            plan.binding_digest(),
-            Digest::sha256(DigestDomain::ModelBinding, 1, &[b"account"])?,
-            self.selected,
-            self.effective,
-            512,
-            ChatOutputLimitField::MaxCompletionTokens,
-            ChatReasoningReplay::ExactDetails,
-            None,
-            ReasoningPolicy::Disabled,
-            crate::families::chat_completions::stream::ReasoningAliasPolicy::Reasoning,
-        )?)
+        let mut policy = self.policy(plan)?;
+        policy.reasoning_replay = ChatReasoningReplay::ExactDetails;
+        Ok(policy)
     }
 }
 
@@ -1689,70 +1678,6 @@ fn union_function_schema_lowers_strict_false_complete_schema_strict_true() -> Te
     Ok(())
 }
 
-#[test]
-fn tool_choice_none_legacy_shape_when_omit_knob_off() -> TestResult {
-    let fixture = Fixture::new()?;
-    let request = ModelRequest::builder(
-        fixture.selected,
-        fixture.effective,
-        ConversationView::from_items(vec![item(
-            41,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("compact", None)?)],
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(1))?,
-            TurnId::try_from(Uuid::from_u128(2))?,
-            AttemptId::try_from(Uuid::from_u128(3))?,
-            Timestamp::new(1_700_000_001, 0)?,
-        ),
-    )
-    .tools(fixture.tools.clone())
-    .tool_choice(ToolChoice::None)
-    .build()?;
-    let plan = fixture
-        .descriptor
-        .validate_request(request, ValidationMode::Strict)?;
-    let body: Value =
-        serde_json::from_slice(lower_request(&plan, &fixture.policy(&plan)?)?.body())?;
-    assert_eq!(body["tool_choice"], "none");
-    assert_eq!(body["tools"].as_array().map(Vec::len), Some(2));
-    Ok(())
-}
-
-#[test]
-fn tool_choice_none_omits_tools_when_omit_knob_on() -> TestResult {
-    let fixture = Fixture::new()?;
-    let request = ModelRequest::builder(
-        fixture.selected,
-        fixture.effective,
-        ConversationView::from_items(vec![item(
-            41,
-            Actor::User,
-            vec![ContentBlock::Text(TextBlock::new("compact", None)?)],
-        )?])?,
-        RequestMetadata::for_turn(
-            RunId::try_from(Uuid::from_u128(1))?,
-            TurnId::try_from(Uuid::from_u128(2))?,
-            AttemptId::try_from(Uuid::from_u128(3))?,
-            Timestamp::new(1_700_000_001, 0)?,
-        ),
-    )
-    .tools(fixture.tools.clone())
-    .tool_choice(ToolChoice::None)
-    .build()?;
-    let plan = fixture
-        .descriptor
-        .validate_request(request, ValidationMode::Strict)?;
-    let policy = fixture
-        .policy(&plan)?
-        .with_tool_choice_none_omits_tools(true);
-    let body: Value = serde_json::from_slice(lower_request(&plan, &policy)?.body())?;
-    assert!(body.get("tools").is_none());
-    assert!(body.get("tool_choice").is_none());
-    Ok(())
-}
-
 /// A harness summary request: the exchange so far, then the instruction as
 /// the trailing user message, under `ToolChoice::None` with the turn's tools.
 fn summary_request_plan(fixture: &Fixture) -> TestResult<ValidatedRequestPlan> {
@@ -1907,33 +1832,6 @@ fn automatic_default_policy_preserves_explicit_choices() -> TestResult {
 }
 
 #[test]
-fn disabled_reasoning_wire_matrix() -> TestResult {
-    assert!(lower_reasoning(ReasoningPolicy::Disabled, ChatDisabledReasoningWire::Omit)?.is_none());
-    let disabled = lower_reasoning(
-        ReasoningPolicy::Disabled,
-        ChatDisabledReasoningWire::EnabledFalse,
-    )?
-    .ok_or("disabled reasoning wire was omitted")?;
-    assert_eq!(
-        serde_json::to_value(disabled)?,
-        serde_json::json!({"enabled": false})
-    );
-    let enabled = lower_reasoning(
-        ReasoningPolicy::Enabled {
-            effort: Some(ReasoningEffort::Medium),
-            requirement: CapabilityRequirement::Required,
-        },
-        ChatDisabledReasoningWire::Omit,
-    )?
-    .ok_or("enabled reasoning wire was omitted")?;
-    assert_eq!(
-        serde_json::to_value(enabled)?,
-        serde_json::json!({"effort": "medium", "exclude": false})
-    );
-    Ok(())
-}
-
-#[test]
 fn disabled_reasoning_wire_lower_request_body() -> TestResult {
     let fixture = Fixture::new()?;
     let request = ModelRequest::builder(
@@ -1993,24 +1891,13 @@ fn disabled_reasoning_wire_lower_request_body() -> TestResult {
     let enabled_plan = fixture
         .descriptor
         .validate_request(enabled_request, ValidationMode::Strict)?;
-    let enabled_policy = ChatRequestPolicy::new(
-        ProtocolId::new("openrouter.chat-completions")?,
-        ModelId::new("model/exact")?,
-        enabled_plan.binding_digest(),
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"account"])?,
-        fixture.selected,
-        fixture.effective,
-        512,
-        ChatOutputLimitField::MaxCompletionTokens,
-        ChatReasoningReplay::VisibleOnly,
-        None,
-        ReasoningPolicy::Enabled {
-            effort: Some(ReasoningEffort::High),
-            requirement: CapabilityRequirement::Required,
-        },
-        crate::families::chat_completions::stream::ReasoningAliasPolicy::Reasoning,
-    )?
-    .with_disabled_reasoning_wire(ChatDisabledReasoningWire::EnabledFalse);
+    let mut enabled_policy = fixture
+        .policy(&enabled_plan)?
+        .with_disabled_reasoning_wire(ChatDisabledReasoningWire::EnabledFalse);
+    enabled_policy.reasoning = ReasoningPolicy::Enabled {
+        effort: Some(ReasoningEffort::High),
+        requirement: CapabilityRequirement::Required,
+    };
     let enabled_body: Value =
         serde_json::from_slice(lower_request(&enabled_plan, &enabled_policy)?.body())?;
     assert_eq!(

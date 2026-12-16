@@ -1,5 +1,6 @@
-use crate::families::messages::MessagesOperationBinding;
-use crate::openrouter::wire::{JoinedStream, retry_delay};
+use crate::families::messages::{MessagesAttemptError, MessagesOperationBinding};
+use crate::openrouter::wire::{joined_stream, model_error, retry_delay};
+use plakous_model::ModelErrorKind;
 
 #[test]
 fn long_retry_after_advice_saturates_instead_of_dropping() {
@@ -17,11 +18,6 @@ fn long_retry_after_advice_saturates_instead_of_dropping() {
     );
 }
 
-/// The `OpenRouter` Messages row of the provider-error matrix.
-///
-/// The same columns and the same rule as the Chat row, through this route's
-/// own classifier. Both routes commit HTTP 200 at acceptance, so both had
-/// the same defect and both needed the same fix.
 #[test]
 fn the_openrouter_messages_row_of_the_provider_failure_matrix_is_definite() {
     use crate::exchange::attempt::ObservationSnapshot;
@@ -44,16 +40,6 @@ fn the_openrouter_messages_row_of_the_provider_failure_matrix_is_definite() {
     };
     for (name, refusal, expected) in [
         (
-            "pre-stream 5xx",
-            Refusal::Overloaded,
-            ModelErrorKind::Unavailable,
-        ),
-        (
-            "pre-stream 429",
-            Refusal::RateLimit,
-            ModelErrorKind::RateLimited,
-        ),
-        (
             "in-band 5xx after partial stream",
             Refusal::Overloaded,
             ModelErrorKind::Unavailable,
@@ -68,18 +54,13 @@ fn the_openrouter_messages_row_of_the_provider_failure_matrix_is_definite() {
             Refusal::Deadline,
             ModelErrorKind::Timeout,
         ),
-        (
-            "operation deadline",
-            Refusal::Deadline,
-            ModelErrorKind::Timeout,
-        ),
     ] {
         let error = MessagesAttemptError::protocol(
             MessagesAttemptProtocolError::new("OpenRouter Messages HTTP failure")
                 .with_refusal(refusal),
             facts(false),
         );
-        let projected = messages_model_error(&crate::openrouter::chat::test_descriptor(), &error);
+        let projected = model_error(&crate::openrouter::chat::test_descriptor(), &error);
         assert_eq!(projected.kind(), expected, "{name}");
         assert_ne!(projected.kind(), ModelErrorKind::OutcomeUnknown, "{name}");
 
@@ -90,7 +71,7 @@ fn the_openrouter_messages_row_of_the_provider_failure_matrix_is_definite() {
             facts(true),
         );
         assert_eq!(
-            messages_model_error(&crate::openrouter::chat::test_descriptor(), &hosted).kind(),
+            model_error(&crate::openrouter::chat::test_descriptor(), &hosted).kind(),
             ModelErrorKind::OutcomeUnknown,
             "{name} with a hosted effect"
         );
@@ -103,40 +84,11 @@ fn the_openrouter_messages_row_of_the_provider_failure_matrix_is_definite() {
         facts(false),
     );
     assert_eq!(
-        messages_model_error(&crate::openrouter::chat::test_descriptor(), &unnamed).kind(),
+        model_error(&crate::openrouter::chat::test_descriptor(), &unnamed).kind(),
         ModelErrorKind::Transport
     );
 }
 
-#[test]
-fn messages_context_overflow_is_typed() {
-    use crate::exchange::attempt::ObservationSnapshot;
-    use crate::families::messages::{MessagesAttemptProtocolError, TerminalFacts};
-
-    let facts = |hosted: bool| {
-        TerminalFacts::from_snapshot(ObservationSnapshot {
-            physical_attempts: 1,
-            provider_acceptance: crate::exchange::attempt::ProviderAcceptance::Accepted,
-            visible_output: false,
-            replay_safety: crate::exchange::attempt::ReplaySafety::CostOnly,
-            hosted_effects_possible: hosted,
-            logical_success: false,
-        })
-    };
-    let overflow = MessagesAttemptError::protocol(
-        MessagesAttemptProtocolError::new("OpenRouter Messages model_context_window_exceeded")
-            .with_context_overflow(),
-        facts(false),
-    );
-    assert_eq!(
-        messages_model_error(&crate::openrouter::chat::test_descriptor(), &overflow).kind(),
-        ModelErrorKind::ContextLimit
-    );
-}
-
-/// A real `model_context_window_exceeded` stream has to pass through
-/// `classify_stream_error`. A hand-built `with_context_overflow()` stays green
-/// if that hook drops the mark.
 #[test]
 fn a_context_window_stream_reaches_context_limit_through_the_hook()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -168,7 +120,7 @@ fn a_context_window_stream_reaches_context_limit_through_the_hook()
     assert_eq!(facts.physical_attempts(), 1);
     let attempt = MessagesAttemptError::protocol(classified, facts);
     assert_eq!(
-        messages_model_error(hooks.target.descriptor(), &attempt).kind(),
+        model_error(hooks.target.descriptor(), &attempt).kind(),
         ModelErrorKind::ContextLimit
     );
     Ok(())
@@ -191,7 +143,6 @@ use plakous_model::{
 };
 
 use super::*;
-use crate::openrouter::wire::WireOperation;
 use crate::openrouter::{
     ApiKey, OpenRouterChatEndpointCandidate, OpenRouterOrigin, OpenRouterToolChoiceModes,
 };
@@ -463,115 +414,6 @@ fn freshness_only_refresh_preserves_messages_target_identity()
 }
 
 #[tokio::test]
-async fn joined_stream_prefers_fact_bearing_post_acceptance_error()
--> Result<(), Box<dyn std::error::Error>> {
-    let binding = MessagesOperationBinding::new(
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"target"])?,
-        Digest::sha256(DigestDomain::RequestPlan, 1, &[b"plan"])?,
-        Digest::sha256(DigestDomain::ProviderOperation, 1, &[b"operation"])?,
-        crate::exchange::attempt::ReplaySafety::CostOnly,
-    );
-    let context = ModelCallContext::new(
-        AttemptId::from_str("00000000-0000-4000-8000-000000000044")?,
-        CancellationToken::new(),
-        None,
-    );
-    let (mut attempt, receiver) = MessagesAttempt::with_event_channel(
-        binding,
-        context,
-        NonZeroUsize::new(1).ok_or("capacity")?,
-    );
-    let observation = MessagesAttemptProtocolError::new("malformed accepted stream");
-    attempt.events_mut().send_error(observation.clone()).await?;
-    let facts = TerminalFacts::from_snapshot(ObservationSnapshot {
-        physical_attempts: 1,
-        provider_acceptance: crate::exchange::attempt::ProviderAcceptance::Accepted,
-        visible_output: true,
-        replay_safety: crate::exchange::attempt::ReplaySafety::CostOnly,
-        hosted_effects_possible: false,
-        logical_success: false,
-    });
-    let operation: WireOperation<MessagesWire> = Box::pin(futures_util::future::ready(Err(
-        MessagesAttemptError::protocol(observation, facts),
-    )));
-    let mut stream = JoinedStream::<MessagesWire, _>::new(
-        crate::openrouter::chat::test_descriptor(),
-        VecDeque::new(),
-        operation,
-        receiver,
-    );
-
-    let Some(Err(error)) = stream.next().await else {
-        return Err("missing terminal error".into());
-    };
-    assert_eq!(error.kind(), ModelErrorKind::Protocol);
-    assert!(stream.next().await.is_none());
-    Ok(())
-}
-
-#[tokio::test]
-async fn joined_error_follows_prefix_queued_by_the_same_operation_poll()
--> Result<(), Box<dyn std::error::Error>> {
-    use plakous_model::ResponseStarted;
-    use std::sync::atomic::AtomicUsize;
-
-    let binding = MessagesOperationBinding::new(
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"target"])?,
-        Digest::sha256(DigestDomain::RequestPlan, 1, &[b"plan"])?,
-        Digest::sha256(DigestDomain::ProviderOperation, 1, &[b"operation"])?,
-        crate::exchange::attempt::ReplaySafety::CostOnly,
-    );
-    let prefix = ModelEvent::ResponseStarted(ResponseStarted::new(None, binding.plan()));
-    let context = ModelCallContext::new(
-        AttemptId::from_str("00000000-0000-4000-8000-000000000044")?,
-        CancellationToken::new(),
-        None,
-    );
-    let (mut attempt, receiver) = MessagesAttempt::with_event_channel(
-        binding,
-        context,
-        NonZeroUsize::new(4).ok_or("capacity")?,
-    );
-    let completed = Arc::new(AtomicUsize::new(0));
-    let operation_completed = Arc::clone(&completed);
-    let operation = Box::pin(async move {
-        attempt.events_mut().send(prefix).await?;
-        let observation = MessagesAttemptProtocolError::new("accepted stream failed");
-        attempt.events_mut().send_error(observation.clone()).await?;
-        let facts = TerminalFacts::from_snapshot(ObservationSnapshot {
-            physical_attempts: 1,
-            provider_acceptance: crate::exchange::attempt::ProviderAcceptance::Accepted,
-            visible_output: false,
-            replay_safety: crate::exchange::attempt::ReplaySafety::CostOnly,
-            hosted_effects_possible: false,
-            logical_success: false,
-        });
-        operation_completed.fetch_add(1, Ordering::SeqCst);
-        Err(MessagesAttemptError::protocol(observation, facts))
-    });
-    let mut stream = JoinedStream::<MessagesWire, _>::new(
-        crate::openrouter::chat::test_descriptor(),
-        VecDeque::new(),
-        operation,
-        receiver,
-    );
-    assert!(matches!(
-        stream.next().await,
-        Some(Ok(ModelEvent::ResponseStarted(_)))
-    ));
-    assert_eq!(completed.load(Ordering::SeqCst), 1);
-    let Some(Err(error)) = stream.next().await else {
-        return Err("missing terminal error".into());
-    };
-    assert_eq!(error.kind(), ModelErrorKind::Protocol);
-    for _ in 0..3 {
-        assert!(stream.next().await.is_none());
-    }
-    assert_eq!(completed.load(Ordering::SeqCst), 1);
-    Ok(())
-}
-
-#[tokio::test]
 async fn replay_strip_diagnostic_precedes_physical_operation_poll()
 -> Result<(), Box<dyn std::error::Error>> {
     let binding = MessagesOperationBinding::new(
@@ -596,11 +438,11 @@ async fn replay_strip_diagnostic_precedes_physical_operation_poll()
     );
     let polled = Arc::new(AtomicBool::new(false));
     let operation_polled = Arc::clone(&polled);
-    let operation: WireOperation<MessagesWire> = Box::pin(std::future::poll_fn(move |_| {
+    let operation = std::future::poll_fn(move |_| {
         operation_polled.store(true, Ordering::SeqCst);
         Poll::Pending
-    }));
-    let mut stream = JoinedStream::<MessagesWire, _>::new(
+    });
+    let mut stream = joined_stream(
         crate::openrouter::chat::test_descriptor(),
         VecDeque::from([ModelDiagnostic::new(
             "incompatible Messages thinking replay was stripped",

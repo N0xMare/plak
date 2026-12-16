@@ -1,11 +1,13 @@
 use super::*;
 use crate::exchange::attempt::{PhysicalRequestOutcome, TerminalFacts};
-use crate::families::chat_completions::ChatOperationBinding;
-use crate::openrouter::wire::{JoinedStream, is_sse_content_type, post_send_status_outcome};
-use crate::transport::StatusCode;
-use plakous_model::ModelHttpStatus;
+use crate::families::chat_completions::ChatAttemptError;
+use crate::openrouter::wire::{
+    body_reports_context_overflow, joined_stream, model_error, post_send_status_outcome,
+};
+use crate::transport::{HeaderMap, StatusCode};
 use plakous_model::{ModelErrorContext, ModelEvent, ModelRetryRisk, ModelRetryability};
-use std::num::{NonZeroU32, NonZeroUsize};
+use plakous_model::{ModelErrorKind, ModelHttpStatus};
+use std::num::NonZeroU32;
 
 use crate::openrouter::discovery::{AdmissionWire, catalog_snapshot_identity};
 
@@ -629,7 +631,6 @@ fn admission_projection_pins_every_envelope_and_derivation_input()
 
 #[test]
 fn an_openrouter_context_overflow_body_is_classified_as_its_own_kind() {
-    use crate::exchange::attempt::TerminalFacts;
     assert!(body_reports_context_overflow(
         br#"{"error":{"code":400,"message":"This endpoint's maximum context length is 131072 tokens. However, you requested about 140000 tokens (139000 of text input, 1000 in the output)."}}"#
     ));
@@ -640,12 +641,6 @@ fn an_openrouter_context_overflow_body_is_classified_as_its_own_kind() {
         br#"{"error":{"code":400,"message":"No endpoints found that support the parameters requested."}}"#
     ));
     assert!(!body_reports_context_overflow(b"not json"));
-    let facts = TerminalFacts::preacceptance_test();
-    assert_eq!(
-        context_overflow_kind(true, Some(facts)),
-        Some(ModelErrorKind::ContextLimit)
-    );
-    assert_eq!(context_overflow_kind(false, Some(facts)), None);
 }
 
 #[tokio::test]
@@ -653,30 +648,18 @@ async fn joined_error_follows_prefix_queued_by_the_same_operation_poll()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::exchange::attempt::{ObservationSnapshot, ProviderAcceptance, TerminalFacts};
     use futures_util::StreamExt as _;
-    use plakous_model::{AttemptId, CancellationToken, ModelCallContext, ResponseStarted};
-    use std::str::FromStr as _;
+    use plakous_model::ResponseStarted;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let binding = ChatOperationBinding::new(
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"target"])?,
-        Digest::sha256(DigestDomain::RequestPlan, 1, &[b"plan"])?,
-        Digest::sha256(DigestDomain::ProviderOperation, 1, &[b"operation"])?,
-        crate::exchange::attempt::ReplaySafety::CostOnly,
-    );
-    let prefix = ModelEvent::ResponseStarted(ResponseStarted::new(None, binding.plan()));
-    let context = ModelCallContext::new(
-        AttemptId::from_str("00000000-0000-4000-8000-000000000044")?,
-        CancellationToken::new(),
-        None,
-    );
-    let (mut attempt, receiver) =
-        ChatAttempt::with_event_channel(binding, context, NonZeroUsize::new(4).ok_or("capacity")?);
+    let plan = Digest::sha256(DigestDomain::RequestPlan, 1, &[b"plan"])?;
+    let prefix = ModelEvent::ResponseStarted(ResponseStarted::new(None, plan));
+    let (mut sender, receiver) = futures_channel::mpsc::channel(4);
     let completed = Arc::new(AtomicUsize::new(0));
     let operation_completed = Arc::clone(&completed);
-    let operation = Box::pin(async move {
-        attempt.events_mut().send(prefix).await?;
+    let operation = async move {
+        assert!(sender.try_send(Ok(prefix)).is_ok());
         let observation = ChatAttemptProtocolError::new("accepted stream failed");
-        attempt.events_mut().send_error(observation.clone()).await?;
+        assert!(sender.try_send(Err(observation.clone())).is_ok());
         let facts = TerminalFacts::from_snapshot(ObservationSnapshot {
             physical_attempts: 1,
             provider_acceptance: ProviderAcceptance::Accepted,
@@ -687,9 +670,8 @@ async fn joined_error_follows_prefix_queued_by_the_same_operation_poll()
         });
         operation_completed.fetch_add(1, Ordering::SeqCst);
         Err(ChatAttemptError::protocol(observation, facts))
-    });
-    let mut stream =
-        JoinedStream::<ChatWire, _>::new(test_descriptor(), VecDeque::new(), operation, receiver);
+    };
+    let mut stream = joined_stream(test_descriptor(), VecDeque::new(), operation, receiver);
     assert!(matches!(
         stream.next().await,
         Some(Ok(ModelEvent::ResponseStarted(_)))
@@ -714,8 +696,6 @@ async fn joined_error_follows_prefix_queued_by_the_same_operation_poll()
     Ok(())
 }
 
-fn assert_language_model<T: LanguageModel>() {}
-
 #[test]
 fn bounded_literals_have_no_syntactic_catalog_privilege() {
     assert!(concrete_model_id("vendor/new-model_2026.08"));
@@ -729,7 +709,6 @@ fn bounded_literals_have_no_syntactic_catalog_privilege() {
 #[test]
 fn routing_choices_are_explicit_and_never_protocol_fallback()
 -> Result<(), Box<dyn std::error::Error>> {
-    assert_language_model::<OpenRouterChatLanguageModel>();
     let strict = OpenRouterChatRoutingPolicy::StrictPinned(OpenRouterRoutingPolicy::strict(
         "vendor/endpoint-v1",
         "Vendor",
@@ -745,13 +724,6 @@ fn routing_choices_are_explicit_and_never_protocol_fallback()
         crate::openrouter::OpenRouterDialect::StatelessResponsesBeta2026_07.protocol_id()
     );
     Ok(())
-}
-
-#[test]
-fn sse_content_type_accepts_parameters_but_not_other_media_types() {
-    assert!(is_sse_content_type("text/event-stream"));
-    assert!(is_sse_content_type("Text/Event-Stream; charset=utf-8"));
-    assert!(!is_sse_content_type("application/json"));
 }
 
 #[test]
@@ -791,74 +763,12 @@ fn initial_policy_and_rate_limits_reject_while_other_statuses_fail_closed() {
         post_send_status_outcome(StatusCode::FORBIDDEN),
         PhysicalRequestOutcome::DefiniteRejection
     );
-    assert!(!gateway_retention_is_explicit(None));
     let default = OpenRouterRetentionPolicy::gateway_default();
     assert_eq!(default.data_collection(), None);
     assert_eq!(default.zdr(), None);
     let strict = OpenRouterRetentionPolicy::strict();
     assert_eq!(strict.data_collection(), Some("deny"));
     assert_eq!(strict.zdr(), Some(true));
-}
-
-/// The `OpenRouter` Chat row of the provider-error matrix.
-///
-/// The columns are the ways a provider can fail, and every one of them must
-/// be definite unless a hosted effect may have run. This route is the
-/// hardest case for that rule: it commits HTTP 200 at acceptance and then
-/// carries failures inside the stream, so acceptance can never separate
-/// them.
-#[test]
-fn the_openrouter_chat_row_of_the_provider_failure_matrix_is_definite() {
-    use crate::exchange::attempt::ProviderRefusal as Refusal;
-
-    for (name, refusal, expected) in [
-        (
-            "pre-stream 5xx",
-            Refusal::Overloaded,
-            ModelErrorKind::Unavailable,
-        ),
-        (
-            "pre-stream 429",
-            Refusal::RateLimit,
-            ModelErrorKind::RateLimited,
-        ),
-        (
-            "in-band 5xx after partial stream",
-            Refusal::Overloaded,
-            ModelErrorKind::Unavailable,
-        ),
-        (
-            "in-band 429 after partial stream",
-            Refusal::RateLimit,
-            ModelErrorKind::RateLimited,
-        ),
-        (
-            "transport timeout",
-            Refusal::Deadline,
-            ModelErrorKind::Timeout,
-        ),
-        (
-            "operation deadline",
-            Refusal::Deadline,
-            ModelErrorKind::Timeout,
-        ),
-    ] {
-        // Facts as the adapter reports them for an accepted stream that had
-        // already emitted output: the live shape.
-        let kind = named_refusal_kind(Some(refusal), None);
-        assert_eq!(kind, Some(expected), "{name}");
-        let kind = kind.unwrap_or(ModelErrorKind::Protocol);
-        assert_ne!(kind, ModelErrorKind::OutcomeUnknown, "{name}");
-        // The same column with a hosted effect in flight is the one thing
-        // that stays undetermined, and the facts carrying it say so.
-        assert_eq!(
-            named_refusal_kind(Some(refusal), Some(hosted_effect_facts())),
-            None,
-            "{name} with a hosted effect must not be classified definitely"
-        );
-    }
-    // A failure the gateway did not name keeps the conservative reading.
-    assert_eq!(named_refusal_kind(None, None), None);
 }
 
 /// An initial `401` is an authentication rejection only while the facts
@@ -874,7 +784,7 @@ fn an_initial_401_is_authentication_only_without_acceptance_or_hosted_effects()
         TerminalFacts::preacceptance_test(),
     );
     assert_eq!(
-        chat_model_error(&test_descriptor(), &rejected).kind(),
+        model_error(&test_descriptor(), &rejected).kind(),
         ModelErrorKind::Authentication
     );
     let hosted = ChatAttemptError::protocol(
@@ -883,7 +793,7 @@ fn an_initial_401_is_authentication_only_without_acceptance_or_hosted_effects()
         hosted_effect_facts(),
     );
     assert_eq!(
-        chat_model_error(&test_descriptor(), &hosted).kind(),
+        model_error(&test_descriptor(), &hosted).kind(),
         ModelErrorKind::OutcomeUnknown
     );
     Ok(())

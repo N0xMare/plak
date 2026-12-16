@@ -343,7 +343,6 @@ pub struct ChatStreamProjector {
     wire_bytes: usize,
     event_count: usize,
     response_id: Option<String>,
-    model: Option<ModelId>,
     created: Option<u64>,
     role_seen: bool,
     done: bool,
@@ -386,7 +385,6 @@ impl ChatStreamProjector {
             wire_bytes: 0,
             event_count: 0,
             response_id: None,
-            model: None,
             created: None,
             role_seen: false,
             done: false,
@@ -412,32 +410,29 @@ impl ChatStreamProjector {
 
     /// Feeds arbitrary transport fragments.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<ModelEvent>, ChatStreamError> {
+        self.checked(|projector| projector.push_unpoisoned(bytes))
+    }
+
+    fn checked<T>(
+        &mut self,
+        project: impl FnOnce(&mut Self) -> Result<T, ChatStreamError>,
+    ) -> Result<T, ChatStreamError> {
         if self.failed {
-            return Err(err(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat projector already failed",
-            ));
+            return Err(invalid("Chat projector already failed"));
         }
-        let result = self.push_unpoisoned(bytes);
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        project(self).inspect_err(|_| self.failed = true)
     }
 
     fn push_unpoisoned(&mut self, bytes: &[u8]) -> Result<Vec<ModelEvent>, ChatStreamError> {
         if self.done && !bytes.is_empty() {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "bytes arrived after [DONE]",
-            );
+            return Err(invalid("bytes arrived after [DONE]"));
         }
         self.wire_bytes = self.wire_bytes.saturating_add(bytes.len());
         if self.wire_bytes > self.binding.limits.total_stream_bytes.get() {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::ResourceLimit,
                 "Chat stream exceeded its total byte bound",
-            );
+            ));
         }
         let frames = self.sse.push(bytes).map_err(|error| {
             let kind = match error {
@@ -449,10 +444,7 @@ impl ChatStreamProjector {
         let mut output = Vec::new();
         for frame in frames {
             if frame.event().is_some() {
-                return self.fail(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "Chat V1 accepts data-only SSE",
-                );
+                return Err(invalid("Chat V1 accepts data-only SSE"));
             }
             self.event_count = self.event_count.checked_add(1).ok_or_else(|| {
                 err(
@@ -461,10 +453,10 @@ impl ChatStreamProjector {
                 )
             })?;
             if self.event_count > self.binding.limits.events.get() {
-                return self.fail(
+                return Err(err(
                     ChatStreamErrorKind::ResourceLimit,
                     "Chat event count exceeded its bound",
-                );
+                ));
             }
             if frame.data() == "[DONE]" {
                 self.complete(&mut output)?;
@@ -477,46 +469,30 @@ impl ChatStreamProjector {
 
     /// Requires a completed `[DONE]` lifecycle at transport EOF.
     pub fn finish(&mut self) -> Result<ChatTerminalProjection, ChatStreamError> {
-        if self.failed {
-            return Err(err(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat projector already failed",
-            ));
-        }
-        let result = self.finish_unpoisoned();
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        self.checked(Self::finish_unpoisoned)
     }
 
     fn finish_unpoisoned(&mut self) -> Result<ChatTerminalProjection, ChatStreamError> {
         if !self.sse.is_idle() {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::Incomplete,
                 "unterminated SSE event at EOF",
-            );
+            ));
         }
         if !self.done {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::Incomplete,
                 "Chat stream ended without [DONE]",
-            );
+            ));
         }
-        self.terminal.take().ok_or_else(|| {
-            err(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat terminal aggregate was already taken or never formed",
-            )
-        })
+        self.terminal
+            .take()
+            .ok_or_else(|| invalid("Chat terminal aggregate was already taken or never formed"))
     }
 
     fn chunk(&mut self, data: &str, output: &mut Vec<ModelEvent>) -> Result<(), ChatStreamError> {
         if self.done {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "JSON arrived after [DONE]",
-            );
+            return Err(invalid("JSON arrived after [DONE]"));
         }
         let mut chunk: Chunk = serde_json::from_str(data).map_err(|error| {
             err(
@@ -535,10 +511,7 @@ impl ChatStreamProjector {
                 .filter_map(|choice| choice.delta.as_ref())
                 .any(|delta| !delta.extra.is_empty() || delta.tool_calls.0.is_none())
         {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat delta has unknown fields or null tool calls",
-            );
+            return Err(invalid("Chat delta has unknown fields or null tool calls"));
         }
         if let Some(error) = chunk.error.as_ref() {
             let status = in_band_error_status(error);
@@ -550,7 +523,6 @@ impl ChatStreamProjector {
                 chunk.provider.as_ref(),
             ))
             .to_string();
-            self.failed = true;
             return Err(ChatStreamError {
                 kind: ChatStreamErrorKind::ProviderError,
                 message: format!(
@@ -570,68 +542,38 @@ impl ChatStreamProjector {
             });
         }
         if chunk.object.as_deref() != Some("chat.completion.chunk") {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat chunk object is absent or invalid",
-            );
+            return Err(invalid("Chat chunk object is absent or invalid"));
         }
-        let id = chunk.id.ok_or_else(|| {
-            err(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat chunk omitted response id",
-            )
-        })?;
-        let created = chunk.created.ok_or_else(|| {
-            err(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat chunk omitted creation time",
-            )
-        })?;
-        let model = ModelId::new(chunk.model.ok_or_else(|| {
-            err(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat chunk omitted model",
-            )
-        })?)
-        .map_err(|_| {
-            err(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat model is invalid",
-            )
-        })?;
+        let id = chunk
+            .id
+            .ok_or_else(|| invalid("Chat chunk omitted response id"))?;
+        let created = chunk
+            .created
+            .ok_or_else(|| invalid("Chat chunk omitted creation time"))?;
+        let model = ModelId::new(
+            chunk
+                .model
+                .ok_or_else(|| invalid("Chat chunk omitted model"))?,
+        )
+        .map_err(|_| invalid("Chat model is invalid"))?;
         if model != self.binding.expected_model {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "reported model differs from the exact target",
-            );
+            return Err(invalid("reported model differs from the exact target"));
         }
         if self.response_id.as_ref().is_some_and(|old| old != &id)
-            || self.model.as_ref().is_some_and(|old| old != &model)
             || self.created.is_some_and(|old| old != created)
         {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat identity changed mid-stream",
-            );
+            return Err(invalid("Chat identity changed mid-stream"));
         }
         let first = self.response_id.is_none();
-        if first && self.request_id.is_none() {
-            self.request_id = Some(ModelProviderRequestId::new(&id).map_err(|_| {
-                err(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "Chat response ID is not a valid provider request identity",
-                )
-            })?);
+        if first {
+            self.response_id = Some(id.clone());
+            self.created = Some(created);
+            if self.request_id.is_none() {
+                self.request_id = Some(ModelProviderRequestId::new(&id).map_err(|_| {
+                    invalid("Chat response ID is not a valid provider request identity")
+                })?);
+            }
         }
-        let request_id = self.request_id.clone().ok_or_else(|| {
-            err(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat provider request identity is unavailable",
-            )
-        })?;
-        self.response_id.get_or_insert(id.clone());
-        self.model.get_or_insert(model.clone());
-        self.created.get_or_insert(created);
         capture_served_provider(
             chunk.provider.as_ref(),
             self.binding.extensions,
@@ -639,8 +581,9 @@ impl ChatStreamProjector {
         )?;
         if first {
             output.push(ModelEvent::ResponseStarted(
-                plakous_model::ResponseStarted::new(Some(id), self.binding.plan)
-                    .with_metadata(ModelResponseMetadata::new(Some(model), Some(request_id))),
+                plakous_model::ResponseStarted::new(Some(id), self.binding.plan).with_metadata(
+                    ModelResponseMetadata::new(Some(model), self.request_id.clone()),
+                ),
             ));
         }
         let mut usage = chunk.usage;
@@ -665,10 +608,9 @@ impl ChatStreamProjector {
                 _ => false,
             };
             if !repeated_finish || self.finish.is_none() || self.usage.is_some() {
-                return self.fail(
-                    ChatStreamErrorKind::InvalidResponse,
+                return Err(invalid(
                     "usage must be one post-finish terminal-metadata chunk",
-                );
+                ));
             }
             let usage = usage.canonical(self.binding.extensions)?;
             self.usage = Some(usage);
@@ -676,32 +618,20 @@ impl ChatStreamProjector {
             return Ok(());
         }
         let [choice] = chunk.choices.as_mut_slice() else {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat chunk must contain exactly one choice",
-            );
+            return Err(invalid("Chat chunk must contain exactly one choice"));
         };
         if choice.index != 0 || self.finish.is_some() {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "choice index or lifecycle is invalid",
-            );
+            return Err(invalid("choice index or lifecycle is invalid"));
         }
         if choice.delta.is_none() && choice.finish_reason.is_none() {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat choice must carry a delta or a finish reason",
-            );
+            return Err(invalid("Chat choice must carry a delta or a finish reason"));
         }
         let delta = choice.delta.get_or_insert_with(Delta::default);
         if let Some(role) = &delta.role {
             if role != "assistant"
                 || (self.role_seen && self.binding.extensions == ChatStreamExtensions::None)
             {
-                return self.fail(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "assistant role must bind exactly once",
-                );
+                return Err(invalid("assistant role must bind exactly once"));
             }
             self.role_seen = true;
         } else if compatible {
@@ -710,7 +640,7 @@ impl ChatStreamProjector {
         if let Some(value) = &delta.content {
             if value.is_empty() {
                 if self.binding.extensions == ChatStreamExtensions::None {
-                    return self.fail(ChatStreamErrorKind::InvalidResponse, "empty text delta");
+                    return Err(invalid("empty text delta"));
                 }
             } else {
                 let location = self.open_text(output)?;
@@ -741,10 +671,7 @@ impl ChatStreamProjector {
                 .filter(|value| !value.is_empty());
         }
         if delta.reasoning.is_some() && delta.reasoning_content.is_some() {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "reasoning aliases are mutually exclusive",
-            );
+            return Err(invalid("reasoning aliases are mutually exclusive"));
         }
         let reasoning_delta = delta
             .reasoning
@@ -769,10 +696,10 @@ impl ChatStreamProjector {
             if self.binding.reasoning_replay.includes_exact_details() {
                 self.retain_reasoning_details(details)?;
             } else if self.binding.extensions == ChatStreamExtensions::None {
-                return self.fail(
+                return Err(err(
                     ChatStreamErrorKind::UnsupportedSemantic,
                     "reasoning details are excluded by the prepared replay policy",
-                );
+                ));
             }
         }
         for part in delta.tool_calls.0.as_deref().unwrap_or_default() {
@@ -781,10 +708,7 @@ impl ChatStreamProjector {
         self.check_output_bound()?;
         if let Some(reason) = &choice.finish_reason {
             if !compatible && delta.semantic() {
-                return self.fail(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "finish reason shared a semantic delta",
-                );
+                return Err(invalid("finish reason shared a semantic delta"));
             }
             self.finish = Some(parse_finish(reason)?);
         }
@@ -807,24 +731,24 @@ impl ChatStreamProjector {
     /// bound; earlier deltas for that slot may carry arguments only.
     fn tool_delta(&mut self, delta: &ToolDelta) -> Result<(), ChatStreamError> {
         if delta.index >= MAX_TOOL_CALL_SLOT_INDEX {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::ResourceLimit,
                 "tool-call index exceeded its bound",
-            );
+            ));
         }
         if delta.kind.as_deref().is_some_and(|kind| kind != "function") {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::UnsupportedSemantic,
                 "only function calls are admitted",
-            );
+            ));
         }
         let ordinal = if let Some(&ordinal) = self.slot_ordinals.get(&delta.index) {
             ordinal
         } else if self.tools.len() >= self.binding.limits.calls.get() {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::ResourceLimit,
                 "tool-call count exceeded its bound",
-            );
+            ));
         } else {
             let ordinal = self.tools.len();
             self.slot_ordinals.insert(delta.index, ordinal);
@@ -834,35 +758,23 @@ impl ChatStreamProjector {
         let call = &mut self.tools[ordinal];
         if let Some(id) = &delta.id {
             if id.is_empty() {
-                return self.fail(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "tool-call id is empty",
-                );
+                return Err(invalid("tool-call id is empty"));
             }
             if call.id.as_ref().is_some_and(|old| old != id) {
-                return self.fail(ChatStreamErrorKind::InvalidResponse, "tool-call id changed");
+                return Err(invalid("tool-call id changed"));
             }
             if call.id.is_none() && !self.remote_ids.insert(id.clone()) {
-                return self.fail(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "tool-call id repeated",
-                );
+                return Err(invalid("tool-call id repeated"));
             }
             call.id.get_or_insert_with(|| id.clone());
         }
         if let Some(function) = &delta.function {
             if let Some(name) = &function.name {
                 if name.is_empty() {
-                    return self.fail(
-                        ChatStreamErrorKind::InvalidResponse,
-                        "tool-call name is empty",
-                    );
+                    return Err(invalid("tool-call name is empty"));
                 }
                 if call.name.as_ref().is_some_and(|old| old != name) {
-                    return self.fail(
-                        ChatStreamErrorKind::InvalidResponse,
-                        "tool-call name changed",
-                    );
+                    return Err(invalid("tool-call name changed"));
                 }
                 call.name.get_or_insert_with(|| name.clone());
             }
@@ -871,10 +783,10 @@ impl ChatStreamProjector {
             }
         }
         if call.arguments.len() > self.binding.limits.arguments.get() {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::ResourceLimit,
                 "tool arguments exceeded their bound",
-            );
+            ));
         }
         Ok(())
     }
@@ -885,10 +797,7 @@ impl ChatStreamProjector {
         value: &str,
     ) -> Result<(), ChatStreamError> {
         if value.is_empty() {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "empty reasoning delta",
-            );
+            return Err(invalid("empty reasoning delta"));
         }
         let admitted = match self.binding.reasoning_alias_policy {
             ReasoningAliasPolicy::Reasoning => alias == BoundReasoningAlias::Reasoning,
@@ -900,10 +809,9 @@ impl ChatStreamProjector {
             }
         };
         if !admitted {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
+            return Err(invalid(
                 "reasoning alias differs from the prepared response policy",
-            );
+            ));
         }
         self.reasoning_alias.get_or_insert(alias);
         Ok(())
@@ -913,17 +821,8 @@ impl ChatStreamProjector {
         &mut self,
         details: Vec<Box<RawValue>>,
     ) -> Result<(), ChatStreamError> {
-        if !self.binding.reasoning_replay.includes_exact_details() {
-            return self.fail(
-                ChatStreamErrorKind::UnsupportedSemantic,
-                "reasoning details are excluded by the prepared replay policy",
-            );
-        }
         if details.is_empty() {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "reasoning details delta is empty",
-            );
+            return Err(invalid("reasoning details delta is empty"));
         }
         let count = self
             .reasoning_details
@@ -941,10 +840,7 @@ impl ChatStreamProjector {
                 if !serde_json::from_str::<serde_json::Value>(detail.get())
                     .is_ok_and(|value| value.is_object())
                 {
-                    return Err(err(
-                        ChatStreamErrorKind::InvalidResponse,
-                        "reasoning detail must be one JSON object",
-                    ));
+                    return Err(invalid("reasoning detail must be one JSON object"));
                 }
                 retained.checked_add(detail.get().len()).ok_or_else(|| {
                     err(
@@ -956,10 +852,10 @@ impl ChatStreamProjector {
         if count > self.binding.limits.reasoning_details.get()
             || bytes > self.binding.limits.reasoning_detail_bytes.get()
         {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::ResourceLimit,
                 "reasoning details exceeded their independent bound",
-            );
+            ));
         }
         self.reasoning_details.extend(details);
         self.reasoning_detail_bytes = bytes;
@@ -968,10 +864,7 @@ impl ChatStreamProjector {
 
     fn complete(&mut self, output: &mut Vec<ModelEvent>) -> Result<(), ChatStreamError> {
         if self.done || self.response_id.is_none() || !self.role_seen {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "[DONE] arrived outside one assistant response",
-            );
+            return Err(invalid("[DONE] arrived outside one assistant response"));
         }
         let finish = self.finish.clone().ok_or_else(|| {
             err(
@@ -986,20 +879,17 @@ impl ChatStreamProjector {
                 ChatStreamExtensions::Compatible { .. }
             )
         {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::Incomplete,
                 "[DONE] preceded exact usage",
-            );
+            ));
         }
         // A length stop can cut tool arguments anywhere, so no slot is parsed or
         // projected: the whole provisional response is revoked and the driver
         // classifies the empty Length as an output-limit failure.
         let revoked = finish.canonical == FinishReason::Length && !self.tools.is_empty();
         if !revoked && (finish.canonical == FinishReason::ToolCalls) == self.tools.is_empty() {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "finish reason disagrees with tool calls",
-            );
+            return Err(invalid("finish reason disagrees with tool calls"));
         }
         if revoked {
             for location in [self.text_location, self.reasoning_location]
@@ -1022,12 +912,10 @@ impl ChatStreamProjector {
             terminal_events.push(ModelEvent::BlockCompleted(BlockCompleted::new(location)));
             blocks.push((
                 location,
-                ContentBlock::Text(TextBlock::new(self.text.clone(), None).map_err(|_| {
-                    err(
-                        ChatStreamErrorKind::InvalidResponse,
-                        "invalid canonical text",
-                    )
-                })?),
+                ContentBlock::Text(
+                    TextBlock::new(self.text.clone(), None)
+                        .map_err(|_| invalid("invalid canonical text"))?,
+                ),
             ));
         }
         if let Some(location) = self.reasoning_location {
@@ -1040,12 +928,7 @@ impl ChatStreamProjector {
                         Some(self.reasoning.clone()),
                         None,
                     )
-                    .map_err(|_| {
-                        err(
-                            ChatStreamErrorKind::InvalidResponse,
-                            "invalid canonical reasoning",
-                        )
-                    })?,
+                    .map_err(|_| invalid("invalid canonical reasoning"))?,
                 ),
             ));
         }
@@ -1060,10 +943,7 @@ impl ChatStreamProjector {
                 }
                 None if self.reasoning_details.is_empty() => ReasoningAliasPolicy::Reasoning,
                 None => {
-                    return self.fail(
-                        ChatStreamErrorKind::InvalidResponse,
-                        "reasoning details lack a bound response alias",
-                    );
+                    return Err(invalid("reasoning details lack a bound response alias"));
                 }
             },
         };
@@ -1082,46 +962,23 @@ impl ChatStreamProjector {
                 detail.get().to_owned(),
                 source_ordinal,
             )
-            .map_err(|_| {
-                err(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "reasoning detail replay binding failed",
-                )
-            })?;
-            let payload = serde_json::value::to_raw_value(&payload).map_err(|_| {
-                err(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "reasoning detail replay serialization failed",
-                )
-            })?;
+            .map_err(|_| invalid("reasoning detail replay binding failed"))?;
+            let payload = serde_json::value::to_raw_value(&payload)
+                .map_err(|_| invalid("reasoning detail replay serialization failed"))?;
             let envelope = ReplayEnvelope::new(
                 self.binding.replay_target.protocol().clone(),
                 None,
                 ReplayScope::ExactModel(self.binding.replay_target.requested_model().clone()),
-                ReplayKindId::new(REASONING_DETAIL_REPLAY_KIND).map_err(|_| {
-                    err(
-                        ChatStreamErrorKind::InvalidResponse,
-                        "reasoning detail replay kind is invalid",
-                    )
-                })?,
+                ReplayKindId::new(REASONING_DETAIL_REPLAY_KIND)
+                    .map_err(|_| invalid("reasoning detail replay kind is invalid"))?,
                 CHAT_REPLAY_SCHEMA_REVISION,
                 DataClassification::Sensitive,
                 payload,
             )
-            .map_err(|_| {
-                err(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "reasoning detail replay envelope failed",
-                )
-            })?;
+            .map_err(|_| invalid("reasoning detail replay envelope failed"))?;
             let block = ContentBlock::Reasoning(
                 ReasoningBlock::new(ReasoningVisibility::OpaqueReplay, None, Some(envelope))
-                    .map_err(|_| {
-                        err(
-                            ChatStreamErrorKind::InvalidResponse,
-                            "reasoning detail block failed",
-                        )
-                    })?,
+                    .map_err(|_| invalid("reasoning detail block failed"))?,
             );
             let location = OutputLocation::new(0, next_block);
             next_block = next_block.checked_add(1).ok_or_else(|| {
@@ -1139,17 +996,8 @@ impl ChatStreamProjector {
         }
 
         for call in &self.tools {
-            let Some(remote) = call.id.as_deref().filter(|id| !id.is_empty()) else {
-                return self.fail(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "tool-call slot never bound id and name",
-                );
-            };
-            let Some(name_raw) = call.name.as_deref().filter(|name| !name.is_empty()) else {
-                return self.fail(
-                    ChatStreamErrorKind::InvalidResponse,
-                    "tool-call slot never bound id and name",
-                );
+            let (Some(remote), Some(name_raw)) = (call.id.as_deref(), call.name.as_deref()) else {
+                return Err(invalid("tool-call slot never bound id and name"));
             };
             // Bounded by the binding's argument cap, not the tool-schema node
             // and string limits: an oversized write is the tool runtime's
@@ -1166,39 +1014,23 @@ impl ChatStreamProjector {
                         &call.arguments,
                     ) => {}
                 Ok(_) => {
-                    return self.fail(
-                        ChatStreamErrorKind::InvalidResponse,
-                        "tool arguments must be one JSON object",
-                    );
+                    return Err(invalid("tool arguments must be one JSON object"));
                 }
                 Err(_) => {
-                    return self.fail(
-                        ChatStreamErrorKind::InvalidResponse,
-                        "tool arguments are malformed or ambiguous",
-                    );
+                    return Err(invalid("tool arguments are malformed or ambiguous"));
                 }
             }
             // Only the syntactic name grammar is a wire fault. A name outside the
             // prepared catalog stays a projected call, exactly as on the Messages
             // and Responses routes, so the tool runtime answers the model with a
             // recoverable `UnknownTool` result instead of killing the stream.
-            let name = ToolName::new(name_raw.to_owned())
-                .map_err(|_| err(ChatStreamErrorKind::InvalidResponse, "invalid tool name"))?;
-            let call_id =
-                CallId::generate(self.clock.as_ref(), self.ids.as_ref()).map_err(|_| {
-                    err(
-                        ChatStreamErrorKind::InvalidResponse,
-                        "call identity generation failed",
-                    )
-                })?;
+            let name =
+                ToolName::new(name_raw.to_owned()).map_err(|_| invalid("invalid tool name"))?;
+            let call_id = CallId::generate(self.clock.as_ref(), self.ids.as_ref())
+                .map_err(|_| invalid("call identity generation failed"))?;
             let correlation =
                 ToolCorrelation::new(Some(remote.to_owned()), None, ToolCallerLineage::Direct)
-                    .map_err(|_| {
-                        err(
-                            ChatStreamErrorKind::InvalidResponse,
-                            "invalid remote call id",
-                        )
-                    })?;
+                    .map_err(|_| invalid("invalid remote call id"))?;
             let location = OutputLocation::new(0, next_block);
             next_block = next_block.checked_add(1).ok_or_else(|| {
                 err(
@@ -1233,20 +1065,12 @@ impl ChatStreamProjector {
                         correlation,
                         call.arguments.clone(),
                     )
-                    .map_err(|_| {
-                        err(
-                            ChatStreamErrorKind::InvalidResponse,
-                            "invalid canonical tool call",
-                        )
-                    })?,
+                    .map_err(|_| invalid("invalid canonical tool call"))?,
                 ),
             ));
         }
         if blocks.is_empty() {
-            return self.fail(
-                ChatStreamErrorKind::InvalidResponse,
-                "Chat completed without output",
-            );
+            return Err(invalid("Chat completed without output"));
         }
         blocks.sort_by_key(|(location, _)| *location);
         let item = ConversationItem::new(
@@ -1255,12 +1079,7 @@ impl ChatStreamProjector {
             blocks.into_iter().map(|(_, block)| block).collect(),
             Provenance::ModelOutput,
         )
-        .map_err(|_| {
-            err(
-                ChatStreamErrorKind::InvalidResponse,
-                "invalid canonical assistant item",
-            )
-        })?;
+        .map_err(|_| invalid("invalid canonical assistant item"))?;
         let response = self.terminal_response(vec![item], &finish, usage);
 
         self.next_block = next_block;
@@ -1270,7 +1089,7 @@ impl ChatStreamProjector {
         Ok(())
     }
 
-    fn check_output_bound(&mut self) -> Result<(), ChatStreamError> {
+    fn check_output_bound(&self) -> Result<(), ChatStreamError> {
         let bytes = self
             .text
             .len()
@@ -1282,10 +1101,10 @@ impl ChatStreamProjector {
                 )
             })?;
         if bytes > self.binding.limits.output.get() {
-            return self.fail(
+            return Err(err(
                 ChatStreamErrorKind::ResourceLimit,
                 "output exceeded its byte bound",
-            );
+            ));
         }
         Ok(())
     }
@@ -1293,12 +1112,8 @@ impl ChatStreamProjector {
         if let Some(id) = self.item_id {
             return Ok(id);
         }
-        let id = EntryId::generate(self.clock.as_ref(), self.ids.as_ref()).map_err(|_| {
-            err(
-                ChatStreamErrorKind::InvalidResponse,
-                "item identity generation failed",
-            )
-        })?;
+        let id = EntryId::generate(self.clock.as_ref(), self.ids.as_ref())
+            .map_err(|_| invalid("item identity generation failed"))?;
         self.item_id = Some(id);
         Ok(id)
     }
@@ -1308,7 +1123,10 @@ impl ChatStreamProjector {
         finish: &ChatFinishReason,
         usage: Option<Usage>,
     ) -> ModelResponse {
-        let mut metadata = ModelResponseMetadata::new(self.model.clone(), self.request_id.clone());
+        let mut metadata = ModelResponseMetadata::new(
+            Some(self.binding.expected_model.clone()),
+            self.request_id.clone(),
+        );
         if let Some(served_by) = self.served_by {
             metadata = metadata.with_served_by(served_by);
         }
@@ -1360,14 +1178,10 @@ impl ChatStreamProjector {
         self.reasoning_location = Some(location);
         Ok(location)
     }
-    fn fail<T>(
-        &mut self,
-        kind: ChatStreamErrorKind,
-        message: impl Into<String>,
-    ) -> Result<T, ChatStreamError> {
-        self.failed = true;
-        Err(err(kind, message))
-    }
+}
+
+fn invalid(message: impl Into<String>) -> ChatStreamError {
+    err(ChatStreamErrorKind::InvalidResponse, message)
 }
 
 #[derive(Deserialize)]

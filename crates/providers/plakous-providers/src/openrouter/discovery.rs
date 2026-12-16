@@ -1,7 +1,7 @@
 //! Bounded authenticated OpenRouter catalog listing and exact Chat discovery.
 
 use crate::exchange::{family::Client, time::Instant};
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -18,7 +18,6 @@ use crate::openrouter::{
 };
 
 pub(in crate::openrouter) const MODELS_PATH: &str = "/api/v1/models";
-const ENDPOINTS_PREFIX: &str = "/api/v1/models";
 const MAX_MODELS: usize = 4096;
 const MAX_ENDPOINTS: usize = 256;
 const MAX_PARAMETERS: usize = 256;
@@ -101,8 +100,7 @@ impl OpenRouterChatRoute {
         validate_config(config)?;
         let (author, slug, model) = exact_literal(literal)?;
         let endpoint_path = format!(
-            "{ENDPOINTS_PREFIX}/{}/{}/endpoints",
-            encode_path_component(author),
+            "{MODELS_PATH}/{author}/{}/endpoints",
             encode_path_component(slug)
         );
         let operation = Digest::sha256(
@@ -192,46 +190,26 @@ fn exact_literal(literal: &str) -> Result<(&str, &str, ModelId), OpenRouterChatD
     let Some((author, slug)) = literal.split_once('/') else {
         return Err(OpenRouterChatDiscoveryError::InvalidLiteral);
     };
-    if author.is_empty()
-        || slug.is_empty()
-        || slug.contains('/')
-        || !safe_author(author)
-        || !safe_slug(slug)
-    {
+    let safe = |value: &str, max, variant: bool| {
+        value.len() <= max
+            && !matches!(value, "" | "." | "..")
+            && value.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'-' | b'_' | b'.')
+                    || (variant && byte == b':')
+            })
+    };
+    if !safe(author, 128, false) || !safe(slug, 192, true) {
         return Err(OpenRouterChatDiscoveryError::InvalidLiteral);
     }
     let model = ModelId::new(literal).map_err(|_| OpenRouterChatDiscoveryError::InvalidLiteral)?;
     Ok((author, slug, model))
 }
 
-fn safe_author(value: &str) -> bool {
-    value.len() <= 128
-        && !matches!(value, "." | "..")
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
-        })
-}
-
-fn safe_slug(value: &str) -> bool {
-    value.len() <= 192
-        && !matches!(value, "." | "..")
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase()
-                || byte.is_ascii_digit()
-                || matches!(byte, b'-' | b'_' | b'.' | b':')
-        })
-}
-
 fn encode_path_component(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str("%3A");
-        }
-    }
-    encoded
+    // The variant separator is the only reserved byte admitted by exact_literal.
+    value.replace(':', "%3A")
 }
 
 fn authorization_value(
@@ -729,12 +707,7 @@ fn validate_endpoints_document(
     literal: &str,
 ) -> Result<Vec<OpenRouterChatEndpointCandidate>, OpenRouterChatDiscoveryError> {
     let root = catalog_object(value, "endpoints", &["data"])?;
-    let data = catalog_object(
-        root.get("data")
-            .ok_or_else(|| catalog_value("endpoints.data"))?,
-        "endpoints.data",
-        &["endpoints", "id"],
-    )?;
+    let data = catalog_object(&root["data"], "endpoints.data", &["endpoints", "id"])?;
     if bounded_string(data.get("id"))? != literal {
         return Err(OpenRouterChatDiscoveryError::AmbiguousModel);
     }
@@ -744,8 +717,7 @@ fn validate_endpoints_document(
     if endpoints.is_empty() || endpoints.len() > MAX_ENDPOINTS {
         return Err(OpenRouterChatDiscoveryError::ResourceLimit);
     }
-    let mut result = BTreeMap::new();
-    let mut ambiguous = BTreeSet::new();
+    let mut by_tag = BTreeMap::<_, Option<_>>::new();
     for endpoint in endpoints {
         let endpoint = catalog_object(
             endpoint,
@@ -761,10 +733,7 @@ fn validate_endpoints_document(
         let context_length = optional_positive_u64(endpoint.get("context_length"))?;
         let max_prompt_tokens = optional_positive_u64(endpoint.get("max_prompt_tokens"))?;
         let max_completion_tokens = optional_positive_u64(endpoint.get("max_completion_tokens"))?;
-        let tool_choice = parse_tool_choice_modes(
-            endpoint.get("supports_tool_choice"),
-            "endpoints.data.endpoints[].supports_tool_choice",
-        )?;
+        let tool_choice = parse_tool_choice_modes(endpoint.get("supports_tool_choice"))?;
         let supports_implicit_caching = optional_bool(
             endpoint.get("supports_implicit_caching"),
             "endpoints.data.endpoints[].supports_implicit_caching",
@@ -779,27 +748,21 @@ fn validate_endpoints_document(
             tool_choice,
             supports_implicit_caching,
         };
-        // Telemetry can differ between repeated rows for one routing tag.
-        // Identical admission facts coalesce. Disagreement makes the tag
-        // ambiguous: it stays out of the candidate set, and discovery fails
-        // only when that leaves no candidate.
-        if !ambiguous.contains(tag) {
-            match result.entry(tag.to_owned()) {
-                Entry::Vacant(entry) => {
-                    entry.insert(candidate);
+        // Keep a tombstone so a later matching row cannot restore an ambiguous tag.
+        by_tag
+            .entry(tag)
+            .and_modify(|prior| {
+                if prior.as_ref() != Some(&candidate) {
+                    *prior = None;
                 }
-                Entry::Occupied(entry) if entry.get() == &candidate => {}
-                Entry::Occupied(entry) => {
-                    drop(entry.remove());
-                    ambiguous.insert(tag.to_owned());
-                }
-            }
-        }
+            })
+            .or_insert(Some(candidate));
     }
+    let result: Vec<_> = by_tag.into_values().flatten().collect();
     if result.is_empty() {
         return Err(catalog_value("endpoints.data.endpoints[].tag"));
     }
-    Ok(result.into_values().collect())
+    Ok(result)
 }
 
 fn optional_positive_u64(
@@ -815,7 +778,10 @@ fn optional_positive_u64(
     }
 }
 
-fn optional_bool(value: Option<&Value>, path: &str) -> Result<bool, OpenRouterChatDiscoveryError> {
+fn optional_bool(
+    value: Option<&Value>,
+    path: &'static str,
+) -> Result<bool, OpenRouterChatDiscoveryError> {
     match value {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(value)) => Ok(*value),
@@ -825,26 +791,33 @@ fn optional_bool(value: Option<&Value>, path: &str) -> Result<bool, OpenRouterCh
 
 fn parse_tool_choice_modes(
     value: Option<&Value>,
-    path: &str,
 ) -> Result<OpenRouterToolChoiceModes, OpenRouterChatDiscoveryError> {
-    match value {
-        None | Some(Value::Null) => Ok(OpenRouterToolChoiceModes::default()),
-        Some(value) => {
-            let object = catalog_object(value, path, &[])?;
-            Ok(OpenRouterToolChoiceModes {
-                none: optional_bool(object.get("none"), &bounded_catalog_path(path, "none"))?,
-                auto: optional_bool(object.get("auto"), &bounded_catalog_path(path, "auto"))?,
-                required: optional_bool(
-                    object.get("required"),
-                    &bounded_catalog_path(path, "required"),
-                )?,
-                function: optional_bool(
-                    object.get("function"),
-                    &bounded_catalog_path(path, "function"),
-                )?,
-            })
-        }
-    }
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(OpenRouterToolChoiceModes::default());
+    };
+    let object = catalog_object(
+        value,
+        "endpoints.data.endpoints[].supports_tool_choice",
+        &[],
+    )?;
+    Ok(OpenRouterToolChoiceModes {
+        none: optional_bool(
+            object.get("none"),
+            "endpoints.data.endpoints[].supports_tool_choice.none",
+        )?,
+        auto: optional_bool(
+            object.get("auto"),
+            "endpoints.data.endpoints[].supports_tool_choice.auto",
+        )?,
+        required: optional_bool(
+            object.get("required"),
+            "endpoints.data.endpoints[].supports_tool_choice.required",
+        )?,
+        function: optional_bool(
+            object.get("function"),
+            "endpoints.data.endpoints[].supports_tool_choice.function",
+        )?,
+    })
 }
 
 /// Whether the model row's `architecture.input_modalities` lists `image`. A
@@ -863,12 +836,9 @@ fn parse_image_input(value: Option<&Value>) -> Result<bool, OpenRouterChatDiscov
 fn parse_reasoning_facts(
     value: Option<&Value>,
 ) -> Result<Option<OpenRouterReasoningFacts>, OpenRouterChatDiscoveryError> {
-    let Some(value) = value else {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
         return Ok(None);
     };
-    if value.is_null() {
-        return Ok(None);
-    }
     let object = catalog_object(value, "models.data[].reasoning", &[])?;
     let supported_efforts = match object.get("supported_efforts") {
         None | Some(Value::Null) => None,
@@ -908,7 +878,7 @@ fn parse_reasoning_efforts(value: &Value) -> Result<Vec<String>, OpenRouterChatD
     for effort in efforts {
         let effort =
             bounded_reasoning_token(Some(effort), "models.data[].reasoning.supported_efforts[]")?;
-        if !seen.insert(effort.to_owned()) {
+        if !seen.insert(effort) {
             return Err(catalog_value("models.data[].reasoning.supported_efforts[]"));
         }
         result.push(effort.to_owned());
@@ -918,7 +888,7 @@ fn parse_reasoning_efforts(value: &Value) -> Result<Vec<String>, OpenRouterChatD
 
 fn bounded_reasoning_token<'a>(
     value: Option<&'a Value>,
-    path: &str,
+    path: &'static str,
 ) -> Result<&'a str, OpenRouterChatDiscoveryError> {
     let value = bounded_string(value)?;
     if value.len() > MAX_REASONING_EFFORT_BYTES || !safe_reasoning_token(value) {
@@ -955,8 +925,8 @@ fn bounded_parameters(value: &Value) -> Result<BTreeSet<String>, OpenRouterChatD
 /// duplicate keys are refused by `parse_unique_json`.
 fn catalog_object<'a>(
     value: &'a Value,
-    path: &str,
-    required: &[&str],
+    path: &'static str,
+    required: &[&'static str],
 ) -> Result<&'a serde_json::Map<String, Value>, OpenRouterChatDiscoveryError> {
     let object = value.as_object().ok_or_else(|| catalog_value(path))?;
     if let Some(key) = required
@@ -964,42 +934,16 @@ fn catalog_object<'a>(
         .copied()
         .find(|key| !object.contains_key(*key))
     {
-        return Err(OpenRouterChatDiscoveryError::MissingCatalogField(
-            bounded_catalog_path(path, key),
-        ));
+        return Err(OpenRouterChatDiscoveryError::MissingCatalogField(format!(
+            "{path}.{key}"
+        )));
     }
     Ok(object)
 }
 
-fn catalog_value(path: &str) -> OpenRouterChatDiscoveryError {
-    let path: String = path
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '[' | ']'))
-        .take(96)
-        .collect();
-    OpenRouterChatDiscoveryError::InvalidCatalogValue(if path.is_empty() {
-        "catalog".to_owned()
-    } else {
-        path
-    })
-}
-
-fn bounded_catalog_path(path: &str, key: &str) -> String {
-    let path: String = path
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '[' | ']'))
-        .take(96)
-        .collect();
-    let key: String = key
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
-        .take(64)
-        .collect();
-    if path.is_empty() {
-        format!("catalog.{key}")
-    } else {
-        format!("{path}.{key}")
-    }
+// Only schema paths, never upstream keys or values, reach diagnostics.
+fn catalog_value(path: &'static str) -> OpenRouterChatDiscoveryError {
+    OpenRouterChatDiscoveryError::InvalidCatalogValue(path.to_owned())
 }
 
 fn bounded_string(value: Option<&Value>) -> Result<&str, OpenRouterChatDiscoveryError> {

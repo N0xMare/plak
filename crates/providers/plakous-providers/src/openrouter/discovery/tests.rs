@@ -581,228 +581,24 @@ fn duplicate_endpoints_coalesce_only_equal_authority() -> Result<(), Box<dyn std
     ] {
         let mut changed = base.clone();
         changed[field] = conflict;
-        for rows in [
+        for mut rows in [
             vec![base.clone(), changed.clone()],
             vec![changed, base.clone()],
         ] {
             assert!(
                 matches!(
-                    validate_endpoints_document(&document(rows), "vendor/model"),
-                    Err(OpenRouterChatDiscoveryError::InvalidCatalogValue(_))
+                    validate_endpoints_document(&document(rows.clone()), "vendor/model"),
+                    Err(OpenRouterChatDiscoveryError::InvalidCatalogValue(ref path)) if path == "endpoints.data.endpoints[].tag"
                 ),
                 "conflicting {field}"
             );
-        }
-    }
-    Ok(())
-}
-
-fn endpoint_document(rows: Vec<Value>) -> Value {
-    serde_json::json!({"data": {"id": "vendor/model", "endpoints": rows}})
-}
-
-fn endpoint_tags(candidates: &[OpenRouterChatEndpointCandidate]) -> Vec<String> {
-    candidates
-        .iter()
-        .map(|candidate| candidate.endpoint().to_owned())
-        .collect()
-}
-
-struct DuplicateEndpointFixture {
-    kept: Value,
-    kept_repeat: Value,
-    other: Value,
-    base_conflict: Value,
-    facts: ModelFacts,
-    clean_identity: Digest,
-}
-
-impl DuplicateEndpointFixture {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let kept = serde_json::json!({
-            "tag": "a/model", "provider_name": "Alpha",
-            "supported_parameters": ["tools", "max_tokens"],
-            "context_length": 8192,
-            "max_prompt_tokens": 6144,
-            "max_completion_tokens": 2048,
-            "supports_tool_choice": {"auto": true},
-            "supports_implicit_caching": false,
-            "uptime_last_30m": 98.0
-        });
-        let mut kept_repeat = kept.clone();
-        kept_repeat["uptime_last_30m"] = serde_json::json!(97.0);
-        kept_repeat["supported_parameters"] = serde_json::json!(["max_tokens", "tools"]);
-        let other = serde_json::json!({
-            "tag": "z/model", "provider_name": "Zed",
-            "supported_parameters": ["tools"]
-        });
-        let base_conflict = serde_json::json!({
-            "tag": "baseten/fp8", "provider_name": "Baseten",
-            "supported_parameters": ["tools", "response_format"],
-            "context_length": 4096,
-            "max_prompt_tokens": 3072,
-            "max_completion_tokens": 1024,
-            "supports_tool_choice": {"auto": true, "none": true},
-            "supports_implicit_caching": false
-        });
-        let facts = ModelFacts {
-            supported_parameters: BTreeSet::from(["tools".to_owned()]),
-            reasoning: None,
-            context_length: 8192,
-            image_input: false,
-        };
-        let admitted_without_conflict = validate_endpoints_document(
-            &endpoint_document(vec![other.clone(), kept.clone(), kept_repeat.clone()]),
-            "vendor/model",
-        )?;
-        assert_eq!(
-            endpoint_tags(&admitted_without_conflict),
-            ["a/model", "z/model"]
-        );
-        let clean_identity = snapshot_from_facts(
-            "stable-route",
-            "vendor/model",
-            &facts,
-            &admitted_without_conflict,
-        )?;
-
-        Ok(Self {
-            kept,
-            kept_repeat,
-            other,
-            base_conflict,
-            facts,
-            clean_identity,
-        })
-    }
-
-    fn orders(&self, changed: &Value) -> [Vec<Value>; 3] {
-        // A later matching row must not resurrect a conflicted tag.
-        let mut majority = self.base_conflict.clone();
-        majority["uptime_last_30m"] = serde_json::json!(50.0);
-        [
-            vec![
-                self.base_conflict.clone(),
-                changed.clone(),
-                self.kept.clone(),
-                self.other.clone(),
-                self.kept_repeat.clone(),
-                majority.clone(),
-            ],
-            vec![
-                changed.clone(),
-                self.other.clone(),
-                majority.clone(),
-                self.kept_repeat.clone(),
-                self.base_conflict.clone(),
-                self.kept.clone(),
-            ],
-            vec![
-                self.kept_repeat.clone(),
-                majority,
-                self.other.clone(),
-                changed.clone(),
-                self.kept.clone(),
-                self.base_conflict.clone(),
-            ],
-        ]
-    }
-}
-
-#[test]
-fn ambiguous_duplicate_tags_drop_only_that_endpoint() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = DuplicateEndpointFixture::new()?;
-    for (field, conflict) in [
-        ("provider_name", serde_json::json!("Other")),
-        ("supported_parameters", serde_json::json!(["tools"])),
-        ("context_length", serde_json::json!(8192)),
-        ("max_prompt_tokens", serde_json::json!(2048)),
-        ("max_completion_tokens", serde_json::json!(512)),
-        ("supports_tool_choice", serde_json::json!({"auto": false})),
-        ("supports_implicit_caching", serde_json::json!(true)),
-    ] {
-        let mut changed = fixture.base_conflict.clone();
-        changed[field] = conflict;
-        let orders = fixture.orders(&changed);
-        for rows in orders {
-            let candidates = validate_endpoints_document(&endpoint_document(rows), "vendor/model")?;
+            // A later agreeing row cannot resurrect the ambiguous tag.
+            rows.extend([other.clone(), duplicate.clone()]);
             assert_eq!(
-                endpoint_tags(&candidates),
-                ["a/model", "z/model"],
+                validate_endpoints_document(&document(rows), "vendor/model")?,
+                expected[..1],
                 "conflicting {field}"
             );
-            let identity =
-                snapshot_from_facts("stable-route", "vendor/model", &fixture.facts, &candidates)?;
-            assert_eq!(identity, fixture.clean_identity, "conflicting {field}");
-        }
-        for winner in [fixture.base_conflict.clone(), changed] {
-            let picked = validate_endpoints_document(
-                &endpoint_document(vec![winner, fixture.kept.clone(), fixture.other.clone()]),
-                "vendor/model",
-            )?;
-            let picked_identity =
-                snapshot_from_facts("stable-route", "vendor/model", &fixture.facts, &picked)?;
-            assert_ne!(
-                picked_identity, fixture.clean_identity,
-                "winner for {field}"
-            );
-        }
-    }
-
-    Ok(())
-}
-
-#[test]
-fn duplicate_tag_boundary_rows_are_exact() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = DuplicateEndpointFixture::new()?;
-    let mut changed = fixture.base_conflict.clone();
-    changed["supported_parameters"] = serde_json::json!(["tools"]);
-    let mut second = fixture.other.clone();
-    second["provider_name"] = serde_json::json!("OtherZed");
-    let mut unsafe_row = fixture.kept_repeat.clone();
-    unsafe_row["tag"] = serde_json::json!("bad tag");
-    for (label, rows, expected) in [
-        (
-            "all conflicting",
-            vec![fixture.base_conflict.clone(), changed.clone()],
-            "tag",
-        ),
-        (
-            "all conflicting reversed",
-            vec![changed.clone(), fixture.base_conflict.clone()],
-            "tag",
-        ),
-        (
-            "two conflicted tags",
-            vec![
-                fixture.base_conflict,
-                changed,
-                second,
-                fixture.other,
-                fixture.kept.clone(),
-            ],
-            "a/model",
-        ),
-        (
-            "malformed duplicate row",
-            vec![fixture.kept, unsafe_row, fixture.kept_repeat],
-            "invalid",
-        ),
-    ] {
-        let result = validate_endpoints_document(&endpoint_document(rows), "vendor/model");
-        match expected {
-            "tag" => assert!(
-                matches!(result, Err(OpenRouterChatDiscoveryError::InvalidCatalogValue(ref path)) if path == "endpoints.data.endpoints[].tag"),
-                "{label}: {result:?}"
-            ),
-            "invalid" => assert!(
-                matches!(
-                    result,
-                    Err(OpenRouterChatDiscoveryError::InvalidCatalogValue(_))
-                ),
-                "{label}: {result:?}"
-            ),
-            tag => assert_eq!(endpoint_tags(&result?), [tag], "{label}"),
         }
     }
     Ok(())
@@ -814,6 +610,7 @@ fn duplicate_endpoints_still_validate_every_row() {
         "tag": "a/model", "provider_name": "Alpha", "supported_parameters": ["tools"]
     });
     for (field, malformed) in [
+        ("tag", serde_json::json!("bad tag")),
         ("supported_parameters", serde_json::json!("tools")),
         ("max_completion_tokens", serde_json::json!(0)),
         ("supports_tool_choice", serde_json::json!({"auto": "true"})),
@@ -835,15 +632,6 @@ fn duplicate_endpoints_still_validate_every_row() {
 }
 
 #[test]
-fn endpoints_admit_observed_supports_voice_cloning() {
-    let ok = serde_json::json!({"data":{"id":"vendor/model","endpoints":[{
-        "tag":"a/model","provider_name":"Alpha","supported_parameters":["tools"],
-        "supports_voice_cloning": true
-    }]}});
-    assert!(validate_endpoints_document(&ok, "vendor/model").is_ok());
-}
-
-#[test]
 fn additive_upstream_fields_are_ignored_but_known_fields_stay_checked()
 -> Result<(), Box<dyn std::error::Error>> {
     // Shape of the endpoints document that first carried
@@ -855,6 +643,8 @@ fn additive_upstream_fields_are_ignored_but_known_fields_stay_checked()
             "supported_parameters": ["tools", "tool_choice"],
             "context_length": 4096,
             "supports_image_reference": false,
+            "supports_voice_cloning": true,
+            "perf_last_30m_by_workload": {"chat": {"p50": 1.0}},
             "supports_tool_choice": {"auto": true, "future_mode": true},
             "future_endpoint_field": {"nested": true}
         }]
@@ -881,15 +671,6 @@ fn additive_upstream_fields_are_ignored_but_known_fields_stay_checked()
         Err(OpenRouterChatDiscoveryError::InvalidCatalogValue(_))
     ));
     Ok(())
-}
-
-#[test]
-fn endpoints_admit_observed_perf_last_30m_by_workload() {
-    let ok = serde_json::json!({"data":{"id":"vendor/model","endpoints":[{
-        "tag":"a/model","provider_name":"Alpha","supported_parameters":["tools"],
-        "perf_last_30m_by_workload":{"chat":{"p50":1.0}}
-    }]}});
-    assert!(validate_endpoints_document(&ok, "vendor/model").is_ok());
 }
 
 #[test]

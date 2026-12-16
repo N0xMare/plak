@@ -1,18 +1,18 @@
-//! The target skeleton the OpenRouter Chat and Messages wires share: the
-//! prepared projection, the joined attempt stream, and the gateway error
-//! classification. Each wire supplies its labels, revisions and error
-//! mapping as a small [`WireProjection`] and [`AttemptWire`].
+//! Shared OpenRouter Chat and Messages preparation, delivery and error policy.
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::marker::PhantomData;
 use std::num::NonZeroU32;
-use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::Poll;
 
-use crate::exchange::attempt::{ExchangeBreak, FailureRisk, PhysicalRequestOutcome, TerminalFacts};
+use crate::exchange::attempt::{
+    ExchangeBreak, FailureRisk, PhysicalRequestOutcome, ProviderRefusal, TerminalFacts,
+};
+use crate::exchange::family::{
+    FamilyAttemptError, FamilyAttemptEventReceiver, FamilyAttemptProtocolError, FamilyWire,
+};
 use crate::transport::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
 use plakous_model::{
     CompiledProviderConfiguration, CountObservation, Digest, DigestDomain, ModelDiagnostic,
     ModelError, ModelErrorContext, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelHttpStatus,
@@ -34,7 +34,7 @@ pub(in crate::openrouter) struct GatewayExecution {
     pub(in crate::openrouter) turn_rooted: bool,
 }
 
-pub(in crate::openrouter) fn prepare_model_call<A, W, H>(
+pub(in crate::openrouter) fn prepare_model_call<W, H>(
     record: PreparedCallRecord,
     descriptor: ResolvedModelDescriptor,
     execution: GatewayExecution,
@@ -44,13 +44,8 @@ pub(in crate::openrouter) fn prepare_model_call<A, W, H>(
     diagnostics: VecDeque<ModelDiagnostic>,
 ) -> plakous_model::PreparedModelCall
 where
-    W: crate::exchange::family::FamilyWire + Unpin,
+    W: GatewayWire + Unpin,
     H: crate::exchange::family::FamilyHttpHooks<W>,
-    A: AttemptWire<
-            Response = crate::exchange::family::FamilyAttemptResponse<W>,
-            AttemptError = crate::exchange::family::FamilyAttemptError<W>,
-            ProtocolError = crate::exchange::family::FamilyAttemptProtocolError<W>,
-        > + 'static,
 {
     use crate::exchange::family::{FamilyAttempt, FamilyHttpAttemptService, call_family_operation};
     plakous_model::PreparedModelCall::new(record, move |call_context| {
@@ -76,14 +71,15 @@ where
             if let Some(redispatch) = redispatch {
                 service = service.with_retry(redispatch);
             }
-            let operation =
-                Box::pin(async move { call_family_operation(&mut service, attempt).await });
-            Ok(Box::pin(JoinedStream::<A, _>::new(
-                descriptor,
-                diagnostics,
-                operation,
-                receiver,
-            )) as plakous_model::ModelStream)
+            let operation = async move {
+                call_family_operation(&mut service, attempt)
+                    .await
+                    .map(|_| ())
+            };
+            Ok(
+                Box::pin(joined_stream(descriptor, diagnostics, operation, receiver))
+                    as plakous_model::ModelStream,
+            )
         })
     })
 }
@@ -168,8 +164,53 @@ impl GatewayErrorMetadata {
     pub(in crate::openrouter) const fn status(&self) -> u16 {
         self.status
     }
-    pub(in crate::openrouter) const fn retry_after(&self) -> Option<std::time::Duration> {
-        self.retry_after
+    pub(super) fn classify<W: FamilyWire>(
+        self,
+        message: String,
+        body: &[u8],
+    ) -> FamilyAttemptProtocolError<W> {
+        let mut error = with_status(FamilyAttemptProtocolError::new(message), self.status);
+        if let Some(advice) = self.retry_after.and_then(retry_delay) {
+            error = error.with_retry_after(advice);
+        }
+        if body_reports_context_overflow(body) {
+            error = error.with_context_overflow();
+        }
+        error
+    }
+}
+
+// A status named in the accepted stream carries the same refusal as an HTTP head.
+pub(super) fn with_status<W: FamilyWire>(
+    mut error: FamilyAttemptProtocolError<W>,
+    status: u16,
+) -> FamilyAttemptProtocolError<W> {
+    if let Ok(status) = ModelHttpStatus::new(status) {
+        error = error.with_http_status(status);
+    }
+    if let Some(refusal) = ProviderRefusal::from_http_status(status) {
+        error = error.with_refusal(refusal);
+    }
+    error
+}
+
+pub(super) fn transport_failure<W: FamilyWire>(
+    failure: crate::transport::Failure,
+) -> FamilyAttemptProtocolError<W> {
+    let cause = crate::exchange::network_failure(failure).map_or_else(
+        || "network exchange failed".to_owned(),
+        |cause| cause.to_string(),
+    );
+    let error = FamilyAttemptProtocolError::new(format!(
+        "OpenRouter {} transport failed: {cause}",
+        W::NAME
+    ))
+    .with_detail(failure.to_string());
+    match failure.kind() {
+        crate::transport::ErrorKind::DeadlineExceeded => {
+            error.with_refusal(ProviderRefusal::Deadline)
+        }
+        _ => error,
     }
 }
 
@@ -183,19 +224,17 @@ pub(in crate::openrouter) fn retry_delay(
     plakous_model::ModelRetryDelay::from_millis(millis).ok()
 }
 
-pub(in crate::openrouter) fn classify_response_head<W: crate::exchange::family::FamilyWire>(
+pub(in crate::openrouter) fn classify_response_head<W: FamilyWire>(
     response: &crate::exchange::family::Response,
     request_id: impl FnOnce() -> Result<
         Option<plakous_model::ModelProviderRequestId>,
-        crate::exchange::family::FamilyAttemptProtocolError<W>,
+        FamilyAttemptProtocolError<W>,
     >,
 ) -> Result<
     crate::exchange::family::FamilyHttpResponseHead<GatewayErrorMetadata>,
-    crate::exchange::family::FamilyAttemptProtocolError<W>,
+    FamilyAttemptProtocolError<W>,
 > {
-    use crate::exchange::family::{
-        FamilyAttemptProtocolError, FamilyHttpErrorHead, FamilyHttpResponseHead,
-    };
+    use crate::exchange::family::{FamilyHttpErrorHead, FamilyHttpResponseHead};
     let status = response.status();
     if status != StatusCode::OK {
         return Ok(FamilyHttpResponseHead::Error(FamilyHttpErrorHead {
@@ -241,7 +280,7 @@ pub(in crate::openrouter) struct WireProjection {
 }
 
 impl WireProjection {
-    pub(in crate::openrouter) fn prepare_http<W: crate::exchange::family::FamilyWire>(
+    pub(in crate::openrouter) fn prepare_http<W: FamilyWire>(
         target: Digest,
         plan: &ValidatedRequestPlan,
         operation: Digest,
@@ -404,143 +443,156 @@ pub(in crate::openrouter) fn rejection(
     ModelPreparationError::rejected(kind, message)
 }
 
-/// One wire's attempt: its response and errors, and how they become model
-/// errors.
-pub(in crate::openrouter) trait AttemptWire {
-    type Response;
-    type AttemptError;
-    type ProtocolError;
-
-    fn model_error(descriptor: &ResolvedModelDescriptor, error: &Self::AttemptError) -> ModelError;
-
+pub(super) trait GatewayWire: FamilyWire {
+    const INITIAL_401_IS_AUTH: bool;
     fn observation_error(
         descriptor: &ResolvedModelDescriptor,
-        error: &Self::ProtocolError,
+        error: &FamilyAttemptProtocolError<Self>,
     ) -> ModelError;
 }
 
-pub(in crate::openrouter) type WireOperation<W> = Pin<
-    Box<
-        dyn Future<Output = Result<<W as AttemptWire>::Response, <W as AttemptWire>::AttemptError>>
-            + Send,
-    >,
->;
-
-/// The model stream of one attempt: diagnostics known before dispatch, then
-/// the attempt's events, then its joined terminal.
-pub(in crate::openrouter) struct JoinedStream<W: AttemptWire, R> {
-    descriptor: ResolvedModelDescriptor,
-    pre_dispatch_diagnostics: VecDeque<ModelDiagnostic>,
-    operation: WireOperation<W>,
-    receiver: R,
-    operation_done: bool,
-    finished: bool,
-    terminal_error: Option<ModelError>,
-    observation_error: Option<W::ProtocolError>,
-    wire: PhantomData<fn() -> W>,
-}
-
-impl<W: AttemptWire, R> JoinedStream<W, R> {
-    pub(in crate::openrouter) fn new(
-        descriptor: ResolvedModelDescriptor,
-        pre_dispatch_diagnostics: VecDeque<ModelDiagnostic>,
-        operation: WireOperation<W>,
-        receiver: R,
-    ) -> Self {
-        Self {
+impl GatewayWire for crate::families::chat_completions::ChatWire {
+    const INITIAL_401_IS_AUTH: bool = true;
+    fn observation_error(
+        descriptor: &ResolvedModelDescriptor,
+        error: &FamilyAttemptProtocolError<Self>,
+    ) -> ModelError {
+        let facts = error.terminal_facts();
+        operation_error(
             descriptor,
-            pre_dispatch_diagnostics,
-            operation,
-            receiver,
-            operation_done: false,
-            finished: false,
-            terminal_error: None,
-            observation_error: None,
-            wire: PhantomData,
-        }
+            protocol_kind(error, facts),
+            facts,
+            error.http_status(),
+            format!("OpenRouter Chat protocol failed: {error}"),
+        )
     }
 }
 
-impl<W, R> Stream for JoinedStream<W, R>
-where
-    W: AttemptWire,
-    W::ProtocolError: Unpin,
-    R: Stream<Item = Result<ModelEvent, W::ProtocolError>> + Unpin,
-{
-    type Item = Result<ModelEvent, ModelError>;
+impl GatewayWire for crate::families::messages::MessagesWire {
+    const INITIAL_401_IS_AUTH: bool = false;
+    fn observation_error(
+        _: &ResolvedModelDescriptor,
+        error: &FamilyAttemptProtocolError<Self>,
+    ) -> ModelError {
+        let kind = match error.exchange_break() {
+            ExchangeBreak::Transport => ModelErrorKind::Transport,
+            ExchangeBreak::Protocol => ModelErrorKind::Protocol,
+        };
+        ModelError::new(
+            kind,
+            format!("OpenRouter Messages protocol failed: {error}"),
+        )
+    }
+}
 
-    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.finished {
+pub(super) fn joined_stream<W: GatewayWire>(
+    descriptor: ResolvedModelDescriptor,
+    mut diagnostics: VecDeque<ModelDiagnostic>,
+    operation: impl Future<Output = Result<(), FamilyAttemptError<W>>>,
+    mut receiver: FamilyAttemptEventReceiver<W>,
+) -> impl Stream<Item = Result<ModelEvent, ModelError>> {
+    let mut operation = Box::pin(operation);
+    let mut observation_error = None;
+    let mut terminal = Poll::Pending;
+    let mut finished = false;
+    futures_util::stream::poll_fn(move |cx| {
+        if finished {
             return Poll::Ready(None);
         }
-        if let Some(diagnostic) = self.pre_dispatch_diagnostics.pop_front() {
+        if let Some(diagnostic) = diagnostics.pop_front() {
             return Poll::Ready(Some(Ok(ModelEvent::Diagnostic(diagnostic))));
         }
-        match Pin::new(&mut self.receiver).poll_next(context) {
-            Poll::Ready(Some(Ok(event))) => return Poll::Ready(Some(Ok(event))),
-            Poll::Ready(Some(Err(error))) => self.observation_error = Some(error),
-            Poll::Ready(None) | Poll::Pending => {}
-        }
-        if !self.operation_done {
-            match self.operation.as_mut().poll(context) {
-                Poll::Pending => {}
-                Poll::Ready(result) => {
-                    self.operation_done = true;
-                    self.terminal_error = result
-                        .err()
-                        .map(|error| W::model_error(&self.descriptor, &error));
+        // Polling the operation can enqueue a prefix and its error together.
+        // Drain both before publishing the operation's fact-bearing terminal.
+        for after_poll in [false, true] {
+            while let Poll::Ready(Some(event)) = receiver.poll_next_unpin(cx) {
+                match event {
+                    Ok(event) => return Poll::Ready(Some(Ok(event))),
+                    Err(error) => observation_error = Some(error),
                 }
             }
-        }
-        // Polling the operation can enqueue a successful prefix and its error
-        // together. Drain that prefix before publishing the joined terminal.
-        loop {
-            match Pin::new(&mut self.receiver).poll_next(context) {
-                Poll::Ready(Some(Ok(event))) => return Poll::Ready(Some(Ok(event))),
-                Poll::Ready(Some(Err(error))) => self.observation_error = Some(error),
-                Poll::Ready(None) | Poll::Pending => break,
+            if terminal.is_ready() || after_poll {
+                break;
             }
+            terminal = operation.as_mut().poll(cx);
         }
-        if !self.operation_done {
+        let Poll::Ready(result) = &terminal else {
             return Poll::Pending;
-        }
-        self.finished = true;
-        let error = self.terminal_error.take().or_else(|| {
-            self.observation_error
-                .take()
-                .map(|error| W::observation_error(&self.descriptor, &error))
-        });
+        };
+        finished = true;
+        let error = match result {
+            Err(error) => Some(model_error(&descriptor, error)),
+            Ok(()) => observation_error
+                .as_ref()
+                .map(|error| W::observation_error(&descriptor, error)),
+        };
         Poll::Ready(error.map(Err))
-    }
+    })
 }
 
-/// Classifies a failure the provider did not name.
-///
-/// Only a possible hosted effect leaves the outcome unknown. A break after
-/// acceptance without one is a definite failure of its own kind: the partial
-/// output is discarded with the turn and nothing replays it.
-pub(in crate::openrouter) fn inferred_failure_kind(
+// OpenRouter commits HTTP 200 before upstream refusals. Acceptance alone
+// creates duplicate billing risk, not an unknown hosted effect.
+fn protocol_kind<W: FamilyWire>(
+    error: &FamilyAttemptProtocolError<W>,
     facts: Option<TerminalFacts>,
-    exchange_break: ExchangeBreak,
 ) -> ModelErrorKind {
-    if facts.map(TerminalFacts::failure_risk) == Some(FailureRisk::HostedEffect) {
+    if facts.is_some_and(TerminalFacts::hosted_effects_possible) {
         return ModelErrorKind::OutcomeUnknown;
     }
-    match exchange_break {
-        ExchangeBreak::Transport => ModelErrorKind::Transport,
-        ExchangeBreak::Protocol => ModelErrorKind::Protocol,
+    match error.refusal() {
+        _ if error.usage_limit() => ModelErrorKind::QuotaExceeded,
+        _ if error.context_overflow() => ModelErrorKind::ContextLimit,
+        Some(ProviderRefusal::RateLimit) => ModelErrorKind::RateLimited,
+        Some(ProviderRefusal::Overloaded) => ModelErrorKind::Unavailable,
+        Some(ProviderRefusal::Deadline) => ModelErrorKind::Timeout,
+        None => match error.exchange_break() {
+            ExchangeBreak::Transport => ModelErrorKind::Transport,
+            ExchangeBreak::Protocol => ModelErrorKind::Protocol,
+        },
     }
 }
 
-/// Builds a gateway operation error whose retryability states the risk its
-/// facts leave behind, so no caller mistakes a post-acceptance failure for a
-/// replayable one. The HTTP status the provider named, before the stream or
-/// inside it, rides on the typed context.
-pub(in crate::openrouter) fn operation_error(
+pub(super) fn model_error<W: GatewayWire>(
+    descriptor: &ResolvedModelDescriptor,
+    error: &FamilyAttemptError<W>,
+) -> ModelError {
+    let facts = error.facts();
+    let kind = match error {
+        FamilyAttemptError::Cancelled { .. } => ModelErrorKind::Cancelled,
+        FamilyAttemptError::Unavailable => ModelErrorKind::Unavailable,
+        _ if W::INITIAL_401_IS_AUTH
+            && error.http_status().map(ModelHttpStatus::get) == Some(401)
+            && facts.is_some_and(|facts| facts.failure_risk() == FailureRisk::None) =>
+        {
+            ModelErrorKind::Authentication
+        }
+        FamilyAttemptError::Protocol { source, .. } => protocol_kind(source, facts),
+        _ if facts.is_some_and(TerminalFacts::hosted_effects_possible) => {
+            ModelErrorKind::OutcomeUnknown
+        }
+        _ => ModelErrorKind::Protocol,
+    };
+    let model_error = operation_error(
+        descriptor,
+        kind,
+        facts,
+        error.http_status(),
+        format!("OpenRouter {} operation failed: {error}", W::NAME),
+    )
+    .with_attempt_summary(facts.map_or_else(String::new, |facts| facts.summary().to_string()));
+    if let FamilyAttemptError::Protocol { source, .. } = error
+        && let Some(detail) = source.detail()
+    {
+        return model_error.with_source(detail);
+    }
+    model_error
+}
+
+fn operation_error(
     descriptor: &ResolvedModelDescriptor,
     kind: ModelErrorKind,
     facts: Option<TerminalFacts>,
-    http_status: Option<u16>,
+    http_status: Option<ModelHttpStatus>,
     message: String,
 ) -> ModelError {
     let retryability = match (kind, facts.map(TerminalFacts::failure_risk)) {
@@ -561,63 +613,12 @@ pub(in crate::openrouter) fn operation_error(
         ModelErrorPhase::Terminal,
         retryability,
     )
-    .map(
-        |context| match http_status.and_then(|status| ModelHttpStatus::new(status).ok()) {
-            Some(status) => context.with_http_status(status),
-            None => context,
-        },
-    )
+    .map(|context| match http_status {
+        Some(status) => context.with_http_status(status),
+        None => context,
+    })
     .and_then(|context| ModelError::contextual(kind, message.clone(), context))
     .unwrap_or_else(|_| ModelError::new(kind, message))
-}
-
-/// Reads a refusal the provider named as the definite outcome it is.
-///
-/// No hosted effect ran and the provider said why it did no work, so there is
-/// nothing to reconcile and nothing to recover: no response was committed and
-/// the canonical history is untouched. Acceptance does not change that, and on
-/// this route it especially does not — `OpenRouter` commits HTTP 200 at
-/// acceptance and then reports upstream failures inside the stream, so every
-/// in-band refusal is post-acceptance by construction.
-///
-/// Visible output does not change it either. The live shape had a chunk stream
-/// before the `520` arrived; that text is discarded with the turn and creates
-/// no state anything could fail to reconcile. Only a hosted effect does.
-///
-/// `None` means this failure names no refusal, and the caller's own reading
-/// stands.
-pub(in crate::openrouter) fn named_refusal_kind(
-    refusal: Option<crate::exchange::attempt::ProviderRefusal>,
-    facts: Option<TerminalFacts>,
-) -> Option<ModelErrorKind> {
-    if facts.is_some_and(TerminalFacts::hosted_effects_possible) {
-        return None;
-    }
-    match refusal? {
-        crate::exchange::attempt::ProviderRefusal::RateLimit => Some(ModelErrorKind::RateLimited),
-        crate::exchange::attempt::ProviderRefusal::Overloaded => Some(ModelErrorKind::Unavailable),
-        crate::exchange::attempt::ProviderRefusal::Deadline => Some(ModelErrorKind::Timeout),
-    }
-}
-
-/// Exhausted entitlement is terminal unless hosted effects make the outcome unknown.
-pub(in crate::openrouter) fn usage_limit_kind(
-    usage_limit: bool,
-    facts: Option<TerminalFacts>,
-) -> Option<ModelErrorKind> {
-    (usage_limit && !facts.is_some_and(TerminalFacts::hosted_effects_possible))
-        .then_some(ModelErrorKind::QuotaExceeded)
-}
-
-/// A rejection of the input as over the model's window is its own kind: no
-/// inference ran, and the runtime answers it by compacting and sending a new,
-/// smaller request rather than by retrying this one.
-pub(in crate::openrouter) fn context_overflow_kind(
-    context_overflow: bool,
-    facts: Option<TerminalFacts>,
-) -> Option<ModelErrorKind> {
-    (context_overflow && !facts.is_some_and(TerminalFacts::hosted_effects_possible))
-        .then_some(ModelErrorKind::ContextLimit)
 }
 
 /// Whether an OpenRouter error body names a context-window overflow, in its
@@ -660,11 +661,14 @@ pub(in crate::openrouter) fn post_send_status_outcome(
     }
 }
 
-/// The route's truthful attribution headers, when it has attribution.
-pub(in crate::openrouter) fn insert_attribution(
+pub(super) fn stream_headers(
     identity: &OpenRouterChatRouteIdentity,
-    headers: &mut HeaderMap,
-) {
+    authorization: HeaderValue,
+) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    headers.insert("authorization", authorization);
     if let Some(attribution) = identity.attribution() {
         headers.insert(
             HeaderName::from_static("http-referer"),
@@ -679,6 +683,7 @@ pub(in crate::openrouter) fn insert_attribution(
             HeaderValue::from_static(crate::openrouter::OpenRouterAttribution::CATEGORY),
         );
     }
+    headers
 }
 
 #[cfg(test)]

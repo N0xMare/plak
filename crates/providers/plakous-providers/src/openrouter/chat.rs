@@ -5,26 +5,25 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::exchange::attempt::FailureRisk;
 use crate::exchange::family::{Client, Response};
 use crate::families::chat_completions::{
-    ChatAttempt, ChatAttemptError, ChatAttemptProtocolError, ChatDisabledReasoningWire,
-    ChatHttpHooks, ChatHttpResponseHead, ChatHttpSafety, ChatOutputLimitField,
-    ChatPhysicalRequestBinding, ChatReasoningReplay, ChatRequestPolicy, ChatRouterPolicy,
-    ChatStreamError, ChatStreamExtensions, ChatStreamLimits, PreparedChatHttpOperation,
+    ChatAttempt, ChatAttemptProtocolError, ChatDisabledReasoningWire, ChatHttpHooks,
+    ChatHttpResponseHead, ChatHttpSafety, ChatOutputLimitField, ChatPhysicalRequestBinding,
+    ChatReasoningReplay, ChatRequestPolicy, ChatRouterPolicy, ChatStreamError,
+    ChatStreamExtensions, ChatStreamLimits, ChatWire, PreparedChatHttpOperation,
     PreparedChatStreamBinding, ReasoningAliasPolicy, lower_request,
 };
 use crate::transport::{
-    Failure as HttpFailure, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request,
-    SensitiveBytes, sensitive_header_value,
+    Failure as HttpFailure, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
+    sensitive_header_value,
 };
 use plakous_model::{
     CapabilityConstraints, CapabilitySet, CapacityRule, Clock, CompiledProviderConfiguration,
     ConfiguredLanguageModel, ContextContract, ContextContractError, ContextEvidenceClass,
     CredentialSelectionId, Digest, DigestDomain, FactProvenance, FactSource, FamilyPolicyEnvelope,
-    FeatureSupport, LanguageModel, ModelAdapterProfileId, ModelError, ModelErrorKind,
-    ModelFamilyId, ModelId, ModelImplementationIdentity, ModelPreparationContext,
-    ModelPreparationError, ModelPreparationErrorKind, NamespaceId, PreparedModelCall, ProtocolId,
+    FeatureSupport, LanguageModel, ModelAdapterProfileId, ModelFamilyId, ModelId,
+    ModelImplementationIdentity, ModelPreparationContext, ModelPreparationError,
+    ModelPreparationErrorKind, NamespaceId, PreparedModelCall, ProtocolId,
     ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
     ProviderRouteSelection, ProviderSemanticEvidence, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, RuntimeModelAuthority, RuntimeModelAuthorityError,
@@ -34,11 +33,7 @@ use plakous_model::{
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::openrouter::wire::{
-    AttemptWire, WireProjection, body_reports_context_overflow, context_overflow_kind,
-    inferred_failure_kind, insert_attribution, named_refusal_kind, operation_error, rejection,
-    usage_limit_kind,
-};
+use crate::openrouter::wire::{self, WireProjection, rejection};
 use crate::openrouter::{
     OpenRouterChatRoute, OpenRouterKeyGeneration, OpenRouterRetentionPolicy,
     OpenRouterRoutingPolicy,
@@ -554,7 +549,7 @@ impl OpenRouterChatTarget {
             return Err(OpenRouterChatBuildError::StaleEvidence);
         }
         let grant = self.route.current_credential_generation_grant()?;
-        crate::openrouter::wire::runtime_authority(
+        wire::runtime_authority(
             &self.descriptor,
             self.route.identity(),
             &grant,
@@ -573,7 +568,7 @@ fn openrouter_chat_dialect_capabilities(
         Timestamp::new(OPENROUTER_CHAT_REVIEWED_AT, 0)?,
         None,
     );
-    Ok(crate::openrouter::wire::gateway_capabilities(
+    Ok(wire::gateway_capabilities(
         evidence,
         provenance,
         "reviewed OpenRouter Chat Completions streaming, client function tools, and reasoning grammar; dynamic endpoint facts remain separate prerequisites",
@@ -770,7 +765,7 @@ impl OpenRouterChatLanguageModel {
         client: Client,
         config: OpenRouterChatHttpConfig,
     ) -> Result<Self, OpenRouterChatBuildError> {
-        if !crate::openrouter::wire::valid_transport_bounds(
+        if !wire::valid_transport_bounds(
             config.operation_timeout,
             config.event_channel_capacity,
             config.maximum_error_body_bytes,
@@ -780,7 +775,7 @@ impl OpenRouterChatLanguageModel {
         if matches!(
             target.routing(),
             OpenRouterChatRoutingPolicy::GatewayManaged
-        ) && !gateway_retention_is_explicit(target.route.identity().retention_policy())
+        ) && target.route.identity().retention_policy().is_none()
         {
             return Err(OpenRouterChatBuildError::MissingRetentionPolicy);
         }
@@ -979,7 +974,7 @@ impl LanguageModel for OpenRouterChatLanguageModel {
             self.config.stream_limits,
         )
         .with_extensions(ChatStreamExtensions::OpenRouterV1);
-        let operation = WireProjection::prepare_http::<crate::families::chat_completions::ChatWire>(
+        let operation = WireProjection::prepare_http::<ChatWire>(
             self.target.target_identity(),
             &plan,
             lowered.operation_digest(),
@@ -998,7 +993,7 @@ impl LanguageModel for OpenRouterChatLanguageModel {
                 "OpenRouter Chat origin is invalid",
             )
         })?;
-        let execution = crate::openrouter::wire::GatewayExecution {
+        let execution = wire::GatewayExecution {
             client: self.client.clone(),
             origin,
             clock: Arc::clone(&self.clock),
@@ -1010,17 +1005,15 @@ impl LanguageModel for OpenRouterChatLanguageModel {
                 plakous_model::ModelOperationRoot::Turn(_)
             ),
         };
-        Ok(
-            crate::openrouter::wire::prepare_model_call::<ChatWire, _, _>(
-                record,
-                descriptor.clone(),
-                execution,
-                operation,
-                hooks,
-                None,
-                VecDeque::new(),
-            ),
-        )
+        Ok(wire::prepare_model_call(
+            record,
+            descriptor.clone(),
+            execution,
+            operation,
+            hooks,
+            None,
+            VecDeque::new(),
+        ))
     }
 }
 
@@ -1031,8 +1024,8 @@ struct OpenRouterChatHooks {
     generation: OpenRouterKeyGeneration,
 }
 
-impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for OpenRouterChatHooks {
-    type ErrorMetadata = crate::openrouter::wire::GatewayErrorMetadata;
+impl ChatHttpHooks<ChatWire> for OpenRouterChatHooks {
+    type ErrorMetadata = wire::GatewayErrorMetadata;
 
     fn build_request(
         &self,
@@ -1063,21 +1056,11 @@ impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for OpenRouterCh
             .map_err(|_| ChatAttemptProtocolError::new("OpenRouter Chat authentication failed"))?;
         let authorization = sensitive_header_value(key.into_header_bytes())
             .map_err(|_| ChatAttemptProtocolError::new("OpenRouter Chat authorization failed"))?;
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            HeaderName::from_static("accept"),
-            HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            HeaderName::from_static("content-type"),
-            HeaderValue::from_static("application/json"),
-        );
-        headers.insert(HeaderName::from_static("authorization"), authorization);
+        let mut headers = wire::stream_headers(self.target.route.identity(), authorization);
         headers.insert(
             HeaderName::from_static("x-openrouter-metadata"),
             HeaderValue::from_static("enabled"),
         );
-        insert_attribution(self.target.route.identity(), &mut headers);
         Request::new(
             dial_origin,
             Method::POST,
@@ -1093,20 +1076,17 @@ impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for OpenRouterCh
         &self,
         response: &Response,
     ) -> Result<ChatHttpResponseHead<Self::ErrorMetadata>, ChatAttemptProtocolError> {
-        crate::openrouter::wire::classify_response_head::<crate::families::chat_completions::ChatWire>(
-            response,
-            || {
-                let request_id = openrouter_request_id(|name| response.headers().get(name))
-                    .ok_or_else(|| {
-                        ChatAttemptProtocolError::new("OpenRouter Chat request ID is absent")
-                    })?;
-                let request_id =
-                    plakous_model::ModelProviderRequestId::new(request_id).map_err(|_| {
-                        ChatAttemptProtocolError::new("OpenRouter Chat request ID is invalid")
-                    })?;
-                Ok(Some(request_id))
-            },
-        )
+        wire::classify_response_head::<ChatWire>(response, || {
+            let request_id = openrouter_request_id(|name| response.headers().get(name))
+                .ok_or_else(|| {
+                    ChatAttemptProtocolError::new("OpenRouter Chat request ID is absent")
+                })?;
+            let request_id =
+                plakous_model::ModelProviderRequestId::new(request_id).map_err(|_| {
+                    ChatAttemptProtocolError::new("OpenRouter Chat request ID is invalid")
+                })?;
+            Ok(Some(request_id))
+        })
     }
 
     fn classify_error_response(
@@ -1125,36 +1105,14 @@ impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for OpenRouterCh
             } else {
                 "rejected"
             };
-        let error = ChatAttemptProtocolError::new(match openrouter_error_detail(body) {
+        let message = match openrouter_error_detail(body) {
             Some(detail) => format!(
                 "OpenRouter Chat HTTP {} ({disposition}): {detail}",
                 metadata.status()
             ),
             None => format!("OpenRouter Chat HTTP {} ({disposition})", metadata.status()),
-        });
-        let error = match plakous_model::ModelHttpStatus::new(metadata.status()) {
-            Ok(status) => error.with_http_status(status),
-            Err(_) => error,
         };
-        let error = match metadata
-            .retry_after()
-            .and_then(crate::openrouter::wire::retry_delay)
-        {
-            Some(advice) => error.with_retry_after(advice),
-            None => error,
-        };
-        let error = if body_reports_context_overflow(body) {
-            error.with_context_overflow()
-        } else {
-            error
-        };
-        // The status and the disposition above are diagnostic text. Carry the
-        // classification itself forward so nothing upstream has to parse a
-        // message to learn what the provider said.
-        match crate::exchange::attempt::ProviderRefusal::from_http_status(metadata.status()) {
-            Some(refusal) => error.with_refusal(refusal),
-            None => error,
-        }
+        metadata.classify(message, body)
     }
 
     fn classify_transport_failure(
@@ -1162,17 +1120,7 @@ impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for OpenRouterCh
         failure: HttpFailure,
         _request_id: Option<&str>,
     ) -> ChatAttemptProtocolError {
-        let cause = crate::exchange::network_failure(failure).map_or_else(
-            || "network exchange failed".to_owned(),
-            |cause| cause.to_string(),
-        );
-        let error =
-            ChatAttemptProtocolError::new(format!("OpenRouter Chat transport failed: {cause}"))
-                .with_detail(failure.to_string());
-        match transport_refusal(failure) {
-            Some(refusal) => error.with_refusal(refusal),
-            None => error,
-        }
+        wire::transport_failure(failure)
     }
 
     fn cancellation_error(&self) -> ChatAttemptProtocolError {
@@ -1190,36 +1138,11 @@ impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for OpenRouterCh
             }
             None => format!("OpenRouter Chat stream validation failed: {error}"),
         });
-        // OpenRouter commits HTTP 200 at acceptance and reports an upstream
-        // failure inside the stream, carrying the status it would have sent had
-        // it failed earlier. That is the provider naming its own refusal, and
-        // it reads the same whether it arrived before the stream or inside it.
-        let Some(status) = error.http_status() else {
-            return protocol;
-        };
-        let protocol = match plakous_model::ModelHttpStatus::new(status) {
-            Ok(status) => protocol.with_http_status(status),
-            Err(_) => protocol,
-        };
-        match crate::exchange::attempt::ProviderRefusal::from_http_status(status) {
-            Some(refusal) => protocol.with_refusal(refusal),
+        match error.http_status() {
+            Some(status) => wire::with_status(protocol, status),
             None => protocol,
         }
     }
-}
-
-/// The refusal a physical transport failure names, when it names one.
-///
-/// A deadline is the one transport outcome the client itself decided: it stopped
-/// waiting. That is a definite end to this attempt, and saying so is what keeps
-/// a post-acceptance timeout from escalating as an unknown outcome. Every other
-/// transport failure leaves the question open and is deliberately unnamed here.
-fn transport_refusal(failure: HttpFailure) -> Option<crate::exchange::attempt::ProviderRefusal> {
-    matches!(
-        failure.kind(),
-        crate::transport::ErrorKind::DeadlineExceeded
-    )
-    .then_some(crate::exchange::attempt::ProviderRefusal::Deadline)
 }
 
 fn openrouter_request_id<'a>(
@@ -1230,26 +1153,6 @@ fn openrouter_request_id<'a>(
         .find_map(|name| get(&HeaderName::from_static(name)).and_then(|value| value.to_str().ok()))
 }
 
-/// The Chat wire of the shared OpenRouter target skeleton.
-enum ChatWire {}
-
-impl AttemptWire for ChatWire {
-    type Response = crate::families::chat_completions::ChatAttemptResponse;
-    type AttemptError = ChatAttemptError;
-    type ProtocolError = ChatAttemptProtocolError;
-
-    fn model_error(descriptor: &ResolvedModelDescriptor, error: &ChatAttemptError) -> ModelError {
-        chat_model_error(descriptor, error)
-    }
-
-    fn observation_error(
-        descriptor: &ResolvedModelDescriptor,
-        error: &ChatAttemptProtocolError,
-    ) -> ModelError {
-        chat_observation_error(descriptor, error)
-    }
-}
-
 const OPENROUTER_CHAT_WIRE: WireProjection = WireProjection {
     label: "Chat",
     wire_domain: b"plakous-openrouter/chat-wire-v1",
@@ -1258,60 +1161,6 @@ const OPENROUTER_CHAT_WIRE: WireProjection = WireProjection {
     projection_revision: OPENROUTER_CHAT_PROJECTION_REVISION,
     accounting_revision: OPENROUTER_CHAT_ACCOUNTING_REVISION,
 };
-
-fn chat_observation_error(
-    descriptor: &ResolvedModelDescriptor,
-    error: &ChatAttemptProtocolError,
-) -> ModelError {
-    let facts = error.terminal_facts();
-    let kind = usage_limit_kind(error.usage_limit(), facts)
-        .or_else(|| context_overflow_kind(error.context_overflow(), facts))
-        .or_else(|| named_refusal_kind(error.refusal(), facts))
-        .unwrap_or_else(|| inferred_failure_kind(facts, error.exchange_break()));
-    operation_error(
-        descriptor,
-        kind,
-        facts,
-        error.http_status().map(plakous_model::ModelHttpStatus::get),
-        format!("OpenRouter Chat protocol failed: {error}"),
-    )
-}
-
-fn gateway_retention_is_explicit(retention: Option<OpenRouterRetentionPolicy>) -> bool {
-    retention.is_some()
-}
-
-fn chat_model_error(descriptor: &ResolvedModelDescriptor, error: &ChatAttemptError) -> ModelError {
-    let facts = error.facts();
-    let named = usage_limit_kind(error.usage_limit(), facts)
-        .or_else(|| context_overflow_kind(error.context_overflow(), facts))
-        .or_else(|| named_refusal_kind(error.provider_refusal(), facts));
-    let kind = match error {
-        ChatAttemptError::Cancelled { .. } => ModelErrorKind::Cancelled,
-        ChatAttemptError::Unavailable => ModelErrorKind::Unavailable,
-        _ if error.http_status().map(plakous_model::ModelHttpStatus::get) == Some(401)
-            && facts.is_some_and(|facts| facts.failure_risk() == FailureRisk::None) =>
-        {
-            ModelErrorKind::Authentication
-        }
-        _ => named.unwrap_or_else(|| inferred_failure_kind(facts, error.exchange_break())),
-    };
-    let model_error = operation_error(
-        descriptor,
-        kind,
-        facts,
-        error.http_status().map(plakous_model::ModelHttpStatus::get),
-        format!("OpenRouter Chat operation failed: {error}"),
-    )
-    .with_attempt_summary(facts.map_or_else(String::new, |facts| facts.summary().to_string()));
-    match error {
-        ChatAttemptError::Protocol { source, .. } => source.detail().map_or_else(
-            || model_error.clone(),
-            |detail| model_error.clone().with_source(detail),
-        ),
-        _ => model_error,
-    }
-}
 
 fn openrouter_disabled_reasoning_wire(
     evidence: &OpenRouterChatModelEvidence,
@@ -1389,7 +1238,7 @@ fn compile_chat_configuration(
     .map_err(|_| OpenRouterChatBuildError::Identity)?;
     let family_policy =
         FamilyPolicyEnvelope::new(family, 1, 1, OPENROUTER_CHAT_DIALECT_REVISION, policy_bytes)?;
-    crate::openrouter::wire::compile_configuration(
+    wire::compile_configuration(
         selected,
         descriptor,
         implementation,

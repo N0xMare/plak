@@ -10,22 +10,22 @@ use std::time::Duration;
 use crate::exchange::attempt::PhysicalRequestBinding;
 use crate::exchange::family::{Client, Response};
 use crate::families::messages::{
-    MessagesAttempt, MessagesAttemptError, MessagesAttemptProtocolError, MessagesHttpHooks,
-    MessagesHttpResponseHead, MessagesHttpSafety, MessagesRequestErrorKind, MessagesRequestPolicy,
-    MessagesRouterPolicy, MessagesStreamDialectHooks, MessagesStreamError,
-    MessagesStreamExtensions, PreparedMessagesHttpOperation, PreparedMessagesStreamBinding,
-    ToolOwnership, lower_request_with_active_artifact,
+    MessagesAttempt, MessagesAttemptProtocolError, MessagesHttpHooks, MessagesHttpResponseHead,
+    MessagesHttpSafety, MessagesRequestErrorKind, MessagesRequestPolicy, MessagesRouterPolicy,
+    MessagesStreamDialectHooks, MessagesStreamError, MessagesStreamExtensions, MessagesWire,
+    PreparedMessagesHttpOperation, PreparedMessagesStreamBinding, ToolOwnership,
+    lower_request_with_active_artifact,
 };
 use crate::transport::{
-    Failure as HttpFailure, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request,
-    SensitiveBytes, sensitive_header_value,
+    Failure as HttpFailure, HeaderName, Method, Origin, Request, SensitiveBytes,
+    sensitive_header_value,
 };
 use plakous_model::{
     CapabilitySet, Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, ContextContract,
     ContextEvidenceClass, CredentialSelectionId, Digest, DigestDomain, FactProvenance, FactSource,
-    FamilyPolicyEnvelope, LanguageModel, ModelAdapterProfileId, ModelDiagnostic, ModelError,
-    ModelErrorKind, ModelFamilyId, ModelImplementationIdentity, ModelPreparationContext,
-    ModelPreparationError, ModelPreparationErrorKind, NamespaceId, PreparedModelCall, ProtocolId,
+    FamilyPolicyEnvelope, LanguageModel, ModelAdapterProfileId, ModelDiagnostic, ModelFamilyId,
+    ModelImplementationIdentity, ModelPreparationContext, ModelPreparationError,
+    ModelPreparationErrorKind, NamespaceId, PreparedModelCall, ProtocolId,
     ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
     ProviderRouteSelection, ProviderSemanticEvidence, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, RuntimeModelAuthority, RuntimeModelAuthorityError,
@@ -33,11 +33,7 @@ use plakous_model::{
 };
 use thiserror::Error;
 
-use crate::openrouter::wire::{
-    AttemptWire, WireProjection, body_reports_context_overflow, context_overflow_kind,
-    inferred_failure_kind, insert_attribution, named_refusal_kind, operation_error, rejection,
-    usage_limit_kind,
-};
+use crate::openrouter::wire::{self, WireProjection, rejection};
 use crate::openrouter::{
     OpenRouterChatModelEvidence, OpenRouterChatRoute, OpenRouterKeyGeneration,
     OpenRouterRetentionPolicy,
@@ -171,7 +167,7 @@ impl OpenRouterMessagesTarget {
             checked_at,
         )?;
         let generation = self.route.current_credential_generation_grant()?;
-        crate::openrouter::wire::runtime_authority(
+        wire::runtime_authority(
             &self.descriptor,
             self.route.identity(),
             &generation,
@@ -297,7 +293,7 @@ impl OpenRouterMessagesLanguageModel {
         client: Client,
         config: OpenRouterMessagesHttpConfig,
     ) -> Result<Self, OpenRouterMessagesBuildError> {
-        if !crate::openrouter::wire::valid_transport_bounds(
+        if !wire::valid_transport_bounds(
             config.operation_timeout,
             config.event_channel_capacity,
             config.maximum_error_body_bytes,
@@ -484,7 +480,7 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
             MessagesStreamDialectHooks::client_tools_only()
                 .with_extensions(MessagesStreamExtensions::OpenRouterV1),
         );
-        let operation = WireProjection::prepare_http::<crate::families::messages::MessagesWire>(
+        let operation = WireProjection::prepare_http::<MessagesWire>(
             self.target.target_identity(),
             &plan,
             lowered.operation_digest(),
@@ -503,7 +499,7 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
                 "OpenRouter Messages origin is invalid",
             )
         })?;
-        let execution = crate::openrouter::wire::GatewayExecution {
+        let execution = wire::GatewayExecution {
             client: self.client.clone(),
             origin,
             clock: Arc::clone(&self.clock),
@@ -515,11 +511,7 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
                 plakous_model::ModelOperationRoot::Turn(_)
             ),
         };
-        Ok(crate::openrouter::wire::prepare_model_call::<
-            MessagesWire,
-            _,
-            _,
-        >(
+        Ok(wire::prepare_model_call(
             record,
             descriptor.clone(),
             execution,
@@ -538,8 +530,8 @@ struct OpenRouterMessagesHooks {
     generation: OpenRouterKeyGeneration,
 }
 
-impl MessagesHttpHooks<crate::families::messages::MessagesWire> for OpenRouterMessagesHooks {
-    type ErrorMetadata = crate::openrouter::wire::GatewayErrorMetadata;
+impl MessagesHttpHooks<MessagesWire> for OpenRouterMessagesHooks {
+    type ErrorMetadata = wire::GatewayErrorMetadata;
 
     fn build_request(
         &self,
@@ -563,17 +555,7 @@ impl MessagesHttpHooks<crate::families::messages::MessagesWire> for OpenRouterMe
         let authorization = sensitive_header_value(key.into_header_bytes()).map_err(|_| {
             MessagesAttemptProtocolError::new("OpenRouter Messages authorization failed")
         })?;
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            HeaderName::from_static("accept"),
-            HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            HeaderName::from_static("content-type"),
-            HeaderValue::from_static("application/json"),
-        );
-        headers.insert(HeaderName::from_static("authorization"), authorization);
-        insert_attribution(self.target.route.identity(), &mut headers);
+        let headers = wire::stream_headers(self.target.route.identity(), authorization);
         Request::new(
             dial_origin,
             Method::POST,
@@ -591,16 +573,13 @@ impl MessagesHttpHooks<crate::families::messages::MessagesWire> for OpenRouterMe
         &self,
         response: &Response,
     ) -> Result<MessagesHttpResponseHead<Self::ErrorMetadata>, MessagesAttemptProtocolError> {
-        crate::openrouter::wire::classify_response_head::<crate::families::messages::MessagesWire>(
-            response,
-            || {
-                Ok(response
-                    .headers()
-                    .get(&HeaderName::from_static("x-request-id"))
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| plakous_model::ModelProviderRequestId::new(value).ok()))
-            },
-        )
+        wire::classify_response_head::<MessagesWire>(response, || {
+            Ok(response
+                .headers()
+                .get(&HeaderName::from_static("x-request-id"))
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| plakous_model::ModelProviderRequestId::new(value).ok()))
+        })
     }
 
     fn classify_error_response(
@@ -614,31 +593,11 @@ impl MessagesHttpHooks<crate::families::messages::MessagesWire> for OpenRouterMe
         } else {
             "rejected"
         };
-        let error = MessagesAttemptProtocolError::new(format!(
+        let message = format!(
             "OpenRouter Messages HTTP {} ({disposition})",
             metadata.status()
-        ));
-        let error = match plakous_model::ModelHttpStatus::new(metadata.status()) {
-            Ok(status) => error.with_http_status(status),
-            Err(_) => error,
-        };
-        let error = match metadata
-            .retry_after()
-            .and_then(crate::openrouter::wire::retry_delay)
-        {
-            Some(advice) => error.with_retry_after(advice),
-            None => error,
-        };
-        let error = if body_reports_context_overflow(body) {
-            error.with_context_overflow()
-        } else {
-            error
-        };
-        // Carry the classification, not just the number in a sentence.
-        match crate::exchange::attempt::ProviderRefusal::from_http_status(metadata.status()) {
-            Some(refusal) => error.with_refusal(refusal),
-            None => error,
-        }
+        );
+        metadata.classify(message, body)
     }
 
     fn classify_transport_failure(
@@ -646,23 +605,7 @@ impl MessagesHttpHooks<crate::families::messages::MessagesWire> for OpenRouterMe
         failure: HttpFailure,
         _request_id: Option<&str>,
     ) -> MessagesAttemptProtocolError {
-        let cause = crate::exchange::network_failure(failure).map_or_else(
-            || "network exchange failed".to_owned(),
-            |cause| cause.to_string(),
-        );
-        let error = MessagesAttemptProtocolError::new(format!(
-            "OpenRouter Messages transport failed: {cause}"
-        ))
-        .with_detail(failure.to_string());
-        // A deadline is the client's own decision to stop waiting, so this
-        // attempt is definitely over. The Chat wire says the same thing the
-        // same way; see `transport_refusal` there.
-        match failure.kind() {
-            crate::transport::ErrorKind::DeadlineExceeded => {
-                error.with_refusal(crate::families::messages::MessagesProviderRefusal::Deadline)
-            }
-            _ => error,
-        }
+        wire::transport_failure(failure)
     }
 
     fn cancellation_error(&self) -> MessagesAttemptProtocolError {
@@ -714,32 +657,6 @@ fn revalidate_messages_authority(
     Ok(())
 }
 
-/// The Messages wire of the shared OpenRouter target skeleton.
-enum MessagesWire {}
-
-impl AttemptWire for MessagesWire {
-    type Response = crate::families::messages::MessagesAttemptResponse;
-    type AttemptError = MessagesAttemptError;
-    type ProtocolError = MessagesAttemptProtocolError;
-
-    fn model_error(
-        descriptor: &ResolvedModelDescriptor,
-        error: &MessagesAttemptError,
-    ) -> ModelError {
-        messages_model_error(descriptor, error)
-    }
-
-    fn observation_error(
-        _descriptor: &ResolvedModelDescriptor,
-        error: &MessagesAttemptProtocolError,
-    ) -> ModelError {
-        ModelError::new(
-            inferred_failure_kind(None, error.exchange_break()),
-            format!("OpenRouter Messages protocol failed: {error}"),
-        )
-    }
-}
-
 const OPENROUTER_MESSAGES_WIRE: WireProjection = WireProjection {
     label: "Messages",
     wire_domain: b"plakous-openrouter/messages-wire-v1",
@@ -748,42 +665,6 @@ const OPENROUTER_MESSAGES_WIRE: WireProjection = WireProjection {
     projection_revision: PROJECTION_REVISION,
     accounting_revision: ACCOUNTING_REVISION,
 };
-
-fn messages_model_error(
-    descriptor: &ResolvedModelDescriptor,
-    error: &MessagesAttemptError,
-) -> ModelError {
-    // A refusal the provider named, on an exchange that started no hosted
-    // effect, is a definite outcome whatever acceptance says. This route commits
-    // HTTP 200 at acceptance, so classifying on acceptance alone made every
-    // post-acceptance refusal an unknown outcome and fenced the session.
-    // Streamed text that was abandoned is discarded with the turn and leaves
-    // nothing to reconcile; a hosted effect is the one thing that would.
-    let facts = error.facts();
-    let named = named_refusal_kind(error.provider_refusal(), facts);
-    let kind = match error {
-        MessagesAttemptError::Cancelled { .. } => ModelErrorKind::Cancelled,
-        MessagesAttemptError::Unavailable => ModelErrorKind::Unavailable,
-        _ => usage_limit_kind(error.usage_limit(), facts)
-            .or_else(|| context_overflow_kind(error.context_overflow(), facts))
-            .or(named)
-            .unwrap_or_else(|| inferred_failure_kind(facts, error.exchange_break())),
-    };
-    let model_error = operation_error(
-        descriptor,
-        kind,
-        facts,
-        error.http_status().map(plakous_model::ModelHttpStatus::get),
-        format!("OpenRouter Messages operation failed: {error}"),
-    )
-    .with_attempt_summary(facts.map_or_else(String::new, |facts| facts.summary().to_string()));
-    if let MessagesAttemptError::Protocol { source, .. } = error {
-        if let Some(detail) = source.detail() {
-            return model_error.with_source(detail);
-        }
-    }
-    model_error
-}
 
 fn compile_configuration(
     target: &OpenRouterMessagesTarget,
@@ -835,14 +716,8 @@ fn compile_configuration(
         ))
         .map_err(|_| OpenRouterMessagesBuildError::Identity)?,
     )?;
-    crate::openrouter::wire::compile_configuration(
-        selected,
-        descriptor,
-        implementation,
-        authority,
-        policy,
-    )
-    .map_err(OpenRouterMessagesBuildError::ProviderConfiguration)
+    wire::compile_configuration(selected, descriptor, implementation, authority, policy)
+        .map_err(OpenRouterMessagesBuildError::ProviderConfiguration)
 }
 
 fn validate_evidence(
@@ -873,7 +748,7 @@ fn messages_capabilities(
     evidence: &OpenRouterChatModelEvidence,
 ) -> Result<CapabilitySet, plakous_model::IdentityError> {
     let provenance = FactProvenance::new(FactSource::BuiltIn, Timestamp::new(0, 0)?, None);
-    Ok(crate::openrouter::wire::gateway_capabilities(
+    Ok(wire::gateway_capabilities(
         evidence,
         provenance,
         "Custom OpenRouter Messages dialect",
