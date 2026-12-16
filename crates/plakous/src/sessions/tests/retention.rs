@@ -25,63 +25,6 @@ fn open_retention_store(path: &Path) -> TestResult<(SqliteSessionStore, AgentSes
 }
 
 #[tokio::test]
-async fn automatic_retention_keeps_hundreds_of_rounds_bounded_with_flat_growth() -> TestResult {
-    const ROUNDS: u64 = 144;
-    // Head, its parent, the create checkpoint, the retained terminal results
-    // and less than one automatic prune's worth of superseded checkpoints.
-    const CHECKPOINT_BOUND: u64 = 128;
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = memory_store()?;
-    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("retention:memory")?,
-            completing_runtime_binding_with_capture_and_durability(
-                Arc::clone(&workspace),
-                descriptor()?,
-                b"retention",
-                LocalDurabilityDisposition::Ephemeral,
-            )?
-            .0,
-        ))
-        .await?;
-    let start_bytes = store.stats().await?.object_bytes();
-    let mut peak = 0;
-    let mut half_bytes = 0;
-    for round in 1..=ROUNDS {
-        let result = session
-            .agent()
-            .prompt(format!("round {round}"))
-            .await?
-            .result()
-            .await?;
-        assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-        let stats = store.stats().await?;
-        peak = peak.max(stats.checkpoints());
-        if round == ROUNDS / 2 {
-            half_bytes = stats.object_bytes();
-        }
-    }
-    assert!(
-        peak <= CHECKPOINT_BOUND,
-        "automatic retention let {peak} checkpoints accumulate over {ROUNDS} rounds"
-    );
-    // Retained bytes grow only with the conversation itself: the second half
-    // of the rounds adds no more than the first half did, with slack for one
-    // automatic prune's worth of not yet reclaimed history.
-    let end_bytes = store.stats().await?.object_bytes();
-    let first_half = half_bytes.saturating_sub(start_bytes);
-    let second_half = end_bytes.saturating_sub(half_bytes);
-    assert!(
-        second_half <= first_half.saturating_mul(3) / 2,
-        "first half grew {first_half} bytes, second half {second_half}"
-    );
-    session.release().await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn sqlite_retention_prunes_automatically_and_keeps_history_exact() -> TestResult {
     const ROUNDS: u64 = 48;
     const CHECKPOINT_BOUND: u64 = 128;

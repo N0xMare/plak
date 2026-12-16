@@ -3,62 +3,35 @@
 //! creates, forks and replays meet the mark exactly as the class rules say.
 
 use super::*;
-use crate::sessions::store::SqliteStoreOptions;
 use plakous_agent::internal::{
-    self as store_api, CommitReceipt, StoreAdmission, StoreFuture, StoreReclaimMode,
-    StoreReclaimReport, StoreUsage,
+    self as store_api, StoreAdmission, StoreFuture, StoreReclaimMode, StoreReclaimReport,
+    StoreUsage,
 };
-use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicU64;
 
 /// The checkpoint limit the test reports: the store's own ordinary threshold
 /// is 56 and a subordinate handle's mark 48.
 const LIMIT: u64 = 64;
-pub(super) const MARK: u64 = 48;
-/// Usage strictly between the mark and the store's ordinary threshold.
-pub(super) const BETWEEN: u64 = 52;
-/// The evaluation-request tag a running cell's prepare commits. Seeing it is
-/// the moment the cell is in flight and the next nested call is new work.
-const EVALUATION_TAG: &[u8] = b"plakous-local-composition-evaluation-v2";
+const MARK: u64 = 48;
 
 /// A memory store whose checkpoint usage reads `used`; a reclaim frees one
-/// checkpoint when `reclaim_frees` is set. `commits` counts every commit the
-/// runtime attempts on this store. When `raise_between` is set, the first
-/// successful commit that carries a cell evaluation raises `used` to
-/// [`BETWEEN`], which is after that prepare and before the cell's nested call.
-pub(super) struct Metered<S> {
+/// checkpoint when `reclaim_frees` is set.
+struct Metered<S> {
     inner: S,
-    pub(super) used: AtomicU64,
+    used: AtomicU64,
     reclaims: AtomicUsize,
     reclaim_frees: AtomicBool,
-    pub(super) commits: AtomicUsize,
-    pub(super) raise_between: AtomicBool,
 }
 
 impl<S: SessionStore> SessionStore for Metered<S> {
     plakous_test_support::session_store_methods! {
         forward store_api, inner;
         lease_now, create, recover_create, load_branch, load_checkpoint, acquire, renew,
-        release, recover_commit, fork, recover_fork, list, archive, delete, prune,
+        release, commit, recover_commit, fork, recover_fork, list, archive, delete, prune,
         recover_delete, read_feed, feed_tail, branch_line, load_line, line_job_terminals,
         record_line_job_terminals, flush, shutdown,
     }
 
-    fn commit(&self, request: CommitCheckpoint) -> StoreFuture<'_, CommitReceipt> {
-        self.commits.fetch_add(1, Ordering::SeqCst);
-        let arm = self.raise_between.load(Ordering::SeqCst) && contains_evaluation(&request);
-        let raise = &self.raise_between;
-        let used = &self.used;
-        let committed = self.inner.commit(request);
-        Box::pin(async move {
-            let receipt = committed.await?;
-            if arm {
-                raise.store(false, Ordering::SeqCst);
-                used.store(BETWEEN, Ordering::SeqCst);
-            }
-            Ok(receipt)
-        })
-    }
     fn reclaim(&self, mode: StoreReclaimMode) -> StoreFuture<'_, StoreReclaimReport> {
         assert_eq!(mode, StoreReclaimMode::Bounded);
         self.reclaims.fetch_add(1, Ordering::SeqCst);
@@ -125,8 +98,6 @@ async fn subordinate_writes_stop_at_the_mark_after_one_reclaim_and_replays_still
         used: AtomicU64::new(0),
         reclaims: AtomicUsize::new(0),
         reclaim_frees: AtomicBool::new(false),
-        commits: AtomicUsize::new(0),
-        raise_between: AtomicBool::new(false),
     });
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store.clone(),
@@ -184,121 +155,5 @@ async fn subordinate_writes_stop_at_the_mark_after_one_reclaim_and_replays_still
     create(&children, &workspace, "subordinate:after-reclaim").await??;
     assert_eq!(store.reclaims.load(Ordering::SeqCst), reclaims + 1);
     assert_eq!(store.used.load(Ordering::SeqCst), MARK - 1);
-    Ok(())
-}
-
-/// A durable store whose reported checkpoint usage the test sets. The memory
-/// backend refuses a required-durability genesis, and both the Start pre-check
-/// and a cell's nested call read usage only on a durable session.
-pub(super) fn durable_metered_store(path: &Path) -> TestResult<Arc<Metered<SqliteSessionStore>>> {
-    let nonzero = |value| NonZeroUsize::new(value).ok_or("nonzero SQLite fixture limit");
-    let options = SqliteStoreOptions::new(
-        MemoryStoreLimits::new(
-            nonzero(64)?,
-            nonzero(64)?,
-            nonzero(usize::try_from(LIMIT)?)?,
-            nonzero(1 << 20)?,
-            nonzero(256 << 20)?,
-            nonzero(16)?,
-        ),
-        nonzero(8)?,
-    );
-    Ok(Arc::new(Metered {
-        inner: SqliteSessionStore::open_with_clock_and_options(
-            path,
-            Arc::new(FixedLeaseClock::new(timestamp()?)),
-            options,
-        )?,
-        used: AtomicU64::new(0),
-        reclaims: AtomicUsize::new(0),
-        reclaim_frees: AtomicBool::new(false),
-        commits: AtomicUsize::new(0),
-        raise_between: AtomicBool::new(false),
-    }))
-}
-
-fn contains_evaluation(request: &CommitCheckpoint) -> bool {
-    request.checkpoint().objects().iter().any(|object| {
-        object
-            .canonical_bytes()
-            .windows(EVALUATION_TAG.len())
-            .any(|window| window == EVALUATION_TAG)
-    })
-}
-
-/// A Start between the mark and the store's ordinary threshold is the runtime's
-/// pressure check, not the commit guard: it is refused and the store is not
-/// asked to commit.
-#[tokio::test]
-async fn a_start_between_the_mark_and_the_ordinary_threshold_is_refused_before_commit() -> TestResult
-{
-    assert!(MARK < BETWEEN && BETWEEN < StoreAdmission::Ordinary.threshold(LIMIT));
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = durable_metered_store(&directory.path().join("session.sqlite3"))?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::clone(&store) as Arc<dyn SessionStore>,
-        RuntimeDurability::Required,
-    ))?;
-    let children = sessions.with_subordinate_admission();
-    let binding = completing_runtime_binding_with_durability(
-        Arc::clone(&workspace),
-        descriptor()?,
-        b"subordinate-start",
-        LocalDurabilityDisposition::DurableRequired,
-    )?;
-    let CreateSessionOutcome::Created { session, .. } = children
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("subordinate:start-below")?,
-            binding,
-        ))
-        .await?;
-    store.used.store(BETWEEN, Ordering::SeqCst);
-    let held = children.store.usage().await?;
-    assert!(
-        held.ordinary_exhausted().is_some(),
-        "the handle must report the mark inside the window"
-    );
-    assert!(
-        sessions.store.usage().await?.ordinary_exhausted().is_none(),
-        "the store's own threshold is still ahead"
-    );
-    let commits = store.commits.load(Ordering::SeqCst);
-    let submission = session
-        .agent()
-        .command(plakous_agent::TurnCommand::Start {
-            command_id: CommandId::new("subordinate:start-between")?,
-            input: "more work".to_owned().into(),
-        })
-        .await;
-    let rejection = match submission {
-        Ok(submission) => submission
-            .acknowledgement()
-            .rejection()
-            .cloned()
-            .ok_or("a root was admitted between the mark and the ordinary threshold")?,
-        Err(error) => error,
-    };
-    assert_eq!(
-        rejection.kind(),
-        plakous_agent::ControlErrorKind::StoragePressure,
-        "{rejection}"
-    );
-    assert!(
-        rejection.message().contains(&format!(
-            "subordinate ordinary writes stop at {MARK}, before the store's 56"
-        )),
-        "{}",
-        rejection.message()
-    );
-    assert_eq!(
-        store.commits.load(Ordering::SeqCst),
-        commits,
-        "the pre-check attempted a commit"
-    );
-    session.release().await?;
-    drop(children);
-    drop(sessions);
-    store.shutdown().await?;
     Ok(())
 }

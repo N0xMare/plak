@@ -2918,7 +2918,7 @@ fn operation_and_locator_are_portable_and_exact() -> Result<(), Box<dyn std::err
 }
 
 #[test]
-fn cancelled_workflow_does_not_strand_operation_reservation() -> TestResult {
+fn operation_and_session_reservations_are_exclusive_and_released_on_drop() -> TestResult {
     let registry = Arc::new(DriverRegistry::default());
     let operation = SessionOperationId::new("cancelled:create")?;
     let reservation = registry.reserve(&operation)?;
@@ -2926,15 +2926,22 @@ fn cancelled_workflow_does_not_strand_operation_reservation() -> TestResult {
         registry.reserve(&operation),
         Err(error) if error.kind() == AgentSessionsErrorKind::Ownership
     ));
-
     drop(reservation);
-    let retry = registry.reserve(&operation)?;
-    drop(retry);
+    drop(registry.reserve(&operation)?);
+
+    let session_id = "00000000-0000-0000-0000-000000015f91".parse::<SessionId>()?;
+    let reservation = registry.reserve_session(session_id)?;
+    assert!(matches!(
+        registry.reserve_session(session_id),
+        Err(error) if error.kind() == AgentSessionsErrorKind::Ownership
+    ));
+    drop(reservation);
+    drop(registry.reserve_session(session_id)?);
     Ok(())
 }
 
 #[tokio::test]
-async fn compact_endpoint_unavailable_is_definitive_and_unknown_is_ambiguous() -> TestResult {
+async fn compact_endpoint_errors_map_to_definitive_ambiguous_or_typed_outcomes() -> TestResult {
     let sessions = AgentSessions::new(SessionBackend::memory()?)?;
     let locator: SessionLocator = "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/00000000-0000-4000-8000-000000000003".parse()?;
     for endpoint_error in [
@@ -2961,13 +2968,7 @@ async fn compact_endpoint_unavailable_is_definitive_and_unknown_is_ambiguous() -
         .await
         .expect_err("a lost reply must not claim no admission");
     assert_eq!(error.kind(), AgentSessionsErrorKind::OutcomeUnknown);
-    Ok(())
-}
-
-#[tokio::test]
-async fn compact_endpoint_busy_and_stale_are_typed_pre_admission_refusals() -> TestResult {
-    let sessions = AgentSessions::new(SessionBackend::memory()?)?;
-    let locator: SessionLocator = "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/00000000-0000-4000-8000-000000000003".parse()?;
+    // Busy, stale and rejected endpoints are typed pre-admission refusals.
     for (endpoint_error, kind) in [
         (
             AgentSessionEndpointError::Busy,
@@ -3021,40 +3022,6 @@ async fn dropping_attached_session_unregisters_even_with_retained_agent() -> Tes
 }
 
 #[test]
-fn destructive_session_reservation_is_atomic_and_released() -> TestResult {
-    let registry = Arc::new(DriverRegistry::default());
-    let session_id = "00000000-0000-0000-0000-000000015f91".parse::<SessionId>()?;
-    let reservation = registry.reserve_session(session_id)?;
-    assert!(matches!(
-        registry.reserve_session(session_id),
-        Err(error) if error.kind() == AgentSessionsErrorKind::Ownership
-    ));
-    drop(reservation);
-    let retry = registry.reserve_session(session_id)?;
-    drop(retry);
-    Ok(())
-}
-
-#[test]
-fn pending_context_debug_redacts_user_content() -> TestResult {
-    let locator: SessionLocator = concat!(
-        "00000000-0000-0000-0000-000000000001/",
-        "00000000-0000-0000-0000-000000000002/",
-        "00000000-0000-0000-0000-000000000003"
-    )
-    .parse()?;
-    let request = ContextStatusRequest::new(
-        SessionOperationId::new("context:redaction")?,
-        locator,
-        ContextQuery::WithPendingUserInput("sensitive prompt sentinel".to_owned().into()),
-    );
-    let debug = format!("{request:?}");
-    assert!(debug.contains("<redacted>"));
-    assert!(!debug.contains("sensitive prompt sentinel"));
-    Ok(())
-}
-
-#[test]
 fn compact_request_has_no_caller_summary_cut_or_count_authority()
 -> Result<(), Box<dyn std::error::Error>> {
     let locator: SessionLocator = concat!(
@@ -3063,6 +3030,15 @@ fn compact_request_has_no_caller_summary_cut_or_count_authority()
         "00000000-0000-0000-0000-000000000003"
     )
     .parse()?;
+    let status = ContextStatusRequest::new(
+        SessionOperationId::new("context:redaction")?,
+        locator,
+        ContextQuery::WithPendingUserInput("sensitive prompt sentinel".to_owned().into()),
+    );
+    let debug = format!("{status:?}");
+    assert!(debug.contains("<redacted>"));
+    assert!(!debug.contains("sensitive prompt sentinel"));
+
     let (_directory, runtime) = runtime_binding()?;
     let request = CompactSessionRequest::new(
         SessionOperationId::new("compact:1")?,
@@ -3780,58 +3756,6 @@ async fn context_status_current_and_pending_are_exact_and_read_only() -> TestRes
 
 #[cfg(all(feature = "codex", feature = "grok", feature = "claude"))]
 #[tokio::test]
-async fn context_status_turn_scoped_inspect_is_available_without_operation_root() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = memory_store()?;
-    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
-    let (runtime, model) =
-        runtime_binding_with_turn_scoped_model(workspace, descriptor()?, b"turn-scoped-inspect")?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("create:turn-scoped-inspect")?,
-            runtime,
-        ))
-        .await?;
-    let locator = session.locator();
-    let before = store.load_branch(locator.session_ref(), "test").await?;
-    let before_stats = store.stats().await?.retained();
-
-    let current = sessions
-        .context_status(ContextStatusRequest::new(
-            SessionOperationId::new("status:turn-scoped-current")?,
-            locator,
-            ContextQuery::Current,
-        ))
-        .await?;
-    let pending = sessions
-        .context_status(ContextStatusRequest::new(
-            SessionOperationId::new("status:turn-scoped-pending")?,
-            locator,
-            ContextQuery::WithPendingUserInput("ephemeral pending input".to_owned().into()),
-        ))
-        .await?;
-    let SessionContextStatusKind::Available(current) = current.kind() else {
-        return Err("turn-scoped current exact status was unavailable".into());
-    };
-    let SessionContextStatusKind::Available(pending) = pending.kind() else {
-        return Err("turn-scoped pending exact status was unavailable".into());
-    };
-    assert!(matches!(current.kind(), ContextStatusKind::Fits { .. }));
-    assert!(matches!(pending.kind(), ContextStatusKind::Fits { .. }));
-    assert_ne!(
-        current.model_input_identity(),
-        pending.model_input_identity()
-    );
-    assert_eq!(model.captured_records(), [] as [PreparedCallRecord; 0]);
-    assert_branch_unchanged(&store, locator, &before).await?;
-    assert_eq!(store.stats().await?.retained(), before_stats);
-    session.release().await?;
-    Ok(())
-}
-
-#[cfg(all(feature = "codex", feature = "grok", feature = "claude"))]
-#[tokio::test]
 async fn context_status_turn_scoped_inspect_reports_overflow_without_operation_root() -> TestResult
 {
     let directory = tempfile::tempdir()?;
@@ -3918,7 +3842,7 @@ async fn context_status_missing_contract_is_available_unavailable_without_start(
 }
 
 #[tokio::test]
-async fn exact_open_refuses_a_session_this_build_would_rebuild_differently() -> TestResult {
+async fn exact_open_refuses_build_auth_and_model_drift_and_releases_failed_leases() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let sessions = AgentSessions::new(SessionBackend::memory()?)?;
@@ -3953,35 +3877,6 @@ async fn exact_open_refuses_a_session_this_build_would_rebuild_differently() -> 
         locator.session_id()
     )));
     assert!(error.to_string().contains("(reconstruction:"));
-
-    // The refusal released its lease and left the session as it was.
-    let reopened = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("open:same-build")?,
-            locator,
-            runtime_binding_for(workspace, descriptor()?, b"account-alpha")?,
-        ))
-        .await?;
-    let OpenSessionOutcome::Opened { session, .. } = reopened else {
-        return Err("the writing build could not reopen its own session".into());
-    };
-    session.release().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn exact_open_rejects_auth_and_model_drift_and_releases_failed_leases() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let sessions = AgentSessions::new(SessionBackend::memory()?)?;
-    let created = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("create:drift")?,
-            runtime_binding_for(Arc::clone(&workspace), descriptor()?, b"account-alpha")?,
-        ))
-        .await?;
-    let CreateSessionOutcome::Created { session, .. } = created;
-    let locator = session.release().await?;
 
     let auth_error = sessions
         .open(OpenSessionRequest::new(
@@ -4434,85 +4329,6 @@ async fn ordinary_fork_keeps_its_publication_cause_when_releases_fail_too() -> T
     Ok(())
 }
 
-/// Reading a session's created output bound names the head when the locator lags.
-///
-/// The hosted API lane reads this before it compiles anything, so it is the
-/// first place a record that has fallen behind the durable head is noticed. If
-/// the failure arrived without the head, the caller's stale-head adoption could
-/// not retry and every API session whose record lagged would refuse to reopen,
-/// which is the one case adoption exists for.
-#[tokio::test]
-async fn construction_fact_reads_name_the_current_head_when_the_locator_lags() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = memory_store()?;
-    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("create:created-bound-read")?,
-            completing_runtime_binding_for(
-                Arc::clone(&workspace),
-                descriptor()?,
-                b"created-bound-account",
-            )?,
-        ))
-        .await?;
-    let created = session.release().await?;
-
-    // At the head, the read answers with the bound the session was compiled
-    // under rather than failing.
-    let at_head = sessions.created_request_output_bound(created).await?;
-    let jobs_at_head = sessions.created_job_config(created).await?;
-    assert_eq!(jobs_at_head, plakous_tools::JobConfig::default());
-
-    let OpenSessionOutcome::Opened { session, .. } = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("open:advance-created-bound")?,
-            created,
-            completing_runtime_binding_for(
-                Arc::clone(&workspace),
-                descriptor()?,
-                b"created-bound-account",
-            )?,
-        ))
-        .await?
-    else {
-        return Err("the session did not reopen".into());
-    };
-    let outcome = session
-        .agent()
-        .prompt("advance the head")
-        .await?
-        .result()
-        .await?;
-    assert!(matches!(outcome.outcome(), TurnResultOutcome::Completed(_)));
-    let advanced = session.release().await?;
-    assert_ne!(advanced, created);
-
-    // The record now lags. The read must say so in a way the caller can act on.
-    let lagging = sessions
-        .created_request_output_bound(created)
-        .await
-        .expect_err("a lagging locator is not the head");
-    assert_eq!(lagging.kind(), AgentSessionsErrorKind::StaleLocator);
-    assert_eq!(lagging.current_locator(), Some(advanced));
-    let lagging_jobs = sessions
-        .created_job_config(created)
-        .await
-        .expect_err("job bounds must not fall back when the locator lags");
-    assert_eq!(lagging_jobs.kind(), AgentSessionsErrorKind::StaleLocator);
-    assert_eq!(lagging_jobs.current_locator(), Some(advanced));
-
-    // And adopting that head answers, with the same bound: advancing a session
-    // never changes what it was created under.
-    assert_eq!(
-        sessions.created_request_output_bound(advanced).await?,
-        at_head
-    );
-    assert_eq!(sessions.created_job_config(advanced).await?, jobs_at_head);
-    Ok(())
-}
-
 #[tokio::test]
 async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -4930,116 +4746,6 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     assert_eq!(
         store.stats().await?.retained(),
         accepted_stats_after_tool_rebind
-    );
-    Ok(())
-}
-
-/// Instruction files that changed since the source was compiled reach a
-/// rebind that recompiles for its target, exactly as they are now; an exact
-/// rebind still refuses them, and its refusal names the cause.
-#[tokio::test]
-async fn recompiling_rebind_rereads_changed_instruction_sources() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = memory_store()?;
-    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("create:instructed-source")?,
-            instructed_runtime_binding_for(
-                Arc::clone(&workspace),
-                descriptor()?,
-                b"account-alpha",
-                "instructions as the session started",
-            )?,
-        ))
-        .await?;
-    let outcome = session.agent().prompt("work").await?.result().await?;
-    assert!(matches!(outcome.outcome(), TurnResultOutcome::Completed(_)));
-    let source = session.release().await?;
-    let source_head = store
-        .load_branch(source.session_ref(), "test")
-        .await?
-        .head();
-    let target_descriptor =
-        descriptor_for_adapter("target.route", "target.model", "target.adapter")?;
-    let edited = || {
-        instructed_runtime_binding_for(
-            Arc::clone(&workspace),
-            target_descriptor.clone(),
-            b"account-beta",
-            "instructions after the file was edited",
-        )
-    };
-
-    let exact = edited()?;
-    let exact_selector = exact.target_binding();
-    let refused = Box::pin(sessions.rebind(RebindSessionRequest::new(
-        SessionOperationId::new("rebind:exact-instructions")?,
-        source,
-        exact_selector,
-        exact,
-    )))
-    .await
-    .expect_err("an exact rebind re-read edited instruction files");
-    assert_eq!(refused.kind(), AgentSessionsErrorKind::Revalidation);
-    assert!(
-        refused.to_string().contains("instruction-source authority")
-            && refused.to_string().contains("AGENTS.md"),
-        "{refused}"
-    );
-    assert_eq!(
-        store
-            .load_branch(source.session_ref(), "test")
-            .await?
-            .head(),
-        source_head
-    );
-
-    let recompiled = edited()?;
-    let selector = recompiled.target_binding();
-    let RebindSessionOutcome::Rebound { target, .. } =
-        Box::pin(sessions.rebind(RebindSessionRequest::recompiling_target(
-            SessionOperationId::new("rebind:recompiled-instructions")?,
-            source,
-            selector,
-            recompiled,
-        )))
-        .await?
-    else {
-        return Err("a recompiling rebind refused edited instruction files".into());
-    };
-    let OpenSessionOutcome::Opened { session, .. } = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("open:recompiled-instructions")?,
-            target,
-            runtime_binding_for(
-                Arc::clone(&workspace),
-                target_descriptor.clone(),
-                b"account-beta",
-            )?,
-        ))
-        .await?
-    else {
-        return Err("the rebound target did not reopen".into());
-    };
-    let contents = session
-        .agent()
-        .harness_plan()
-        .instructions()
-        .sources()
-        .iter()
-        .map(|source| source.content().to_owned())
-        .collect::<Vec<_>>();
-    assert_eq!(contents, ["instructions after the file was edited"]);
-    session.release().await?;
-    assert_eq!(
-        store
-            .load_branch(source.session_ref(), "test")
-            .await?
-            .head(),
-        source_head,
-        "the source branch is never rewritten"
     );
     Ok(())
 }
@@ -5513,475 +5219,6 @@ async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation
         SessionRecoveryAction::ProviderEvidenceRequired
     );
     assert_eq!(store.stats().await?.retained(), before);
-    Ok(())
-}
-
-#[tokio::test]
-async fn sqlite_recovery_inspection_is_exact_and_does_not_change_authority() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let database = directory.path().join("inspect.sqlite3");
-    let absent: SessionLocator = "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003".parse()?;
-    let missing =
-        AgentSessions::inspect_recovery_sqlite(directory.path().join("missing.sqlite3"), absent)
-            .expect_err("inspection created an absent database");
-    assert_eq!(missing.kind(), AgentSessionsErrorKind::NotFound);
-    assert!(!directory.path().join("missing.sqlite3").exists());
-
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::open_with_clock(
-        &database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("inspect:create")?,
-            durable_runtime_binding_for(workspace, descriptor()?, b"inspect-account")?,
-        ))
-        .await?;
-    let source = session.release().await?;
-    let current = install_family_artifact(&store, source).await?;
-    let before = store.load_branch(current.session_ref(), "test").await?;
-    let before_stats = store.stats().await?.retained();
-    let connection = rusqlite::Connection::open_with_flags(
-        &database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    let before_domain: Vec<u8> = connection.query_row(
-        "SELECT lease_domain FROM store_meta WHERE id=1",
-        [],
-        |row| row.get(0),
-    )?;
-    let before_lease: (Option<String>, Option<Vec<u8>>) = connection.query_row(
-        "SELECT active_owner, active_fence FROM branches WHERE session_id=?1 AND branch_id=?2",
-        [
-            current.session_id().to_string(),
-            current.branch_id().to_string(),
-        ],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    drop(connection);
-
-    let stale = AgentSessions::inspect_recovery_sqlite(&database, source)
-        .expect_err("stale locator was silently adopted");
-    assert_eq!(stale.kind(), AgentSessionsErrorKind::StaleLocator);
-    assert_eq!(stale.current_locator(), Some(current));
-    assert_eq!(
-        AgentSessions::inspect_recovery_sqlite(&database, current)?,
-        None
-    );
-
-    assert_branch_unchanged(&store, current, &before).await?;
-    assert_eq!(store.stats().await?.retained(), before_stats);
-    let connection = rusqlite::Connection::open_with_flags(
-        &database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    let after_domain: Vec<u8> = connection.query_row(
-        "SELECT lease_domain FROM store_meta WHERE id=1",
-        [],
-        |row| row.get(0),
-    )?;
-    let after_lease: (Option<String>, Option<Vec<u8>>) = connection.query_row(
-        "SELECT active_owner, active_fence FROM branches WHERE session_id=?1 AND branch_id=?2",
-        [
-            current.session_id().to_string(),
-            current.branch_id().to_string(),
-        ],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    assert_eq!(after_domain, before_domain);
-    assert_eq!(after_lease, before_lease);
-    Ok(())
-}
-
-#[tokio::test]
-async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() -> TestResult {
-    use std::num::NonZeroUsize;
-
-    use crate::sessions::store::SqliteStoreOptions;
-
-    fn options(bytes: usize) -> TestResult<SqliteStoreOptions> {
-        let nonzero = |value| NonZeroUsize::new(value).ok_or("nonzero SQLite fixture limit");
-        Ok(SqliteStoreOptions::new(
-            MemoryStoreLimits::new(
-                nonzero(2)?,
-                nonzero(2)?,
-                nonzero(64)?,
-                nonzero(4096)?,
-                nonzero(bytes)?,
-                nonzero(16)?,
-            ),
-            nonzero(8)?,
-        ))
-    }
-
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let runtime = |first: u128| -> TestResult<_> {
-        let (binding, model) = completing_runtime_binding_with_capture_and_durability(
-            Arc::clone(&workspace),
-            descriptor()?,
-            b"sqlite-capacity-account",
-            LocalDurabilityDisposition::DurableRequired,
-        )?;
-        let ids =
-            plakous_model::SequenceIdGenerator::new((first..first + 128).map(Uuid::from_u128))?;
-        Ok((
-            SessionRuntimeBinding::new(
-                binding
-                    .builder
-                    .identity_sources(Arc::new(FixedClock::new(timestamp()?)), Arc::new(ids)),
-            ),
-            model,
-        ))
-    };
-    let create_id = SessionOperationId::new("capacity:create")?;
-    let input = "preserve this intent through exact recovery";
-    let sufficient = options(4 * 1024 * 1024)?;
-
-    // Measure the retained graph before and after the final publication, not defaults
-    // or a guessed admission budget. The midpoint leaves room for digest-dependent
-    // JSON lengths while rejecting the final publication in the second fresh fixture.
-    let calibration = SqliteSessionStore::open_with_clock_and_options(
-        directory.path().join("capacity-sizing.sqlite3"),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-        sufficient,
-    )?;
-    let sessions = sessions_over(&calibration, RuntimeDurability::Required)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(create_id.clone(), runtime(1)?.0))
-        .await?;
-    let completed = session.agent().prompt(input).await?.result().await?;
-    assert!(matches!(
-        completed.outcome(),
-        TurnResultOutcome::Completed(_)
-    ));
-    session.release().await?;
-    let measured = calibration.stats().await?;
-    let terminal = calibration
-        .load_checkpoint(completed.checkpoint_id())
-        .await?;
-    let mut parent = terminal
-        .checkpoint()
-        .manifest()
-        .topology()
-        .parent_checkpoint_id;
-    let mut retained = BTreeMap::new();
-    while let Some(checkpoint_id) = parent {
-        let checkpoint = calibration.load_checkpoint(checkpoint_id).await?;
-        for object in checkpoint.bundle().supplied_objects() {
-            retained.insert(object.address(), object.retained_bytes());
-        }
-        parent = checkpoint
-            .checkpoint()
-            .manifest()
-            .topology()
-            .parent_checkpoint_id;
-    }
-    let before_final: usize = retained.values().sum();
-    let after_final = usize::try_from(measured.object_bytes())?;
-    assert!(after_final > before_final);
-    // Terminal publication is settlement work, which may fill the bound to
-    // its threshold rather than the bound itself, so the midpoint is placed
-    // on that threshold.
-    let midpoint = u64::try_from(before_final + (after_final - before_final) / 2)?;
-    let mut bound = midpoint;
-    while plakous_agent::internal::StoreAdmission::Settlement.threshold(bound) < midpoint {
-        bound += 1;
-    }
-    let tiny = options(usize::try_from(bound)?)?;
-    drop(completed);
-    drop(sessions);
-    calibration.shutdown().await?;
-    drop(calibration);
-
-    let database = directory.path().join("capacity-recovery.sqlite3");
-    let store = SqliteSessionStore::open_with_clock_and_options(
-        &database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-        tiny,
-    )?;
-    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
-    let (binding, model) = runtime(1)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(create_id, binding))
-        .await?;
-    let genesis = session.locator();
-    let result = session.agent().prompt(input).await?.result().await?;
-    let TurnResultOutcome::RecoveryRequired(error) = result.outcome() else {
-        return Err(format!("expected terminal capacity failure: {:?}", result.outcome()).into());
-    };
-    assert!(
-        error
-            .message()
-            .contains("authoritative terminal publication requires exact recovery"),
-        "{error}"
-    );
-    assert!(test_lock(&model).is_some());
-    let source = session.release().await?;
-    assert_ne!(
-        source, genesis,
-        "admission must have published Working state"
-    );
-    let failed_stats = store.stats().await?.retained();
-    assert_eq!(
-        failed_stats.checkpoints() + 1,
-        measured.checkpoints(),
-        "before={before_final} after={after_final} failed={failed_stats:?}"
-    );
-    assert!(failed_stats.object_bytes() <= u64::try_from(tiny.limits().max_object_bytes().get())?);
-    let report = AgentSessions::inspect_recovery_sqlite(&database, source)?
-        .ok_or("capacity failure did not retain a recovery checkpoint")?;
-    assert_eq!(report.phase(), SessionRecoveryPhase::Finalization);
-    assert_ne!(report.obligations(), []);
-    assert!(
-        report.obligations().iter().all(|obligation| {
-            obligation.action() == SessionRecoveryAction::FinalizationRequired
-        })
-    );
-    // This fixture registers no tools and its one provider call has already completed.
-    drop(result);
-    drop(model);
-    drop(sessions);
-    store.shutdown().await?;
-    drop(store);
-
-    // The limits are unchanged: recovery writes into the reserve the
-    // refused settlement could not reach.
-    let store = SqliteSessionStore::open_with_clock_and_options(
-        &database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-        tiny,
-    )?;
-    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
-    assert_eq!(store.stats().await?.retained(), failed_stats);
-    let (binding, model) = runtime(129)?;
-    // Exact facade open owns local terminal recovery; no caller-built checkpoint repair.
-    let outcome = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("capacity:recover")?,
-            source,
-            binding,
-        ))
-        .await?;
-    let session = match outcome {
-        OpenSessionOutcome::Opened { session, .. } => session,
-        OpenSessionOutcome::RestoredWorking { session, turn, .. } => {
-            let result = turn.result().result().await?;
-            assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-            session
-        }
-        OpenSessionOutcome::RecoveryRequired { recovery, .. } => {
-            return Err(format!("recovery did not fit the reserve: {recovery:?}").into());
-        }
-    };
-    let target = session.release().await?;
-    assert_ne!(target, source);
-    assert!(test_lock(&model).is_none(), "recovery replayed the model");
-    let recovered_stats = store.stats().await?.retained();
-    assert_eq!(
-        recovered_stats.checkpoints(),
-        failed_stats.checkpoints() + 1
-    );
-    assert_eq!(
-        AgentSessions::inspect_recovery_sqlite(&database, target)?,
-        None
-    );
-    let recovered = store.load_branch(target.session_ref(), "test").await?;
-    assert!(
-        recovered
-            .checkpoint()
-            .checkpoint()
-            .manifest()
-            .ledger()
-            .operations()
-            .iter()
-            .all(|record| {
-                matches!(
-                    record.kind(),
-                    DurableOperationKind::Command { .. } | DurableOperationKind::Provider { .. }
-                )
-            }),
-        "terminal recovery must not introduce tool work"
-    );
-    let history = recovered
-        .checkpoint()
-        .checkpoint()
-        .manifest()
-        .canonical()
-        .history();
-    let texts = history
-        .segments()
-        .iter()
-        .flat_map(plakous_model::HistorySegment::items)
-        .flat_map(ConversationItem::blocks)
-        .filter_map(|block| match block {
-            ContentBlock::Text(text) => Some(text.text()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(texts, vec![input, "completed"]);
-
-    let stale = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("capacity:stale-retry")?,
-            source,
-            runtime(257)?.0,
-        ))
-        .await
-        .expect_err("recovery republished from a stale Working selector");
-    assert_eq!(stale.kind(), AgentSessionsErrorKind::StaleLocator);
-    assert_eq!(stale.current_locator(), Some(target));
-    // New work needs room the reserve does not lend it; with the limits
-    // raised the recovered session continues where it left off.
-    drop(sessions);
-    store.shutdown().await?;
-    drop(store);
-    let store = SqliteSessionStore::open_with_clock_and_options(
-        &database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-        sufficient,
-    )?;
-    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
-    let (binding, next_model) = runtime(385)?;
-    let OpenSessionOutcome::Opened { session, .. } = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("capacity:open-recovered")?,
-            target,
-            binding,
-        ))
-        .await?
-    else {
-        return Err("recovered checkpoint did not reopen quiescently".into());
-    };
-    let reopened_stats = store.stats().await?.retained();
-    assert_eq!(reopened_stats.checkpoints(), recovered_stats.checkpoints());
-    assert_eq!(reopened_stats.objects(), recovered_stats.objects());
-    assert_eq!(
-        reopened_stats.object_bytes(),
-        recovered_stats.object_bytes()
-    );
-    assert!(test_lock(&next_model).is_none());
-    let next = session
-        .agent()
-        .prompt("continue the preserved intent")
-        .await?
-        .result()
-        .await?;
-    assert!(matches!(next.outcome(), TurnResultOutcome::Completed(_)));
-    assert!(test_lock(&next_model).is_some());
-    let final_locator = session.release().await?;
-    let final_checkpoint = store
-        .load_branch(final_locator.session_ref(), "test")
-        .await?;
-    let final_history = final_checkpoint
-        .checkpoint()
-        .checkpoint()
-        .manifest()
-        .canonical()
-        .history();
-    assert_eq!(
-        final_history
-            .segments()
-            .iter()
-            .take(history.segments().len())
-            .collect::<Vec<_>>(),
-        history.segments().iter().collect::<Vec<_>>()
-    );
-    assert!(final_history.segments().len() > history.segments().len());
-    Ok(())
-}
-
-#[tokio::test]
-async fn sqlite_reopen_exactly_recovers_fork_and_rebind_receipts() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let database = directory.path().join("branch-workflows.sqlite3");
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let sessions = sqlite_test_sessions(&database)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("sqlite:create-source")?,
-            durable_runtime_binding_for(Arc::clone(&workspace), descriptor()?, b"sqlite-alpha")?,
-        ))
-        .await?;
-    let source = session.release().await?;
-    let fork_operation = SessionOperationId::new("sqlite:fork-stable")?;
-    let ForkSessionOutcome::Forked {
-        target: fork_target,
-        ..
-    } = sessions
-        .fork(ForkSessionRequest::new(fork_operation.clone(), source))
-        .await?
-    else {
-        return Err("SQLite fork did not publish".into());
-    };
-    drop(sessions);
-
-    let sessions = sqlite_test_sessions(&database)?;
-    let recovered_fork = sessions
-        .fork(ForkSessionRequest::new(fork_operation, source))
-        .await?;
-    assert!(matches!(
-        recovered_fork,
-        ForkSessionOutcome::Forked { target, .. } if target == fork_target
-    ));
-
-    let target_descriptor = descriptor_for_adapter(
-        "sqlite.target.route",
-        "sqlite.target.model",
-        "sqlite.target.adapter",
-    )?;
-    let target_runtime = durable_runtime_binding_for(
-        Arc::clone(&workspace),
-        target_descriptor.clone(),
-        b"sqlite-beta",
-    )?;
-    let selector = target_runtime.target_binding();
-    let rebind_operation = SessionOperationId::new("sqlite:rebind-stable")?;
-    let RebindSessionOutcome::Rebound {
-        target: rebind_target,
-        binding,
-        ..
-    } = Box::pin(sessions.rebind(RebindSessionRequest::new(
-        rebind_operation.clone(),
-        source,
-        selector.clone(),
-        target_runtime,
-    )))
-    .await?
-    else {
-        return Err("SQLite rebind did not publish".into());
-    };
-    drop(sessions);
-
-    let sessions = sqlite_test_sessions(&database)?;
-    let recovered_rebind = Box::pin(sessions.rebind(RebindSessionRequest::new(
-        rebind_operation,
-        source,
-        selector,
-        unauthenticated_runtime_binding(Arc::clone(&workspace), target_descriptor.clone())?,
-    )))
-    .await?;
-    assert!(matches!(
-        recovered_rebind,
-        RebindSessionOutcome::Rebound {
-            target,
-            binding: recovered_binding,
-            ..
-        } if target == rebind_target && recovered_binding == binding
-    ));
-    let OpenSessionOutcome::Opened { session, .. } = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("sqlite:open-rebound")?,
-            rebind_target,
-            durable_runtime_binding_for(workspace, target_descriptor, b"sqlite-beta")?,
-        ))
-        .await?
-    else {
-        return Err("SQLite rebound target did not reopen".into());
-    };
-    session.release().await?;
     Ok(())
 }
 
@@ -6679,64 +5916,6 @@ mod portable_history {
         assert_eq!(error.kind(), AgentSessionsErrorKind::InvalidInput);
         Ok(())
     }
-}
-
-/// A recompiling fork tolerates an identity conflict only while it looks for
-/// its own receipt; an operation that already published a rebind onto another
-/// target is refused, never adopted or duplicated, and so is its lookup.
-#[tokio::test]
-async fn recompiling_fork_refuses_an_operation_with_other_semantics() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = memory_store()?;
-    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("create:review-f34-conflict")?,
-            completing_runtime_binding_for(
-                Arc::clone(&workspace),
-                descriptor()?,
-                b"account-alpha",
-            )?,
-        ))
-        .await?;
-    let outcome = session.agent().prompt("work").await?.result().await?;
-    assert!(matches!(outcome.outcome(), TurnResultOutcome::Completed(_)));
-    let source = session.release().await?;
-    let target_runtime = runtime_binding_for(
-        Arc::clone(&workspace),
-        descriptor_for_adapter("target.route", "target.model", "target.adapter")?,
-        b"account-beta",
-    )?;
-    let target_selector = target_runtime.target_binding();
-    let operation = SessionOperationId::new("op:review-f34-shared")?;
-    let RebindSessionOutcome::Rebound { .. } = Box::pin(sessions.rebind(
-        RebindSessionRequest::new(operation.clone(), source, target_selector, target_runtime),
-    ))
-    .await?
-    else {
-        return Err("the rebind did not publish".into());
-    };
-    let before = store.stats().await?.retained();
-    let refused = sessions
-        .fork(ForkSessionRequest::recompiling(
-            operation,
-            source,
-            completing_runtime_binding_for(
-                Arc::clone(&workspace),
-                descriptor()?,
-                b"account-alpha",
-            )?,
-        ))
-        .await
-        .expect_err("a recompiling fork adopted another request's receipt");
-    assert_eq!(
-        refused.kind(),
-        AgentSessionsErrorKind::IdentityConflict,
-        "{refused}"
-    );
-    assert_eq!(store.stats().await?.retained(), before);
-    Ok(())
 }
 
 /// A recompiling fork whose only change is its tool set

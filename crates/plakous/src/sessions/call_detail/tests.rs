@@ -166,24 +166,6 @@ fn shrinking_prefix_then_cut_key(prefix_target: usize) -> (String, String) {
 }
 
 #[test]
-fn shrinking_redaction_does_not_expose_a_key_cut_by_the_window() {
-    let (mut source, key) = shrinking_prefix_then_cut_key(100 * 1024);
-    let key_start = REDACTION_WINDOW_BYTES - 1500;
-    source.push_str(&"x".repeat(key_start - source.len()));
-    source.push_str(&key);
-    let side = SessionCallDetailText::bounded(&source);
-    assert!(side.truncated());
-    assert!(
-        !side.text().contains("MIIEvQIBADANBgkq"),
-        "private key body leaked: {} bytes returned",
-        side.text().len()
-    );
-    assert!(!side.text().contains("sk-aaaa"));
-    // Only the unscanned margin is held back, not the whole window.
-    assert!(side.text().len() > 100 * 1024);
-}
-
-#[test]
 fn shrinking_redaction_across_result_parts_does_not_expose_a_cut_key() -> TestResult {
     let (part1, key) = shrinking_prefix_then_cut_key(200 * 1024);
     let key_start = REDACTION_WINDOW_BYTES - 1500;

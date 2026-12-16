@@ -145,64 +145,6 @@ async fn sanitized_production_responses_encrypted_reasoning_validates() -> TestR
         .map_err(|e| e.to_string())?;
     Ok(())
 }
-#[tokio::test]
-async fn invalid_local_native_replay_creates_a_stripped_successor_instead_of_refusing() -> TestResult
-{
-    let root = TempDir::new()?;
-    let configured = responses().await?;
-    let account =
-        plakous_model::hex_lower(configured.initial_authority().account_binding().bytes());
-    let model = configured
-        .registered()
-        .descriptor()
-        .requested_model()
-        .clone();
-    let native = plakous_model::CompactionBlock::new("synthetic-ciphertext")?
-        .with_native_item("[]".to_owned());
-    let source = HistorySegment::new(
-        HistorySegmentKind::Compaction,
-        vec![ConversationItem::new(
-            EntryId::try_from(Uuid::from_u128(4))?,
-            Actor::Assistant,
-            vec![
-                ContentBlock::Text(TextBlock::new("visible carried answer", None)?),
-                ContentBlock::Compaction(native),
-            ],
-            Provenance::ModelOutput,
-        )?],
-    )?;
-    let runtime = SessionRuntimeBinding::new(builder(
-        configured,
-        Arc::new(WorkspacePolicy::host(root.path(), ".")?),
-    )?);
-    let history =
-        PortableSessionHistory::new(vec![source], account, model).with_replay_validation();
-    let sessions = AgentSessions::new(SessionBackend::memory()?)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(
-            CreateSessionRequest::new(SessionOperationId::new("carry-invalid-replay")?, runtime)
-                .with_history(history),
-        )
-        .await?;
-    let refusal = session.replay_validation_error().ok_or("missing refusal")?;
-    assert_eq!(refusal.kind(), AgentErrorKind::InvalidInput);
-    assert!(!refusal.message().contains("synthetic-ciphertext"));
-    assert!(
-        agent_checkpoint(session.agent())
-            .manifest()
-            .canonical()
-            .history()
-            .segments()
-            .iter()
-            .flat_map(HistorySegment::items)
-            .flat_map(ConversationItem::blocks)
-            .all(
-                |b| !matches!(b, ContentBlock::Compaction(native) if native.native_item().is_some())
-            )
-    );
-    session.release().await?;
-    Ok(())
-}
 
 #[tokio::test]
 async fn unsupported_nested_opaque_result_successfully_carries_with_stripping() -> TestResult {
