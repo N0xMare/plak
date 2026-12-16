@@ -382,7 +382,7 @@ fn artifact_binding(plan: &ValidatedRequestPlan) -> ResponsesArtifactBinding {
 }
 
 fn sealed_artifact_fixture() -> (
-    ResponsesSealedArtifactCandidate,
+    ResponsesArtifact,
     ValidatedRequestPlan,
     CanonicalItemPrefixIdentity,
     Vec<ConversationItem>,
@@ -421,18 +421,22 @@ fn sealed_artifact_fixture() -> (
     );
     let request = request_with_tool(false);
     let plan = admitted_plan(&request);
-    let paired = projected
-        .pair_canonical(&request, vec![canonical.clone()])
-        .expect("paired");
-    let (_, _, _, Some(candidate)) = paired.into_parts() else {
-        panic!("paired artifact candidate");
-    };
     let covered = plakous_model::ConversationView::from_items(vec![canonical.clone()])
         .expect("test conversation items form one valid segment")
         .canonical_item_prefix_identity(1)
         .expect("covered output");
+    projected
+        .validate_canonical(&request, std::slice::from_ref(&canonical))
+        .expect("paired");
     (
-        candidate.seal(&plan, covered).expect("sealed candidate"),
+        projected
+            .into_artifact(
+                &plan,
+                covered,
+                artifact_binding(&plan),
+                Timestamp::new(1_700_000_100, 0).expect("time"),
+            )
+            .expect("sealed candidate"),
         plan,
         covered,
         vec![canonical],
@@ -945,7 +949,7 @@ fn pair_canonical_requires_exact_replay_before_atomic_promotion() {
     assert!(
         projected
             .clone()
-            .pair_canonical(&request_with_tool(false), vec![canonical])
+            .validate_canonical(&request_with_tool(false), &[canonical])
             .is_ok()
     );
     let missing_replay = item(
@@ -956,7 +960,7 @@ fn pair_canonical_requires_exact_replay_before_atomic_promotion() {
     );
     assert!(
         projected
-            .pair_canonical(&request_with_tool(false), vec![missing_replay])
+            .validate_canonical(&request_with_tool(false), &[missing_replay])
             .is_err()
     );
 }
@@ -991,34 +995,41 @@ fn artifact_seal_requires_runtime_derived_exact_coverage() {
     );
     let request = request_with_tool(false);
     let plan = admitted_plan(&request);
-    let paired = projected
-        .pair_canonical(&request, vec![canonical.clone()])
-        .expect("paired");
-    let (_, _, _, Some(candidate)) = paired.into_parts() else {
-        panic!("paired artifact candidate");
-    };
     let wrong_coverage = plakous_model::ConversationView::default()
         .canonical_item_prefix_identity(0)
         .expect("empty coverage");
+    let replay = projected.artifact_candidate().expect("candidate").replay();
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].output_index(), 0);
+    projected
+        .validate_canonical(&request, std::slice::from_ref(&canonical))
+        .expect("paired");
+    let seal = |covered| {
+        projected.clone().into_artifact(
+            &plan,
+            covered,
+            artifact_binding(&plan),
+            Timestamp::new(1_700_000_100, 0).expect("time"),
+        )
+    };
     assert!(matches!(
-        candidate.clone().seal(&plan, wrong_coverage),
+        seal(wrong_coverage),
         Err(ResponsesProjectError::InvalidArtifactCoverage)
     ));
 
-    let covered = plakous_model::ConversationView::from_items(vec![canonical])
+    let covered = plakous_model::ConversationView::from_items(vec![canonical.clone()])
         .expect("test conversation items form one valid segment")
         .canonical_item_prefix_identity(1)
         .expect("covered output");
-    let sealed = candidate.seal(&plan, covered).expect("sealed candidate");
-    let (_, production, contract, replay, continuation, storage) = sealed.into_parts();
+    let sealed = seal(covered).expect("sealed candidate");
+    let production = sealed.production();
+    let contract = sealed.replay_contract();
     assert_eq!(production.output_items(), 1);
     assert_eq!(production.producing_projection_items(), 0);
     assert_eq!(production.covered_projection_items(), 1);
     assert_eq!(production.covered_projection(), covered.identity());
-    assert_eq!(replay.len(), 1);
-    assert_eq!(replay[0].output_index(), 0);
-    assert_eq!(storage, ResponsesStorageMode::ProviderStored);
-    let continuation = continuation.expect("provider continuation");
+    assert_eq!(sealed.storage(), ResponsesStorageMode::ProviderStored);
+    let continuation = sealed.continuation().expect("provider continuation");
     assert_eq!(continuation.response_id(), "resp_seal");
     assert_eq!(continuation.covered_projection_items(), 1);
     assert_eq!(continuation.covered_projection(), covered.identity());
@@ -1039,7 +1050,7 @@ fn neutral_candidate_is_exact_v3_and_validates_every_producer_fact() {
     let (sealed, plan, covered, output) = sealed_artifact_fixture();
     let binding = artifact_binding(&plan);
     let now = Timestamp::new(1_700_000_100, 0).expect("time");
-    let candidate = seal_responses_family_artifact(sealed, &plan, covered, binding.clone(), now)
+    let candidate = seal_responses_family_artifact(&sealed, &plan, covered, output.len())
         .expect("neutral candidate");
 
     assert_eq!(candidate.family(), "responses");
@@ -1115,18 +1126,10 @@ fn neutral_candidate_is_exact_v3_and_validates_every_producer_fact() {
 #[test]
 fn neutral_candidate_rejects_foreign_facts_and_corruption() {
     let (sealed, plan, covered, output) = sealed_artifact_fixture();
-    let binding = artifact_binding(&plan);
-    let now = Timestamp::new(1_700_000_100, 0).expect("time");
 
     let foreign_plan = admitted_plan(&request_with_tool(true));
     assert!(matches!(
-        seal_responses_family_artifact(
-            sealed.clone(),
-            &foreign_plan,
-            covered,
-            binding.clone(),
-            now,
-        ),
+        seal_responses_family_artifact(&sealed, &foreign_plan, covered, output.len(),),
         Err(ResponsesProjectError::FamilyArtifact(
             plakous_model::FamilyArtifactError::ForeignProducerFacts { .. }
         ))
@@ -1142,13 +1145,7 @@ fn neutral_candidate_rejects_foreign_facts_and_corruption() {
     .canonical_item_prefix_identity(1)
     .expect("foreign covered output");
     assert!(matches!(
-        seal_responses_family_artifact(
-            sealed.clone(),
-            &plan,
-            foreign_covered,
-            binding.clone(),
-            now,
-        ),
+        seal_responses_family_artifact(&sealed, &plan, foreign_covered, output.len(),),
         Err(ResponsesProjectError::FamilyArtifact(
             plakous_model::FamilyArtifactError::ForeignProducerFacts {
                 fact: "covered projection"
@@ -1156,7 +1153,7 @@ fn neutral_candidate_rejects_foreign_facts_and_corruption() {
         ))
     ));
 
-    let candidate = seal_responses_family_artifact(sealed, &plan, covered, binding, now)
+    let candidate = seal_responses_family_artifact(&sealed, &plan, covered, output.len())
         .expect("neutral candidate");
     assert!(matches!(
         candidate.validate_for_commit(&plan, covered, output.len() + 1),
@@ -1174,14 +1171,8 @@ fn neutral_candidate_rejects_foreign_facts_and_corruption() {
 #[test]
 fn neutral_artifact_bytes_never_enter_response_replay_or_canonical_output() {
     let (sealed, plan, covered, output) = sealed_artifact_fixture();
-    let candidate = seal_responses_family_artifact(
-        sealed,
-        &plan,
-        covered,
-        artifact_binding(&plan),
-        Timestamp::new(1_700_000_100, 0).expect("time"),
-    )
-    .expect("neutral candidate");
+    let candidate = seal_responses_family_artifact(&sealed, &plan, covered, output.len())
+        .expect("neutral candidate");
     assert!(candidate.bytes().starts_with(b"PLAKRSP\0"));
 
     let response = ModelResponse::new(

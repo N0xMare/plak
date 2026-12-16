@@ -172,13 +172,19 @@ pub type FamilyRedispatchFn<W, H> = for<'a> fn(
     Box<dyn Future<Output = Result<H, FamilyAttemptProtocolError<W>>> + Send + 'a>,
 >;
 
-/// Shared exchange service. A provider may install a 401 renewal hook and a
-/// redispatch hook. The renewal re-sends only a definitely refused
-/// turn request; the redispatch hook enables [`crate::exchange::attempt::RetryPolicy::TURN`]. Both share its
-/// physical budget.
+/// An immutable HTTP client and its exact, family-specific dispatch policy.
 #[derive(Clone)]
-pub struct FamilyHttpAttemptService<W: FamilyWire, H> {
-    client: Client,
+pub struct HttpService<P> {
+    pub(crate) client: Client,
+    pub(crate) policy: P,
+}
+
+/// Service for wires projecting transport observations directly to model events.
+pub type FamilyHttpAttemptService<W, H> = HttpService<CanonicalHttp<W, H>>;
+
+/// A canonical wire's exact operation and credential renewal hooks.
+#[derive(Clone)]
+pub struct CanonicalHttp<W: FamilyWire, H> {
     dial_origin: Origin,
     operation: PreparedFamilyHttpOperation<W>,
     hooks: H,
@@ -210,27 +216,29 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> FamilyHttpAttemptService<W, H> {
     ) -> Self {
         Self {
             client,
-            dial_origin,
-            operation,
-            hooks,
-            clock,
-            ids,
-            timeout,
-            max_error_body_bytes,
-            credential_rejected: None,
-            redispatch: if W::BUILD_REVALIDATES_RETRY {
-                Some(unchanged_hooks::<W, H>)
-            } else {
-                None
+            policy: CanonicalHttp {
+                dial_origin,
+                operation,
+                hooks,
+                clock,
+                ids,
+                timeout,
+                max_error_body_bytes,
+                credential_rejected: None,
+                redispatch: if W::BUILD_REVALIDATES_RETRY {
+                    Some(unchanged_hooks::<W, H>)
+                } else {
+                    None
+                },
+                turn_rooted,
             },
-            turn_rooted,
         }
     }
 
     /// Enables ordinary-turn retry when `build_request` revalidates every generation.
     #[must_use]
     pub const fn with_turn_retry(mut self) -> Self {
-        self.turn_rooted = true;
+        self.policy.turn_rooted = true;
         self
     }
 
@@ -241,14 +249,14 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> FamilyHttpAttemptService<W, H> {
         mut self,
         credential_rejected: FamilyCredentialRejectedFn<W, H>,
     ) -> Self {
-        self.credential_rejected = Some(credential_rejected);
+        self.policy.credential_rejected = Some(credential_rejected);
         self
     }
 
     /// Enables revalidated retries, restricted to unsent requests for workflows.
     #[must_use]
     pub const fn with_retry(mut self, redispatch: FamilyRedispatchFn<W, H>) -> Self {
-        self.redispatch = Some(redispatch);
+        self.policy.redispatch = Some(redispatch);
         self
     }
 }
@@ -268,7 +276,8 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> Service<FamilyAttempt<W>>
         let service = self.clone();
         Box::pin(async move {
             attempt.ensure_service_admitted()?;
-            if attempt.binding().operation() != service.operation.binding() {
+            let policy = &service.policy;
+            if attempt.binding().operation() != policy.operation.binding() {
                 return Err(FamilyAttemptError::<W>::Binding {
                     facts: attempt.terminal_facts(),
                 });
@@ -276,40 +285,103 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> Service<FamilyAttempt<W>>
             let timeout = attempt
                 .context()
                 .dispatch_timeout()
-                .map_or(service.timeout, |budget| service.timeout.min(budget));
+                .map_or(policy.timeout, |budget| policy.timeout.min(budget));
             let hard_deadline = attempt
                 .context()
                 .deadline()
-                .map(|deadline| Instant::now() + time_until(deadline, service.clock.now()));
+                .map(|deadline| Instant::now() + time_until(deadline, policy.clock.now()));
             let host = FamilyExchange {
                 timeout,
                 hard_deadline,
-                turn_rooted: service.turn_rooted,
-                redispatch_available: service.redispatch.is_some(),
+                turn_rooted: policy.turn_rooted,
+                redispatch_available: policy.redispatch.is_some(),
                 retry_delivery: RetryDelivery::BeforeDelay,
             };
             let cancellation = attempt.context().cancellation().clone();
-            host.run(
-                &mut HttpGeneration {
-                    service,
-                    attempt,
-                    timeout,
-                    hard_deadline,
-                    provider_deadline_replayed: false,
-                },
-                &cancellation,
-            )
-            .await
+            service.run(host, attempt, cancellation).await
         })
     }
 }
 
-struct HttpGeneration<W: FamilyWire, H> {
-    service: FamilyHttpAttemptService<W, H>,
-    attempt: FamilyAttempt<W>,
+pub(crate) struct HttpGeneration<P, A> {
+    pub(crate) service: HttpService<P>,
+    pub(crate) attempt: A,
     timeout: Duration,
     hard_deadline: Option<Instant>,
     provider_deadline_replayed: bool,
+}
+
+impl<P> HttpService<P> {
+    // Do not allow a cancellation point between final authorization and the
+    // first transport poll. Only transport proof can settle the spent lease.
+    pub(crate) async fn send_guarded<G, E>(
+        &self,
+        transport: GenerationTransport,
+        request: HttpRequest,
+        cancellation: &plakous_model::CancellationToken,
+        mut guard: G,
+        revalidate: impl FnOnce(&mut G) -> Result<(), E>,
+        settle: Option<fn(&mut G, HttpFailure)>,
+    ) -> Result<super::AuthorizedHead, E> {
+        revalidate(&mut guard)?;
+        let head = transport
+            .send_authorized(&self.client, request, cancellation)
+            .await;
+        if let super::AuthorizedHead::Ready(Err(failure)) = &head
+            && let Some(settle) = settle
+        {
+            settle(&mut guard, *failure);
+        }
+        Ok(head)
+    }
+
+    pub(crate) async fn run<A>(
+        self,
+        host: FamilyExchange,
+        attempt: A,
+        cancellation: plakous_model::CancellationToken,
+    ) -> <HttpGeneration<P, A> as FamilyExchangeHooks>::Result
+    where
+        HttpGeneration<P, A>: FamilyExchangeHooks,
+    {
+        let mut generation = HttpGeneration {
+            service: self,
+            attempt,
+            timeout: host.timeout,
+            hard_deadline: host.hard_deadline,
+            provider_deadline_replayed: false,
+        };
+        host.run(&mut generation, &cancellation).await
+    }
+}
+
+type CanonicalGeneration<W, H> = HttpGeneration<CanonicalHttp<W, H>, FamilyAttempt<W>>;
+
+pub(crate) enum PreflightFailure<E> {
+    Rejected(E),
+    Cancelled,
+    Deadline,
+}
+
+/// Even constructing the preflight future may start work, so check both
+/// bounds before asking a dialect for a fresh credential or lease.
+pub(crate) async fn preflight<T, E, F: Future<Output = Result<T, E>>>(
+    cancellation: &plakous_model::CancellationToken,
+    deadline: Instant,
+    start: impl FnOnce() -> F,
+) -> Result<T, PreflightFailure<E>> {
+    if cancellation.is_cancelled() {
+        return Err(PreflightFailure::Cancelled);
+    }
+    if Instant::now() >= deadline {
+        return Err(PreflightFailure::Deadline);
+    }
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => Err(PreflightFailure::Cancelled),
+        () = crate::exchange::time::sleep_until(deadline) => Err(PreflightFailure::Deadline),
+        result = start() => result.map_err(PreflightFailure::Rejected),
+    }
 }
 
 type HttpResult<W> = Result<FamilyAttemptResponse<W>, FamilyAttemptError<W>>;
@@ -318,12 +390,12 @@ type HttpResult<W> = Result<FamilyAttemptResponse<W>, FamilyAttemptError<W>>;
     clippy::large_enum_variant,
     reason = "one terminal is moved out without allocating the successful response"
 )]
-enum HttpTerminal<W: FamilyWire> {
+pub(crate) enum HttpTerminal<W: FamilyWire> {
     Finished(HttpResult<W>),
     Deferred(FamilyAttemptProtocolError<W>),
 }
 
-impl<W: FamilyWire, H: FamilyHttpHooks<W>> FamilyExchangeHooks for HttpGeneration<W, H> {
+impl<W: FamilyWire, H: FamilyHttpHooks<W>> FamilyExchangeHooks for CanonicalGeneration<W, H> {
     type Result = HttpResult<W>;
     type Terminal = HttpTerminal<W>;
 
@@ -347,7 +419,7 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> FamilyExchangeHooks for HttpGeneratio
     }
 
     async fn reauthorize(&mut self, renew: bool) -> Reauthorization {
-        let service = &mut self.service;
+        let service = &mut self.service.policy;
         let hook = if renew {
             service.credential_rejected
         } else {
@@ -403,14 +475,14 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> FamilyExchangeHooks for HttpGeneratio
     }
 }
 
-impl<W: FamilyWire, H: FamilyHttpHooks<W>> HttpGeneration<W, H> {
+impl<W: FamilyWire, H: FamilyHttpHooks<W>> CanonicalGeneration<W, H> {
     async fn exchange_one(
         &mut self,
         generation: Generation,
     ) -> Result<GenerationEnd<HttpTerminal<W>>, FamilyAttemptError<W>> {
-        let service = &self.service;
+        let service = &self.service.policy;
         let attempt = &mut self.attempt;
-        let client = &service.client;
+        let client = &self.service.client;
         let hooks = &service.hooks;
         let operation = &service.operation;
         let dial_origin = &service.dial_origin;

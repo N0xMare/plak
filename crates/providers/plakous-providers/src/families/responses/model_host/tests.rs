@@ -817,11 +817,12 @@ fn only_native_grok_length_text_projects_a_single_terminal_without_tools()
         &projection,
         &grok,
         Digest::sha256(DigestDomain::RequestPlan, 1, &[b"plan"])?,
+        None,
         &ids,
         ResponsesHostedProgramContext::default(),
     )?;
-    assert_eq!(canonical.response().finish().reason(), FinishReason::Length);
-    let events = canonical.into_events();
+    assert_eq!(canonical.finish().reason(), FinishReason::Length);
+    let events = crate::families::responses::test_support::terminal_events(canonical);
     assert!(
         events
             .iter()

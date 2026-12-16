@@ -368,8 +368,8 @@ mod shared_host_model {
     };
     use crate::families::responses::{
         PreparedResponsesModelExecution, ResponsesArtifactReplayBridge,
-        ResponsesAttemptDialectData, ResponsesAttemptService, ResponsesAttemptTarget,
-        ResponsesAuthSlots, ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData,
+        ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthSlots,
+        ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesHttpService,
         ResponsesProviderErrorPolicy, ResponsesRequestAuthority, ResponsesStoragePolicy,
         canonical_local_tools, is_unprojected_string_custom_tool_definition,
         prepare_responses_attempt, start_prepared_responses_model_call,
@@ -559,11 +559,11 @@ mod shared_host_model {
             allow(dead_code, reason = "hosted side requests stay native")
         )]
         execution: Arc<SuperGrokResponsesExecution>,
-        service: Arc<ResponsesAttemptService<SuperGrokResponsesExecution, SuperGrokDispatchGuard>>,
+        service: Arc<ResponsesHttpService<SuperGrokResponsesExecution, SuperGrokDispatchGuard>>,
     }
 
     type DispatchService =
-        Arc<ResponsesAttemptService<SuperGrokResponsesExecution, SuperGrokDispatchGuard>>;
+        Arc<ResponsesHttpService<SuperGrokResponsesExecution, SuperGrokDispatchGuard>>;
 
     fn supergrok_authorization() -> Result<
         ResponsesAuthorizationAdapter<SuperGrokResponsesExecution, SuperGrokDispatchGuard>,
@@ -586,7 +586,7 @@ mod shared_host_model {
         execution: &Arc<SuperGrokResponsesExecution>,
     ) -> Result<DispatchService, XaiLanguageModelConfigError> {
         Ok(Arc::new(
-            ResponsesAttemptService::new(
+            ResponsesHttpService::guarded(
                 client.clone(),
                 Arc::clone(execution),
                 attempt_data.clone(),

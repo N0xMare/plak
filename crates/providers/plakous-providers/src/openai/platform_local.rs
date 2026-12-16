@@ -14,9 +14,9 @@ use crate::families::responses::{
     ResponsesStorageMode,
 };
 use crate::families::responses::{
-    ResponsesAttemptDialectData, ResponsesAttemptService, ResponsesAttemptTarget,
-    ResponsesAuthSlots, ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData,
-    ResponsesDispatchRejection, ResponsesPreflightFuture, ResponsesPreflightRequest,
+    ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthSlots,
+    ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesDispatchRejection,
+    ResponsesHttpService, ResponsesPreflightFuture, ResponsesPreflightRequest,
     ResponsesProviderErrorPolicy, ResponsesReplayKind, ResponsesReplayProjection,
     ResponsesResponseLimits, ResponsesRevalidationRequest, ResponsesStreamCapabilities,
     ResponsesStreamDialectData, ResponsesUsagePolicy, canonical_local_tools,
@@ -67,7 +67,7 @@ pub struct OpenAiPlatformModel {
     authority: OpenAiPlatformConfigurationAuthority,
     config: StandardOpenAiHttpConfig,
     attempt_data: ResponsesAttemptDialectData,
-    service: Arc<ResponsesAttemptService<PlatformExecution, PlatformDispatchGuard>>,
+    service: Arc<ResponsesHttpService<PlatformExecution, PlatformDispatchGuard>>,
     descriptor: ResolvedModelDescriptor,
     configuration: CompiledProviderConfiguration,
     generation: OpenAiKeyGeneration,
@@ -370,7 +370,7 @@ impl OpenAiPlatformModel {
         let model_client = client.clone();
         let side_origin = execution.dial_origin.clone();
         let service = Arc::new(
-            ResponsesAttemptService::new(client, execution, attempt_data.clone(), authorization)
+            ResponsesHttpService::guarded(client, execution, attempt_data.clone(), authorization)
                 .map_err(|_| OpenAiPlatformBuildError::SharedBinding)?,
         );
         let generation = authority

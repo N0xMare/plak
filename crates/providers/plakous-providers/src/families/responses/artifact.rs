@@ -29,8 +29,8 @@ pub use view::{
     ResponsesReplayPurpose,
 };
 
-/// Current provisional family-artifact binary codec revision.
-pub const RESPONSES_ARTIFACT_CODEC_REVISION: u32 = 6;
+/// Current framed family-artifact codec revision.
+pub const RESPONSES_ARTIFACT_CODEC_REVISION: u32 = 7;
 /// Current Responses artifact semantic schema revision.
 pub const RESPONSES_ARTIFACT_SCHEMA_REVISION: u32 = 7;
 /// Hard upper bound for one complete encoded Responses artifact.
@@ -48,7 +48,6 @@ const MAX_BODY_BYTES: usize = MAX_RESPONSES_ARTIFACT_BYTES - ENVELOPE_OVERHEAD;
 const MAX_ID_BYTES: usize = 256;
 const MAX_OPAQUE_ID_BYTES: usize = 1_024;
 const MAX_REPLAY_ITEM_BYTES: usize = 1024 * 1024;
-const UUID_TEXT_BYTES: usize = 36;
 
 /// The sole protocol family represented by this artifact codec.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -944,7 +943,7 @@ impl fmt::Debug for ResponsesCacheFact {
 }
 
 /// Provider response-retention mode captured with native state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ResponsesStorageMode {
     /// The provider retained no response; exact local replay is required.
     Stateless,
@@ -964,7 +963,6 @@ pub struct ResponsesArtifact {
     expires_at: Option<Timestamp>,
     integrity: [u8; 32],
     encoded_len: usize,
-    replay_bytes: usize,
     canonical_body: Arc<[u8]>,
 }
 
@@ -991,7 +989,6 @@ impl ResponsesArtifact {
             expires_at,
             integrity: [0; 32],
             encoded_len: 0,
-            replay_bytes: 0,
             canonical_body: Arc::from([]),
         };
         artifact.validate_structure()?;
@@ -999,10 +996,9 @@ impl ResponsesArtifact {
         drop(replay);
         artifact.ensure_reusable(now)?;
         let encoded = encode_body(&artifact)?;
-        artifact.integrity = integrity(&encoded.body)?;
-        artifact.encoded_len = envelope_len(encoded.body.len())?;
-        artifact.replay_bytes = encoded.replay_bytes;
-        artifact.canonical_body = encoded.body.into();
+        artifact.integrity = integrity(&encoded)?;
+        artifact.encoded_len = envelope_len(encoded.len())?;
+        artifact.canonical_body = encoded.into();
         Ok(artifact)
     }
 
@@ -1132,7 +1128,7 @@ impl ResponsesArtifact {
     /// Returns aggregate canonical replay-envelope bytes retained by the artifact.
     #[must_use]
     pub const fn replay_bytes(&self) -> usize {
-        self.replay_bytes
+        0
     }
 
     fn ensure_reusable(&self, now: Timestamp) -> Result<(), ResponsesArtifactError> {
@@ -1401,7 +1397,7 @@ impl fmt::Debug for ResponsesArtifact {
             .field("binding", &self.binding)
             .field("production", &self.production)
             .field("replay_contract", &self.replay_contract)
-            .field("replay_bytes", &self.replay_bytes)
+            .field("replay_bytes", &self.replay_bytes())
             .field("continuation", &self.continuation.is_some())
             .field("cache", &self.cache.is_some())
             .field("storage", &self.storage)
@@ -1473,11 +1469,6 @@ fn artifact_binding_identity(
         ],
     )
     .map_err(|_| ResponsesArtifactError::BindingConstruction)
-}
-
-struct EncodedBody {
-    body: Vec<u8>,
-    replay_bytes: usize,
 }
 
 #[cfg(test)]

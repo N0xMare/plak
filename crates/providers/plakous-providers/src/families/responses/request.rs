@@ -89,7 +89,7 @@ pub const RESPONSES_FAMILY_POLICY_SCHEMA_REVISION: u32 = 1;
 /// Selected-policy compiler revision.
 pub const RESPONSES_FAMILY_POLICY_COMPILER_REVISION: u32 = 1;
 /// Closed Responses request-policy execution revision.
-pub const RESPONSES_REQUEST_POLICY_EXECUTION_REVISION: u32 = 11;
+pub const RESPONSES_REQUEST_POLICY_EXECUTION_REVISION: u32 = 12;
 
 /// Requires the exact Responses family-policy revisions implemented by this release.
 ///
@@ -135,7 +135,8 @@ pub fn validate_supported_family_policy(
 }
 
 /// Whether `max_output_tokens` is emitted when the canonical limit is present.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum MaxOutputTokensPolicy {
     /// Emit the canonical limit.
     Emit,
@@ -144,7 +145,8 @@ pub enum MaxOutputTokensPolicy {
 }
 
 /// Whether and how function definitions emit provider schema strictness.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FunctionStrictPolicy {
     /// Emit `strict: true`.
     IncludeTrue,
@@ -157,7 +159,8 @@ pub enum FunctionStrictPolicy {
 }
 
 /// How an exact `{ "type": "string" }` tool schema is represented.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CustomToolPolicy {
     /// Use the Responses `custom` tool/call/result grammar.
     StringSchema,
@@ -166,7 +169,8 @@ pub enum CustomToolPolicy {
 }
 
 /// When the top-level `tool_choice` field is emitted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ToolChoiceFieldPolicy {
     /// Always emit the field, including tool-less requests.
     Always,
@@ -175,7 +179,8 @@ pub enum ToolChoiceFieldPolicy {
 }
 
 /// Provider-side response storage behavior.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ResponsesStoragePolicy {
     /// Emit `store: true` and permit admitted response-ID continuation.
     ProviderStored,
@@ -184,7 +189,8 @@ pub enum ResponsesStoragePolicy {
 }
 
 /// Whether the route emits the top-level Responses `store` field.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum StoreFieldPolicy {
     /// Emit the field from [`ResponsesStoragePolicy`].
     Emit,
@@ -193,7 +199,8 @@ pub enum StoreFieldPolicy {
 }
 
 /// How a canonical prompt-cache request is interpreted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PromptCachePolicy {
     /// No exact lowering exists; enabled cache intent fails closed.
     Unsupported,
@@ -204,7 +211,8 @@ pub enum PromptCachePolicy {
 }
 
 /// How structured output is represented.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum StructuredOutputPolicy {
     /// Emit the strict Responses JSON-schema format.
     StrictJsonSchema,
@@ -213,7 +221,8 @@ pub enum StructuredOutputPolicy {
 }
 
 /// Whether the Responses `parallel_tool_calls` wire field is emitted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ParallelToolCallsFieldPolicy {
     /// Emit the field whenever tools are advertised.
     WhenToolsPresent,
@@ -222,7 +231,8 @@ pub enum ParallelToolCallsFieldPolicy {
 }
 
 /// Closed set of named reasoning efforts admitted by one dialect.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ReasoningEffortPolicy {
     /// Admit every named Responses effort represented by the canonical model.
     AllNamed,
@@ -230,6 +240,7 @@ pub enum ReasoningEffortPolicy {
     LowMediumHigh,
     /// Admit omitted, `none`, low, medium, high, and `xhigh` effort: the xAI
     /// Platform ladder. Which of them one model takes is the catalog's call.
+    #[serde(rename = "none-through-xhigh")]
     NoneThroughXHigh,
 }
 
@@ -265,7 +276,8 @@ impl ReasoningEffortPolicy {
 }
 
 /// Exact `reasoning.summary` disposition for one dialect.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ReasoningSummaryPolicy {
     /// Omit `reasoning.summary`.
     Omit,
@@ -276,7 +288,8 @@ pub enum ReasoningSummaryPolicy {
 }
 
 /// Exact top-level encrypted-reasoning include disposition for one dialect.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ReasoningIncludePolicy {
     /// Do not emit a reasoning include selector.
     Omit,
@@ -287,7 +300,8 @@ pub enum ReasoningIncludePolicy {
 }
 
 /// How canonical reasoning and opaque blocks consume exact native replay.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ResponsesReplayPolicy {
     /// Every native replay block must remain exact and replayable.
     Strict,
@@ -297,7 +311,8 @@ pub enum ResponsesReplayPolicy {
 }
 
 /// Exact top-level Responses `service_tier` admission.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum ServiceTierPolicy {
     StandardOnly,
     CodexNamed,
@@ -314,19 +329,11 @@ impl ServiceTierPolicy {
             Self::CodexUltrafast => tier == "ultrafast",
         }
     }
-
-    const fn identity(self) -> (&'static [u8], &'static str) {
-        match self {
-            Self::StandardOnly => (b"standard-only", ""),
-            Self::CodexNamed => (b"exact-set", "priority|ultrafast"),
-            Self::CodexPriority => (b"exact-named", "priority"),
-            Self::CodexUltrafast => (b"exact-named", "ultrafast"),
-        }
-    }
 }
 
 /// Where harness/profile instruction text is lowered on the wire.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum InstructionPlacementPolicy {
     /// Top-level `instructions` string (OpenAI Platform default).
     TopLevelInstructions,
@@ -340,7 +347,7 @@ pub enum InstructionPlacementPolicy {
 }
 
 /// Closed request-wire policy supplied by an admitted Responses dialect.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct ResponsesRequestPolicy {
     service_tier: ServiceTierPolicy,
     max_output_tokens: MaxOutputTokensPolicy,
@@ -665,108 +672,17 @@ impl ResponsesRequestPolicy {
         self.requires_closed_wire_occurrence_accounting()
     }
 
-    /// Computes the infallible-at-call-sites identity of every execution-bearing field.
-    ///
-    /// # Errors
-    ///
-    /// Returns the digest construction error if the pinned digest revision is invalid.
-    pub fn execution_identity(self) -> Result<Digest, plakous_model::DigestError> {
-        let max_output = match self.max_output_tokens {
-            MaxOutputTokensPolicy::Emit => b"emit".as_slice(),
-            MaxOutputTokensPolicy::Omit => b"omit".as_slice(),
-        };
-        let (service_tier_kind, service_tier_name) = self.service_tier.identity();
-        let strict = match self.function_strict {
-            FunctionStrictPolicy::IncludeTrue => b"include-true".as_slice(),
-            FunctionStrictPolicy::IncludeFalse => b"include-false".as_slice(),
-            FunctionStrictPolicy::IncludeNull => b"include-null".as_slice(),
-            FunctionStrictPolicy::Omit => b"omit".as_slice(),
-        };
-        let custom = match self.custom_tools {
-            CustomToolPolicy::StringSchema => b"string-schema".as_slice(),
-            CustomToolPolicy::Reject => b"reject".as_slice(),
-        };
-        let tool_choice = match self.tool_choice {
-            ToolChoiceFieldPolicy::Always => b"always".as_slice(),
-            ToolChoiceFieldPolicy::WhenToolsPresent => b"when-tools-present".as_slice(),
-        };
-        let storage = match self.storage {
-            ResponsesStoragePolicy::ProviderStored => b"provider-stored".as_slice(),
-            ResponsesStoragePolicy::Stateless => b"stateless".as_slice(),
-        };
-        let store_field = match self.store_field {
-            StoreFieldPolicy::Emit => b"emit".as_slice(),
-            StoreFieldPolicy::Omit => b"omit".as_slice(),
-        };
-        let prompt_cache = match self.prompt_cache {
-            PromptCachePolicy::Unsupported => b"unsupported".as_slice(),
-            PromptCachePolicy::AffinityKey => b"affinity-key".as_slice(),
-            PromptCachePolicy::GatewaySession => b"gateway-session".as_slice(),
-        };
-        let structured = match self.structured_output {
-            StructuredOutputPolicy::StrictJsonSchema => b"strict-json-schema".as_slice(),
-            StructuredOutputPolicy::Unsupported => b"unsupported".as_slice(),
-        };
-        let parallel_field = match self.parallel_tool_calls_field {
-            ParallelToolCallsFieldPolicy::WhenToolsPresent => b"when-tools-present".as_slice(),
-            ParallelToolCallsFieldPolicy::Omit => b"omit".as_slice(),
-        };
-        let effort = match self.reasoning_effort {
-            ReasoningEffortPolicy::AllNamed => b"all-named".as_slice(),
-            ReasoningEffortPolicy::LowMediumHigh => b"low-medium-high".as_slice(),
-            ReasoningEffortPolicy::NoneThroughXHigh => b"none-through-xhigh".as_slice(),
-        };
-        let summary = match self.reasoning_summary {
-            ReasoningSummaryPolicy::Omit => b"omit".as_slice(),
-            ReasoningSummaryPolicy::Auto => b"auto".as_slice(),
-            ReasoningSummaryPolicy::Concise => b"concise".as_slice(),
-        };
-        let (include_kind, include_value) = match self.reasoning_include {
-            ReasoningIncludePolicy::Omit => (b"omit".as_slice(), ""),
-            ReasoningIncludePolicy::Always(value) => (b"always".as_slice(), value),
-            ReasoningIncludePolicy::WhenEnabled(value) => (b"when-enabled".as_slice(), value),
-        };
-        let replay = match self.replay {
-            ResponsesReplayPolicy::Strict => b"strict".as_slice(),
-            ResponsesReplayPolicy::DropUnreplayableReasoning => {
-                b"drop-unreplayable-reasoning".as_slice()
-            }
-        };
-        let flags = [
-            // User input and the independent tool-image restriction occupy separate bits.
-            u8::from(self.image_input) | (u8::from(!self.tool_result_images) << 1),
-            u8::from(self.parallel_tool_calls),
-            match self.instruction_placement {
-                InstructionPlacementPolicy::TopLevelInstructions
-                | InstructionPlacementPolicy::InputSystemMessageFirst => 0,
-                InstructionPlacementPolicy::CodexResponsesLite => 1,
-                InstructionPlacementPolicy::CodexDeveloperInstructions => 2,
-            },
-        ];
+    /// Bind every policy field, including instruction placement and tool images.
+    /// The closed struct contains only ordered fields, enums, strings and flags.
+    pub fn execution_identity(self) -> Result<Digest, ResponsesProviderConfigurationError> {
+        let bytes =
+            serde_json::to_vec(&self).map_err(|_| ResponsesProviderConfigurationError::Identity)?;
         Digest::sha256(
             DigestDomain::ModelBinding,
             1,
-            &[
-                b"responses-request-policy-execution-v7",
-                service_tier_kind,
-                service_tier_name.as_bytes(),
-                max_output,
-                strict,
-                custom,
-                tool_choice,
-                storage,
-                store_field,
-                prompt_cache,
-                structured,
-                parallel_field,
-                effort,
-                summary,
-                include_kind,
-                include_value.as_bytes(),
-                replay,
-                &flags,
-            ],
+            &[b"responses-request-policy-execution-v8", &bytes],
         )
+        .map_err(|_| ResponsesProviderConfigurationError::Identity)
     }
 }
 

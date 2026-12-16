@@ -8,18 +8,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::families::responses::{
-    CanonicalIdSources, FamilyProjectionError, ProjectedBlock, ProjectedItemKind, ProjectorLimits,
-    ProjectorPolicy, ReasoningEmitMode, ResponseProjectorCore, ToolArgsFinishPolicy,
-};
+use crate::families::responses::{CanonicalIdSources, FamilyProjectionError, ProjectorLimits};
+use observations::{BlockKind, Delta, ObservedItem};
 use plakous_model::{
-    Actor, BlockCompleted, BlockStart, BlockStarted, CitationAdded, CitationBlock, CitationRange,
-    CitationSource, CitationTarget, CitationUnit, CompactionBlock, ContentBlock, ConversationItem,
-    Digest, McpServerId, ModelEvent, ModelId, ModelProviderRequestId, ModelResponse,
-    ModelResponseMetadata, OpaqueBlock, OpaqueFallback, OutputLocation, Provenance, ReasoningBlock,
-    ReasoningDelta, ReasoningVisibility, RefusalBlock, ResponseStarted, TextBlock, TextDelta,
-    TextPhase, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolInputDelta,
-    ToolName, UsageUpdate,
+    Actor, BlockStart, BlockStarted, CitationAdded, CitationBlock, CitationRange, CitationSource,
+    CitationTarget, CitationUnit, CompactionBlock, ContentBlock, ConversationItem, Digest,
+    McpServerId, ModelEvent, ModelId, ModelProviderRequestId, ModelResponse, ModelResponseMetadata,
+    OpaqueBlock, OpaqueFallback, Provenance, ReasoningBlock, ReasoningVisibility, RefusalBlock,
+    TextBlock, TextPhase, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner,
+    ToolName,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -30,8 +27,9 @@ use crate::families::responses::{
     ResponsesStreamEventKind, ResponsesTerminalProjection,
 };
 
+mod observations;
 mod terminal;
-pub use terminal::{ResponsesCanonicalTerminal, project_canonical_terminal_with_hosted_programs};
+pub(in crate::families::responses) use terminal::project_canonical_terminal_with_hosted_programs;
 use terminal::{
     local_or_advertised_tool, message_phase, output_identity, require_lite_advertised_tool,
     tool_caller_lineage, validate_opaque_kind,
@@ -692,8 +690,14 @@ pub struct ResponsesCanonicalObservationProjector {
     data: ResponsesCanonicalDialectData,
     plan_digest: Digest,
     provider_request_id: Option<ModelProviderRequestId>,
-    core: ResponseProjectorCore,
-    items: BTreeMap<u32, ObservationItemKind>,
+    ids: CanonicalIdSources,
+    response_id: Option<String>,
+    events_seen: usize,
+    blocks_seen: usize,
+    accumulated_bytes: usize,
+    provider_ids: BTreeSet<String>,
+    call_ids: BTreeSet<String>,
+    items: BTreeMap<u32, ObservedItem>,
     hosted_programs: ResponsesHostedProgramContext,
     tool_callers: BTreeMap<u32, plakous_model::ToolCallerLineage>,
     synthetic_blocks: u32,
@@ -728,16 +732,17 @@ impl ResponsesCanonicalObservationProjector {
         ids: CanonicalIdSources,
         hosted_programs: ResponsesHostedProgramContext,
     ) -> Self {
-        let policy = ProjectorPolicy {
-            tool_args: ToolArgsFinishPolicy::SoftSeedEmptyOnly,
-            reasoning_emit: ReasoningEmitMode::Live,
-        };
-        let core = ResponseProjectorCore::new_with_policy(ids, data.limits, policy);
         Self {
             data,
             plan_digest,
             provider_request_id,
-            core,
+            ids,
+            response_id: None,
+            events_seen: 0,
+            blocks_seen: 0,
+            accumulated_bytes: 0,
+            provider_ids: BTreeSet::new(),
+            call_ids: BTreeSet::new(),
             items: BTreeMap::new(),
             hosted_programs,
             tool_callers: BTreeMap::new(),
@@ -759,7 +764,6 @@ impl ResponsesCanonicalObservationProjector {
         let mut output = Vec::new();
         if self.try_project(event, &mut output).is_err() {
             self.gapped = true;
-            self.core.mark_failed();
             output.clear();
         }
         output
@@ -776,7 +780,12 @@ impl ResponsesCanonicalObservationProjector {
         event: ResponsesFamilyStreamEvent,
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ResponsesCanonicalProjectError> {
-        self.core.begin_event()?;
+        if self.events_seen >= self.data.limits.max_events {
+            return Err(ResponsesCanonicalProjectError::ResourceLimit(
+                "projected events",
+            ));
+        }
+        self.events_seen += 1;
         match event {
             ResponsesStreamEventKind::ResponseCreated { response_id, model } => {
                 let response_id =
@@ -789,7 +798,7 @@ impl ResponsesCanonicalObservationProjector {
                 self.start_response(response_id, &model, output)
             }
             ResponsesStreamEventKind::ResponseInProgress { response_id, model } => {
-                if self.core.started() {
+                if self.response_id.is_some() {
                     self.validate_response_identity(&response_id, &model)
                 } else {
                     self.start_response(response_id, &model, output)
@@ -810,10 +819,25 @@ impl ResponsesCanonicalObservationProjector {
                 output_index,
                 content_index,
                 part,
-            } => self
-                .core
-                .finish_content_validate(output_index, content_index, &part, output)
-                .map_err(Into::into),
+            } => {
+                let field = match part.get("type").and_then(Value::as_str) {
+                    Some("output_text") => "text",
+                    Some("refusal") => "refusal",
+                    _ => return Ok(()),
+                };
+                let expected = part.get(field).and_then(Value::as_str).ok_or(
+                    ResponsesCanonicalProjectError::InvalidTerminal(
+                        "completed content omitted its value",
+                    ),
+                )?;
+                self.finish_text(
+                    output_index,
+                    content_index,
+                    field == "text",
+                    expected,
+                    output,
+                )
+            }
             ResponsesStreamEventKind::OutputTextDelta {
                 output_index,
                 content_index,
@@ -823,47 +847,46 @@ impl ResponsesCanonicalObservationProjector {
                 output_index,
                 content_index,
                 delta,
-            } => self
-                .core
-                .append_text(output_index, content_index, &delta, output)
-                .map_err(Into::into),
+            } => self.append(output_index, content_index, Delta::Text, &delta, output),
             ResponsesStreamEventKind::ReasoningSummaryPartAdded {
                 output_index,
                 summary_index,
                 ..
-            } => self
-                .core
-                .start_reasoning_block(output_index, summary_index, output)
-                .map_err(Into::into),
+            } => self.start_block(
+                output_index,
+                summary_index,
+                BlockStart::Reasoning {
+                    visibility: ReasoningVisibility::Summary,
+                    replay: None,
+                },
+                true,
+                output,
+            ),
             ResponsesStreamEventKind::ReasoningSummaryTextDelta {
                 output_index,
                 summary_index,
                 delta,
-            } => self
-                .core
-                .append_reasoning(output_index, summary_index, &delta, output)
-                .map_err(Into::into),
+            } => self.append(
+                output_index,
+                summary_index,
+                Delta::Reasoning,
+                &delta,
+                output,
+            ),
             ResponsesStreamEventKind::ReasoningTextDelta {
                 output_index,
                 content_index,
                 delta,
                 ..
             } => {
-                if self
-                    .core
-                    .block(self.core.location(output_index, content_index)?)
-                    .is_err()
-                {
-                    self.core.start_reasoning_block_with_visibility(
-                        output_index,
-                        content_index,
-                        ReasoningVisibility::Visible,
-                        output,
-                    )?;
-                }
-                self.core
-                    .append_reasoning(output_index, content_index, &delta, output)
-                    .map_err(Into::into)
+                self.block(output_index, content_index)?;
+                self.append(
+                    output_index,
+                    content_index,
+                    Delta::Reasoning,
+                    &delta,
+                    output,
+                )
             }
             ResponsesStreamEventKind::ReasoningSummaryPartDone {
                 output_index,
@@ -875,48 +898,28 @@ impl ResponsesCanonicalObservationProjector {
                         "reasoning summary part omitted text",
                     ),
                 )?;
-                self.core
-                    .finish_reasoning_summary_part(output_index, summary_index, text, None, output)
-                    .map_err(Into::into)
+                self.finish_reasoning(output_index, summary_index, text, output)
             }
             ResponsesStreamEventKind::FunctionCallArgumentsDelta {
                 output_index,
                 delta,
                 ..
-            } => self
-                .core
-                .append_tool(output_index, &delta, output)
-                .map_err(Into::into),
+            } => self.append(output_index, 0, Delta::Function, &delta, output),
             ResponsesStreamEventKind::CustomToolCallInputDelta {
                 output_index,
                 delta,
                 ..
-            } => self
-                .core
-                .append_tool_with_emit(output_index, &delta, false, output)
-                .map_err(Into::into),
+            } => self.append(output_index, 0, Delta::Custom, &delta, output),
             ResponsesStreamEventKind::FunctionCallArgumentsDone {
                 output_index,
                 arguments,
                 ..
-            } => self
-                .core
-                .finish_function_arguments(output_index, &arguments, output)
-                .map_err(Into::into),
+            } => self.finish_arguments(output_index, &arguments, true, output),
             ResponsesStreamEventKind::CustomToolCallInputDone {
                 output_index,
                 input,
                 ..
-            } => self
-                .core
-                .finish_function_arguments_with(
-                    output_index,
-                    &input,
-                    ToolArgsFinishPolicy::SoftSeedEmptyOnly,
-                    false,
-                    output,
-                )
-                .map_err(Into::into),
+            } => self.finish_arguments(output_index, &input, false, output),
             ResponsesStreamEventKind::OutputTextAnnotationAdded {
                 output_index,
                 content_index,
@@ -964,10 +967,18 @@ impl ResponsesCanonicalObservationProjector {
             Some(reported_model.clone()),
             self.provider_request_id.clone(),
         );
+        if self.response_id.is_some() || response_id.is_empty() {
+            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
+                "response started more than once or without identity",
+            ));
+        }
         self.response_model = Some(reported_model);
-        self.core
-            .start_response(response_id, metadata, self.plan_digest, output)
-            .map_err(Into::into)
+        self.response_id = Some(response_id.clone());
+        output.push(ModelEvent::ResponseStarted(
+            plakous_model::ResponseStarted::new(Some(response_id), self.plan_digest)
+                .with_metadata(metadata),
+        ));
+        Ok(())
     }
 
     fn validate_response_identity(
@@ -975,7 +986,7 @@ impl ResponsesCanonicalObservationProjector {
         response_id: &str,
         model: &str,
     ) -> Result<(), ResponsesCanonicalProjectError> {
-        if self.core.response_id() != Some(response_id)
+        if self.response_id.as_deref() != Some(response_id)
             || self.response_model.as_ref().map(ModelId::as_str) != Some(model)
         {
             return Err(ResponsesCanonicalProjectError::InvalidTerminal(
@@ -991,77 +1002,65 @@ impl ResponsesCanonicalObservationProjector {
         item: &ResponsesOutputItem,
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ResponsesCanonicalProjectError> {
-        self.core.require_started()?;
-        let (kind, projected, provider_id, remote_call_id) = match item {
-            ResponsesOutputItem::Message {
-                id, role, native, ..
-            } => {
+        if self.response_id.is_none() || self.items.contains_key(&output_index) {
+            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
+                "unexpected output item",
+            ));
+        }
+        if self.items.len() >= self.data.limits.max_items {
+            return Err(ResponsesCanonicalProjectError::ResourceLimit(
+                "canonical output items",
+            ));
+        }
+        let kind = match item {
+            ResponsesOutputItem::Message { role, native, .. } => {
                 if role != "assistant" {
                     return Err(ResponsesCanonicalProjectError::InvalidTerminal(
                         "message output role is not assistant",
                     ));
                 }
-                (
-                    ObservationItemKind::Message {
-                        phase: Some(message_phase(native)?),
-                    },
-                    ProjectedItemKind::Message,
-                    id.clone(),
-                    None,
-                )
+                ObservationItemKind::Message {
+                    phase: Some(message_phase(native)?),
+                }
             }
-            ResponsesOutputItem::Reasoning { id, .. } => (
-                ObservationItemKind::Reasoning,
-                ProjectedItemKind::Reasoning,
-                id.clone(),
-                None,
-            ),
-            ResponsesOutputItem::FunctionCall { id, call_id, .. } => (
-                ObservationItemKind::Function,
-                ProjectedItemKind::Function,
-                id.clone(),
-                Some(call_id.clone()),
-            ),
-            ResponsesOutputItem::CustomToolCall { id, call_id, .. } => {
+            ResponsesOutputItem::Reasoning { .. } => ObservationItemKind::Reasoning,
+            ResponsesOutputItem::FunctionCall { .. } => ObservationItemKind::Function,
+            ResponsesOutputItem::CustomToolCall { .. } => {
                 self.require_policy(ResponsesCanonicalPolicy::CUSTOM_TOOLS, "custom tools")?;
-                (
-                    ObservationItemKind::Custom,
-                    ProjectedItemKind::Function,
-                    id.clone(),
-                    Some(call_id.clone()),
-                )
+                ObservationItemKind::Custom
             }
             ResponsesOutputItem::Opaque { kind, native } => {
                 validate_opaque_kind(kind, self.data.policy)?;
                 self.require_policy(ResponsesCanonicalPolicy::RETAIN_UNKNOWN, "unknown output")?;
                 self.admit_hosted_item(kind, native)?;
-                (
-                    ObservationItemKind::Opaque,
-                    ProjectedItemKind::Opaque,
-                    item.native()
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    None,
-                )
+                ObservationItemKind::Opaque
             }
-            ResponsesOutputItem::Compaction { id, .. } => (
-                ObservationItemKind::Opaque,
-                ProjectedItemKind::Opaque,
-                id.clone(),
-                None,
-            ),
+            ResponsesOutputItem::Compaction { .. } => ObservationItemKind::Opaque,
         };
-        let retained = item.native().to_string().len();
-        self.core.reserve_bytes(retained)?;
-        let entry =
-            self.core
-                .register_item(output_index, projected, provider_id, remote_call_id, true)?;
-        if self.items.insert(output_index, kind).is_some() {
+        self.reserve_bytes(item.native().to_string().len())?;
+        let (provider_id, remote_call_id) = output_identity(item);
+        if provider_id.is_some_and(|id| !self.provider_ids.insert(id.to_owned()))
+            || remote_call_id.is_some_and(|id| !self.call_ids.insert(id.to_owned()))
+        {
             return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "output item was added more than once",
+                "reused output identity",
             ));
         }
+        let index = u32::try_from(self.items.len()).map_err(|_| {
+            ResponsesCanonicalProjectError::ResourceLimit("canonical output item index")
+        })?;
+        self.items.insert(
+            output_index,
+            ObservedItem {
+                index,
+                entry_id: self.ids.entry_id()?,
+                kind,
+                provider_id: provider_id.map(str::to_owned),
+                remote_call_id: remote_call_id.map(str::to_owned),
+                blocks: BTreeMap::new(),
+                done: false,
+            },
+        );
         match item {
             ResponsesOutputItem::FunctionCall {
                 call_id,
@@ -1070,12 +1069,10 @@ impl ResponsesCanonicalObservationProjector {
                 ..
             } => self.start_tool(
                 output_index,
-                entry,
                 call_id,
                 name,
                 ResponsesCanonicalToolKind::Function,
                 native,
-                true,
                 output,
             ),
             ResponsesOutputItem::CustomToolCall {
@@ -1085,12 +1082,10 @@ impl ResponsesCanonicalObservationProjector {
                 ..
             } => self.start_tool(
                 output_index,
-                entry,
                 call_id,
                 name,
                 ResponsesCanonicalToolKind::Custom,
                 native,
-                false,
                 output,
             ),
             _ => Ok(()),
@@ -1100,12 +1095,10 @@ impl ResponsesCanonicalObservationProjector {
     fn start_tool(
         &mut self,
         output_index: u32,
-        entry: plakous_model::EntryId,
         remote_call_id: &str,
         name: &str,
         expected_kind: ResponsesCanonicalToolKind,
         native: &Value,
-        emit: bool,
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ResponsesCanonicalProjectError> {
         let caller_lineage = self.validated_tool_caller(native)?;
@@ -1123,19 +1116,19 @@ impl ResponsesCanonicalObservationProjector {
         require_lite_advertised_tool(native, self.data.policy, &self.data.tools, &name)?;
         let correlation =
             ToolCorrelation::new(Some(remote_call_id.to_owned()), None, caller_lineage)?;
-        self.core
-            .start_tool_block_with(
-                output_index,
-                entry,
-                correlation,
-                name,
+        self.start_block(
+            output_index,
+            0,
+            BlockStart::ToolCall {
+                call_id: self.ids.call_id()?,
+                tool: name,
                 owner,
-                ToolCallState::Requested,
-                "",
-                emit,
-                output,
-            )
-            .map_err(Into::into)
+                state: ToolCallState::Requested,
+                correlation,
+            },
+            expected_kind == ResponsesCanonicalToolKind::Function,
+            output,
+        )
     }
 
     fn validated_tool_caller(
@@ -1183,21 +1176,26 @@ impl ResponsesCanonicalObservationProjector {
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ResponsesCanonicalProjectError> {
         self.validate_provider_block_index(content_index)?;
-        let Some(ObservationItemKind::Message { phase }) = self.items.get(&output_index).copied()
-        else {
+        let ObservationItemKind::Message { phase } = self.item(output_index)?.kind else {
             return Err(ResponsesCanonicalProjectError::InvalidTerminal(
                 "content part does not target a message",
             ));
         };
         match part.get("type").and_then(Value::as_str) {
-            Some("output_text") => self
-                .core
-                .start_message_content_block(output_index, content_index, phase, false, output)
-                .map_err(Into::into),
-            Some("refusal") => self
-                .core
-                .start_message_content_block(output_index, content_index, None, true, output)
-                .map_err(Into::into),
+            Some("output_text") => self.start_block(
+                output_index,
+                content_index,
+                BlockStart::Text { phase },
+                true,
+                output,
+            ),
+            Some("refusal") => self.start_block(
+                output_index,
+                content_index,
+                BlockStart::Refusal,
+                true,
+                output,
+            ),
             _ => Err(ResponsesCanonicalProjectError::Unsupported(
                 "message content part",
             )),
@@ -1210,31 +1208,26 @@ impl ResponsesCanonicalObservationProjector {
         item: &ResponsesOutputItem,
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ResponsesCanonicalProjectError> {
-        let observed = self.items.get(&output_index).copied().ok_or(
+        let observed = self.items.get_mut(&output_index).ok_or(
             ResponsesCanonicalProjectError::InvalidTerminal(
                 "output item completed before it was observed",
             ),
         )?;
-        let expected = match observed {
-            ObservationItemKind::Message { .. } => ProjectedItemKind::Message,
-            ObservationItemKind::Reasoning => ProjectedItemKind::Reasoning,
-            ObservationItemKind::Function | ObservationItemKind::Custom => {
-                ProjectedItemKind::Function
-            }
-            ObservationItemKind::Opaque => ProjectedItemKind::Opaque,
-        };
-        let (provider_id, remote_call_id) = output_identity(item);
-        let Some(canonical_index) = self.core.prepare_finish_item(
-            output_index,
-            expected,
-            provider_id,
-            remote_call_id,
-            true,
-        )?
-        else {
+        if output_identity(item)
+            != (
+                observed.provider_id.as_deref(),
+                observed.remote_call_id.as_deref(),
+            )
+        {
+            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
+                "output item identity changed before completion",
+            ));
+        }
+        if observed.done {
             return Ok(());
-        };
-        match (observed, item) {
+        }
+        observed.done = true;
+        match (observed.kind, item) {
             (
                 ObservationItemKind::Function,
                 ResponsesOutputItem::FunctionCall {
@@ -1242,28 +1235,15 @@ impl ResponsesCanonicalObservationProjector {
                 },
             ) => {
                 self.validate_completed_tool_caller(output_index, native)?;
-                self.core
-                    .finish_function_arguments(output_index, arguments, output)?;
+                self.finish_arguments(output_index, arguments, true, output)?;
             }
             (
                 ObservationItemKind::Custom,
                 ResponsesOutputItem::CustomToolCall { input, native, .. },
             ) => {
                 self.validate_completed_tool_caller(output_index, native)?;
-                self.core.finish_function_arguments_with(
-                    output_index,
-                    input,
-                    ToolArgsFinishPolicy::SoftSeedEmptyOnly,
-                    false,
-                    output,
-                )?;
-                let entry = self.core.item(output_index)?.entry_id;
-                let block = self.core.materialize_tool_block(output_index)?;
-                output.push(ModelEvent::BlockStarted(BlockStarted::new(
-                    entry,
-                    self.core.location(output_index, 0)?,
-                    BlockStart::Complete(block),
-                )));
+                self.finish_arguments(output_index, input, false, output)?;
+                self.finish_custom(output_index, output)?;
             }
             (ObservationItemKind::Message { .. }, ResponsesOutputItem::Message { content, .. }) => {
                 self.validate_message_done(output_index, content, output)?;
@@ -1283,7 +1263,6 @@ impl ResponsesCanonicalObservationProjector {
                 ));
             }
         }
-        self.core.mark_item_done(canonical_index)?;
         Ok(())
     }
 
@@ -1304,18 +1283,7 @@ impl ResponsesCanonicalObservationProjector {
             let Some((is_text, expected)) = expected else {
                 continue;
             };
-            let location = self.core.location(output_index, provider_block)?;
-            if !ResponseProjectorCore::streamed_text_matches(
-                self.core.block(location)?,
-                is_text,
-                expected,
-            ) {
-                return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                    "message completion differs from delivered deltas",
-                ));
-            }
-            self.core
-                .complete_provider_block(output_index, provider_block, output)?;
+            self.finish_text(output_index, provider_block, is_text, expected, output)?;
         }
         Ok(())
     }
@@ -1333,25 +1301,13 @@ impl ResponsesCanonicalObservationProjector {
             };
             let provider_block = u32::try_from(index)
                 .map_err(|_| ResponsesCanonicalProjectError::ResourceLimit("reasoning blocks"))?;
-            self.core.finish_reasoning_summary_part(
-                output_index,
-                provider_block,
-                text,
-                None,
-                output,
-            )?;
+            self.finish_reasoning(output_index, provider_block, text, output)?;
         }
         for (index, part) in content.iter().enumerate() {
             let ResponsesReasoningContentPart::ReasoningText(text) = part;
             let provider_block = u32::try_from(index)
                 .map_err(|_| ResponsesCanonicalProjectError::ResourceLimit("reasoning blocks"))?;
-            self.core.finish_reasoning_summary_part(
-                output_index,
-                provider_block,
-                text,
-                None,
-                output,
-            )?;
+            self.finish_reasoning(output_index, provider_block, text, output)?;
         }
         Ok(())
     }
@@ -1377,14 +1333,15 @@ impl ResponsesCanonicalObservationProjector {
                 "opaque annotation",
             ));
         };
-        self.core.reserve_bytes(native.to_string().len())?;
-        let target = self.core.location(output_index, content_index)?;
-        if !matches!(self.core.block(target)?, ProjectedBlock::Text { .. }) {
+        self.reserve_bytes(native.to_string().len())?;
+        let block = self.block(output_index, content_index)?;
+        let target = block.location;
+        if !matches!(block.kind, BlockKind::Text) {
             return Err(ResponsesCanonicalProjectError::InvalidTerminal(
                 "citation does not target output text",
             ));
         }
-        let item = self.core.item(output_index)?;
+        let item = self.item(output_index)?;
         let entry_id = item.entry_id;
         let provider_id = item.provider_id.as_deref().unwrap_or("output");
         let annotation_id = format!("{provider_id}:{content_index}:{annotation_index}");
@@ -1402,9 +1359,7 @@ impl ResponsesCanonicalObservationProjector {
                 "synthetic citation blocks",
             ))?;
         self.synthetic_blocks = self.synthetic_blocks.saturating_add(1);
-        let location =
-            self.core
-                .insert_block(output_index, provider_block, ProjectedBlock::Complete)?;
+        let location = self.insert_block(output_index, provider_block, BlockKind::Complete)?;
         output.push(ModelEvent::CitationAdded(CitationAdded::new(
             entry_id, location, block,
         )));
@@ -1424,7 +1379,7 @@ impl ResponsesCanonicalObservationProjector {
                 "unknown event bytes",
             ));
         }
-        self.core.reserve_bytes(retained)?;
+        self.reserve_bytes(retained)?;
         let raw = RawValue::from_string(serde_json::to_string(native)?)?;
         output.push(ModelEvent::ProviderEvent(
             plakous_model::ProviderEvent::new(kind, raw),

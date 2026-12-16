@@ -12,9 +12,9 @@ use crate::families::responses::{
     ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamLimits,
 };
 use crate::families::responses::{
-    ResponsesAttemptDialectData, ResponsesAttemptService, ResponsesAttemptTarget,
-    ResponsesAuthSlots, ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData,
-    ResponsesCanonicalPolicy, ResponsesDispatchRejection, ResponsesPreflightFuture,
+    ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthSlots,
+    ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesCanonicalPolicy,
+    ResponsesDispatchRejection, ResponsesHttpService, ResponsesPreflightFuture,
     ResponsesPreflightRequest, ResponsesProviderErrorPolicy, ResponsesReplayKind,
     ResponsesReplayProjection, ResponsesRequestPolicy, ResponsesResponseLimits,
     ResponsesRevalidationRequest, ResponsesStreamCapabilities, ResponsesStreamDialectData,
@@ -67,7 +67,7 @@ pub struct XaiPlatformModel {
     descriptor: ResolvedModelDescriptor,
     configuration: CompiledProviderConfiguration,
     attempt_data: ResponsesAttemptDialectData,
-    service: Arc<ResponsesAttemptService<PlatformExecution, XaiPlatformKeyGeneration>>,
+    service: Arc<ResponsesHttpService<PlatformExecution, XaiPlatformKeyGeneration>>,
 }
 impl XaiPlatformModel {
     /// Binds the exact Platform route through the host's credential gateway.
@@ -341,7 +341,7 @@ impl XaiPlatformModel {
             clock,
         });
         let service = Arc::new(
-            ResponsesAttemptService::new(
+            ResponsesHttpService::guarded(
                 client,
                 execution.clone(),
                 attempt_data.clone(),

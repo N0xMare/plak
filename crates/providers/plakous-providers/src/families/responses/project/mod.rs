@@ -6,8 +6,4 @@ mod error;
 pub(super) mod replay;
 
 pub use core::{CanonicalIdSources, ProjectorLimits};
-pub(in crate::families::responses) use core::{
-    ProjectedBlock, ProjectedItemKind, ProjectorPolicy, ReasoningEmitMode, ResponseProjectorCore,
-    ToolArgsFinishPolicy,
-};
 pub use error::FamilyProjectionError;

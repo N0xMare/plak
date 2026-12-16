@@ -55,87 +55,60 @@ pub fn required_object<'a>(
         .ok_or(ResponsesFieldError::Invalid { field })
 }
 
-/// Returns a required string-typed field.
-///
-/// # Errors
-///
-/// Missing → [`ResponsesFieldError::Missing`]; non-string →
-/// `ResponsesFieldError::Invalid`.
-pub fn required_string<'a>(
+pub(super) fn required<'a, T: serde::Deserialize<'a>>(
+    object: &'a Map<String, Value>,
+    field: &'static str,
+) -> Result<T, ResponsesFieldError> {
+    T::deserialize(required_value(object, field)?)
+        .map_err(|_| ResponsesFieldError::Invalid { field })
+}
+
+pub(super) fn optional<'a, T: serde::Deserialize<'a>>(
+    object: &'a Map<String, Value>,
+    field: &'static str,
+) -> Result<Option<T>, ResponsesFieldError> {
+    object
+        .get(field)
+        .filter(|v| !v.is_null())
+        .map(|v| T::deserialize(v).map_err(|_| ResponsesFieldError::Invalid { field }))
+        .transpose()
+}
+
+pub(super) fn required_string<'a>(
     object: &'a Map<String, Value>,
     field: &'static str,
 ) -> Result<&'a str, ResponsesFieldError> {
-    required_value(object, field)?
-        .as_str()
-        .ok_or(ResponsesFieldError::Invalid { field })
+    required(object, field)
 }
 
-/// Returns an optional string field.
-///
-/// Absent or JSON `null` yields `Ok(None)`. A non-string non-null value is
-/// invalid.
-///
-/// # Errors
-///
-/// Returns `ResponsesFieldError::Invalid` when the field is present and not a
-/// string (and not null).
+/// Reads a nullable string, rejecting a present non-string value.
 pub fn optional_string<'a>(
     object: &'a Map<String, Value>,
     field: &'static str,
 ) -> Result<Option<&'a str>, ResponsesFieldError> {
-    object
-        .get(field)
-        .filter(|value| !value.is_null())
-        .map(|value| value.as_str().ok_or(ResponsesFieldError::Invalid { field }))
-        .transpose()
+    optional(object, field)
 }
 
-/// Returns a required unsigned 32-bit integer field (JSON number).
-///
-/// # Errors
-///
-/// Missing → [`ResponsesFieldError::Missing`]; non-u64-compatible number or
-/// overflow of `u32` → `ResponsesFieldError::Invalid`.
-pub fn required_u32(
+pub(super) fn required_u32(
     object: &Map<String, Value>,
     field: &'static str,
 ) -> Result<u32, ResponsesFieldError> {
-    let value = required_u64(object, field)?;
-    u32::try_from(value).map_err(|_| ResponsesFieldError::Invalid { field })
+    required(object, field)
 }
 
-/// Returns a required unsigned 64-bit integer field (JSON number).
-///
-/// # Errors
-///
-/// Missing → [`ResponsesFieldError::Missing`]; non-u64 JSON number →
-/// `ResponsesFieldError::Invalid`.
-pub fn required_u64(
+pub(super) fn required_u64(
     object: &Map<String, Value>,
     field: &'static str,
 ) -> Result<u64, ResponsesFieldError> {
-    required_value(object, field)?
-        .as_u64()
-        .ok_or(ResponsesFieldError::Invalid { field })
+    required(object, field)
 }
 
-/// Returns an optional unsigned 64-bit integer field (JSON number).
-///
-/// Absent or JSON `null` yields `Ok(None)`.
-///
-/// # Errors
-///
-/// Returns `ResponsesFieldError::Invalid` when the field is present and not a
-/// JSON u64 (and not null).
+/// Reads a nullable unsigned counter without accepting floating-point values.
 pub fn optional_u64(
     object: &Map<String, Value>,
     field: &'static str,
 ) -> Result<Option<u64>, ResponsesFieldError> {
-    object
-        .get(field)
-        .filter(|value| !value.is_null())
-        .map(|value| value.as_u64().ok_or(ResponsesFieldError::Invalid { field }))
-        .transpose()
+    optional(object, field)
 }
 
 /// Returns an optional object-typed field as a map.

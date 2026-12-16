@@ -16,6 +16,36 @@ use plakous_model::{
 
 use crate::families::responses::{ResponsesRequestPolicy, compile_provider_configuration};
 
+/// Exercise the neutral assembler independently of lossy live observations.
+pub(super) fn terminal_events(
+    response: plakous_model::ModelResponse,
+) -> Vec<plakous_model::ModelEvent> {
+    use plakous_model::{
+        BlockStart, BlockStarted, ModelEvent, OutputLocation, ResponseStarted, UsageUpdate,
+    };
+    let mut events = vec![ModelEvent::ResponseStarted(
+        ResponseStarted::new(
+            response.response_id().map(str::to_owned),
+            response.plan_digest(),
+        )
+        .with_metadata(response.metadata().clone()),
+    )];
+    for (i, item) in (0_u32..).zip(response.output()) {
+        for (j, block) in (0_u32..).zip(item.blocks()) {
+            events.push(ModelEvent::BlockStarted(BlockStarted::new(
+                item.id(),
+                OutputLocation::new(i, j),
+                BlockStart::Complete(block.clone()),
+            )));
+        }
+    }
+    if let Some(usage) = response.usage() {
+        events.push(ModelEvent::Usage(UsageUpdate::new(usage)));
+    }
+    events.push(ModelEvent::ResponseCompleted(response));
+    events
+}
+
 pub(in crate::families::responses) fn model_request_builder(
     input: ConversationView,
     metadata: RequestMetadata,

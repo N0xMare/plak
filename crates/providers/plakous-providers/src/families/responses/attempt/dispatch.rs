@@ -1,7 +1,7 @@
 //! Physical dispatch of one admitted attempt: preflight, send, body decode and stream collection.
 
 use crate::exchange::family::{
-    AuthorizedHead, FamilyWire, Generation, GenerationTransport, RetryFailure,
+    AuthorizedHead, FamilyWire, Generation, GenerationTransport, PreflightFailure, RetryFailure,
     StreamFailure as Break, StreamSink, TransportRejection, WireFormat, drive_stream,
     read_complete_error_body,
 };
@@ -19,76 +19,45 @@ use crate::exchange::{family::Response, time};
 use plakous_model::ResolvedModelDescriptor;
 
 use super::{
-    Client, Digest, DigestDomain, FailurePoint, FamilyCoreError, HeaderName, HttpCancellationToken,
+    Digest, DigestDomain, FailurePoint, FamilyCoreError, HeaderName, HttpCancellationToken,
     HttpErrorKind, ModelProviderRequestId, ModelTransportFault, PhysicalRequestBinding,
     PhysicalRequestOutcome, ResponseBody, ResponsesAttempt, ResponsesAttemptDialectData,
     ResponsesAttemptError, ResponsesAttemptResponse, ResponsesAttemptTerminal, ResponsesAuthSlots,
-    ResponsesAuthorizationAdapter, ResponsesContentPart, ResponsesDispatchRejection,
-    ResponsesFamilySseDecoder, ResponsesFamilyStreamError, ResponsesFamilyStreamEvent,
-    ResponsesHttpStatusClass, ResponsesObservation, ResponsesOutputItem,
-    ResponsesPhysicalDispatchBinding, ResponsesPreflightFn, ResponsesPreflightRequest,
-    ResponsesPreparedPhysicalRequest, ResponsesProjectError, ResponsesProviderError,
-    ResponsesProviderErrorClass, ResponsesProviderRequestBinding, ResponsesResponse,
-    ResponsesRevalidationRequest, ResponsesStreamEventKind, RetryPolicy, StatusCode,
-    TERMINAL_RESPONSE_DIGEST_REVISION, monotonic_now, mpsc, parse_provider_error_with_policy,
-    physical_request_digest, project_terminal_response_with_model_binding, provider_error_object,
-    request_body_digest, retry_after_seconds,
+    ResponsesContentPart, ResponsesFamilySseDecoder, ResponsesFamilyStreamError,
+    ResponsesFamilyStreamEvent, ResponsesHttpService, ResponsesHttpStatusClass,
+    ResponsesObservation, ResponsesOutputItem, ResponsesPhysicalDispatchBinding,
+    ResponsesPreflightFn, ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest,
+    ResponsesProjectError, ResponsesProviderError, ResponsesProviderErrorClass,
+    ResponsesProviderRequestBinding, ResponsesResponse, ResponsesRevalidationRequest,
+    ResponsesStreamEventKind, RetryPolicy, StatusCode, TERMINAL_RESPONSE_DIGEST_REVISION,
+    monotonic_now, mpsc, parse_provider_error_with_policy, physical_request_digest,
+    project_terminal_response_with_model_binding, provider_error_object, request_body_digest,
+    retry_after_seconds,
 };
 use super::{ResponsesProviderErrorPolicy, ResponsesResponseLimits};
 
 pub(super) type AttemptResult = Result<ResponsesAttemptResponse, ResponsesAttemptError>;
 type RequestLog = (String, String, usize);
 
-pub(super) async fn execute_admitted<D, G>(
-    client: &Client,
-    dialect: &D,
-    data: ResponsesAttemptDialectData,
-    authorization: ResponsesAuthorizationAdapter<D, G>,
-    attempt: &mut ResponsesAttempt,
-    generation: Generation,
-) -> (AttemptResult, Option<RequestLog>)
-where
-    D: Send + Sync + 'static,
-    G: Send + 'static,
-{
-    let prepared =
-        match prepare_dispatch(dialect, authorization.preflight, data.auth_slots, attempt).await {
-            Ok(prepared) => prepared,
-            Err(error) => return (Err(error), None),
-        };
-    let log = RetryFailure::request_log(&prepared.0.request);
-    let result = exchange_prepared(
-        client,
-        dialect,
-        data,
-        authorization,
-        attempt,
-        generation,
-        prepared,
-    )
-    .await;
-    (result, Some(log))
-}
-
 #[allow(
     clippy::result_large_err,
     reason = "the attempt error is returned once per attempt from a future that already holds it"
 )]
-async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
-    client: &Client,
-    dialect: &D,
-    data: ResponsesAttemptDialectData,
-    authorization: ResponsesAuthorizationAdapter<D, G>,
+pub(super) async fn execute_admitted<D: Send + Sync + 'static, G: Send + 'static>(
+    service: &ResponsesHttpService<D, G>,
     attempt: &mut ResponsesAttempt,
     generation: Generation,
-    (prepared, dispatch_binding): (
-        ResponsesPreparedPhysicalRequest<G>,
-        ResponsesPhysicalDispatchBinding,
-    ),
+    request_log: &mut Option<RequestLog>,
 ) -> AttemptResult {
+    let dialect = service.policy.dialect.as_ref();
+    let data = &service.policy.data;
+    let authorization = service.policy.authorization;
+    let (prepared, dispatch_binding) =
+        prepare_dispatch(dialect, authorization.preflight, data.auth_slots, attempt).await?;
+    *request_log = Some(RetryFailure::request_log(&prepared.request));
     let ResponsesPreparedPhysicalRequest {
         request,
-        mut response_head_guard,
+        response_head_guard,
         ..
     } = prepared;
     let fence = attempt.dispatch_fence.clone();
@@ -118,34 +87,45 @@ async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
         attempt.dispatch_parking.as_ref(),
     );
     let http_cancellation = transport.cancellation().clone();
-    let revalidation = ResponsesRevalidationRequest {
-        authority: &attempt.authority,
-        binding: &dispatch_binding,
-        cancellation: &attempt.cancellation,
-        deadline: attempt.deadline,
-        response_head_guard: &mut response_head_guard,
-    };
-    if let Err(rejection) = (authorization.revalidate)(dialect, revalidation) {
-        finish_definite_rejection(attempt);
-        if attempt.cancellation.is_cancelled() {
-            return Err(attempt.cancelled_error());
-        }
-        if monotonic_now() >= attempt.deadline {
-            return Err(attempt.deadline_error());
-        }
-        return Err(ResponsesAttemptError::Revalidation {
-            physical: attempt.physical(),
-            rejection,
-            facts: attempt.facts(),
-        });
-    }
     let parked_before = attempt
         .dispatch_parking
         .as_ref()
         .map(plakous_model::ModelDispatchParking::parked);
-    let head = transport
-        .send_authorized(client, request, &attempt.cancellation)
-        .await;
+    let head = service
+        .send_guarded(
+            transport,
+            request,
+            &attempt.cancellation,
+            response_head_guard,
+            |response_head_guard| {
+                (authorization.revalidate)(
+                    dialect,
+                    ResponsesRevalidationRequest {
+                        authority: &attempt.authority,
+                        binding: &dispatch_binding,
+                        cancellation: &attempt.cancellation,
+                        deadline: attempt.deadline,
+                        response_head_guard,
+                    },
+                )
+            },
+            authorization.transport_failed,
+        )
+        .await
+        .map_err(|rejection| {
+            finish_definite_rejection(attempt);
+            if attempt.cancellation.is_cancelled() {
+                return attempt.cancelled_error();
+            }
+            if monotonic_now() >= attempt.deadline {
+                return attempt.deadline_error();
+            }
+            ResponsesAttemptError::Revalidation {
+                physical: attempt.physical(),
+                rejection,
+                facts: attempt.facts(),
+            }
+        })?;
     // Time parked during this send moved its head deadline; the attempt's
     // later reads keep the same shift.
     if let (Some(parking), Some(before)) = (&attempt.dispatch_parking, parked_before) {
@@ -166,14 +146,6 @@ async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
             return Err(attempt.deadline_error());
         }
     };
-    // The credential/authorization lease is deliberately retained until the
-    // exact response-head outcome (including transport failure) is known.
-    if let Err(failure) = &response
-        && let Some(settle) = authorization.transport_failed
-    {
-        settle(&mut response_head_guard, *failure);
-    }
-    drop(response_head_guard);
     let response = match response {
         Ok(response) => response,
         Err(source) => {
@@ -189,13 +161,13 @@ async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
 
     attempt.stream.retry_disabled = crate::transport::retry_disabled(response.headers());
     if response.status() != StatusCode::OK {
-        return classify_error_response(response, attempt, &http_cancellation, &data).await;
+        return classify_error_response(response, attempt, &http_cancellation, data).await;
     }
     decode_response(
         response,
         attempt,
         &http_cancellation,
-        data,
+        data.clone(),
         dispatch_binding.request(),
     )
     .await
@@ -233,20 +205,24 @@ async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
         cancellation: &attempt.cancellation,
         deadline: attempt.deadline,
     };
-    let prepared = run_preflight(dialect, preflight, request)
-        .await
-        .map_err(|error| {
-            finish_before_dispatch(attempt);
-            match error {
-                PreflightFailure::Rejected(rejection) => ResponsesAttemptError::Preflight {
-                    physical: attempt.physical(),
-                    rejection,
-                    facts: attempt.facts(),
-                },
-                PreflightFailure::Cancelled => attempt.cancelled_error(),
-                PreflightFailure::Deadline => attempt.deadline_error(),
-            }
-        })?;
+    let prepared = crate::exchange::family::preflight(
+        &attempt.cancellation,
+        time::from_model(attempt.deadline),
+        || preflight(dialect, request),
+    )
+    .await
+    .map_err(|error| {
+        finish_before_dispatch(attempt);
+        match error {
+            PreflightFailure::Rejected(rejection) => ResponsesAttemptError::Preflight {
+                physical: attempt.physical(),
+                rejection,
+                facts: attempt.facts(),
+            },
+            PreflightFailure::Cancelled => attempt.cancelled_error(),
+            PreflightFailure::Deadline => attempt.deadline_error(),
+        }
+    })?;
     if prepared.physical != expected
         || prepared.request.body().as_ref() != attempt.body.as_ref()
         || request_body_digest(prepared.request.body().as_ref()).ok()
@@ -536,40 +512,6 @@ pub(super) async fn decode_body(
         observations_delivered: delivery.observations_delivered,
         observations_dropped: delivery.observations_dropped,
     })
-}
-
-pub(super) enum PreflightFailure {
-    Rejected(ResponsesDispatchRejection),
-    Cancelled,
-    Deadline,
-}
-
-pub(super) async fn run_preflight<'a, D, G>(
-    dialect: &'a D,
-    preflight: ResponsesPreflightFn<D, G>,
-    request: ResponsesPreflightRequest<'a>,
-) -> Result<ResponsesPreparedPhysicalRequest<G>, PreflightFailure>
-where
-    D: Send + Sync + 'static,
-    G: Send + 'static,
-{
-    let cancellation = request.cancellation.clone();
-    let deadline = request.deadline;
-    if cancellation.is_cancelled() {
-        return Err(PreflightFailure::Cancelled);
-    }
-    if monotonic_now() >= deadline {
-        return Err(PreflightFailure::Deadline);
-    }
-    let future = preflight(dialect, request);
-    tokio::select! {
-        biased;
-        () = cancellation.cancelled() => Err(PreflightFailure::Cancelled),
-        () = time::sleep_until(time::from_model(deadline)) => {
-            Err(PreflightFailure::Deadline)
-        }
-        result = future => result.map_err(PreflightFailure::Rejected),
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

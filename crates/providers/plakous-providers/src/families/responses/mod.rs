@@ -44,10 +44,6 @@ pub(in crate::families::responses) use json_fields::{
 pub use json_fields::{optional_string, optional_u64};
 pub use project::FamilyProjectionError;
 pub use project::{CanonicalIdSources, ProjectorLimits};
-pub(in crate::families::responses) use project::{
-    ProjectedBlock, ProjectedItemKind, ProjectorPolicy, ReasoningEmitMode, ResponseProjectorCore,
-    ToolArgsFinishPolicy,
-};
 pub use request::{
     FunctionToolChoiceWire, FunctionToolWire, ReasoningEffortWire, function_call_item,
     function_call_output_item, input_text_part, join_instruction_texts, message_item,
@@ -55,8 +51,7 @@ pub use request::{
 };
 pub(in crate::families::responses) use stream::ResponsesLifecycleError;
 pub use stream::{
-    LifecycleDialectPolicy, ResponseModelBinding, ResponsesDecodeLimitError, ResponsesDecodeLimits,
-    ResponsesStreamLimitError, ResponsesStreamLimits,
+    LifecycleDialectPolicy, ResponseModelBinding, ResponsesStreamLimitError, ResponsesStreamLimits,
 };
 
 mod attempt;
@@ -92,10 +87,10 @@ use crate::auth::api_key::CredentialProviderTag;
 pub use attempt::{
     PreparedResponsesAttempt, ResponsesAccountSlot, ResponsesAttempt, ResponsesAttemptBinding,
     ResponsesAttemptBuildError, ResponsesAttemptDialectData, ResponsesAttemptError,
-    ResponsesAttemptFuture, ResponsesAttemptResponse, ResponsesAttemptService,
-    ResponsesAttemptTarget, ResponsesAttemptTerminal, ResponsesAuthSlot, ResponsesAuthSlots,
-    ResponsesAuthorizationAdapter, ResponsesCredentialAuthority, ResponsesDispatchRejection,
-    ResponsesHeaderBinding, ResponsesHttpStatusClass, ResponsesObservation,
+    ResponsesAttemptFuture, ResponsesAttemptResponse, ResponsesAttemptTarget,
+    ResponsesAttemptTerminal, ResponsesAuthSlot, ResponsesAuthSlots, ResponsesAuthorizationAdapter,
+    ResponsesCredentialAuthority, ResponsesDispatchRejection, ResponsesHeaderBinding,
+    ResponsesHttpService, ResponsesHttpStatusClass, ResponsesObservation,
     ResponsesOperationBinding, ResponsesPhysicalDispatchBinding, ResponsesPhysicalRequestBinding,
     ResponsesPreflightFn, ResponsesPreflightFuture, ResponsesPreflightRequest,
     ResponsesPreparedPhysicalRequest, ResponsesRevalidateFn, ResponsesRevalidationRequest,
@@ -110,17 +105,16 @@ pub use model_host::{
     PreparedResponsesModelExecution, ResponsesModelBuildError, ResponsesModelErrorHook, api_key,
     start_prepared_responses_model_call,
 };
+use project::canonical::project_canonical_terminal_with_hosted_programs;
 pub use project::canonical::{
     ResponsesCanonicalDialectData, ResponsesCanonicalObservationProjector,
-    ResponsesCanonicalPolicy, ResponsesCanonicalProjectError, ResponsesCanonicalTerminal,
-    ResponsesCanonicalTool, ResponsesCanonicalToolKind, ResponsesCanonicalToolOwner,
-    ResponsesHostedProgramContext, project_canonical_terminal_with_hosted_programs,
+    ResponsesCanonicalPolicy, ResponsesCanonicalProjectError, ResponsesCanonicalTool,
+    ResponsesCanonicalToolKind, ResponsesCanonicalToolOwner, ResponsesHostedProgramContext,
 };
+use project::replay::seal_responses_family_artifact;
 pub use project::replay::{
-    ResponsesArtifactCandidateInput, ResponsesPairedArtifactCandidate,
-    ResponsesPairedTerminalProjection, ResponsesProjectError, ResponsesProviderRequestBinding,
-    ResponsesReplayProjection, ResponsesSealedArtifactCandidate, ResponsesTerminalProjection,
-    seal_responses_family_artifact,
+    ResponsesArtifactCandidateInput, ResponsesProjectError, ResponsesProviderRequestBinding,
+    ResponsesReplayProjection, ResponsesTerminalProjection,
 };
 pub use request::{
     CustomToolPolicy, FunctionStrictPolicy, InstructionPlacementPolicy, LoweredResponsesRequest,

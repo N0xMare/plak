@@ -22,8 +22,8 @@ use plakous_model::{
 
 use crate::families::responses::{
     CanonicalIdSources, PreparedResponsesAttempt, ResponsesArtifactReplayBridge,
-    ResponsesAttemptDialectData, ResponsesAttemptService, ResponsesAuthSlot,
-    ResponsesCredentialAuthority, ResponsesDispatchRejection, ResponsesHeaderBinding,
+    ResponsesAttemptDialectData, ResponsesAuthSlot, ResponsesCredentialAuthority,
+    ResponsesDispatchRejection, ResponsesHeaderBinding, ResponsesHttpService,
     ResponsesPhysicalRequestBinding, ResponsesPreparedPhysicalRequest, ResponsesReplayError,
     ResponsesReplayKind, ResponsesRequestAuthority, ResponsesSemanticRevisions,
     ResponsesStoragePolicy, prepare_responses_attempt, start_prepared_responses_model_call,
@@ -67,7 +67,7 @@ pub struct Preparation<'a, D, G> {
     /// Clock for canonical item ids.
     pub clock: Arc<dyn Clock>,
     /// Attempt service bound to this route's execution and guard.
-    pub service: Arc<ResponsesAttemptService<D, G>>,
+    pub service: Arc<ResponsesHttpService<D, G>>,
     /// Operation timeout. The start closure uses `now + timeout`.
     pub operation_timeout: Duration,
 }

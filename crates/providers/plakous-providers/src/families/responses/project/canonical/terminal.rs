@@ -1,175 +1,16 @@
 //! Authoritative terminal projection rebuilt from the complete typed aggregate.
 
 use super::{
-    Actor, BTreeMap, BlockCompleted, BlockStart, BlockStarted, CanonicalIdSources, CitationAdded,
-    CitationBlock, CitationRange, CitationSource, CitationTarget, CitationUnit, CompactionBlock,
-    ContentBlock, ConversationItem, Digest, ModelEvent, ModelId, ModelResponse,
-    ModelResponseMetadata, OpaqueBlock, OpaqueFallback, OutputLocation, ProjectorLimits,
-    Provenance, ReasoningBlock, ReasoningDelta, ReasoningVisibility, RefusalBlock, ResponseStarted,
-    ResponsesAnnotation, ResponsesCanonicalDialectData, ResponsesCanonicalPolicy,
-    ResponsesCanonicalProjectError, ResponsesCanonicalTool, ResponsesCanonicalToolKind,
-    ResponsesContentPart, ResponsesHostedProgramContext, ResponsesOutputItem,
-    ResponsesReasoningContentPart, ResponsesReasoningSummaryPart, ResponsesResponseStatus,
-    ResponsesTerminalProjection, TextBlock, TextDelta, TextPhase, ToolCallBlock, ToolCallState,
-    ToolCorrelation, ToolExecutionOwner, ToolInputDelta, ToolName, UsageUpdate, Value,
+    Actor, BTreeMap, CanonicalIdSources, CitationBlock, CitationRange, CitationSource,
+    CitationTarget, CitationUnit, CompactionBlock, ContentBlock, ConversationItem, Digest, ModelId,
+    ModelResponse, ModelResponseMetadata, OpaqueBlock, OpaqueFallback, ProjectorLimits, Provenance,
+    ReasoningBlock, ReasoningVisibility, RefusalBlock, ResponsesAnnotation,
+    ResponsesCanonicalDialectData, ResponsesCanonicalPolicy, ResponsesCanonicalProjectError,
+    ResponsesCanonicalTool, ResponsesCanonicalToolKind, ResponsesContentPart,
+    ResponsesHostedProgramContext, ResponsesOutputItem, ResponsesReasoningContentPart,
+    ResponsesReasoningSummaryPart, ResponsesResponseStatus, ResponsesTerminalProjection, TextBlock,
+    TextPhase, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName, Value,
 };
-
-/// Authoritative terminal canonical aggregate, independent of live delivery.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResponsesCanonicalTerminal {
-    response: ModelResponse,
-}
-
-impl ResponsesCanonicalTerminal {
-    /// Exact authoritative canonical response.
-    #[must_use]
-    pub const fn response(&self) -> &ModelResponse {
-        &self.response
-    }
-
-    pub(in crate::families::responses) fn into_response(self) -> ModelResponse {
-        self.response
-    }
-
-    /// Exact canonical output in provider output-item order.
-    #[must_use]
-    pub fn canonical_output(&self) -> &[ConversationItem] {
-        self.response.output()
-    }
-
-    /// Emits one complete self-consistent authoritative event sequence.
-    ///
-    /// The sequence opens the response, reconstructs every exact canonical
-    /// block, emits optional usage, and closes with exactly one completion. It
-    /// can therefore be consumed directly by `ModelResponseAssembler` even
-    /// when every live observation was dropped.
-    #[must_use]
-    pub fn into_events(self) -> Vec<ModelEvent> {
-        let mut events = Vec::new();
-        events.push(ModelEvent::ResponseStarted(
-            ResponseStarted::new(
-                self.response.response_id().map(str::to_owned),
-                self.response.plan_digest(),
-            )
-            .with_metadata(self.response.metadata().clone()),
-        ));
-        let mut item_index = 0_u32;
-        for item in self.response.output() {
-            let mut block_index = 0_u32;
-            for block in item.blocks() {
-                emit_authoritative_block(
-                    &mut events,
-                    item.id(),
-                    OutputLocation::new(item_index, block_index),
-                    block,
-                );
-                block_index = block_index.saturating_add(1);
-            }
-            item_index = item_index.saturating_add(1);
-        }
-        if let Some(usage) = self.response.usage() {
-            events.push(ModelEvent::Usage(UsageUpdate::new(usage)));
-        }
-        events.push(ModelEvent::ResponseCompleted(self.response));
-        events
-    }
-}
-
-pub(super) fn emit_authoritative_block(
-    events: &mut Vec<ModelEvent>,
-    item_id: plakous_model::EntryId,
-    location: OutputLocation,
-    block: &ContentBlock,
-) {
-    match block {
-        ContentBlock::Text(text) => {
-            events.push(ModelEvent::BlockStarted(BlockStarted::new(
-                item_id,
-                location,
-                BlockStart::Text {
-                    phase: text.phase(),
-                },
-            )));
-            if !text.text().is_empty() {
-                events.push(ModelEvent::TextDelta(TextDelta::new(
-                    location,
-                    text.text().as_bytes(),
-                )));
-            }
-            events.push(ModelEvent::BlockCompleted(BlockCompleted::new(location)));
-        }
-        ContentBlock::Refusal(refusal) => {
-            events.push(ModelEvent::BlockStarted(BlockStarted::new(
-                item_id,
-                location,
-                BlockStart::Refusal,
-            )));
-            if !refusal.text().is_empty() {
-                events.push(ModelEvent::TextDelta(TextDelta::new(
-                    location,
-                    refusal.text().as_bytes(),
-                )));
-            }
-            events.push(ModelEvent::BlockCompleted(BlockCompleted::new(location)));
-        }
-        ContentBlock::Reasoning(reasoning) => {
-            events.push(ModelEvent::BlockStarted(BlockStarted::new(
-                item_id,
-                location,
-                BlockStart::Reasoning {
-                    visibility: reasoning.visibility(),
-                    replay: reasoning.replay().cloned(),
-                },
-            )));
-            if let Some(text) = reasoning.text() {
-                events.push(ModelEvent::ReasoningDelta(ReasoningDelta::new(
-                    location,
-                    text.as_bytes(),
-                )));
-            }
-            events.push(ModelEvent::BlockCompleted(BlockCompleted::new(location)));
-        }
-        ContentBlock::ToolCall(call) if call.arguments().is_some() => {
-            events.push(ModelEvent::BlockStarted(BlockStarted::new(
-                item_id,
-                location,
-                BlockStart::ToolCall {
-                    call_id: call.call_id(),
-                    tool: call.exposed_name().clone(),
-                    owner: call.owner().clone(),
-                    state: call.state(),
-                    correlation: call.correlation().clone(),
-                },
-            )));
-            events.push(ModelEvent::ToolInputDelta(ToolInputDelta::new(
-                location,
-                call.raw_arguments().as_bytes(),
-            )));
-            events.push(ModelEvent::BlockCompleted(BlockCompleted::new(location)));
-        }
-        ContentBlock::Citation(citation) => {
-            events.push(ModelEvent::CitationAdded(CitationAdded::new(
-                item_id,
-                location,
-                citation.clone(),
-            )));
-        }
-        ContentBlock::Image(_)
-        | ContentBlock::Document(_)
-        | ContentBlock::Audio(_)
-        | ContentBlock::ToolCall(_)
-        | ContentBlock::ToolResult(_)
-        | ContentBlock::Compaction(_)
-        | ContentBlock::Opaque(_)
-        | _ => {
-            events.push(ModelEvent::BlockStarted(BlockStarted::new(
-                item_id,
-                location,
-                BlockStart::Complete(block.clone()),
-            )));
-        }
-    }
-}
 
 /// Builds the authoritative terminal using exact validated prior hosted-program state.
 ///
@@ -177,13 +18,14 @@ pub(super) fn emit_authoritative_block(
 ///
 /// In addition to ordinary terminal errors, rejects caller/output references
 /// to absent or already completed programs and duplicate program terminals.
-pub fn project_canonical_terminal_with_hosted_programs(
+pub(in crate::families::responses) fn project_canonical_terminal_with_hosted_programs(
     terminal: &ResponsesTerminalProjection,
     data: &ResponsesCanonicalDialectData,
     plan_digest: Digest,
+    request: Option<&plakous_model::ModelRequest>,
     ids: &CanonicalIdSources,
     mut hosted_programs: ResponsesHostedProgramContext,
-) -> Result<ResponsesCanonicalTerminal, ResponsesCanonicalProjectError> {
+) -> Result<ModelResponse, ResponsesCanonicalProjectError> {
     let response = terminal.response();
     if data.model_binding == crate::families::responses::ResponseModelBinding::ExactRequest
         && response.model() != data.expected_model.as_str()
@@ -230,16 +72,13 @@ pub fn project_canonical_terminal_with_hosted_programs(
             "output items",
         ));
     }
-    validate_terminal_item_statuses(response.status(), response.output())?;
-    for item in response.output() {
-        hosted_programs.apply_output(item, data.policy)?;
-    }
-
     let mut budget = TerminalBudget::new(data.limits);
     let mut output = Vec::with_capacity(response.output().len());
     for (output_index, (item, replay)) in
         response.output().iter().zip(artifact.replay()).enumerate()
     {
+        validate_terminal_item_status(response.status(), item)?;
+        hosted_programs.apply_output(item, data.policy)?;
         let entry_id = ids.entry_id()?;
         let mut blocks = terminal_item_blocks(
             item,
@@ -275,12 +114,19 @@ pub fn project_canonical_terminal_with_hosted_programs(
             replay.envelope().clone(),
             fallback,
         )?));
-        output.push(ConversationItem::new(
-            entry_id,
-            Actor::Assistant,
-            blocks,
-            Provenance::ModelOutput,
-        )?);
+        let canonical =
+            ConversationItem::new(entry_id, Actor::Assistant, blocks, Provenance::ModelOutput)?;
+        // Journal recovery only reconstructs an observation. Live admission
+        // additionally binds each call and its replay to the producing plan.
+        if let Some(request) = request {
+            super::super::replay::validate_pair(output_index, item, replay, &canonical, request)
+                .map_err(|_| {
+                    ResponsesCanonicalProjectError::InvalidTerminal(
+                        "Responses raw output disagreed with canonical semantics",
+                    )
+                })?;
+        }
+        output.push(canonical);
     }
     let reported_model = ModelId::new(response.model())?;
     let metadata = ModelResponseMetadata::new(
@@ -295,7 +141,7 @@ pub fn project_canonical_terminal_with_hosted_programs(
         plan_digest,
     )
     .with_metadata(metadata);
-    Ok(ResponsesCanonicalTerminal { response })
+    Ok(response)
 }
 
 pub(super) fn validate_router_metadata(
@@ -669,33 +515,31 @@ pub(super) fn require_lite_advertised_tool(
     Ok(())
 }
 
-pub(super) fn validate_terminal_item_statuses(
+pub(super) fn validate_terminal_item_status(
     terminal: &ResponsesResponseStatus,
-    output: &[ResponsesOutputItem],
+    item: &ResponsesOutputItem,
 ) -> Result<(), ResponsesCanonicalProjectError> {
-    for item in output {
-        let status = crate::families::responses::output_item_status(item);
-        let completed = matches!(status, None | Some("completed" | "done"));
-        let incomplete = status == Some("incomplete");
-        if matches!(terminal, ResponsesResponseStatus::Completed) && !completed {
-            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "completed response contains a non-complete item",
-            ));
-        }
-        if matches!(
-            item,
-            ResponsesOutputItem::FunctionCall { .. } | ResponsesOutputItem::CustomToolCall { .. }
-        ) && !completed
-        {
-            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "incomplete output cannot authorize a tool call",
-            ));
-        }
-        if matches!(terminal, ResponsesResponseStatus::Incomplete) && !(completed || incomplete) {
-            return Err(ResponsesCanonicalProjectError::InvalidTerminal(
-                "incomplete response contains an invalid item status",
-            ));
-        }
+    let status = crate::families::responses::output_item_status(item);
+    let completed = matches!(status, None | Some("completed" | "done"));
+    let incomplete = status == Some("incomplete");
+    if matches!(terminal, ResponsesResponseStatus::Completed) && !completed {
+        return Err(ResponsesCanonicalProjectError::InvalidTerminal(
+            "completed response contains a non-complete item",
+        ));
+    }
+    if matches!(
+        item,
+        ResponsesOutputItem::FunctionCall { .. } | ResponsesOutputItem::CustomToolCall { .. }
+    ) && !completed
+    {
+        return Err(ResponsesCanonicalProjectError::InvalidTerminal(
+            "incomplete output cannot authorize a tool call",
+        ));
+    }
+    if matches!(terminal, ResponsesResponseStatus::Incomplete) && !(completed || incomplete) {
+        return Err(ResponsesCanonicalProjectError::InvalidTerminal(
+            "incomplete response contains an invalid item status",
+        ));
     }
     Ok(())
 }

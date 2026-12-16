@@ -144,12 +144,13 @@ pub(crate) async fn recover_responses_round(
             &terminal,
             &decoder.canonical,
             projection.plan(),
+            None,
             ids,
             decoder.hosted_programs,
         ) else {
             return ModelJournalRecovery::Unknown;
         };
-        ModelJournalRecovery::Response(Box::new(canonical.response().clone()), usage)
+        ModelJournalRecovery::Response(Box::new(canonical), usage)
     };
     tokio::select! {
         biased;

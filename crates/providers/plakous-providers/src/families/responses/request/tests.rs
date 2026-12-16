@@ -51,6 +51,9 @@ use crate::families::responses::response::{
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+const CODEX: ResponsesRequestPolicy =
+    ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content");
+
 #[test]
 fn hosted_tool_and_allowed_caller_wire_shapes_are_exact() -> TestResult {
     assert_eq!(
@@ -131,10 +134,7 @@ fn openai_codex_session_workflow_emits_no_native_compaction_contract() -> TestRe
         workflow_metadata()?,
     )
     .build()?;
-    let lowered = lower(
-        &request,
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-    )?;
+    let lowered = lower(&request, CODEX)?;
     let input = lowered.body()["input"].as_array().ok_or("input")?;
     assert!(
         input
@@ -162,10 +162,7 @@ fn openai_codex_native_compaction_trigger_emits_compaction_trigger_item() -> Tes
     )
     .native(native)
     .build()?;
-    let lowered = lower(
-        &request,
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-    )?;
+    let lowered = lower(&request, CODEX)?;
     let input = lowered.body()["input"].as_array().ok_or("input")?;
     assert_eq!(
         input.last().ok_or("last")?["type"].as_str(),
@@ -194,11 +191,7 @@ fn openai_codex_unknown_native_options_are_rejected() -> TestResult {
     )
     .native(native)
     .build()?;
-    let error = lower(
-        &request,
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-    )
-    .expect_err("unknown native options");
+    let error = lower(&request, CODEX).expect_err("unknown native options");
     assert!(matches!(
         error,
         ResponsesRequestError::Option(ResponsesRequestOptionError::NativeOptions)
@@ -220,7 +213,7 @@ fn codex_service_tier_is_exact_and_orthogonal_to_reasoning() -> TestResult {
             .build()?)
     };
     for policy in [
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+        CODEX,
         ResponsesRequestPolicy::openai_codex_lite("reasoning.encrypted_content"),
     ] {
         let config = || {
@@ -344,7 +337,7 @@ fn requested_calls_with_results_prepare_fresh_on_shared_responses_routes() -> Te
             )
             .build()?;
             for policy in [
-                ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+                CODEX,
                 ResponsesRequestPolicy::supergrok_stateless(),
                 ResponsesRequestPolicy::openrouter_stateless(),
             ] {
@@ -369,10 +362,7 @@ fn unbound_compaction_requires_exact_replay() -> TestResult {
     )
     .build()?;
     assert!(matches!(
-        lower(
-            &request,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content")
-        ),
+        lower(&request, CODEX),
         Err(ResponsesRequestError::Content(
             ResponsesRequestContentError::CompactionWithoutReplay
         ))
@@ -589,7 +579,7 @@ fn projector_shaped_history_reopens_with_exact_artifact_and_prepares_fresh() -> 
         fixture.now,
     )?;
     for policy in [
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+        CODEX,
         ResponsesRequestPolicy::supergrok_stateless(),
         ResponsesRequestPolicy::openrouter_stateless(),
     ] {
@@ -647,14 +637,14 @@ fn projector_history_refuses_foreign_accounts_and_targets() -> TestResult {
             &fixture.protocol,
             Some(&fixture.family),
             &fixture.model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+            CODEX,
             None,
         ),
         ResponsesRequestConfig::new(
             &fixture.protocol,
             Some(&fixture.family),
             &fixture.model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+            CODEX,
             None,
         )
         .with_account_binding(&Digest::sha256(
@@ -687,11 +677,7 @@ fn projector_history_refuses_foreign_accounts_and_targets() -> TestResult {
                     dialect,
                     Some(target_family),
                     target_model,
-                    ResponsesRequestPolicy::openai_codex(
-                        false,
-                        false,
-                        "reasoning.encrypted_content"
-                    ),
+                    CODEX,
                     None,
                 )
                 .with_account_binding(&fixture.account)
@@ -754,18 +740,12 @@ fn openai_codex_replays_bound_native_compaction_item() -> TestResult {
     .build()?;
     let lowered = lower_responses_request(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        )
-        .with_account_binding(&Digest::sha256(
-            DigestDomain::ModelBinding,
-            1,
-            &[b"responses-test-route"],
-        )?),
+        ResponsesRequestConfig::new(&protocol, Some(&family), &model, CODEX, None)
+            .with_account_binding(&Digest::sha256(
+                DigestDomain::ModelBinding,
+                1,
+                &[b"responses-test-route"],
+            )?),
     )?;
     let input = lowered.body()["input"].as_array().ok_or("input")?;
     let compaction = input
@@ -791,18 +771,12 @@ fn openai_codex_rejects_compaction_ciphertext_mismatch() -> TestResult {
     .build()?;
     let lowered = lower_responses_request(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        )
-        .with_account_binding(&Digest::sha256(
-            DigestDomain::ModelBinding,
-            1,
-            &[b"responses-test-route"],
-        )?),
+        ResponsesRequestConfig::new(&protocol, Some(&family), &model, CODEX, None)
+            .with_account_binding(&Digest::sha256(
+                DigestDomain::ModelBinding,
+                1,
+                &[b"responses-test-route"],
+            )?),
     );
     assert!(matches!(
         lowered,
@@ -849,14 +823,8 @@ fn sealed_native_summary_never_replays_on_a_different_target() -> TestResult {
     ] {
         let lowered = lower_responses_request(
             &request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                family.as_ref(),
-                &model,
-                ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-                None,
-            )
-            .with_account_binding(&account),
+            ResponsesRequestConfig::new(&protocol, family.as_ref(), &model, CODEX, None)
+                .with_account_binding(&account),
         );
         assert!(matches!(
             lowered,
@@ -1286,7 +1254,7 @@ fn mixed_v2_projection_lowers_explicit_function_and_custom_presentations() -> Te
             &codex_protocol,
             Some(&codex_family),
             &codex_model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+            CODEX,
             None,
         ),
     )?;
@@ -1333,7 +1301,7 @@ fn mixed_v2_projection_lowers_explicit_function_and_custom_presentations() -> Te
                 &codex_protocol,
                 Some(&codex_family),
                 &drifted_model,
-                ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content",),
+                CODEX,
                 None,
             ),
         ),
@@ -1418,13 +1386,7 @@ fn ordinary_tool_is_not_projected_by_provider_or_model_name() -> TestResult {
     let model = ModelId::new("gpt-codex-neighbor")?;
     let lowered = lower_responses_request(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestConfig::new(&protocol, Some(&family), &model, CODEX, None),
     )?;
     assert_eq!(lowered.body()["tools"][0]["name"], "run_process");
     Ok(())
@@ -2165,11 +2127,7 @@ fn strict_lowering_accepts_codex_reasoning_without_status() -> TestResult {
         None,
         Timestamp::new(1_700_000_000, 0)?,
     )?;
-    lower_in(
-        &request,
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-        Some(bridge.context()),
-    )?;
+    lower_in(&request, CODEX, Some(bridge.context()))?;
     Ok(())
 }
 
@@ -2216,11 +2174,7 @@ fn active_context_replays_bound_output_and_portably_lowers_compatible_unbound_ou
         None,
         Timestamp::new(1_700_000_000, 0)?,
     )?;
-    let lowered = lower_in(
-        &request,
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-        Some(bridge.context()),
-    )?;
+    let lowered = lower_in(&request, CODEX, Some(bridge.context()))?;
     let wire = lowered.body().to_string();
     assert!(wire.contains("fixture-reasoning"));
     assert!(wire.contains("portable compatible-but-unbound answer"));
@@ -2469,10 +2423,7 @@ fn assistant_history_uses_output_text_and_projects_commentary_without_replay() -
         .expect("assistant item")
     };
     let request = builder(vec![assistant(Some(TextPhase::Final))])?.build()?;
-    let lowered = lower(
-        &request,
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-    )?;
+    let lowered = lower(&request, CODEX)?;
     assert_eq!(lowered.body()["input"][0]["role"], "assistant");
     assert_eq!(
         lowered.body()["input"][0]["content"][0]["type"],
@@ -2484,10 +2435,7 @@ fn assistant_history_uses_output_text_and_projects_commentary_without_replay() -
     );
 
     let commentary = builder(vec![assistant(Some(TextPhase::Commentary))])?.build()?;
-    let lowered = lower(
-        &commentary,
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-    )?;
+    let lowered = lower(&commentary, CODEX)?;
     assert_eq!(lowered.body()["input"][0]["role"], "assistant");
     assert_eq!(
         lowered.body()["input"][0]["content"][0]["type"],
@@ -2516,10 +2464,7 @@ fn assistant_history_uses_output_text_and_projects_commentary_without_replay() -
         Provenance::ModelOutput,
     )?])?
     .build()?;
-    let lowered = lower(
-        &commentary_with_native,
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-    )?;
+    let lowered = lower(&commentary_with_native, CODEX)?;
     let wire = lowered.body().to_string();
     assert!(wire.contains("working"));
     assert!(!wire.contains("private-commentary-marker"));
@@ -2587,7 +2532,7 @@ fn grok_history_projects_portably_to_codex_without_foreign_reasoning() -> TestRe
             &target_protocol,
             Some(&target_family),
             &target_model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+            CODEX,
             None,
         )
     };
@@ -2618,15 +2563,7 @@ fn target_compatible_native_output_without_artifact_uses_portable_semantics() ->
     )?)?
     .tools(vec![tool("lookup", false)?])
     .build()?;
-    let config = || {
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        )
-    };
+    let config = || ResponsesRequestConfig::new(&protocol, Some(&family), &model, CODEX, None);
     let wire = lower_responses_request(&request, config())?
         .body()
         .to_string();
@@ -2824,11 +2761,7 @@ fn incompatible_opaque_fallback_matrix_is_exact_in_both_directions() -> TestResu
             label: "Grok to Codex",
             source: OpaqueFallbackTarget::new("xai.supergrok.responses", "grok", "grok-4.5")?,
             target: OpaqueFallbackTarget::new("openai.codex.responses", "gpt", "gpt-5.6")?,
-            policy: ResponsesRequestPolicy::openai_codex(
-                false,
-                false,
-                "reasoning.encrypted_content",
-            ),
+            policy: CODEX,
         },
     ];
     for (index, direction) in directions.into_iter().enumerate() {
@@ -2894,7 +2827,7 @@ fn opaque_only_cross_target_semantics_fail_closed_without_payload_disclosure() -
             ProtocolId::new("openai.codex.responses")?,
             ModelFamilyId::new("gpt")?,
             ModelId::new("gpt-5.6")?,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+            CODEX,
             810,
         ),
     ];
@@ -3111,10 +3044,7 @@ fn codex_reasoning_requests_auto_summaries_and_always_includes_encrypted_replay(
         requirement: CapabilityRequirement::Required,
     })
     .build()?;
-    let lowered = lower(
-        &request,
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-    )?;
+    let lowered = lower(&request, CODEX)?;
     assert_eq!(
         lowered.body()["reasoning"],
         json!({"effort": "high", "summary": "auto"})
@@ -3223,10 +3153,7 @@ fn cache_intent_fails_closed_when_policy_has_no_exact_wire_semantics() -> TestRe
     )
     .cache(CachePolicy::Disabled)
     .build()?;
-    for policy in [
-        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-        ResponsesRequestPolicy::supergrok_stateless(),
-    ] {
+    for policy in [CODEX, ResponsesRequestPolicy::supergrok_stateless()] {
         let lowered = lower(&disabled, policy)?;
         assert!(lowered.body().get("prompt_cache_key").is_none());
     }
@@ -3245,14 +3172,8 @@ fn affinity_key_and_gateway_session_emit_from_branch_identity() -> TestResult {
     .build()?;
     let codex = lower_responses_request(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        )
-        .with_cache_affinity(Some(&affinity)),
+        ResponsesRequestConfig::new(&protocol, Some(&family), &model, CODEX, None)
+            .with_cache_affinity(Some(&affinity)),
     )?;
     assert_eq!(
         codex.body()["prompt_cache_key"],
@@ -3316,25 +3237,13 @@ fn forked_branch_affinity_does_not_reuse_source_wire_keys() -> TestResult {
 
     let source_codex = lower_responses_request(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        )
-        .with_cache_affinity(Some(&source_id)),
+        ResponsesRequestConfig::new(&protocol, Some(&family), &model, CODEX, None)
+            .with_cache_affinity(Some(&source_id)),
     )?;
     let fork_codex = lower_responses_request(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        )
-        .with_cache_affinity(Some(&fork_id)),
+        ResponsesRequestConfig::new(&protocol, Some(&family), &model, CODEX, None)
+            .with_cache_affinity(Some(&fork_id)),
     )?;
     assert_eq!(
         source_codex.body()["prompt_cache_key"],
@@ -3981,14 +3890,8 @@ fn fresh_codex_body_matches_portable_reasoning_projection() -> TestResult {
         let request = builder(items)?.build()?;
         Ok(lower_responses_request(
             &request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-                None,
-            )
-            .with_cache_affinity(Some(&affinity)),
+            ResponsesRequestConfig::new(&protocol, Some(&family), &model, CODEX, None)
+                .with_cache_affinity(Some(&affinity)),
         )?)
     };
     let unchanged = lower(items)?;
@@ -5278,11 +5181,7 @@ fn stateless_replay_keeps_native_reasoning_through_wrap_up() -> TestResult {
             None,
             fixture.now,
         )?;
-        let replayed = lower_in(
-            request,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            Some(bridge.context()),
-        )?;
+        let replayed = lower_in(request, CODEX, Some(bridge.context()))?;
         assert_eq!(replayed.body()["input"][1]["id"], "reasoning-1");
         assert_eq!(replayed.body()["input"][1]["type"], "reasoning");
         assert!(replayed.body().to_string().contains("encrypted-1"));
@@ -5395,7 +5294,7 @@ fn stateless_wrap_up_fresh_projection_omits_native_reasoning() -> TestResult {
             &fixture.protocol,
             Some(&fixture.family),
             &fixture.model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+            CODEX,
             None,
         ),
     )?;
@@ -5585,13 +5484,8 @@ fn project_codec_append_and_next_request_are_exact_in_both_storage_modes() -> Te
             )?)],
             Provenance::ModelOutput,
         )?;
-        let paired = projected.pair_canonical(&producing_request, vec![canonical])?;
-        let (_, _, _, paired_artifact) = paired.into_parts();
-        let paired_artifact =
-            paired_artifact.ok_or_else(|| std::io::Error::other("missing paired artifact"))?;
-        let canonical_output = paired_artifact.canonical_output().to_vec();
         let output_segment =
-            HistorySegment::new(HistorySegmentKind::ReasoningReplay, canonical_output)?;
+            HistorySegment::new(HistorySegmentKind::ReasoningReplay, vec![canonical.clone()])?;
         let next = crate::families::responses::test_support::model_request_builder(
             ConversationView::from_shared(
                 CanonicalHistory::new(vec![
@@ -5611,27 +5505,14 @@ fn project_codec_append_and_next_request_are_exact_in_both_storage_modes() -> Te
         let plan = descriptor("responses-test-route")?
             .validate_request(producing_request.clone(), ValidationMode::Strict)?;
         let covered_projection = next.input().canonical_item_prefix_identity(2)?;
-        let sealed = paired_artifact.seal(&plan, covered_projection)?;
-        let (
-            _canonical_output,
-            production,
-            replay_contract,
-            replay,
-            continuation,
-            candidate_storage,
-        ) = sealed.into_parts();
-        assert_eq!(production.output_items(), 1);
-        let artifact = ResponsesArtifact::new(
+        projected.validate_canonical(&producing_request, &[canonical])?;
+        let artifact = projected.into_artifact(
+            &plan,
+            covered_projection,
             operation_binding(&producing_request, "responses-test-route")?,
-            production,
-            replay_contract,
-            replay,
-            continuation,
-            None,
-            candidate_storage,
-            None,
             now,
         )?;
+        assert_eq!(artifact.production().output_items(), 1);
         let active = active_artifact(&artifact)?;
         let (policy, previous) = if storage == ResponsesStorageMode::ProviderStored {
             (ResponsesStoragePolicy::ProviderStored, Some(previous_kind))
@@ -5650,7 +5531,7 @@ fn project_codec_append_and_next_request_are_exact_in_both_storage_modes() -> Te
         let request_policy = if storage == ResponsesStorageMode::ProviderStored {
             ResponsesRequestPolicy::openai_platform(policy, false, false)
         } else {
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content")
+            CODEX
         };
         let lowered = lower_in(&next, request_policy, Some(bridge.context()))?;
         let input = lowered.body()["input"].as_array().expect("input");
@@ -5802,7 +5683,7 @@ fn latest_artifact_authorizes_full_prefix_and_disambiguates_same_digest_groups()
             &fixture.protocol,
             Some(&fixture.family),
             &fixture.model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+            CODEX,
             Some(bridge.context()),
         ),
     )?;
@@ -6138,10 +6019,7 @@ macro_rules! long_history_route_tests {
     };
 }
 
-long_history_route_tests!(
-    long_codex,
-    ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content")
-);
+long_history_route_tests!(long_codex, CODEX);
 long_history_route_tests!(
     long_openai_platform,
     ResponsesRequestPolicy::openai_platform_stateless()
@@ -6214,7 +6092,7 @@ fn new_account_artifact_does_not_resurrect_previous_account_reasoning() -> TestR
         reasoning(40_001, raw("account-A-ciphertext", old_account)?)?,
     ];
     let fresh_request = build(segments.clone())?;
-    let policy = ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content");
+    let policy = CODEX;
     let fresh = lower_responses_request(
         &fresh_request,
         ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, None),
@@ -6464,10 +6342,7 @@ fn foreign_account_or_accountless_covered_output_prepares_fresh() -> TestResult 
             "{error:?}"
         );
         assert!(error.artifact_is_not_for_this_request());
-        let fresh = lower(
-            &request,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-        )?;
+        let fresh = lower(&request, CODEX)?;
         assert!(
             !fresh.body()["input"]
                 .to_string()

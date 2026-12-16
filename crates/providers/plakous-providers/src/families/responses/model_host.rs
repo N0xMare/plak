@@ -13,11 +13,11 @@
 //! only model-result authority.
 
 use crate::exchange::time::Instant;
-use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+#[cfg(test)]
 use std::time::Duration;
 
 use crate::exchange::attempt::{FailureRisk, RetryClass, TerminalFacts};
@@ -47,12 +47,12 @@ pub(crate) mod journal;
 
 use crate::families::responses::{
     PreparedResponsesAttempt, ResponsesAttempt, ResponsesAttemptError, ResponsesAttemptFuture,
-    ResponsesAttemptResponse, ResponsesAttemptService, ResponsesAttemptTerminal,
-    ResponsesCanonicalDialectData, ResponsesCanonicalObservationProjector,
-    ResponsesCanonicalTerminal, ResponsesContentPart, ResponsesFamilyStreamError,
-    ResponsesFamilyStreamEvent, ResponsesHostedProgramContext, ResponsesHttpStatusClass,
-    ResponsesObservation, ResponsesOutputItem, ResponsesTerminalProjection,
-    project_canonical_terminal_with_hosted_programs, seal_responses_family_artifact,
+    ResponsesAttemptResponse, ResponsesAttemptTerminal, ResponsesCanonicalDialectData,
+    ResponsesCanonicalObservationProjector, ResponsesContentPart, ResponsesFamilyStreamError,
+    ResponsesFamilyStreamEvent, ResponsesHostedProgramContext, ResponsesHttpService,
+    ResponsesHttpStatusClass, ResponsesObservation, ResponsesOutputItem,
+    ResponsesTerminalProjection, project_canonical_terminal_with_hosted_programs,
+    seal_responses_family_artifact,
 };
 
 /// Optional dialect hook for error facts not normalized by the family host.
@@ -286,7 +286,7 @@ impl std::fmt::Debug for PreparedResponsesModelExecution {
 /// directly instead of gating it on incremental-event assembly.
 pub fn start_prepared_responses_model_call<D, G>(
     prepared: PreparedResponsesModelExecution,
-    service: Arc<ResponsesAttemptService<D, G>>,
+    service: Arc<ResponsesHttpService<D, G>>,
     context: ModelCallContext,
     deadline: Instant,
 ) -> StartModelCall
@@ -327,16 +327,9 @@ where
                 || deadline.saturating_duration_since(Instant::now()),
                 |budget| budget.min(deadline.saturating_duration_since(Instant::now())),
             ),
-            context.deadline().map(|hard| {
-                let now = clock.now();
-                let nanos = |stamp: plakous_model::Timestamp| {
-                    u128::from(stamp.seconds()) * 1_000_000_000 + u128::from(stamp.nanoseconds())
-                };
-                Instant::now()
-                    + Duration::from_nanos(
-                        u64::try_from(nanos(hard).saturating_sub(nanos(now))).unwrap_or(u64::MAX),
-                    )
-            }),
+            context
+                .deadline()
+                .map(|hard| Instant::now() + crate::exchange::time_until(hard, clock.now())),
         )
         .with_observations(sender);
         #[cfg(all(
@@ -381,7 +374,7 @@ where
             progress,
             receiver,
             observation_state: ObservationState::Open,
-            queued: VecDeque::new(),
+            queued: std::vec::IntoIter::default(),
             observation: ResponsesCanonicalObservationProjector::new_with_hosted_programs(
                 canonical.clone(),
                 plan.digest(),
@@ -401,7 +394,6 @@ where
             content_filter_retry,
             observation_event_limit,
             observation_byte_limit,
-            queued_observation_bytes: 0,
             cancellation,
             state: JoinedState::Running,
         });
@@ -415,7 +407,7 @@ struct ResponsesJoinedModelStream {
     outcome: Option<Result<ResponsesAttemptResponse, ResponsesAttemptError>>,
     receiver: mpsc::Receiver<ResponsesObservation>,
     observation_state: ObservationState,
-    queued: VecDeque<QueuedModelEvent>,
+    queued: std::vec::IntoIter<plakous_model::ModelEvent>,
     observation: ResponsesCanonicalObservationProjector,
     observation_ids: CanonicalIdSources,
     hosted_programs: ResponsesHostedProgramContext,
@@ -429,7 +421,6 @@ struct ResponsesJoinedModelStream {
     content_filter_retry: Option<bool>,
     observation_event_limit: usize,
     observation_byte_limit: usize,
-    queued_observation_bytes: usize,
     cancellation: plakous_model::CancellationToken,
     state: JoinedState,
 }
@@ -523,11 +514,6 @@ impl StreamProgress {
     }
 }
 
-struct QueuedModelEvent {
-    event: plakous_model::ModelEvent,
-    retained_bytes: usize,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ObservationState {
     Open,
@@ -543,7 +529,7 @@ enum JoinedState {
 }
 
 impl ResponsesJoinedModelStream {
-    fn terminalize(&mut self) -> Result<(), ModelError> {
+    fn terminalize(&mut self) -> Result<plakous_model::ModelEvent, ModelError> {
         let outcome = self.outcome.take().ok_or_else(|| {
             model_error(
                 &self.descriptor,
@@ -615,6 +601,7 @@ impl ResponsesJoinedModelStream {
             &projection,
             &self.canonical,
             self.plan.digest(),
+            Some(self.plan.request()),
             &self.terminal_ids,
             self.hosted_programs.clone(),
         )
@@ -665,105 +652,68 @@ impl ResponsesJoinedModelStream {
                     "Responses structured assistant output failed local validation",
                 )
             })?;
-        self.queued.push_back(QueuedModelEvent {
-            event: plakous_model::ModelEvent::ResponseCompleted(terminal),
-            retained_bytes: 0,
-        });
-        Ok(())
+        Ok(plakous_model::ModelEvent::ResponseCompleted(terminal))
     }
 
+    // Drain each projection before polling the receiver again. The byte and
+    // event caps therefore apply to just one batch, even during a retry.
     fn poll_one_observation(&mut self, context: &mut Context<'_>) -> bool {
+        use plakous_model::ModelEvent;
         if self.observation_state == ObservationState::Closed {
             return false;
         }
-        match self.receiver.poll_recv(context) {
-            Poll::Ready(Some(ResponsesObservation::Activity(activity))) => {
-                self.queued.push_back(QueuedModelEvent {
-                    event: plakous_model::ModelEvent::StreamActivity(activity),
-                    retained_bytes: 0,
-                });
-                true
-            }
-            Poll::Ready(Some(ResponsesObservation::Retry(retry))) => {
-                self.restart_observation(retry);
-                true
-            }
-            Poll::Ready(Some(ResponsesObservation::Event(observation))) => {
-                self.progress.observe(&observation, Instant::now());
-                if self.observation_state == ObservationState::Open {
-                    let events = self.observation.project(observation);
-                    let encoded = events
-                        .into_iter()
-                        .map(|event| {
-                            serde_json::to_vec(&event)
-                                .ok()
-                                .map(|bytes| QueuedModelEvent {
-                                    event,
-                                    retained_bytes: bytes.len(),
-                                })
-                        })
-                        .collect::<Option<Vec<_>>>();
-                    let encoded_bytes = encoded.as_ref().and_then(|events| {
-                        events.iter().try_fold(0_usize, |total, event| {
-                            total.checked_add(event.retained_bytes)
-                        })
-                    });
-                    let fits =
-                        encoded
-                            .as_ref()
-                            .zip(encoded_bytes)
-                            .is_some_and(|(events, bytes)| {
-                                self.queued.len().saturating_add(events.len())
-                                    <= self.observation_event_limit
-                                    && self.queued_observation_bytes.saturating_add(bytes)
-                                        <= self.observation_byte_limit
-                            });
-                    if fits {
-                        self.queued_observation_bytes = self
-                            .queued_observation_bytes
-                            .saturating_add(encoded_bytes.unwrap_or_default());
-                        self.queued.extend(encoded.unwrap_or_default());
-                    } else {
-                        self.observation_state = ObservationState::Suppressed;
-                    }
-                }
-                true
-            }
-            Poll::Ready(None) => {
+        let Poll::Ready(next) = self.receiver.poll_recv(context) else {
+            return false;
+        };
+        let events = match next {
+            None => {
                 self.observation_state = ObservationState::Closed;
-                true
+                return true;
             }
-            Poll::Pending => false,
-        }
+            Some(ResponsesObservation::Activity(activity)) => {
+                vec![ModelEvent::StreamActivity(activity)]
+            }
+            Some(ResponsesObservation::Retry(retry)) => {
+                if retry.output_discarded() {
+                    self.restart_observation();
+                }
+                vec![ModelEvent::Retry(retry)]
+            }
+            Some(ResponsesObservation::Event(observation)) => {
+                self.progress.observe(&observation, Instant::now());
+                if self.observation_state == ObservationState::Suppressed {
+                    return true;
+                }
+                let events = self.observation.project(observation);
+                if events.len() > self.observation_event_limit
+                    || events
+                        .iter()
+                        .try_fold(self.observation_byte_limit, |remaining, event| {
+                            remaining.checked_sub(serde_json::to_vec(event).ok()?.len())
+                        })
+                        .is_none()
+                {
+                    self.observation_state = ObservationState::Suppressed;
+                    return true;
+                }
+                events
+            }
+        };
+        self.queued = events.into_iter();
+        true
     }
 
     /// Announces a replay. When the failed request's output is discarded the
     /// replay projects from a fresh projector, as a new response.
-    fn restart_observation(&mut self, retry: plakous_model::ModelRetry) {
-        if retry.output_discarded() {
-            self.observation = ResponsesCanonicalObservationProjector::new_with_hosted_programs(
-                self.canonical.clone(),
-                self.plan.digest(),
-                None,
-                self.observation_ids.clone(),
-                self.hosted_programs.clone(),
-            );
-            self.observation_state = ObservationState::Open;
-        }
-        // The marker is never suppressed: the consumer must learn which
-        // events to discard.
-        self.queued.push_back(QueuedModelEvent {
-            event: plakous_model::ModelEvent::Retry(retry),
-            retained_bytes: 0,
-        });
-    }
-
-    fn pop_queued(&mut self) -> Option<plakous_model::ModelEvent> {
-        let queued = self.queued.pop_front()?;
-        self.queued_observation_bytes = self
-            .queued_observation_bytes
-            .saturating_sub(queued.retained_bytes);
-        Some(queued.event)
+    fn restart_observation(&mut self) {
+        self.observation = ResponsesCanonicalObservationProjector::new_with_hosted_programs(
+            self.canonical.clone(),
+            self.plan.digest(),
+            None,
+            self.observation_ids.clone(),
+            self.hosted_programs.clone(),
+        );
+        self.observation_state = ObservationState::Open;
     }
 }
 
@@ -828,7 +778,7 @@ impl Stream for ResponsesJoinedModelStream {
         if self.state == JoinedState::Finished {
             return Poll::Ready(None);
         }
-        if let Some(event) = self.pop_queued() {
+        if let Some(event) = self.queued.next() {
             return Poll::Ready(Some(Ok(event)));
         }
         if self.state == JoinedState::TerminalQueued {
@@ -836,7 +786,7 @@ impl Stream for ResponsesJoinedModelStream {
             return Poll::Ready(None);
         }
         let observed_before_operation = self.poll_one_observation(context);
-        if let Some(event) = self.pop_queued() {
+        if let Some(event) = self.queued.next() {
             return Poll::Ready(Some(Ok(event)));
         }
         if self.outcome.is_none()
@@ -848,20 +798,17 @@ impl Stream for ResponsesJoinedModelStream {
             self.receiver.close();
         }
         let observed_after_operation = self.outcome.is_some() && self.poll_one_observation(context);
-        if let Some(event) = self.pop_queued() {
+        if let Some(event) = self.queued.next() {
             return Poll::Ready(Some(Ok(event)));
         }
         if self.outcome.is_some() && self.observation_state == ObservationState::Closed {
-            if let Err(error) = self.terminalize() {
-                self.state = JoinedState::Finished;
-                return Poll::Ready(Some(Err(error)));
-            }
-            self.state = JoinedState::TerminalQueued;
-            if let Some(event) = self.pop_queued() {
-                return Poll::Ready(Some(Ok(event)));
-            }
-            self.state = JoinedState::Finished;
-            return Poll::Ready(None);
+            let terminal = self.terminalize();
+            self.state = if terminal.is_ok() {
+                JoinedState::TerminalQueued
+            } else {
+                JoinedState::Finished
+            };
+            return Poll::Ready(Some(terminal));
         }
         if observed_before_operation || observed_after_operation {
             context.waker().wake_by_ref();
@@ -881,16 +828,16 @@ impl Drop for ResponsesJoinedModelStream {
 
 fn seal_terminal(
     projection: ResponsesTerminalProjection,
-    canonical: ResponsesCanonicalTerminal,
+    canonical: plakous_model::ModelResponse,
     plan: &ValidatedRequestPlan,
     artifact_binding: ResponsesArtifactBinding,
     clock: &dyn Clock,
     descriptor: &ResolvedModelDescriptor,
     retryability: ModelRetryability,
 ) -> Result<plakous_model::ModelResponse, ModelError> {
-    let canonical_output = canonical.canonical_output().to_vec();
+    let canonical_output = canonical.output();
     let covered_projection =
-        covered_projection_after_output(plan, &canonical_output).map_err(|_| {
+        covered_projection_after_output(plan, canonical_output).map_err(|_| {
             model_error(
                 descriptor,
                 ModelErrorKind::InvalidEvent,
@@ -899,48 +846,19 @@ fn seal_terminal(
                 "Responses canonical output coverage could not be sealed",
             )
         })?;
-    let paired = projection
-        .pair_canonical(plan.request(), canonical_output)
-        .map_err(|error| {
-            model_error(
-                descriptor,
-                ModelErrorKind::InvalidEvent,
-                ModelErrorPhase::Terminal,
-                retryability,
-                format!("Responses raw output disagreed with canonical semantics: {error}"),
-            )
-        })?;
     if descriptor.integration_class() == plakous_model::IntegrationClass::Custom {
-        return Ok(canonical.into_response());
+        return Ok(canonical);
     }
-    let (_, _, _, paired_artifact) = paired.into_parts();
-    let paired_artifact = paired_artifact.ok_or_else(|| {
-        model_error(
-            descriptor,
-            ModelErrorKind::InvalidEvent,
-            ModelErrorPhase::Terminal,
-            retryability,
-            "Responses canonical output omitted its artifact candidate",
-        )
-    })?;
-    let sealed = paired_artifact
-        .seal(plan, covered_projection)
-        .map_err(|_| {
-            model_error(
-                descriptor,
-                ModelErrorKind::InvalidEvent,
-                ModelErrorPhase::Terminal,
-                retryability,
-                "Responses reconstructive artifact coverage could not be sealed",
+    let candidate = match projection
+        .into_artifact(plan, covered_projection, artifact_binding, clock.now())
+        .and_then(|artifact| {
+            seal_responses_family_artifact(
+                &artifact,
+                plan,
+                covered_projection,
+                canonical_output.len(),
             )
-        })?;
-    let candidate = match seal_responses_family_artifact(
-        sealed,
-        plan,
-        covered_projection,
-        artifact_binding,
-        clock.now(),
-    ) {
+        }) {
         Ok(candidate) => Some(candidate),
         // A plain canonical response may contain no provider-native replay,
         // continuation, or cache fact. In that case the correct family
@@ -1009,7 +927,7 @@ fn seal_terminal(
             ));
         }
     };
-    let response = canonical.into_response();
+    let response = canonical;
     match candidate {
         None => Ok(response),
         Some(candidate) => response

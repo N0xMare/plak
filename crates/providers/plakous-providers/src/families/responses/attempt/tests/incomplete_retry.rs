@@ -52,7 +52,7 @@ async fn revision_twelve_to_thirteen_changes_attempt_execution_not_history_autho
         openai_generation_fingerprint(b"upgrade"),
     );
     let service =
-        ResponsesAttemptService::new(client, Arc::clone(&dialect), current, authorization)?;
+        ResponsesHttpService::guarded(client, Arc::clone(&dialect), current, authorization)?;
     let old = ResponsesAttempt::from_prepared(
         old,
         typed_id::<AttemptId>(14)?,
@@ -81,7 +81,7 @@ async fn cancelling_an_incomplete_write_wait_prevents_later_dispatch() -> TestRe
     let cancellation = CancellationToken::new();
     let (sender, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, cancellation.clone())?.with_observations(sender);
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let running = tokio::spawn(async move { service.execute(attempt).await });
     while let Some(observation) = observations.recv().await {
         if matches!(observation, ResponsesObservation::Retry(_)) {
@@ -139,7 +139,7 @@ async fn incomplete_write_outage_preserves_ordinary_retries_and_workflow_single_
                 )
             };
             let service =
-                ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+                ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
             let started = monotonic_now();
             let Err(error) = service.execute(attempt).await else {
                 panic!("injected authoritative refusal must not succeed");

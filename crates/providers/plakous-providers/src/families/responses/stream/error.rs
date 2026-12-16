@@ -86,20 +86,22 @@ impl From<ResponsesHostDecodeError> for ResponsesFamilyStreamError {
 pub type ResponsesFamilyStreamEvent =
     ResponsesStreamEventKind<ResponsesResponse, ResponsesProviderError>;
 
-pub(super) fn map_lifecycle_error(error: ResponsesLifecycleError) -> ResponsesFamilyStreamError {
-    match error {
-        ResponsesLifecycleError::InvalidLifecycle { reason } => {
-            ResponsesFamilyStreamError::Lifecycle(reason)
-        }
-        ResponsesLifecycleError::BindingMismatch => {
-            ResponsesFamilyStreamError::Lifecycle("response lifecycle binding mismatch")
-        }
-        ResponsesLifecycleError::OutputBoundReached => {
-            ResponsesFamilyStreamError::OutputBoundReached
-        }
-        ResponsesLifecycleError::MissingField { field }
-        | ResponsesLifecycleError::InvalidField { field } => {
-            ResponsesFamilyStreamError::InvalidField(field)
+impl From<ResponsesLifecycleError> for ResponsesFamilyStreamError {
+    fn from(error: ResponsesLifecycleError) -> Self {
+        match error {
+            ResponsesLifecycleError::InvalidLifecycle { reason } => {
+                ResponsesFamilyStreamError::Lifecycle(reason)
+            }
+            ResponsesLifecycleError::BindingMismatch => {
+                ResponsesFamilyStreamError::Lifecycle("response lifecycle binding mismatch")
+            }
+            ResponsesLifecycleError::OutputBoundReached => {
+                ResponsesFamilyStreamError::OutputBoundReached
+            }
+            ResponsesLifecycleError::MissingField { field }
+            | ResponsesLifecycleError::InvalidField { field } => {
+                ResponsesFamilyStreamError::InvalidField(field)
+            }
         }
     }
 }

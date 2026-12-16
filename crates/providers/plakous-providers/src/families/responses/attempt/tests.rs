@@ -50,8 +50,7 @@ async fn responses_unsent_ride_out_includes_incomplete_and_honors_hard_deadline(
                 Origin::parse("https://127.0.0.1:9")?,
                 openai_generation_fingerprint(b"ride-out"),
             );
-            let authorization =
-                ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+            let authorization = wire_authorization()?;
             let data = attempt_data(&client, &authorization)?;
             let started = monotonic_now();
             let hard = hard_seconds.map(|seconds| started + Duration::from_secs(seconds));
@@ -74,7 +73,7 @@ async fn responses_unsent_ride_out_includes_incomplete_and_honors_hard_deadline(
             }
             .with_dispatch_deadlines(Duration::from_secs(5), hard);
             let service =
-                ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+                ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
             let Err(error) = service.execute(attempt).await else {
                 panic!("injected outage must fail");
             };
@@ -463,14 +462,9 @@ async fn read_wire_request(stream: &mut TlsStream<TcpStream>) -> TestResult<Vec<
     Ok(request)
 }
 
-async fn responding_wire_peer(
-    response: Vec<u8>,
-) -> TestResult<(
-    ClientConfig,
-    TlsConfigIdentity,
-    Origin,
-    JoinHandle<TestResult<(Vec<u8>, usize)>>,
-)> {
+type WirePeer<T> = (Client, Origin, JoinHandle<TestResult<T>>);
+
+async fn responding_wire_peer(response: Vec<u8>) -> TestResult<WirePeer<(Vec<u8>, usize)>> {
     let endpoint = wire_endpoint().await?;
     let WireEndpoint {
         listener,
@@ -495,15 +489,12 @@ async fn responding_wire_peer(
         };
         Ok((request, accepts))
     });
-    Ok((client_config, tls_identity, origin, peer))
+    let client =
+        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    Ok((client, origin, peer))
 }
 
-async fn dropping_wire_peer_after_request() -> TestResult<(
-    ClientConfig,
-    TlsConfigIdentity,
-    Origin,
-    JoinHandle<TestResult<Vec<u8>>>,
-)> {
+async fn dropping_wire_peer_after_request() -> TestResult<WirePeer<Vec<u8>>> {
     let endpoint = wire_endpoint().await?;
     let WireEndpoint {
         listener,
@@ -517,7 +508,9 @@ async fn dropping_wire_peer_after_request() -> TestResult<(
         let mut stream = acceptor.accept(stream).await?;
         read_wire_request(&mut stream).await
     });
-    Ok((client_config, tls_identity, origin, peer))
+    let client =
+        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    Ok((client, origin, peer))
 }
 
 fn complete_sse_body() -> Vec<u8> {
@@ -531,6 +524,10 @@ fn complete_sse_body() -> Vec<u8> {
     )
     .as_bytes()
     .to_vec()
+}
+
+fn stream_response(body: &[u8]) -> Vec<u8> {
+    http_response("200 OK", Some("text/event-stream"), body)
 }
 
 fn http_response(status: &str, content_type: Option<&str>, body: &[u8]) -> Vec<u8> {
@@ -652,12 +649,7 @@ fn failing_wire_credential_rejected(
 /// each request for exact authorization assertions.
 async fn responding_wire_peer_sequence(
     responses: Vec<Vec<u8>>,
-) -> TestResult<(
-    ClientConfig,
-    TlsConfigIdentity,
-    Origin,
-    JoinHandle<TestResult<Vec<Vec<u8>>>>,
-)> {
+) -> TestResult<WirePeer<Vec<Vec<u8>>>> {
     let endpoint = wire_endpoint().await?;
     let WireEndpoint {
         listener,
@@ -681,7 +673,9 @@ async fn responding_wire_peer_sequence(
         }
         Ok(requests)
     });
-    Ok((client_config, tls_identity, origin, peer))
+    let client =
+        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    Ok((client, origin, peer))
 }
 
 /// [`responding_wire_peer_sequence`] whose first response withholds its last
@@ -756,18 +750,35 @@ fn wire_revalidate(
     Ok(())
 }
 
+fn wire_authorization() -> TestResult<ResponsesAuthorizationAdapter<WireDialect, WireGuard>> {
+    Ok(ResponsesAuthorizationAdapter::new(
+        1,
+        1,
+        wire_preflight,
+        wire_revalidate,
+    )?)
+}
+
+type WireAttempt = (
+    ResponsesHttpService<WireDialect, WireGuard>,
+    ResponsesAttempt,
+);
+
+fn default_wire_attempt(client: Client, dialect: Arc<WireDialect>) -> TestResult<WireAttempt> {
+    wire_service_and_attempt(
+        client,
+        dialect,
+        CancellationToken::new(),
+        Instant::now() + Duration::from_secs(5),
+    )
+}
+
 fn wire_service_and_attempt(
     client: Client,
     dialect: Arc<WireDialect>,
     cancellation: CancellationToken,
     deadline: Instant,
-) -> Result<
-    (
-        ResponsesAttemptService<WireDialect, WireGuard>,
-        ResponsesAttempt,
-    ),
-    TestError,
-> {
+) -> TestResult<WireAttempt> {
     wire_service_and_attempt_with_error_policy(
         client,
         dialect,
@@ -783,18 +794,12 @@ fn wire_service_and_attempt_with_error_policy(
     cancellation: CancellationToken,
     deadline: Instant,
     provider_error_policy: ResponsesProviderErrorPolicy,
-) -> Result<
-    (
-        ResponsesAttemptService<WireDialect, WireGuard>,
-        ResponsesAttempt,
-    ),
-    TestError,
-> {
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+) -> TestResult<WireAttempt> {
+    let authorization = wire_authorization()?;
     let data = attempt_data_with_error_policy(&client, &authorization, provider_error_policy)?;
     let mut attempt = executable_attempt(&data, cancellation)?;
     attempt.deadline = deadline;
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     Ok((service, attempt))
 }
 
@@ -1051,7 +1056,7 @@ fn prepared_model_host_with_grok(
     grok: bool,
     retry_permitted: bool,
 ) -> Result<PreparedModelHostFixture, TestError> {
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = if grok {
         attempt_data_with_stream(
             &client,
@@ -1098,7 +1103,7 @@ fn prepared_model_host_with_grok(
         observation_capacity,
         error_hook,
     )?;
-    let service = Arc::new(ResponsesAttemptService::new(
+    let service = Arc::new(ResponsesHttpService::guarded(
         client,
         dialect,
         data,
@@ -1117,7 +1122,7 @@ fn prepared_model_host_with_grok(
 
 type PreparedModelHostFixture = (
     PreparedResponsesModelExecution,
-    Arc<ResponsesAttemptService<WireDialect, WireGuard>>,
+    Arc<ResponsesHttpService<WireDialect, WireGuard>>,
     ModelCallContext,
     CancellationToken,
     Digest,
@@ -1235,7 +1240,8 @@ fn dropping_prepared_request_before_attempt_has_zero_dispatch() -> Result<(), Te
         ResponsesAuthorizationAdapter::new(1, 1, lifecycle_preflight, lifecycle_revalidate)?;
     let data = attempt_data(&client, &authorization)?;
     let prepared = prepared_attempt(&data)?;
-    let _service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let _service =
+        ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
 
     drop(prepared);
 
@@ -1352,10 +1358,10 @@ fn execution_identity_binds_transport_policy_limits_and_authorization_revisions(
         attempt_data(&client, &revised)?.execution()
     );
     assert!(
-        ResponsesAttemptService::new(changed, Arc::new(TestDialect), base.clone(), authorization,)
+        ResponsesHttpService::guarded(changed, Arc::new(TestDialect), base.clone(), authorization,)
             .is_err()
     );
-    assert!(ResponsesAttemptService::new(client, Arc::new(TestDialect), base, revised,).is_err());
+    assert!(ResponsesHttpService::guarded(client, Arc::new(TestDialect), base, revised,).is_err());
     Ok(())
 }
 
@@ -1391,15 +1397,8 @@ async fn openai_platform_stream_model_cannot_cross_product_another_admitted_targ
     let mismatched_body = String::from_utf8(complete_sse_body())?
         .replace("gpt-test", "gpt-other")
         .into_bytes();
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(http_response(
-        "200 OK",
-        Some("text/event-stream"),
-        &mismatched_body,
-    ))
-    .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let (client, origin, peer) = responding_wire_peer(stream_response(&mismatched_body)).await?;
+    let authorization = wire_authorization()?;
     let stream = ResponsesStreamDialectData::new(
         ResponsesDialectProfile::openai_platform(),
         LifecycleDialectPolicy::openai_platform_api(),
@@ -1417,7 +1416,7 @@ async fn openai_platform_stream_model_cannot_cross_product_another_admitted_targ
     let attempt = executable_attempt(&data, CancellationToken::new())?;
     let generation = openai_generation_fingerprint(b"target-model-generation");
     let dialect = wire_dialect(origin, generation);
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     let error = service
         .execute(attempt)
         .await
@@ -1444,15 +1443,8 @@ async fn openai_codex_preserves_provider_reported_stream_model_distinct_from_adm
     let mismatched_body = String::from_utf8(complete_sse_body())?
         .replace("gpt-test", "gpt-other")
         .into_bytes();
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(http_response(
-        "200 OK",
-        Some("text/event-stream"),
-        &mismatched_body,
-    ))
-    .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let (client, origin, peer) = responding_wire_peer(stream_response(&mismatched_body)).await?;
+    let authorization = wire_authorization()?;
     let data = attempt_data_with_policies(
         &client,
         &authorization,
@@ -1462,7 +1454,7 @@ async fn openai_codex_preserves_provider_reported_stream_model_distinct_from_adm
     let attempt = executable_attempt(&data, CancellationToken::new())?;
     let generation = openai_generation_fingerprint(b"codex-reported-model-generation");
     let dialect = wire_dialect(origin, generation);
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     let response = service.execute(attempt).await.map_err(|error| {
         io::Error::other(format!("Codex ProviderReported must complete: {error:?}"))
     })?;
@@ -1487,7 +1479,7 @@ async fn cancellation_after_final_authorization_starts_transport_and_stays_ambig
     let data = attempt_data(&client, &authorization)?;
     let cancellation = CancellationToken::new();
     let attempt = executable_attempt(&data, cancellation)?;
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
 
     let Err(error) = service.execute(attempt).await else {
         panic!("authorization-triggered cancellation must terminalize");
@@ -1532,7 +1524,7 @@ async fn post_authorization_local_limit_cannot_invent_no_dispatch_or_retry() -> 
         ResponsesAuthorizationAdapter::new(1, 1, lifecycle_preflight, lifecycle_revalidate)?;
     let data = attempt_data(&client, &authorization)?;
     let attempt = executable_attempt(&data, CancellationToken::new())?;
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
 
     let Err(error) = service.execute(attempt).await else {
         panic!("client-side request bound must reject the physical exchange");
@@ -1565,18 +1557,11 @@ async fn post_authorization_local_limit_cannot_invent_no_dispatch_or_retry() -> 
 #[tokio::test]
 async fn physical_success_is_one_exact_write_and_terminal_ignores_full_observations()
 -> Result<(), TestError> {
-    let response = http_response("200 OK", Some("text/event-stream"), &complete_sse_body());
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(response).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let response = stream_response(&complete_sse_body());
+    let (client, origin, peer) = responding_wire_peer(response).await?;
     let generation = openai_generation_fingerprint(b"wire-generation");
     let dialect = wire_dialect(origin, generation);
-    let (service, attempt) = wire_service_and_attempt(
-        client,
-        Arc::clone(&dialect),
-        CancellationToken::new(),
-        Instant::now() + Duration::from_secs(5),
-    )?;
+    let (service, attempt) = default_wire_attempt(client, Arc::clone(&dialect))?;
     let retained_body = attempt.body.clone();
     let retained_body_binding = attempt.binding().operation().request_body();
     let (observations, _receiver) = mpsc::channel(1);
@@ -1633,17 +1618,10 @@ async fn redirect_and_status_are_returned_once_without_fallback_or_retry() -> Re
         redirect_target.local_addr()?
     )
     .into_bytes();
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(redirect).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let (client, origin, peer) = responding_wire_peer(redirect).await?;
     let generation = openai_generation_fingerprint(b"redirect-generation");
     let dialect = wire_dialect(origin, generation);
-    let (service, attempt) = wire_service_and_attempt(
-        client,
-        dialect,
-        CancellationToken::new(),
-        Instant::now() + Duration::from_secs(5),
-    )?;
+    let (service, attempt) = default_wire_attempt(client, dialect)?;
     let Err(error) = service.execute(attempt).await else {
         panic!("redirect must be a terminal status error");
     };
@@ -1675,21 +1653,14 @@ async fn redirect_and_status_are_returned_once_without_fallback_or_retry() -> Re
 async fn statuses_are_returned_once_without_fallback_or_retry() -> Result<(), TestError> {
     let generation = openai_generation_fingerprint(b"redirect-generation");
     let body = br#"{"error":{"message":"conflict"}}"#;
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(http_response(
+    let (client, origin, peer) = responding_wire_peer(http_response(
         "409 Conflict",
         Some("application/json"),
         body,
     ))
     .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, generation);
-    let (service, attempt) = wire_service_and_attempt(
-        client,
-        dialect,
-        CancellationToken::new(),
-        Instant::now() + Duration::from_secs(5),
-    )?;
+    let (service, attempt) = default_wire_attempt(client, dialect)?;
     let Err(error) = service.execute(attempt).await else {
         panic!("409 must remain a terminal ambiguous status error");
     };
@@ -1708,14 +1679,12 @@ async fn statuses_are_returned_once_without_fallback_or_retry() -> Result<(), Te
     assert_eq!(peer.await??.1, 1);
 
     let grok_body = br#"{"error":{"type":"unauthorized","message":"not classified"}}"#;
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(http_response(
+    let (client, origin, peer) = responding_wire_peer(http_response(
         "401 Unauthorized",
         Some("application/json"),
         grok_body,
     ))
     .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, generation);
     let (service, attempt) = wire_service_and_attempt_with_error_policy(
         client,
@@ -1759,19 +1728,17 @@ async fn named_codex_tier_refusals_keep_the_backend_error_without_replay() -> Te
             "Retry-After: 0\r\n",
             br#"{"error":{"message":"request refused"}}"#,
         );
-        let (tls, identity, origin, peer) = responding_wire_peer_sequence(vec![response]).await?;
-        let client = Client::with_tls_config_and_identity(Limits::default(), tls, identity)?;
+        let (client, origin, peer) = responding_wire_peer_sequence(vec![response]).await?;
         let dialect = wire_dialect(origin, openai_generation_fingerprint(b"named-tier-refusal"));
         let authorization =
-            ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-                .with_credential_rejected(wire_credential_rejected);
+            wire_authorization()?.with_credential_rejected(wire_credential_rejected);
         let data = attempt_data(&client, &authorization)?.with_wrapped_overload();
         let attempt = match tier {
             Some(tier) => named_tier_attempt(&data, tier)?,
             None => executable_attempt(&data, CancellationToken::new())?,
         };
         let service =
-            ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+            ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
         let Err(error) = service.execute(attempt).await else {
             panic!("expected typed HTTP refusal");
         };
@@ -1826,27 +1793,18 @@ async fn named_codex_tiers_keep_auth_renewal_and_transient_retries() -> TestResu
             (refusal("429 Too Many Requests", "0"), 0),
             (refusal("503 Service Unavailable", "0"), 0),
             (wrapped_overload("0"), 0),
-            (
-                http_response(
-                    "200 OK",
-                    Some("text/event-stream"),
-                    &rate_limited_stream_refusal(),
-                ),
-                0,
-            ),
+            (stream_response(&rate_limited_stream_refusal()), 0),
         ] {
-            let accepted = http_response("200 OK", Some("text/event-stream"), &complete_sse_body());
-            let (tls, identity, origin, peer) =
+            let accepted = stream_response(&complete_sse_body());
+            let (client, origin, peer) =
                 responding_wire_peer_sequence(vec![first, accepted]).await?;
-            let client = Client::with_tls_config_and_identity(Limits::default(), tls, identity)?;
             let dialect = wire_dialect(origin, openai_generation_fingerprint(b"named-tier-retry"));
             let authorization =
-                ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-                    .with_credential_rejected(wire_credential_rejected);
+                wire_authorization()?.with_credential_rejected(wire_credential_rejected);
             let data = attempt_data(&client, &authorization)?.with_wrapped_overload();
             let attempt = named_tier_attempt(&data, tier)?;
             let service =
-                ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+                ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
             let response = service.execute(attempt).await?;
             assert!(response.facts().provider_accepted());
             assert_eq!(response.facts().physical_attempts(), 2);
@@ -1880,19 +1838,16 @@ async fn a_401_triggers_one_refresh_and_retry() -> Result<(), TestError> {
         Some("application/json"),
         br#"{"error":{"message":"token expired"}}"#,
     );
-    let accepted = http_response("200 OK", Some("text/event-stream"), &complete_sse_body());
-    let (client_config, tls_identity, origin, peer) =
+    let accepted = stream_response(&complete_sse_body());
+    let (client, origin, peer) =
         responding_wire_peer_sequence(vec![unauthorized.clone(), accepted]).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let generation = openai_generation_fingerprint(b"retry-generation");
     let dialect = wire_dialect(origin, generation);
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-        .with_credential_rejected(wire_credential_rejected);
+    let authorization = wire_authorization()?.with_credential_rejected(wire_credential_rejected);
     let data = attempt_data(&client, &authorization)?;
     let attempt = executable_attempt(&data, CancellationToken::new())?;
     let ledger = attempt.core.observations();
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = service.execute(attempt).await?;
     assert!(!ledger.is_service_admitted());
     assert!(ledger.is_logically_terminal());
@@ -1918,17 +1873,14 @@ async fn a_401_triggers_one_refresh_and_retry() -> Result<(), TestError> {
 
     // A second 401 is returned as-is: the hook runs once and there is no
     // further re-dispatch.
-    let (client_config, tls_identity, origin, peer) =
+    let (client, origin, peer) =
         responding_wire_peer_sequence(vec![unauthorized.clone(), unauthorized]).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, generation);
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-        .with_credential_rejected(wire_credential_rejected);
+    let authorization = wire_authorization()?.with_credential_rejected(wire_credential_rejected);
     let data = attempt_data(&client, &authorization)?;
     let attempt = executable_attempt(&data, CancellationToken::new())?;
     let ledger = attempt.core.observations();
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let Err(error) = service.execute(attempt).await else {
         panic!("a repeated 401 must remain a terminal status error");
     };
@@ -1990,21 +1942,18 @@ fn wrapped_overload(retry_after: &str) -> Vec<u8> {
 /// credential, and no credential refresh runs.
 #[tokio::test]
 async fn a_wrapped_overload_401_retries_as_its_503_without_a_refresh() -> Result<(), TestError> {
-    let accepted = http_response("200 OK", Some("text/event-stream"), &complete_sse_body());
-    let (client_config, tls_identity, origin, peer) =
+    let accepted = stream_response(&complete_sse_body());
+    let (client, origin, peer) =
         responding_wire_peer_sequence(vec![wrapped_overload("0"), accepted]).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(
         origin,
         openai_generation_fingerprint(b"overload-generation"),
     );
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-        .with_credential_rejected(wire_credential_rejected);
+    let authorization = wire_authorization()?.with_credential_rejected(wire_credential_rejected);
     let data = attempt_data(&client, &authorization)?.with_wrapped_overload();
     let (sender, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?.with_observations(sender);
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = service.execute(attempt).await?;
     assert!(response.terminal().is_completed());
     assert_eq!(response.facts().physical_attempts(), 2);
@@ -2050,17 +1999,14 @@ async fn a_wrapped_overload_401_retries_as_its_503_without_a_refresh() -> Result
 /// rejection.
 #[tokio::test]
 async fn exhausted_wrapped_overloads_end_unavailable_without_a_refresh() -> Result<(), TestError> {
-    let (client_config, tls_identity, origin, peer) =
+    let (client, origin, peer) =
         responding_wire_peer_sequence(vec![wrapped_overload("0"); 4]).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"overload-budget"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-        .with_credential_rejected(wire_credential_rejected);
+    let authorization = wire_authorization()?.with_credential_rejected(wire_credential_rejected);
     let data = attempt_data(&client, &authorization)?.with_wrapped_overload();
     let attempt = executable_attempt(&data, CancellationToken::new())?;
     let ledger = attempt.core.observations();
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let Err(error) = service.execute(attempt).await else {
         panic!("four wrapped overloads must end the attempt");
     };
@@ -2188,19 +2134,11 @@ async fn execute_after_401(
 )> {
     let mut responses = vec![unauthorized];
     if refresh_hook {
-        responses.push(http_response(
-            "200 OK",
-            Some("text/event-stream"),
-            &complete_sse_body(),
-        ));
+        responses.push(stream_response(&complete_sse_body()));
     }
-    let (client_config, tls_identity, origin, peer) =
-        responding_wire_peer_sequence(responses).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let (client, origin, peer) = responding_wire_peer_sequence(responses).await?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"other-401"));
-    let mut authorization =
-        ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let mut authorization = wire_authorization()?;
     if refresh_hook {
         authorization = authorization.with_credential_rejected(wire_credential_rejected);
     }
@@ -2209,7 +2147,7 @@ async fn execute_after_401(
         data = data.with_wrapped_overload();
     }
     let attempt = executable_attempt(&data, CancellationToken::new())?;
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let result = service.execute(attempt).await;
     Ok((result, dialect, peer.await??))
 }
@@ -2297,12 +2235,7 @@ async fn required_capture_terminal_failure_prevents_typed_terminal_success_witho
                     terminals: Arc::clone(&terminals),
                 })));
         let dialect = wire_dialect(origin, openai_generation_fingerprint(b"capture-terminal"));
-        let (service, attempt) = wire_service_and_attempt(
-            client,
-            Arc::clone(&dialect),
-            CancellationToken::new(),
-            Instant::now() + Duration::from_secs(5),
-        )?;
+        let (service, attempt) = default_wire_attempt(client, Arc::clone(&dialect))?;
         let ledger = attempt.core.observations();
         // A liveness bound only: generous, so load never trips it.
         let result = timeout(Duration::from_secs(30), service.execute(attempt)).await?;
@@ -2340,28 +2273,22 @@ async fn required_capture_terminal_failure_on_refusal_never_retries() -> TestRes
                 refusal("429 Too Many Requests", "0")
             };
             let sends = if required { 1 } else { 4 };
-            let (client_config, tls_identity, origin, peer) =
+            let (client, origin, peer) =
                 responding_wire_peer_sequence(vec![response; sends]).await?;
             let terminals = Arc::new(AtomicUsize::new(0));
-            let client = Client::with_tls_config_and_identity(
-                Limits::default(),
-                client_config,
-                tls_identity,
-            )?
-            .with_observer(Some(Arc::new(TerminalFailingObserver {
+            let client = client.with_observer(Some(Arc::new(TerminalFailingObserver {
                 required,
                 terminals: Arc::clone(&terminals),
             })));
             let dialect = wire_dialect(origin, openai_generation_fingerprint(b"capture-refusal"));
-            let authorization =
-                ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+            let authorization = wire_authorization()?;
             let data = attempt_data(&client, &authorization)?;
             let (sender, mut observations) = mpsc::channel(4);
             let attempt =
                 executable_attempt(&data, CancellationToken::new())?.with_observations(sender);
             let ledger = attempt.core.observations();
             let service =
-                ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+                ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
             let Err(error) = service.execute(attempt).await else {
                 panic!("refusal must fail");
             };
@@ -2396,22 +2323,20 @@ async fn required_capture_terminal_failure_on_refusal_never_retries() -> TestRes
 #[tokio::test]
 async fn refusals_before_acceptance_retry_until_accepted_with_retry_events() -> Result<(), TestError>
 {
-    let accepted = http_response("200 OK", Some("text/event-stream"), &complete_sse_body());
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer_sequence(vec![
+    let accepted = stream_response(&complete_sse_body());
+    let (client, origin, peer) = responding_wire_peer_sequence(vec![
         refusal("429 Too Many Requests", "0"),
         refusal("503 Service Unavailable", "0"),
         refusal("529 Overloaded", "0"),
         accepted,
     ])
     .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"retry-generation"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (sender, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?.with_observations(sender);
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = service.execute(attempt).await?;
     assert_eq!(response.facts().physical_attempts(), 4);
     assert_eq!(response.physical().physical().generation(), 4);
@@ -2477,18 +2402,14 @@ async fn the_retry_budget_ends_on_the_last_failure_and_server_effects_are_not_re
             ReplaySafety::ServerEffect,
         ),
     ] {
-        let (client_config, tls_identity, origin, peer) =
-            responding_wire_peer_sequence(responses).await?;
-        let client =
-            Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+        let (client, origin, peer) = responding_wire_peer_sequence(responses).await?;
         let dialect = wire_dialect(origin, openai_generation_fingerprint(b"budget-generation"));
-        let authorization =
-            ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+        let authorization = wire_authorization()?;
         let data = attempt_data(&client, &authorization)?;
         let attempt = attempt_with_safety(&data, CancellationToken::new(), safety)?;
         let ledger = attempt.core.observations();
         let service =
-            ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+            ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
         let Err(error) = service.execute(attempt).await else {
             panic!("HTTP {status} must end the attempt");
         };
@@ -2514,15 +2435,13 @@ async fn the_retry_budget_ends_on_the_last_failure_and_server_effects_are_not_re
 /// Cancellation during a backoff ends the attempt with no late dispatch.
 #[tokio::test]
 async fn cancellation_during_backoff_sends_nothing_more() -> Result<(), TestError> {
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer_sequence(vec![
+    let (client, origin, peer) = responding_wire_peer_sequence(vec![
         refusal("429 Too Many Requests", "30"),
         refusal("429 Too Many Requests", "0"),
     ])
     .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"cancel-generation"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let cancellation = CancellationToken::new();
     // The default fixture deadline is too short for a thirty-second wait.
@@ -2532,7 +2451,7 @@ async fn cancellation_during_backoff_sends_nothing_more() -> Result<(), TestErro
         cancellation.clone(),
         Instant::now() + Duration::from_secs(120),
     );
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let operation = tokio::spawn(async move { service.execute(attempt).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     cancellation.cancel();
@@ -2557,17 +2476,13 @@ async fn session_workflow_401_never_refreshes_or_retries() -> Result<(), TestErr
             Some("application/json"),
             br#"{"error":{"message":"token expired"}}"#,
         );
-        let (client_config, tls_identity, origin, peer) =
-            responding_wire_peer(unauthorized).await?;
-        let client =
-            Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+        let (client, origin, peer) = responding_wire_peer(unauthorized).await?;
         let dialect = wire_dialect(
             origin,
             openai_generation_fingerprint(b"workflow-generation"),
         );
         let authorization =
-            ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-                .with_credential_rejected(wire_credential_rejected);
+            wire_authorization()?.with_credential_rejected(wire_credential_rejected);
         let data = attempt_data_with_error_policy(&client, &authorization, error_policy)?;
         let metadata = RequestMetadata::for_session_workflow(
             typed_id::<RunId>(10)?,
@@ -2585,7 +2500,7 @@ async fn session_workflow_401_never_refreshes_or_retries() -> Result<(), TestErr
             Instant::now() + Duration::from_secs(5),
         );
         let service =
-            ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+            ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
         let Err(error) = service.execute(attempt).await else {
             panic!("workflow 401 must remain terminal");
         };
@@ -2611,15 +2526,13 @@ async fn rejected_refresh_returns_original_401_without_second_send() -> Result<(
         Some("application/json"),
         br#"{"error":{"message":"token expired"}}"#,
     );
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(unauthorized).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let (client, origin, peer) = responding_wire_peer(unauthorized).await?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"failed-refresh"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-        .with_credential_rejected(failing_wire_credential_rejected);
+    let authorization =
+        wire_authorization()?.with_credential_rejected(failing_wire_credential_rejected);
     let data = attempt_data(&client, &authorization)?;
     let attempt = executable_attempt(&data, CancellationToken::new())?;
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let Err(error) = service.execute(attempt).await else {
         panic!("refresh refusal must preserve the original 401");
     };
@@ -2646,21 +2559,17 @@ async fn pending_401_refresh_obeys_cancellation_deadline_and_drop() -> Result<()
             Some("application/json"),
             br#"{"error":{"message":"token expired"}}"#,
         );
-        let (client_config, tls_identity, origin, peer) =
-            responding_wire_peer_sequence(vec![unauthorized]).await?;
-        let client =
-            Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+        let (client, origin, peer) = responding_wire_peer_sequence(vec![unauthorized]).await?;
         let dialect = wire_dialect(origin, openai_generation_fingerprint(b"pending-refresh"));
         let authorization =
-            ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-                .with_credential_rejected(pending_wire_credential_rejected);
+            wire_authorization()?.with_credential_rejected(pending_wire_credential_rejected);
         let data = attempt_data(&client, &authorization)?;
         let cancellation = CancellationToken::new();
         let mut attempt = executable_attempt(&data, cancellation.clone())?;
         attempt.deadline = Instant::now() + Duration::from_millis(500);
         let ledger = attempt.core.observations();
         let service =
-            ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+            ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
         let task = tokio::spawn(service.execute(attempt));
         // A liveness bound only: generous, so load never trips it.
         timeout(Duration::from_secs(30), async {
@@ -2711,8 +2620,7 @@ async fn preexisting_cancellation_or_deadline_never_calls_refresh_hook() -> Resu
             openai_generation_fingerprint(b"preexisting-stop"),
         );
         let authorization =
-            ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?
-                .with_credential_rejected(wire_credential_rejected);
+            wire_authorization()?.with_credential_rejected(wire_credential_rejected);
         let data = attempt_data(&client, &authorization)?;
         let cancellation = CancellationToken::new();
         let mut attempt = executable_attempt(&data, cancellation.clone())?;
@@ -2725,7 +2633,7 @@ async fn preexisting_cancellation_or_deadline_never_calls_refresh_hook() -> Resu
             cancellation.cancel();
         }
         let service =
-            ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+            ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
         let Err(error) = service.execute(attempt).await else {
             panic!("preexisting stop must reject before dispatch");
         };
@@ -2750,12 +2658,10 @@ async fn response_head_faults_fail_and_codex_terminal_ends_a_longer_physical_bod
         let _ = clock_held.recv();
     });
     let generation = openai_generation_fingerprint(b"fault-generation");
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer_sequence(vec![
+    let (client, origin, peer) = responding_wire_peer_sequence(vec![
         b"HTTP/1.1 not-a-status\r\nBroken Header\r\n\r\n".to_vec(),
     ])
     .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, generation);
     let (service, attempt) = wire_service_and_attempt(
         client,
@@ -2800,10 +2706,7 @@ async fn response_head_faults_fail_and_codex_terminal_ends_a_longer_physical_bod
     )
     .into_bytes();
     truncated.extend_from_slice(&body);
-    let (client_config, tls_identity, origin, peer) =
-        responding_wire_peer_sequence(vec![truncated]).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let (client, origin, peer) = responding_wire_peer_sequence(vec![truncated]).await?;
     let dialect = wire_dialect(origin, generation);
     let (service, attempt) = wire_service_and_attempt(
         client,
@@ -2845,17 +2748,9 @@ async fn malformed_and_missing_streams_fail_while_codex_ignores_post_terminal_ta
         (malformed, ResponsesFamilyStreamError::InvalidJson),
         (missing, ResponsesFamilyStreamError::MissingTerminal),
     ] {
-        let (client_config, tls_identity, origin, peer) =
-            responding_wire_peer(http_response("200 OK", Some("text/event-stream"), &body)).await?;
-        let client =
-            Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+        let (client, origin, peer) = responding_wire_peer(stream_response(&body)).await?;
         let dialect = wire_dialect(origin, generation);
-        let (service, mut attempt) = wire_service_and_attempt(
-            client,
-            dialect,
-            CancellationToken::new(),
-            Instant::now() + Duration::from_secs(5),
-        )?;
+        let (service, mut attempt) = default_wire_attempt(client, dialect)?;
         attempt.retry_permitted = false;
         let Err(error) = service.execute(attempt).await else {
             panic!("malformed, missing, and post-terminal streams must fail");
@@ -2867,21 +2762,9 @@ async fn malformed_and_missing_streams_fail_while_codex_ignores_post_terminal_ta
         assert_eq!(error.facts().physical_attempts(), 1);
         assert_eq!(peer.await??.1, 1);
     }
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(http_response(
-        "200 OK",
-        Some("text/event-stream"),
-        &post_terminal,
-    ))
-    .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let (client, origin, peer) = responding_wire_peer(stream_response(&post_terminal)).await?;
     let dialect = wire_dialect(origin, generation);
-    let (service, mut attempt) = wire_service_and_attempt(
-        client,
-        dialect,
-        CancellationToken::new(),
-        Instant::now() + Duration::from_secs(5),
-    )?;
+    let (service, mut attempt) = default_wire_attempt(client, dialect)?;
     attempt.retry_permitted = false;
     let response = service.execute(attempt).await?;
     assert!(response.terminal().is_completed());
@@ -2901,17 +2784,9 @@ async fn observation_delivery_outcome_cannot_change_post_delta_terminal_facts() 
     .as_bytes();
     let mut facts = Vec::new();
     for delivery_mode in 0..3 {
-        let (client_config, tls_identity, origin, peer) =
-            responding_wire_peer(http_response("200 OK", Some("text/event-stream"), body)).await?;
-        let client =
-            Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+        let (client, origin, peer) = responding_wire_peer(stream_response(body)).await?;
         let dialect = wire_dialect(origin, generation);
-        let (service, mut attempt) = wire_service_and_attempt(
-            client,
-            dialect,
-            CancellationToken::new(),
-            Instant::now() + Duration::from_secs(5),
-        )?;
+        let (service, mut attempt) = default_wire_attempt(client, dialect)?;
         attempt.retry_permitted = false;
         let (attempt, _receiver) = match delivery_mode {
             0 => (attempt, None),
@@ -2950,21 +2825,10 @@ async fn observation_delivery_outcome_cannot_change_post_delta_terminal_facts() 
 #[tokio::test]
 async fn closed_observations_and_stale_slots_cannot_change_authority() -> Result<(), TestError> {
     let generation = openai_generation_fingerprint(b"observation-generation");
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(http_response(
-        "200 OK",
-        Some("text/event-stream"),
-        &complete_sse_body(),
-    ))
-    .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let (client, origin, peer) =
+        responding_wire_peer(stream_response(&complete_sse_body())).await?;
     let dialect = wire_dialect(origin, generation);
-    let (service, attempt) = wire_service_and_attempt(
-        client,
-        dialect,
-        CancellationToken::new(),
-        Instant::now() + Duration::from_secs(5),
-    )?;
+    let (service, attempt) = default_wire_attempt(client, dialect)?;
     let (observations, receiver) = mpsc::channel(1);
     drop(receiver);
     let response = service
@@ -2992,12 +2856,7 @@ async fn closed_observations_and_stale_slots_cannot_change_authority() -> Result
         endpoint.client_config,
         endpoint.tls_identity,
     )?;
-    let (service, attempt) = wire_service_and_attempt(
-        client,
-        Arc::clone(&dialect),
-        CancellationToken::new(),
-        Instant::now() + Duration::from_secs(5),
-    )?;
+    let (service, attempt) = default_wire_attempt(client, Arc::clone(&dialect))?;
     let Err(error) = service.execute(attempt).await else {
         panic!("a stale credential guard must reject before wire dispatch");
     };
@@ -3948,12 +3807,6 @@ fn long_function_arguments_cross_the_old_budget_and_count_the_terminal() -> Test
     let defaults = ResponsesStreamLimits::default();
     assert_eq!(defaults.max_events(), 100_000);
     assert!(defaults.max_events() >= EVENTS);
-    assert_eq!(
-        crate::families::responses::ResponsesDecodeLimits::default()
-            .stream_limits()
-            .max_events(),
-        defaults.max_events()
-    );
 
     for allowed_events in [None, Some(EVENTS), Some(EVENTS - 1)] {
         let limits = allowed_events.map_or(defaults, |count| {
@@ -4125,10 +3978,8 @@ fn grok_length_text_sse() -> Vec<u8> {
 
 #[tokio::test]
 async fn shared_grok_length_text_crosses_joined_model_boundary_once() -> TestResult {
-    let response = http_response("200 OK", Some("text/event-stream"), &grok_length_text_sse());
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(response).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let response = stream_response(&grok_length_text_sse());
+    let (client, origin, peer) = responding_wire_peer(response).await?;
     let dialect = wire_dialect(
         origin,
         openai_generation_fingerprint(b"grok-length-text-test"),
@@ -4213,10 +4064,8 @@ fn truncated_call_sse() -> Vec<u8> {
 /// never completes a response that could dispatch it.
 #[tokio::test]
 async fn a_call_cut_off_by_the_output_bound_fails_as_output_limit() -> TestResult {
-    let response = http_response("200 OK", Some("text/event-stream"), &truncated_call_sse());
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(response).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let response = stream_response(&truncated_call_sse());
+    let (client, origin, peer) = responding_wire_peer(response).await?;
     let dialect = wire_dialect(
         origin,
         openai_generation_fingerprint(b"truncated-call-test"),
@@ -4368,7 +4217,7 @@ async fn retry_advice_decline_changes_shared_host_behavior_identity() -> TestRes
         endpoint.client_config,
         endpoint.tls_identity,
     )?;
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let current = host_behavior_identity(&client, &authorization)?;
     let transport = client
         .behavior_identity()
@@ -4396,7 +4245,7 @@ async fn unreachable_ride_out_changes_shared_host_behavior_identity() -> TestRes
         endpoint.client_config,
         endpoint.tls_identity,
     )?;
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let current = host_behavior_identity(&client, &authorization)?;
     let transport = client
         .behavior_identity()
@@ -4423,10 +4272,8 @@ async fn shared_model_host_completed_sse_projects_assistant_continuation() -> Te
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-test\",\"output\":[],\"end_turn\":false,\"usage\":{\"input_tokens\":7,\"output_tokens\":5}}}\n\n"
     );
-    let response = http_response("200 OK", Some("text/event-stream"), body.as_bytes());
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(response).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let response = stream_response(body.as_bytes());
+    let (client, origin, peer) = responding_wire_peer(response).await?;
     let dialect = wire_dialect(
         origin,
         openai_generation_fingerprint(b"explicit-end-turn-continuation"),
@@ -4467,10 +4314,8 @@ async fn shared_model_host_completed_sse_projects_assistant_continuation() -> Te
 
 #[tokio::test]
 async fn shared_model_host_first_poll_admits_and_projects_all_semantic_delta_kinds() -> TestResult {
-    let response = http_response("200 OK", Some("text/event-stream"), &mixed_model_sse());
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(response).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let response = stream_response(&mixed_model_sse());
+    let (client, origin, peer) = responding_wire_peer(response).await?;
     let generation = openai_generation_fingerprint(b"shared-model-host-delta-generation");
     let dialect = wire_dialect(origin, generation);
     let (execution, service, context, _, artifact_binding) = prepared_model_host(
@@ -4546,10 +4391,8 @@ async fn shared_model_host_terminal_uses_exact_prior_hosted_program_state() -> T
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_ptc_later\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-test\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_later\",\"call_id\":\"call_later\",\"name\":\"lookup\",\"arguments\":\"{}\",\"caller\":{\"type\":\"program\",\"caller_id\":\"pc_prior\"}}]}}\n\n"
     );
-    let response = http_response("200 OK", Some("text/event-stream"), body.as_bytes());
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(response).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let response = stream_response(body.as_bytes());
+    let (client, origin, peer) = responding_wire_peer(response).await?;
     let generation = openai_generation_fingerprint(b"shared-model-host-prior-program");
     let dialect = wire_dialect(origin, generation);
     let hosted_programs = ResponsesHostedProgramContext::test_openai_platform_live_program(
@@ -4595,10 +4438,8 @@ async fn shared_model_host_terminal_uses_exact_prior_hosted_program_state() -> T
 #[tokio::test]
 async fn shared_model_host_loss_is_observational_terminal_is_self_validating_and_drop_cancels_join()
 -> TestResult {
-    let response = http_response("200 OK", Some("text/event-stream"), &mixed_model_sse());
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(response).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let response = stream_response(&mixed_model_sse());
+    let (client, origin, peer) = responding_wire_peer(response).await?;
     let generation = openai_generation_fingerprint(b"shared-model-host-gap-generation");
     let dialect = wire_dialect(origin, generation);
     let (execution, service, context, cancellation, _) = prepared_model_host(
@@ -4698,10 +4539,7 @@ async fn shared_model_host_maps_missing_and_duplicate_terminals() -> TestResult 
         .as_bytes(),
     );
     for body in [missing.to_vec()] {
-        let (client_config, tls_identity, origin, peer) =
-            responding_wire_peer(http_response("200 OK", Some("text/event-stream"), &body)).await?;
-        let client =
-            Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+        let (client, origin, peer) = responding_wire_peer(stream_response(&body)).await?;
         let dialect = wire_dialect(origin, generation);
         let (execution, service, context, _, _) = prepared_unretried_model_host(client, dialect)?;
         let stream = start_prepared_responses_model_call(
@@ -4718,14 +4556,7 @@ async fn shared_model_host_maps_missing_and_duplicate_terminals() -> TestResult 
         assert_eq!(peer.await??.1, 1);
     }
 
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(http_response(
-        "200 OK",
-        Some("text/event-stream"),
-        &duplicate,
-    ))
-    .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let (client, origin, peer) = responding_wire_peer(stream_response(&duplicate)).await?;
     let dialect = wire_dialect(origin, generation);
     let (execution, service, context, _, _) = prepared_model_host(
         client,
@@ -4760,15 +4591,13 @@ async fn shared_model_host_maps_rate_limit_through_provider_hook() -> TestResult
     let generation = openai_generation_fingerprint(b"shared-model-host-error-generation");
     // Advice to wait past the caller hard deadline ends the attempt at once.
     let body = br#"{"error":{"message":"slow down","code":"rate_limit","request_id":"req_hook"}}"#;
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer(http_response_with(
+    let (client, origin, peer) = responding_wire_peer(http_response_with(
         "429 Too Many Requests",
         Some("application/json"),
         "Retry-After: 30\r\n",
         body,
     ))
     .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, generation);
     let (execution, service, context, _, _) = prepared_model_host(
         client,
@@ -4833,9 +4662,7 @@ async fn shared_model_host_maps_cancellation_without_dispatch() -> TestResult {
 #[tokio::test]
 async fn shared_model_host_keeps_post_send_transport_as_transport_with_unsafe_retry_facts()
 -> TestResult {
-    let (client_config, tls_identity, origin, peer) = dropping_wire_peer_after_request().await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let (client, origin, peer) = dropping_wire_peer_after_request().await?;
     let generation = openai_generation_fingerprint(b"shared-model-host-transport-generation");
     let dialect = wire_dialect(origin, generation);
     let (execution, service, context, _, _) = prepared_unretried_model_host(client, dialect)?;
@@ -5011,7 +4838,7 @@ fn drain_observations(
 /// cost-only turn, and never for a server-effect request or a compaction.
 #[tokio::test]
 async fn a_reset_after_send_is_replayed_only_for_a_cost_only_turn() -> TestResult {
-    let accepted = http_response("200 OK", Some("text/event-stream"), &complete_sse_body());
+    let accepted = stream_response(&complete_sse_body());
     for (safety, turn, sends) in [
         (ReplaySafety::CostOnly, true, 2_usize),
         (ReplaySafety::ServerEffect, true, 1),
@@ -5022,19 +4849,15 @@ async fn a_reset_after_send_is_replayed_only_for_a_cost_only_turn() -> TestResul
         } else {
             vec![Vec::new()]
         };
-        let (client_config, tls_identity, origin, peer) =
-            responding_wire_peer_sequence(responses).await?;
-        let client =
-            Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+        let (client, origin, peer) = responding_wire_peer_sequence(responses).await?;
         let dialect = wire_dialect(origin, openai_generation_fingerprint(b"reset-after-send"));
-        let authorization =
-            ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+        let authorization = wire_authorization()?;
         let data = attempt_data(&client, &authorization)?;
         let mut attempt = attempt_with_safety(&data, CancellationToken::new(), safety)?;
         attempt.retry_permitted = turn;
         let (sender, mut observations) = mpsc::channel(64);
         let service =
-            ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+            ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
         let result = service.execute(attempt.with_observations(sender)).await;
         let retries: Vec<_> = drain_observations(&mut observations)
             .into_iter()
@@ -5079,23 +4902,17 @@ async fn a_reset_after_send_is_replayed_only_for_a_cost_only_turn() -> TestResul
 /// discard the failed request's events before the replay's arrive.
 #[tokio::test]
 async fn a_stream_cut_before_a_tool_call_is_replayed_and_its_output_discarded() -> TestResult {
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer_sequence(vec![
-        http_response(
-            "200 OK",
-            Some("text/event-stream"),
-            &text_stream_cut_before_terminal(),
-        ),
-        http_response("200 OK", Some("text/event-stream"), &complete_sse_body()),
+    let (client, origin, peer) = responding_wire_peer_sequence(vec![
+        stream_response(&text_stream_cut_before_terminal()),
+        stream_response(&complete_sse_body()),
     ])
     .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"stream-cut"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (sender, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?.with_observations(sender);
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = service.execute(attempt).await?;
     assert!(response.terminal().is_completed());
     assert_eq!(response.facts().physical_attempts(), 2);
@@ -5155,35 +4972,24 @@ async fn an_in_band_rate_limit_or_overload_is_replayed_only_for_a_cost_only_turn
     ];
     for (refusal, fault) in refusals {
         for safety in [ReplaySafety::CostOnly, ReplaySafety::ServerEffect] {
-            let refused = http_response(
-                "200 OK",
-                Some("text/event-stream"),
-                &sse(&[created.clone(), refusal.clone()]),
-            );
-            let accepted = http_response("200 OK", Some("text/event-stream"), &complete_sse_body());
+            let refused = stream_response(&sse(&[created.clone(), refusal.clone()]));
+            let accepted = stream_response(&complete_sse_body());
             let replays = safety == ReplaySafety::CostOnly;
             let responses = if replays {
                 vec![refused, accepted]
             } else {
                 vec![refused]
             };
-            let (client_config, tls_identity, origin, peer) =
-                responding_wire_peer_sequence(responses).await?;
-            let client = Client::with_tls_config_and_identity(
-                Limits::default(),
-                client_config,
-                tls_identity,
-            )?;
+            let (client, origin, peer) = responding_wire_peer_sequence(responses).await?;
             let dialect = wire_dialect(origin, openai_generation_fingerprint(b"in-band"));
-            let authorization =
-                ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+            let authorization = wire_authorization()?;
             let data = attempt_data(&client, &authorization)?;
             let (sender, mut observations) = mpsc::channel(64);
             let attempt = attempt_with_safety(&data, CancellationToken::new(), safety)?
                 .with_observations(sender);
             let ledger = attempt.core.observations();
             let service =
-                ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+                ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
             let response = service.execute(attempt).await?;
             let retries = drain_observations(&mut observations)
                 .into_iter()
@@ -5230,16 +5036,10 @@ async fn serve_in_band_refusals(
     bool,
     usize,
 )> {
-    let responses = bodies
-        .iter()
-        .map(|body| http_response("200 OK", Some("text/event-stream"), body))
-        .collect();
-    let (client_config, tls_identity, origin, peer) =
-        responding_wire_peer_sequence(responses).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let responses = bodies.iter().map(|body| stream_response(body)).collect();
+    let (client, origin, peer) = responding_wire_peer_sequence(responses).await?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(fingerprint_seed));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (sender, mut observations) = mpsc::channel(64);
     let mut prepared = prepared_attempt(&data)?;
@@ -5253,7 +5053,7 @@ async fn serve_in_band_refusals(
     )
     .with_observations(sender);
     let ledger = attempt.core.observations();
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = service.execute(attempt).await?;
     let seen = drain_observations(&mut observations);
     let sends = peer.await??.len();
@@ -5558,24 +5358,18 @@ async fn terminal_server_errors_that_exhaust_the_budget_end_in_one_failed_termin
 /// A begun local tool call in an incomplete response is discarded before replay.
 #[tokio::test]
 async fn a_stream_cut_after_a_local_tool_call_began_is_replayed() -> TestResult {
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer_sequence(vec![
-        http_response(
-            "200 OK",
-            Some("text/event-stream"),
-            &tool_call_stream_cut_before_terminal(),
-        ),
-        http_response("200 OK", Some("text/event-stream"), &complete_sse_body()),
+    let (client, origin, peer) = responding_wire_peer_sequence(vec![
+        stream_response(&tool_call_stream_cut_before_terminal()),
+        stream_response(&complete_sse_body()),
     ])
     .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"tool-cut"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (sender, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?.with_observations(sender);
     let ledger = attempt.core.observations();
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = service.execute(attempt).await?;
     assert!(response.terminal().is_completed());
     assert_eq!(response.facts().physical_attempts(), 2);
@@ -5614,12 +5408,8 @@ async fn replay_wait_is_not_bounded_by_first_generation_head_deadline() -> TestR
     const HEAD_BUDGET: Duration = Duration::from_secs(3);
     let (client_config, tls_identity, origin, peer) = responding_wire_peer_sequence_holding_first(
         vec![
-            http_response(
-                "200 OK",
-                Some("text/event-stream"),
-                &tool_call_stream_cut_before_terminal(),
-            ),
-            http_response("200 OK", Some("text/event-stream"), &complete_sse_body()),
+            stream_response(&tool_call_stream_cut_before_terminal()),
+            stream_response(&complete_sse_body()),
         ],
         HEAD_BUDGET + Duration::from_millis(500),
     )
@@ -5627,7 +5417,7 @@ async fn replay_wait_is_not_bounded_by_first_generation_head_deadline() -> TestR
     let client =
         Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"tool-cut"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (sender, mut observations) = mpsc::channel(64);
     let mut attempt =
@@ -5635,7 +5425,7 @@ async fn replay_wait_is_not_bounded_by_first_generation_head_deadline() -> TestR
     attempt.dispatch_timeout = HEAD_BUDGET;
     attempt.deadline = Instant::now() + attempt.dispatch_timeout;
     let ledger = attempt.core.observations();
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let response = timeout(Duration::from_secs(30), service.execute(attempt))
         .await
         .map_err(|_| "replay did not finish")??;
@@ -5669,17 +5459,11 @@ async fn replay_wait_is_not_bounded_by_first_generation_head_deadline() -> TestR
 /// event and completes with only the replay's response.
 #[tokio::test]
 async fn shared_model_host_replays_a_cut_stream_as_a_fresh_response() -> TestResult {
-    let (client_config, tls_identity, origin, peer) = responding_wire_peer_sequence(vec![
-        http_response(
-            "200 OK",
-            Some("text/event-stream"),
-            &text_stream_cut_before_terminal(),
-        ),
-        http_response("200 OK", Some("text/event-stream"), &complete_sse_body()),
+    let (client, origin, peer) = responding_wire_peer_sequence(vec![
+        stream_response(&text_stream_cut_before_terminal()),
+        stream_response(&complete_sse_body()),
     ])
     .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"model-host-cut"));
     let (execution, service, context, _, _) = prepared_model_host(
         client,
@@ -5726,19 +5510,16 @@ async fn in_band_content_policy_refusal_never_replays() -> TestResult {
                 "response":{"id":"resp_policy","object":"response","status":"failed","model":"gpt-test",
                     "error":{"code":label,"message":"This content was flagged for possible cybersecurity risk"}}}),
         ]);
-        let response = http_response("200 OK", Some("text/event-stream"), &body);
-        let (config, identity, origin, peer) =
-            responding_wire_peer_sequence(vec![response]).await?;
-        let client = Client::with_tls_config_and_identity(Limits::default(), config, identity)?;
+        let response = stream_response(&body);
+        let (client, origin, peer) = responding_wire_peer_sequence(vec![response]).await?;
         let dialect = wire_dialect(origin, openai_generation_fingerprint(b"terminal-policy"));
-        let authorization =
-            ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+        let authorization = wire_authorization()?;
         let data = attempt_data(&client, &authorization)?;
         let (sender, mut observations) = mpsc::channel(64);
         let attempt = attempt_with_safety(&data, CancellationToken::new(), ReplaySafety::CostOnly)?
             .with_observations(sender);
         let ledger = attempt.core.observations();
-        let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+        let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
         let response = service.execute(attempt).await?;
         assert!(!response.terminal().is_completed());
         assert_eq!(response.facts().physical_attempts(), 1);
@@ -5775,16 +5556,12 @@ async fn terminal_retry_advice_and_quota_bodies_never_replay() -> TestResult {
             &format!("Retry-After: 0\r\n{header}"),
             &body,
         );
-        let (client_config, tls_identity, origin, peer) =
-            responding_wire_peer_sequence(vec![response]).await?;
-        let client =
-            Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+        let (client, origin, peer) = responding_wire_peer_sequence(vec![response]).await?;
         let dialect = wire_dialect(origin, openai_generation_fingerprint(b"terminal-quota"));
-        let authorization =
-            ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+        let authorization = wire_authorization()?;
         let data = attempt_data(&client, &authorization)?;
         let attempt = executable_attempt(&data, CancellationToken::new())?;
-        let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+        let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
         let Err(error) = service.execute(attempt).await else {
             panic!("terminal refusal");
         };
@@ -5822,16 +5599,9 @@ async fn unreplayed_in_band_refusals_finalize_workflows_and_retry_disabled_turns
                 },
                 &sse(&[created.clone(), refusal.clone()]),
             );
-            let (client_config, tls_identity, origin, peer) =
-                responding_wire_peer_sequence(vec![response]).await?;
-            let client = Client::with_tls_config_and_identity(
-                Limits::default(),
-                client_config,
-                tls_identity,
-            )?;
+            let (client, origin, peer) = responding_wire_peer_sequence(vec![response]).await?;
             let dialect = wire_dialect(origin, openai_generation_fingerprint(b"terminal-in-band"));
-            let authorization =
-                ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+            let authorization = wire_authorization()?;
             let data = attempt_data(&client, &authorization)?;
             let prepared = if workflow {
                 // Compaction, titles and context measurement use this same
@@ -5858,7 +5628,7 @@ async fn unreplayed_in_band_refusals_finalize_workflows_and_retry_disabled_turns
             .with_observations(sender);
             let lifecycle = attempt.core.lifecycle();
             let ledger = attempt.core.observations();
-            let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+            let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
             let response = service.execute(attempt).await?;
             assert!(!response.terminal().is_completed());
             assert_eq!(
@@ -5900,15 +5670,12 @@ async fn terminal_retry_advice_on_a_success_head_suppresses_stream_replay() -> T
         "x-should-retry: false\r\n",
         &text_stream_cut_before_terminal(),
     );
-    let (client_config, tls_identity, origin, peer) =
-        responding_wire_peer_sequence(vec![response]).await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
+    let (client, origin, peer) = responding_wire_peer_sequence(vec![response]).await?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"terminal-stream"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let attempt = executable_attempt(&data, CancellationToken::new())?;
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     let Err(error) = service.execute(attempt).await else {
         panic!("cut stream");
     };
@@ -5928,7 +5695,7 @@ async fn a_session_workflow_retries_unsent_tls_but_never_an_http_refusal() -> Te
             origin,
         } = wire_endpoint().await?;
         let response = if accepted {
-            http_response("200 OK", Some("text/event-stream"), &complete_sse_body())
+            stream_response(&complete_sse_body())
         } else {
             refusal("503 Service Unavailable", "0")
         };
@@ -5945,8 +5712,7 @@ async fn a_session_workflow_retries_unsent_tls_but_never_an_http_refusal() -> Te
         let client =
             Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?;
         let dialect = wire_dialect(origin, openai_generation_fingerprint(b"workflow-unsent"));
-        let authorization =
-            ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+        let authorization = wire_authorization()?;
         let data = attempt_data(&client, &authorization)?;
         let metadata = RequestMetadata::for_session_workflow(
             typed_id::<RunId>(10)?,
@@ -5965,7 +5731,7 @@ async fn a_session_workflow_retries_unsent_tls_but_never_an_http_refusal() -> Te
         )
         .with_observations(sender);
         let service =
-            ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+            ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
         let result = service.execute(attempt).await;
         let attempts = if accepted {
             result?.facts().physical_attempts()
@@ -6011,21 +5777,15 @@ fn refuse_wire_redispatch(
 
 #[tokio::test]
 async fn record_rejected_workflow_resends_immediately_on_a_fresh_connection() -> TestResult {
-    let (client_config, tls_identity, origin, peer) =
-        responding_wire_peer_sequence(vec![http_response(
-            "200 OK",
-            Some("text/event-stream"),
-            &complete_sse_body(),
-        )])
-        .await?;
-    let client =
-        Client::with_tls_config_and_identity(Limits::default(), client_config, tls_identity)?
-            .pooled()
-            .with_faults(Some(crate::transport::FaultPlan::parse(
-                "fault=record-rejected,nth=1",
-            )?));
+    let (client, origin, peer) =
+        responding_wire_peer_sequence(vec![stream_response(&complete_sse_body())]).await?;
+    let client = client
+        .pooled()
+        .with_faults(Some(crate::transport::FaultPlan::parse(
+            "fault=record-rejected,nth=1",
+        )?));
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"record-rejected"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let metadata = RequestMetadata::for_session_workflow(
         typed_id::<RunId>(10)?,
@@ -6043,7 +5803,7 @@ async fn record_rejected_workflow_resends_immediately_on_a_fresh_connection() ->
         Instant::now() + Duration::from_secs(5),
     )
     .with_observations(sender);
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     assert_eq!(
         service.execute(attempt).await?.facts().physical_attempts(),
         2
@@ -6103,7 +5863,7 @@ async fn workflow_connect_retry_is_refused_when_fresh_revalidation_fails() -> Te
         CancellationToken::new(),
         Instant::now() + Duration::from_secs(5),
     );
-    let service = ResponsesAttemptService::new(client, Arc::clone(&dialect), data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, Arc::clone(&dialect), data, authorization)?;
     let Err(error) = service.execute(attempt).await else {
         panic!("a resend needs fresh authorization");
     };
@@ -6213,11 +5973,7 @@ async fn controlled_stream_peer(
             let mut stream = acceptor.accept(stream).await?;
             let _ = read_wire_request(&mut stream).await?;
             stream
-                .write_all(&http_response(
-                    "200 OK",
-                    Some("text/event-stream"),
-                    &complete_sse_body(),
-                ))
+                .write_all(&stream_response(&complete_sse_body()))
                 .await?;
             stream.shutdown().await?;
             requests += 1;
@@ -6294,11 +6050,11 @@ async fn a_keepalive_masked_stall_after_the_first_head_deadline_is_replayed() ->
         identity,
     )?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"semantic-stall"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (send, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?.with_observations(send);
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     let operation = tokio::spawn(async move { service.execute(attempt).await });
     observe_output(&mut observations).await?;
     advance_with_keepalive(&commands, &mut observations, true, 1).await?;
@@ -6353,11 +6109,11 @@ async fn a_hosted_item_after_visible_text_suspends_the_semantic_stall_bound() ->
         identity,
     )?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"hosted-stall"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (send, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?.with_observations(send);
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     let operation = tokio::spawn(async move { service.execute(attempt).await });
     observe_output(&mut observations).await?;
     commands
@@ -6466,11 +6222,11 @@ async fn reasoning_keepalives_have_no_semantic_stall_bound(summary: Option<bool>
         identity,
     )?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"hidden-reasoning"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (send, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?.with_observations(send);
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     let operation = tokio::spawn(async move { service.execute(attempt).await });
     observe_activity(&mut observations, false, 0).await?;
     for count in 1..=4 {
@@ -6538,11 +6294,11 @@ async fn a_second_long_failure_ends_the_attempt_without_a_third_dispatch() -> Te
         identity,
     )?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"long-cap"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (send, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?.with_observations(send);
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     let operation = tokio::spawn(async move { service.execute(attempt).await });
     for physical in 1..=2 {
         let previous_keepalives = (physical - 1) * 2;
@@ -6594,11 +6350,7 @@ async fn a_second_long_failure_ends_the_attempt_without_a_third_dispatch() -> Te
 async fn a_caller_hard_deadline_declines_replay_without_discarding_output() -> TestResult {
     const HARD_DEADLINE: Duration = Duration::from_secs(3);
     let (config, identity, origin, peer) = responding_wire_peer_sequence_holding_first(
-        vec![http_response(
-            "200 OK",
-            Some("text/event-stream"),
-            &text_stream_cut_before_terminal(),
-        )],
+        vec![stream_response(&text_stream_cut_before_terminal())],
         HARD_DEADLINE + Duration::from_millis(500),
     )
     .await?;
@@ -6611,13 +6363,13 @@ async fn a_caller_hard_deadline_declines_replay_without_discarding_output() -> T
         identity,
     )?;
     let dialect = wire_dialect(origin, openai_generation_fingerprint(b"hard-deadline"));
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (send, mut observations) = mpsc::channel(64);
     let attempt = executable_attempt(&data, CancellationToken::new())?
         .with_dispatch_deadlines(Duration::from_secs(5), Some(Instant::now() + HARD_DEADLINE))
         .with_observations(send);
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     let error = timeout(Duration::from_secs(30), service.execute(attempt))
         .await
         .map_err(|_| "hard deadline must prevent a replay")?
@@ -6773,7 +6525,7 @@ async fn an_expired_workflow_hard_deadline_declines_as_deadline() -> TestResult 
         origin,
         openai_generation_fingerprint(b"workflow-hard-deadline"),
     );
-    let authorization = ResponsesAuthorizationAdapter::new(1, 1, wire_preflight, wire_revalidate)?;
+    let authorization = wire_authorization()?;
     let data = attempt_data(&client, &authorization)?;
     let (send, mut observations) = mpsc::channel(64);
     let mut attempt = executable_attempt(&data, CancellationToken::new())?
@@ -6783,7 +6535,7 @@ async fn an_expired_workflow_hard_deadline_declines_as_deadline() -> TestResult 
         )
         .with_observations(send);
     attempt.retry_permitted = false;
-    let service = ResponsesAttemptService::new(client, dialect, data, authorization)?;
+    let service = ResponsesHttpService::guarded(client, dialect, data, authorization)?;
     let operation = tokio::spawn(async move { service.execute(attempt).await });
     observe_output(&mut observations).await?;
     tokio::time::pause();

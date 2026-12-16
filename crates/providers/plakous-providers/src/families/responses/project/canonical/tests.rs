@@ -17,11 +17,12 @@ fn project_canonical_terminal(
     data: &ResponsesCanonicalDialectData,
     plan_digest: Digest,
     ids: &CanonicalIdSources,
-) -> Result<ResponsesCanonicalTerminal, ResponsesCanonicalProjectError> {
+) -> Result<ModelResponse, ResponsesCanonicalProjectError> {
     project_canonical_terminal_with_hosted_programs(
         terminal,
         data,
         plan_digest,
+        None,
         ids,
         ResponsesHostedProgramContext::default(),
     )
@@ -179,7 +180,7 @@ fn native_compaction_output_projects_when_facet_enrolled() {
         &ids(),
     )
     .expect("enrolled native compact projects");
-    let blocks = terminal.response().output()[0].blocks();
+    let blocks = terminal.output()[0].blocks();
     let ContentBlock::Compaction(block) = &blocks[0] else {
         panic!("expected compaction block, got {blocks:?}");
     };
@@ -216,6 +217,151 @@ fn add_observed_item(
         output_index,
         item: parsed_output_item(value),
     })
+}
+
+fn observed_arguments(
+    initial: &str,
+    limit: usize,
+) -> (ResponsesCanonicalObservationProjector, usize) {
+    let mut projector = observation_projector(data());
+    let start = add_observed_item(
+        &mut projector,
+        3,
+        json!({
+            "type":"function_call", "id":"fc_1", "call_id":"call_1", "name":"lookup", "arguments":""
+        }),
+    );
+    assert!(matches!(&start[..], [ModelEvent::BlockStarted(_)]));
+    let base = projector.accumulated_bytes;
+    projector.data.limits.max_accumulated_bytes = base + limit;
+    let delta = projector.project(ResponsesStreamEventKind::FunctionCallArgumentsDelta {
+        output_index: 3,
+        item_id: None,
+        delta: initial.to_owned(),
+    });
+    assert_eq!(delta.len(), usize::from(!initial.is_empty()));
+    assert_eq!(projector.accumulated_bytes, base + initial.len());
+    (projector, base)
+}
+
+fn arguments_done(arguments: &str) -> ResponsesFamilyStreamEvent {
+    ResponsesStreamEventKind::FunctionCallArgumentsDone {
+        output_index: 3,
+        item_id: None,
+        arguments: arguments.to_owned(),
+    }
+}
+
+#[test]
+fn argument_completion_seeds_missing_deltas_and_preserves_equivalent_json() {
+    let original = r#"{"q":1}"#;
+    let changed = r#"{"q":1,"extra":true}"#;
+    for (initial, done, expected) in [
+        ("", original, original),
+        ("", "", "{}"),
+        (original, r#"{"q": 1}"#, original),
+        (original, changed, changed),
+    ] {
+        let (mut projector, base) = observed_arguments(initial, 64);
+        let events = projector.project(arguments_done(done));
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, ModelEvent::ToolInputDelta(_))),
+            initial.is_empty()
+        );
+        assert!(matches!(events.last(), Some(ModelEvent::BlockCompleted(_))));
+        let repeat = if expected == original {
+            r#"{ "q" : 1 }"#
+        } else {
+            expected
+        };
+        assert_eq!(
+            projector.project(arguments_done(repeat)),
+            [] as [ModelEvent; 0]
+        );
+        assert!(!projector.gapped());
+        assert_eq!(projector.accumulated_bytes, base + expected.len());
+        let block = projector.block(3, 0).expect("tool");
+        assert!(block.complete);
+        assert_eq!(block.text, expected);
+    }
+}
+
+#[test]
+fn argument_replacement_and_empty_seeds_charge_exactly_or_leave_the_ledger_unchanged() {
+    for limit in 1..=16 {
+        for before in 0..=limit {
+            for after in 0..=limit + 1 {
+                let initial = "a".repeat(before);
+                let replacement = "b".repeat(after);
+                let seed = if after == 0 { "{}" } else { &replacement };
+                let (mut projector, base) = observed_arguments(&initial, limit);
+                let mut output = Vec::new();
+                let result = projector.try_project(arguments_done(&replacement), &mut output);
+                let expected = if seed.len() > limit {
+                    assert!(matches!(
+                        result,
+                        Err(ResponsesCanonicalProjectError::ResourceLimit(
+                            "projected bytes"
+                        ))
+                    ));
+                    assert_eq!(output, [] as [ModelEvent; 0]);
+                    initial.as_str()
+                } else {
+                    result.expect("within budget");
+                    seed
+                };
+                assert_eq!(projector.accumulated_bytes, base + expected.len());
+                let block = projector.block(3, 0).expect("tool");
+                assert_eq!(block.complete, seed.len() <= limit);
+                assert_eq!(block.text, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn summary_observations_start_stream_and_finish_once_at_sparse_coordinates() {
+    use ResponsesStreamEventKind::{
+        ReasoningSummaryPartAdded, ReasoningSummaryPartDone, ReasoningSummaryTextDelta,
+    };
+    for explicit_start in [true, false] {
+        let mut projector = observation_projector(data());
+        let mut events = add_observed_item(
+            &mut projector,
+            4,
+            json!({"type":"reasoning", "id":"rs_1", "summary":[]}),
+        );
+        if explicit_start {
+            events.extend(projector.project(ReasoningSummaryPartAdded {
+                output_index: 4,
+                summary_index: 1,
+                part: json!({"type":"summary_text", "text":""}),
+            }));
+        }
+        events.extend(projector.project(ReasoningSummaryTextDelta {
+            output_index: 4,
+            summary_index: 1,
+            delta: "think".to_owned(),
+        }));
+        for _ in 0..2 {
+            events.extend(projector.project(ReasoningSummaryPartDone {
+                output_index: 4,
+                summary_index: 1,
+                part: json!({"type":"summary_text", "text":"think"}),
+            }));
+        }
+        assert!(!projector.gapped());
+        assert!(matches!(
+            &events[..],
+            [
+                ModelEvent::BlockStarted(_),
+                ModelEvent::ReasoningDelta(_),
+                ModelEvent::BlockCompleted(_)
+            ]
+        ));
+    }
 }
 
 #[test]
@@ -278,7 +424,7 @@ fn grok_preserves_consistent_provider_reported_actual_model() {
     let projected = project_canonical_terminal(&terminal, &grok, digest(), &ids())
         .expect("Grok preserves routed actual identity");
     assert_eq!(
-        projected.response().actual_model().map(ModelId::as_str),
+        projected.actual_model().map(ModelId::as_str),
         Some("grok-routed-backend")
     );
 
@@ -288,7 +434,7 @@ fn grok_preserves_consistent_provider_reported_actual_model() {
     let projected = project_canonical_terminal(&terminal, &codex, digest(), &ids())
         .expect("Codex OAuth preserves provider-reported stream model");
     assert_eq!(
-        projected.response().actual_model().map(ModelId::as_str),
+        projected.actual_model().map(ModelId::as_str),
         Some("grok-routed-backend")
     );
 
@@ -407,8 +553,8 @@ fn saturated_closed_and_no_receiver_delivery_produce_identical_terminal() {
     let closed_terminal = project_canonical_terminal(&projection, &data(), digest(), &ids())
         .expect("closed-receiver terminal");
 
-    assert_eq!(no_receiver.response(), saturated_terminal.response());
-    assert_eq!(no_receiver.response(), closed_terminal.response());
+    assert_eq!(no_receiver, saturated_terminal);
+    assert_eq!(no_receiver, closed_terminal);
 }
 
 #[test]
@@ -416,19 +562,10 @@ fn terminal_preserves_text_citation_reasoning_tool_unknown_usage_and_replay() {
     let raw = terminal("completed");
     let projected =
         project_canonical_terminal(&raw, &data(), digest(), &ids()).expect("canonical terminal");
-    assert_eq!(
-        projected.response().finish().reason(),
-        FinishReason::ToolCalls
-    );
-    assert_eq!(
-        projected.response().usage(),
-        Some(Usage::new(7, 5, 2, 3, 0))
-    );
-    assert_eq!(
-        projected.response().provider_request_id(),
-        Some("req_canonical_1")
-    );
-    let output = projected.canonical_output();
+    assert_eq!(projected.finish().reason(), FinishReason::ToolCalls);
+    assert_eq!(projected.usage(), Some(Usage::new(7, 5, 2, 3, 0)));
+    assert_eq!(projected.provider_request_id(), Some("req_canonical_1"));
+    let output = projected.output();
     assert_eq!(output.len(), 4);
     assert!(matches!(
         output[0].blocks(),
@@ -462,7 +599,7 @@ fn terminal_preserves_text_citation_reasoning_tool_unknown_usage_and_replay() {
             .collect::<Vec<_>>(),
         vec![1, 1, 1, 1]
     );
-    raw.pair_canonical(&producing_request(), projected.canonical_output().to_vec())
+    raw.validate_canonical(&producing_request(), projected.output())
         .expect("exact raw/canonical pairing");
 }
 
@@ -476,18 +613,18 @@ fn codex_final_after_multiple_execs_omits_empty_placeholders_but_retains_replay(
     let projected = project_canonical_terminal(&raw, &data(), digest(), &ids())
         .expect("empty provider placeholders are not canonical content");
 
-    assert_eq!(projected.response().output_text(), "Done.");
+    assert_eq!(projected.output_text(), "Done.");
     assert!(matches!(
-        projected.canonical_output()[0].blocks(),
+        projected.output()[0].blocks(),
         [ContentBlock::Opaque(opaque)]
             if serde_json::from_str::<Value>(opaque.replay().payload().get())
                 .is_ok_and(|native| native["summary"][0]["text"] == "")
     ));
     assert!(matches!(
-        projected.canonical_output()[1].blocks(),
+        projected.output()[1].blocks(),
         [ContentBlock::Text(text), ContentBlock::Opaque(_)] if text.text() == "Done."
     ));
-    raw.pair_canonical(&producing_request(), projected.canonical_output().to_vec())
+    raw.validate_canonical(&producing_request(), projected.output())
         .expect("empty placeholders do not break exact native/canonical pairing");
 }
 
@@ -504,12 +641,12 @@ fn retained_unknown_message_content_requires_compatible_replay() {
     let projected = project_canonical_terminal(&raw, &data(), digest(), &ids())
         .expect("unknown message part retained");
     assert!(matches!(
-        projected.canonical_output()[0].blocks(),
+        projected.output()[0].blocks(),
         [ContentBlock::Opaque(opaque)]
             if *opaque.fallback() == OpaqueFallback::CompatibleReplay
     ));
     let request = crate::families::responses::test_support::model_request_builder(
-        plakous_model::ConversationView::from_items(projected.canonical_output().to_vec())
+        plakous_model::ConversationView::from_items(projected.output().to_vec())
             .expect("test conversation items form one valid segment"),
         producing_request().metadata(),
     )
@@ -572,7 +709,7 @@ fn grok_fresh_lowering_refuses_retained_unknown_items_and_refusals() {
         let projected = project_canonical_terminal(&raw, &grok, digest(), &ids())
             .expect("Grok projects the terminal");
         let request = crate::families::responses::test_support::model_request_builder(
-            plakous_model::ConversationView::from_items(projected.canonical_output().to_vec())
+            plakous_model::ConversationView::from_items(projected.output().to_vec())
                 .expect("test conversation items form one valid segment"),
             producing_request().metadata(),
         )
@@ -631,14 +768,14 @@ fn terminal_with_only_empty_known_content_retains_exact_replay() {
     let raw = terminal_from_json(&empty);
     let projected = project_canonical_terminal(&raw, &data(), digest(), &ids())
         .expect("completed provider placeholder remains valid native output");
-    assert_eq!(projected.response().output_text(), "");
+    assert_eq!(projected.output_text(), "");
     assert!(matches!(
-        projected.canonical_output()[0].blocks(),
+        projected.output()[0].blocks(),
         [ContentBlock::Opaque(opaque)]
             if *opaque.fallback() == OpaqueFallback::Omit
     ));
     let request = crate::families::responses::test_support::model_request_builder(
-        plakous_model::ConversationView::from_items(projected.canonical_output().to_vec())
+        plakous_model::ConversationView::from_items(projected.output().to_vec())
             .expect("test conversation items form one valid segment"),
         producing_request().metadata(),
     )
@@ -667,10 +804,9 @@ fn terminal_with_only_empty_known_content_retains_exact_replay() {
         assert_eq!(lowered.body()["input"], json!([]));
     }
     projected
-        .response()
         .validate_for_commit()
         .expect("exact replay is a non-empty canonical assistant output");
-    raw.pair_canonical(&producing_request(), projected.canonical_output().to_vec())
+    raw.validate_canonical(&producing_request(), projected.output())
         .expect("replay-only output retains exact raw/canonical pairing");
 
     let no_output = json!({
@@ -680,15 +816,15 @@ fn terminal_with_only_empty_known_content_retains_exact_replay() {
     let projected =
         project_canonical_terminal(&terminal_from_json(&no_output), &data(), digest(), &ids())
             .expect("empty aggregate remains representable until the commit boundary");
-    assert!(projected.response().validate_for_commit().is_err());
+    assert!(projected.validate_for_commit().is_err());
 }
 
 #[test]
 fn authoritative_events_reassemble_the_exact_terminal_response() {
     let projected = project_canonical_terminal(&terminal("completed"), &data(), digest(), &ids())
         .expect("canonical terminal");
-    let expected = projected.response().clone();
-    let events = projected.into_events();
+    let expected = projected.clone();
+    let events = crate::families::responses::test_support::terminal_events(projected);
     assert!(matches!(
         events.first(),
         Some(ModelEvent::ResponseStarted(_))
@@ -724,12 +860,9 @@ fn authoritative_events_reassemble_the_exact_terminal_response() {
 fn incomplete_terminal_keeps_length_finish_and_never_depends_on_live_state() {
     let projected = project_canonical_terminal(&terminal("incomplete"), &data(), digest(), &ids())
         .expect("incomplete canonical terminal");
-    assert_eq!(projected.response().finish().reason(), FinishReason::Length);
-    assert_eq!(
-        projected.response().finish().detail(),
-        Some("max_output_tokens")
-    );
-    let events = projected.into_events();
+    assert_eq!(projected.finish().reason(), FinishReason::Length);
+    assert_eq!(projected.finish().detail(), Some("max_output_tokens"));
+    let events = crate::families::responses::test_support::terminal_events(projected);
     assert!(matches!(
         events.first(),
         Some(ModelEvent::ResponseStarted(_))
@@ -763,7 +896,7 @@ fn codex_and_grok_preserve_commentary_but_admit_optional_surfaces_differently() 
         let projected = project_canonical_terminal(&commentary, dialect, digest(), &ids())
             .expect("commentary is common message semantics");
         assert!(matches!(
-            projected.canonical_output()[0].blocks(),
+            projected.output()[0].blocks(),
             [ContentBlock::Text(text), ContentBlock::Opaque(_)]
                 if text.text() == "working"
                     && text.phase() == Some(TextPhase::Commentary)
@@ -806,17 +939,14 @@ fn codex_empty_custom_input_is_exact_and_grok_does_not_import_custom_policy() {
     let projected = project_canonical_terminal(&custom, &codex, digest(), &ids())
         .expect("empty custom input is valid arbitrary input");
     assert!(matches!(
-        projected.canonical_output()[0].blocks(),
+        projected.output()[0].blocks(),
         [ContentBlock::ToolCall(call), ContentBlock::Opaque(_)]
             if call.raw_arguments() == "\"\""
                 && call.arguments() == Some(&Value::String(String::new()))
     ));
     custom
         .clone()
-        .pair_canonical(
-            &producing_request_with_tool(true),
-            projected.canonical_output().to_vec(),
-        )
+        .validate_canonical(&producing_request_with_tool(true), projected.output())
         .expect("empty custom input pairs exactly with native replay");
 
     let grok = ResponsesCanonicalDialectData::grok(ModelId::new(MODEL).expect("model"), [])
@@ -875,14 +1005,14 @@ fn codex_lite_accepts_only_advertised_functions_namespace_calls() {
             project_canonical_terminal(&terminal_from_json(&response), &lite, digest(), &ids())
                 .expect("exact Lite namespace must project");
         assert!(matches!(
-            projected.canonical_output()[0].blocks(),
+            projected.output()[0].blocks(),
             [ContentBlock::ToolCall(call), ContentBlock::Opaque(_)]
                 if call.exposed_name().as_str() == "lookup"
         ));
         terminal_from_json(&response)
-            .pair_canonical(
+            .validate_canonical(
                 &producing_request_with_tool(kind == "custom_tool_call"),
-                projected.canonical_output().to_vec(),
+                projected.output(),
             )
             .expect("namespaced raw item pairs with exact canonical replay");
         response["output"][0]["namespace"] = json!("foreign");
@@ -918,7 +1048,7 @@ fn unadvertised_function_call_projects_as_local_requested() {
     let projected = project_canonical_terminal(&function, &dialect, digest(), &ids())
         .expect("unadvertised names must project as local requested calls");
     assert!(matches!(
-        projected.canonical_output()[0].blocks(),
+        projected.output()[0].blocks(),
         [ContentBlock::ToolCall(call), ContentBlock::Opaque(_)]
             if call.exposed_name().as_str() == "process_session_poll"
                 && *call.owner() == ToolExecutionOwner::Local
@@ -1074,7 +1204,7 @@ fn program_caller_keeps_local_owner_and_direct_lineage_is_neighbor() {
     let projected = project_canonical_terminal(&terminal, &platform, digest(), &ids())
         .expect("programmatic local tool projection");
     let call = projected
-        .canonical_output()
+        .output()
         .iter()
         .flat_map(ConversationItem::blocks)
         .find_map(|block| {
@@ -1104,7 +1234,7 @@ fn program_caller_keeps_local_owner_and_direct_lineage_is_neighbor() {
             project_canonical_terminal(&terminal_from_json(&direct), &data(), digest(), &ids())
                 .expect("direct caller projection");
         let direct_call = projected
-            .canonical_output()
+            .output()
             .iter()
             .flat_map(ConversationItem::blocks)
             .find_map(|block| match block {
@@ -1254,6 +1384,7 @@ fn later_aggregate_and_stream_items_require_exact_prior_live_program() {
         &terminal_from_json(&later_call),
         &platform(),
         digest(),
+        None,
         &ids(),
         prior_program_context(),
     )
@@ -1270,6 +1401,7 @@ fn later_aggregate_and_stream_items_require_exact_prior_live_program() {
         &terminal_from_json(&later_output),
         &platform(),
         digest(),
+        None,
         &ids(),
         prior_program_context(),
     )
@@ -1373,7 +1505,7 @@ fn two_live_programs_may_complete_out_of_order_in_aggregate_and_stream() {
         project_canonical_terminal(&terminal_from_json(&value), &platform, digest(), &ids())
             .expect("exact call IDs allow non-FIFO program completion");
     let observed_call_ids = projected
-        .canonical_output()
+        .output()
         .iter()
         .map(|item| {
             let opaque = item
@@ -1445,6 +1577,7 @@ fn inherited_program_terminal_and_caller_mutations_fail_aggregate_and_stream_pro
                 &terminal_from_json(&value),
                 &platform,
                 digest(),
+                None,
                 &ids(),
                 prior_program_context(),
             )
@@ -1563,7 +1696,7 @@ fn bounded_unknown_output_is_provider_neutral() {
         .expect("platform data");
     let projected = project_canonical_terminal(&terminal, &platform, digest(), &ids())
         .expect("bounded unknown stays opaque");
-    assert!(projected.response().output().iter().all(|item| {
+    assert!(projected.output().iter().all(|item| {
         item.blocks()
             .iter()
             .all(|block| !matches!(block, ContentBlock::ToolCall(_)))

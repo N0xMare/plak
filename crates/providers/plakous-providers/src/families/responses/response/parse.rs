@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
+use crate::families::responses::json_fields::{optional, required, required_value};
 use crate::families::responses::{
-    optional_provider_label, optional_string, required_provider_label, required_string,
-    required_u64,
+    optional_provider_label, required_provider_label, required_string,
 };
 use serde_json::{Map, Value};
 
@@ -15,154 +15,163 @@ use super::{
     ResponsesReasoningContentPart, ResponsesReasoningSummaryPart, ResponsesResponseLimits,
 };
 
-/// Parses one output item from a JSON value.
-///
-/// # Errors
-///
-/// Returns `ResponsesHostDecodeError` for structural failures.
-pub(in crate::families::responses) fn parse_output_item(
-    value: &Value,
-) -> Result<ResponsesOutputItem, ResponsesHostDecodeError> {
+type Decode<T> = Result<T, ResponsesHostDecodeError>;
+
+fn typed<'a>(value: &'a Value, field: &'static str) -> Decode<(&'a str, &'a Map<String, Value>)> {
     let object = value
         .as_object()
-        .ok_or_else(|| ResponsesHostDecodeError::invalid_field("output item"))?;
-    let kind = required_provider_label(object, "type")?;
-    match kind {
-        "message" => parse_message(object, value),
-        "reasoning" => parse_reasoning(object, value),
-        "function_call" => parse_function_call(object, value),
-        "custom_tool_call" => parse_custom_tool_call(object, value),
-        "program" => {
-            required_provider_label(object, "id")?;
-            required_provider_label(object, "call_id")?;
-            required_string(object, "code")?;
-            required_string(object, "fingerprint")?;
-            Ok(ResponsesOutputItem::Opaque {
-                kind: kind.to_owned(),
-                native: value.clone(),
-            })
-        }
-        "program_output" => {
-            required_provider_label(object, "id")?;
-            required_provider_label(object, "call_id")?;
-            required_string(object, "result")?;
-            match required_provider_label(object, "status")? {
-                "in_progress" | "completed" | "incomplete" => {}
-                _ => {
-                    return Err(ResponsesHostDecodeError::invalid_field(
-                        "program_output status",
-                    ));
-                }
-            }
-            Ok(ResponsesOutputItem::Opaque {
-                kind: kind.to_owned(),
-                native: value.clone(),
-            })
-        }
-        "compaction" => {
-            let encrypted_content = required_string(object, "encrypted_content")?.to_owned();
-            Ok(ResponsesOutputItem::Compaction {
-                id: optional_provider_label(object, "id")?.map(str::to_owned),
-                encrypted_content,
-                native: value.clone(),
-            })
-        }
-        other => {
-            required_provider_label(object, "id")?;
-            Ok(ResponsesOutputItem::Opaque {
-                kind: other.to_owned(),
-                native: value.clone(),
-            })
-        }
-    }
+        .ok_or(ResponsesHostDecodeError::InvalidField(field))?;
+    Ok((required_provider_label(object, "type")?, object))
 }
 
-/// Parses a message output item.
-///
-/// # Errors
-///
-/// Returns `ResponsesHostDecodeError` for structural failures.
-fn parse_message(
-    object: &Map<String, Value>,
-    native: &Value,
-) -> Result<ResponsesOutputItem, ResponsesHostDecodeError> {
-    let content = object
-        .get("content")
-        .ok_or_else(|| ResponsesHostDecodeError::missing_field("content"))?
+// Arrays may be omitted, but an explicit null is not an empty array. Borrow
+// the native parts to preserve unknown fields and avoid a second tree copy.
+fn parts<T>(
+    value: Option<&Value>,
+    field: &'static str,
+    parse: impl Fn(&Value) -> Decode<T>,
+) -> Decode<Vec<T>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    value
         .as_array()
-        .ok_or_else(|| ResponsesHostDecodeError::invalid_field("content"))?
+        .ok_or(ResponsesHostDecodeError::InvalidField(field))?
         .iter()
-        .map(parse_content_part)
-        .collect::<Result<Vec<_>, ResponsesHostDecodeError>>()?;
-    Ok(ResponsesOutputItem::Message {
-        id: optional_provider_label(object, "id")?.map(str::to_owned),
-        status: optional_provider_label(object, "status")?.map(str::to_owned),
-        role: required_provider_label(object, "role")?.to_owned(),
-        content,
-        native: native.clone(),
+        .map(parse)
+        .collect()
+}
+
+pub(in crate::families::responses) fn parse_output_item(
+    value: &Value,
+) -> Decode<ResponsesOutputItem> {
+    let (kind, fields) = typed(value, "output item")?;
+    let label = |key| required_provider_label(fields, key).map(str::to_owned);
+    let nullable = |key| optional_provider_label(fields, key).map(|v| v.map(str::to_owned));
+    Ok(match kind {
+        "message" => ResponsesOutputItem::Message {
+            content: parts(
+                Some(required_value(fields, "content")?),
+                "content",
+                parse_content_part,
+            )?,
+            id: nullable("id")?,
+            status: nullable("status")?,
+            role: label("role")?,
+            native: value.clone(),
+        },
+        "reasoning" => ResponsesOutputItem::Reasoning {
+            summary: parts(fields.get("summary"), "summary", |part| {
+                let (kind, fields) = typed(part, "reasoning summary part")?;
+                Ok(if kind == "summary_text" {
+                    ResponsesReasoningSummaryPart::SummaryText(required(fields, "text")?)
+                } else {
+                    ResponsesReasoningSummaryPart::Opaque {
+                        kind: kind.to_owned(),
+                        native: part.clone(),
+                    }
+                })
+            })?,
+            content: parts(fields.get("content"), "reasoning content", |part| {
+                let (kind, fields) = typed(part, "reasoning content part")?;
+                if kind != "reasoning_text" {
+                    return Err(ResponsesHostDecodeError::InvalidField(
+                        "reasoning content part",
+                    ));
+                }
+                Ok(ResponsesReasoningContentPart::ReasoningText(required(
+                    fields, "text",
+                )?))
+            })?,
+            id: nullable("id")?,
+            status: nullable("status")?,
+            encrypted_content: optional(fields, "encrypted_content")?,
+            native: value.clone(),
+        },
+        "function_call" => ResponsesOutputItem::FunctionCall {
+            id: nullable("id")?,
+            status: nullable("status")?,
+            call_id: label("call_id")?,
+            name: label("name")?,
+            arguments: required(fields, "arguments")?,
+            native: value.clone(),
+        },
+        "custom_tool_call" => ResponsesOutputItem::CustomToolCall {
+            id: nullable("id")?,
+            status: nullable("status")?,
+            call_id: label("call_id")?,
+            name: label("name")?,
+            input: required(fields, "input")?,
+            native: value.clone(),
+        },
+        "compaction" => ResponsesOutputItem::Compaction {
+            encrypted_content: required(fields, "encrypted_content")?,
+            id: nullable("id")?,
+            native: value.clone(),
+        },
+        _ => {
+            required_provider_label(fields, "id")?;
+            if matches!(kind, "program" | "program_output") {
+                required_provider_label(fields, "call_id")?;
+                if kind == "program" {
+                    required_string(fields, "code")?;
+                    required_string(fields, "fingerprint")?;
+                } else {
+                    required_string(fields, "result")?;
+                    if !matches!(
+                        required_provider_label(fields, "status")?,
+                        "in_progress" | "completed" | "incomplete"
+                    ) {
+                        return Err(ResponsesHostDecodeError::InvalidField(
+                            "program_output status",
+                        ));
+                    }
+                }
+            }
+            ResponsesOutputItem::Opaque {
+                kind: kind.to_owned(),
+                native: value.clone(),
+            }
+        }
     })
 }
 
-/// Parses one message content part.
-///
-/// # Errors
-///
-/// Returns `ResponsesHostDecodeError` for structural failures.
-fn parse_content_part(value: &Value) -> Result<ResponsesContentPart, ResponsesHostDecodeError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| ResponsesHostDecodeError::invalid_field("message content part"))?;
-    let kind = required_provider_label(object, "type")?;
-    match kind {
-        "output_text" => Ok(ResponsesContentPart::OutputText {
-            text: required_string(object, "text")?.to_owned(),
-            annotations: match object.get("annotations") {
-                None => Vec::new(),
-                Some(value) => value
-                    .as_array()
-                    .ok_or_else(|| ResponsesHostDecodeError::invalid_field("annotations"))?
-                    .iter()
-                    .map(parse_annotation)
-                    .collect::<Result<Vec<_>, ResponsesHostDecodeError>>()?,
-            },
-        }),
-        "refusal" => Ok(ResponsesContentPart::Refusal {
-            refusal: required_string(object, "refusal")?.to_owned(),
-        }),
-        other => Ok(ResponsesContentPart::Opaque {
-            kind: other.to_owned(),
+fn parse_content_part(value: &Value) -> Decode<ResponsesContentPart> {
+    let (kind, fields) = typed(value, "message content part")?;
+    Ok(match kind {
+        "output_text" => ResponsesContentPart::OutputText {
+            text: required(fields, "text")?,
+            annotations: parts(fields.get("annotations"), "annotations", parse_annotation)?,
+        },
+        "refusal" => ResponsesContentPart::Refusal {
+            refusal: required(fields, "refusal")?,
+        },
+        _ => ResponsesContentPart::Opaque {
+            kind: kind.to_owned(),
             native: value.clone(),
-        }),
-    }
+        },
+    })
 }
 
-/// Parses one output-text annotation into a typed or opaque family value.
-///
-/// # Errors
-///
-/// Returns `ResponsesHostDecodeError` for malformed documented citation fields.
 pub(in crate::families::responses) fn parse_annotation(
     value: &Value,
-) -> Result<ResponsesAnnotation, ResponsesHostDecodeError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| ResponsesHostDecodeError::invalid_field("annotation"))?;
-    let kind = required_provider_label(object, "type")?;
+) -> Decode<ResponsesAnnotation> {
+    let (kind, fields) = typed(value, "annotation")?;
     if kind != "url_citation" {
         return Ok(ResponsesAnnotation::Opaque {
             kind: kind.to_owned(),
             native: value.clone(),
         });
     }
-    let start_index = required_u64(object, "start_index")?;
-    let end_index = required_u64(object, "end_index")?;
+    let start_index = required(fields, "start_index")?;
+    let end_index = required(fields, "end_index")?;
     if start_index > end_index {
-        return Err(ResponsesHostDecodeError::invalid_field("citation range"));
+        return Err(ResponsesHostDecodeError::InvalidField("citation range"));
     }
-    let url = required_string(object, "url")?;
-    let title = required_string(object, "title")?;
+    let url = required_string(fields, "url")?;
+    let title = required_string(fields, "title")?;
     if url.is_empty() || title.is_empty() || title.len() > MAX_URL_CITATION_TITLE_BYTES {
-        return Err(ResponsesHostDecodeError::invalid_field("citation"));
+        return Err(ResponsesHostDecodeError::InvalidField("citation"));
     }
     Ok(ResponsesAnnotation::UrlCitation {
         start_index,
@@ -170,109 +179,6 @@ pub(in crate::families::responses) fn parse_annotation(
         url: url.to_owned(),
         title: title.to_owned(),
         native: value.clone(),
-    })
-}
-
-/// Parses a reasoning output item.
-///
-/// # Errors
-///
-/// Returns `ResponsesHostDecodeError` for structural failures.
-fn parse_reasoning(
-    object: &Map<String, Value>,
-    native: &Value,
-) -> Result<ResponsesOutputItem, ResponsesHostDecodeError> {
-    let summary = match object.get("summary") {
-        None => Vec::new(),
-        Some(value) => value
-            .as_array()
-            .cloned()
-            .ok_or_else(|| ResponsesHostDecodeError::invalid_field("summary"))?,
-    }
-    .into_iter()
-    .map(|value| {
-        let object = value
-            .as_object()
-            .ok_or_else(|| ResponsesHostDecodeError::invalid_field("reasoning summary part"))?;
-        let kind = required_provider_label(object, "type")?;
-        if kind == "summary_text" {
-            Ok(ResponsesReasoningSummaryPart::SummaryText(
-                required_string(object, "text")?.to_owned(),
-            ))
-        } else {
-            Ok(ResponsesReasoningSummaryPart::Opaque {
-                kind: kind.to_owned(),
-                native: value,
-            })
-        }
-    })
-    .collect::<Result<Vec<_>, ResponsesHostDecodeError>>()?;
-    let content = match object.get("content") {
-        None => Vec::new(),
-        Some(value) => value
-            .as_array()
-            .ok_or_else(|| ResponsesHostDecodeError::invalid_field("reasoning content"))?
-            .iter()
-            .map(|value| {
-                let object = value.as_object().ok_or_else(|| {
-                    ResponsesHostDecodeError::invalid_field("reasoning content part")
-                })?;
-                if required_provider_label(object, "type")? != "reasoning_text" {
-                    return Err(ResponsesHostDecodeError::invalid_field(
-                        "reasoning content part",
-                    ));
-                }
-                Ok(ResponsesReasoningContentPart::ReasoningText(
-                    required_string(object, "text")?.to_owned(),
-                ))
-            })
-            .collect::<Result<Vec<_>, ResponsesHostDecodeError>>()?,
-    };
-    Ok(ResponsesOutputItem::Reasoning {
-        id: optional_provider_label(object, "id")?.map(str::to_owned),
-        status: optional_provider_label(object, "status")?.map(str::to_owned),
-        summary,
-        content,
-        encrypted_content: optional_string(object, "encrypted_content")?.map(str::to_owned),
-        native: native.clone(),
-    })
-}
-
-/// Parses a function-call output item.
-///
-/// # Errors
-///
-/// Returns `ResponsesHostDecodeError` for structural failures.
-fn parse_function_call(
-    object: &Map<String, Value>,
-    native: &Value,
-) -> Result<ResponsesOutputItem, ResponsesHostDecodeError> {
-    Ok(ResponsesOutputItem::FunctionCall {
-        id: optional_provider_label(object, "id")?.map(str::to_owned),
-        status: optional_provider_label(object, "status")?.map(str::to_owned),
-        call_id: required_provider_label(object, "call_id")?.to_owned(),
-        name: required_provider_label(object, "name")?.to_owned(),
-        arguments: required_string(object, "arguments")?.to_owned(),
-        native: native.clone(),
-    })
-}
-
-/// Parses a custom-tool-call output item.
-///
-/// # Errors
-///
-/// Returns `ResponsesHostDecodeError` for structural failures.
-fn parse_custom_tool_call(
-    object: &Map<String, Value>,
-    native: &Value,
-) -> Result<ResponsesOutputItem, ResponsesHostDecodeError> {
-    Ok(ResponsesOutputItem::CustomToolCall {
-        id: optional_provider_label(object, "id")?.map(str::to_owned),
-        status: optional_provider_label(object, "status")?.map(str::to_owned),
-        call_id: required_provider_label(object, "call_id")?.to_owned(),
-        name: required_provider_label(object, "name")?.to_owned(),
-        input: required_string(object, "input")?.to_owned(),
-        native: native.clone(),
     })
 }
 

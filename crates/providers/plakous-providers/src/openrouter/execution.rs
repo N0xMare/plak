@@ -11,9 +11,9 @@ use crate::families::responses::api_key::{
     request_authority, seal, stateless_stream_body,
 };
 use crate::families::responses::{
-    ResponsesAttemptDialectData, ResponsesAttemptService, ResponsesAttemptTarget,
-    ResponsesAuthSlots, ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData,
-    ResponsesDispatchRejection, ResponsesPreflightFuture, ResponsesPreflightRequest,
+    ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthSlots,
+    ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesDispatchRejection,
+    ResponsesHttpService, ResponsesPreflightFuture, ResponsesPreflightRequest,
     ResponsesProviderErrorPolicy, ResponsesReplayKind, ResponsesRequestAuthority,
     ResponsesResponseLimits, ResponsesRevalidationRequest, canonical_local_tools,
     is_unprojected_string_custom_tool_definition,
@@ -130,7 +130,7 @@ pub struct OpenRouterResponsesLanguageModel {
     target: OpenRouterResponsesTarget,
     config: OpenRouterResponsesHttpConfig,
     attempt_data: ResponsesAttemptDialectData,
-    service: Arc<ResponsesAttemptService<OpenRouterResponsesExecution, OpenRouterDispatchGuard>>,
+    service: Arc<ResponsesHttpService<OpenRouterResponsesExecution, OpenRouterDispatchGuard>>,
     descriptor: ResolvedModelDescriptor,
     configuration: CompiledProviderConfiguration,
     clock: Arc<dyn Clock>,
@@ -282,7 +282,7 @@ impl OpenRouterResponsesLanguageModel {
         #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
         let journal_client = client.clone();
         let service = Arc::new(
-            ResponsesAttemptService::new(client, execution, attempt_data.clone(), authorization)
+            ResponsesHttpService::guarded(client, execution, attempt_data.clone(), authorization)
                 .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)?,
         );
         let clock = Arc::clone(&target.route().clock);

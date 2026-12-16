@@ -27,22 +27,22 @@ struct CanonicalResponsesPolicy<'a> {
     artifact_codec_revision: u32,
     execution_identity: Digest,
     service_tier: &'a str,
-    max_output_tokens: &'a str,
-    function_strict: &'a str,
-    custom_tools: &'a str,
-    tool_choice: &'a str,
-    storage: &'a str,
-    store_field: &'a str,
-    prompt_cache: &'a str,
-    structured_output: &'a str,
+    max_output_tokens: MaxOutputTokensPolicy,
+    function_strict: FunctionStrictPolicy,
+    custom_tools: CustomToolPolicy,
+    tool_choice: ToolChoiceFieldPolicy,
+    storage: ResponsesStoragePolicy,
+    store_field: StoreFieldPolicy,
+    prompt_cache: PromptCachePolicy,
+    structured_output: StructuredOutputPolicy,
     image_input: bool,
     parallel_tool_calls: bool,
-    parallel_tool_calls_field: &'a str,
-    reasoning_effort: &'a str,
-    reasoning_summary: &'a str,
+    parallel_tool_calls_field: ParallelToolCallsFieldPolicy,
+    reasoning_effort: ReasoningEffortPolicy,
+    reasoning_summary: ReasoningSummaryPolicy,
     reasoning_include: &'a str,
     reasoning_include_selector: &'a str,
-    replay: &'a str,
+    replay: ResponsesReplayPolicy,
     #[serde(skip_serializing_if = "Option::is_none")]
     router_policy: Option<Digest>,
 }
@@ -313,9 +313,7 @@ fn canonical_policy_bytes(
         ServiceTierPolicy::CodexUltrafast => (ServiceTierPolicy::CodexUltrafast, "ultrafast"),
     };
     policy.service_tier = exact_policy;
-    let execution_identity = policy
-        .execution_identity()
-        .map_err(|_| ResponsesProviderConfigurationError::Identity)?;
+    let execution_identity = policy.execution_identity()?;
     let (reasoning_include, reasoning_include_selector) = match policy.reasoning_include {
         ReasoningIncludePolicy::Omit => ("omit", ""),
         ReasoningIncludePolicy::Always(selector) => ("always", selector),
@@ -329,63 +327,22 @@ fn canonical_policy_bytes(
         artifact_codec_revision: RESPONSES_ARTIFACT_CODEC_REVISION,
         execution_identity,
         service_tier,
-        max_output_tokens: match policy.max_output_tokens {
-            MaxOutputTokensPolicy::Emit => "emit",
-            MaxOutputTokensPolicy::Omit => "omit",
-        },
-        function_strict: match policy.function_strict {
-            FunctionStrictPolicy::IncludeTrue => "include-true",
-            FunctionStrictPolicy::IncludeFalse => "include-false",
-            FunctionStrictPolicy::IncludeNull => "include-null",
-            FunctionStrictPolicy::Omit => "omit",
-        },
-        custom_tools: match policy.custom_tools {
-            CustomToolPolicy::StringSchema => "string-schema",
-            CustomToolPolicy::Reject => "reject",
-        },
-        tool_choice: match policy.tool_choice {
-            ToolChoiceFieldPolicy::Always => "always",
-            ToolChoiceFieldPolicy::WhenToolsPresent => "when-tools-present",
-        },
-        storage: match policy.storage {
-            ResponsesStoragePolicy::ProviderStored => "provider-stored",
-            ResponsesStoragePolicy::Stateless => "stateless",
-        },
-        store_field: match policy.store_field {
-            StoreFieldPolicy::Emit => "emit",
-            StoreFieldPolicy::Omit => "omit",
-        },
-        prompt_cache: match policy.prompt_cache {
-            PromptCachePolicy::Unsupported => "unsupported",
-            PromptCachePolicy::AffinityKey => "affinity-key",
-            PromptCachePolicy::GatewaySession => "gateway-session",
-        },
-        structured_output: match policy.structured_output {
-            StructuredOutputPolicy::StrictJsonSchema => "strict-json-schema",
-            StructuredOutputPolicy::Unsupported => "unsupported",
-        },
+        max_output_tokens: policy.max_output_tokens,
+        function_strict: policy.function_strict,
+        custom_tools: policy.custom_tools,
+        tool_choice: policy.tool_choice,
+        storage: policy.storage,
+        store_field: policy.store_field,
+        prompt_cache: policy.prompt_cache,
+        structured_output: policy.structured_output,
         image_input: policy.image_input,
         parallel_tool_calls: policy.parallel_tool_calls,
-        parallel_tool_calls_field: match policy.parallel_tool_calls_field {
-            ParallelToolCallsFieldPolicy::WhenToolsPresent => "when-tools-present",
-            ParallelToolCallsFieldPolicy::Omit => "omit",
-        },
-        reasoning_effort: match policy.reasoning_effort {
-            ReasoningEffortPolicy::AllNamed => "all-named",
-            ReasoningEffortPolicy::LowMediumHigh => "low-medium-high",
-            ReasoningEffortPolicy::NoneThroughXHigh => "none-through-xhigh",
-        },
-        reasoning_summary: match policy.reasoning_summary {
-            ReasoningSummaryPolicy::Omit => "omit",
-            ReasoningSummaryPolicy::Auto => "auto",
-            ReasoningSummaryPolicy::Concise => "concise",
-        },
+        parallel_tool_calls_field: policy.parallel_tool_calls_field,
+        reasoning_effort: policy.reasoning_effort,
+        reasoning_summary: policy.reasoning_summary,
         reasoning_include,
         reasoning_include_selector,
-        replay: match policy.replay {
-            ResponsesReplayPolicy::Strict => "strict",
-            ResponsesReplayPolicy::DropUnreplayableReasoning => "drop-unreplayable-reasoning",
-        },
+        replay: policy.replay,
         router_policy: router_policy
             .map(ResponsesRouterPolicy::execution_identity)
             .transpose()

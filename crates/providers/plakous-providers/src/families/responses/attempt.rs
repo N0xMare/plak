@@ -41,7 +41,6 @@ use dispatch::{
     CollectorFailure, ObservationDelivery, RawTerminal, ResponsesProjector, ResponsesWire,
     classify_status, in_band_refusal, status_outcome,
 };
-use family::ResponsesExchange;
 use identity::{
     authority_target, dialect_execution_identity, host_behavior_identity, inspect_serialized_body,
     lowered_replay_safety, physical_request_digest, prepared_wire_digest, request_body_digest,
@@ -1014,7 +1013,7 @@ impl<D, G> ResponsesAuthorizationAdapter<D, G> {
 
     /// Installs the credential-rejection hook that enables one
     /// refresh-and-retry after an HTTP 401 head (see
-    /// [`ResponsesAttemptService::execute`]).
+    /// [`ResponsesHttpService::execute`]).
     #[must_use]
     pub const fn with_credential_rejected(
         mut self,
@@ -1197,15 +1196,18 @@ const fn request_and_terminal_storage_agree(
     )
 }
 
-/// One concrete single-exchange Responses attempt service.
-pub struct ResponsesAttemptService<D, G> {
-    client: Client,
+/// A family HTTP service with a route-bound preflight and response-head lease.
+pub type ResponsesHttpService<D, G> =
+    crate::exchange::family::HttpService<Arc<ResponsesHttpHooks<D, G>>>;
+
+/// Immutable Responses-specific hooks for each physical generation.
+pub struct ResponsesHttpHooks<D, G> {
     dialect: Arc<D>,
     data: ResponsesAttemptDialectData,
     authorization: ResponsesAuthorizationAdapter<D, G>,
 }
 
-impl<D, G> ResponsesAttemptService<D, G>
+impl<D, G> ResponsesHttpService<D, G>
 where
     D: Send + Sync + 'static,
     G: Send + 'static,
@@ -1219,7 +1221,7 @@ where
     ///
     /// Rejects a client or authorization adapter whose exact bound behavior
     /// differs from the admitted dialect data.
-    pub fn new(
+    pub fn guarded(
         client: Client,
         dialect: Arc<D>,
         data: ResponsesAttemptDialectData,
@@ -1230,9 +1232,11 @@ where
         }
         Ok(Self {
             client,
-            dialect,
-            data,
-            authorization,
+            policy: Arc::new(ResponsesHttpHooks {
+                dialect,
+                data,
+                authorization,
+            }),
         })
     }
 
@@ -1250,9 +1254,10 @@ where
     /// ends the attempt as-is. Session workflows retry only exact transport
     /// evidence that the request was not fully sent, never an HTTP response.
     pub fn execute(&self, attempt: ResponsesAttempt) -> ResponsesAttemptFuture {
-        if attempt.binding.operation().execution() != self.data.execution
-            || attempt.binding.operation().ledger_policy() != self.data.ledger_policy
-            || attempt.binding.operation().auth_slots() != self.data.auth_slots
+        let data = &self.policy.data;
+        if attempt.binding.operation().execution() != data.execution
+            || attempt.binding.operation().ledger_policy() != data.ledger_policy
+            || attempt.binding.operation().auth_slots() != data.auth_slots
         {
             attempt.core.mark_failed();
             let facts = attempt.facts();
@@ -1287,28 +1292,21 @@ where
             retry_delivery: RetryDelivery::DuringDelay,
         };
         let cancellation = attempt.cancellation.clone();
-        let mut hooks = ResponsesExchange {
-            client: self.client.clone(),
-            dialect: Arc::clone(&self.dialect),
-            data: self.data.clone(),
-            authorization: self.authorization,
-            attempt,
-        };
         Box::pin(AdmissionFirstFuture::new(
-            async move { host.run(&mut hooks, &cancellation).await },
+            self.clone().run(host, attempt, cancellation),
             Some(admission),
         ))
     }
 }
 
-impl<D, G> fmt::Debug for ResponsesAttemptService<D, G> {
+impl<D, G> fmt::Debug for ResponsesHttpService<D, G> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ResponsesAttemptService")
+            .debug_struct("ResponsesHttpService")
             .field("client", &self.client)
             .field("dialect", &"<closed dialect data>")
-            .field("data", &self.data)
-            .field("authorization", &self.authorization)
+            .field("data", &self.policy.data)
+            .field("authorization", &self.policy.authorization)
             .finish()
     }
 }

@@ -364,217 +364,88 @@ impl ResponsesTerminalProjection {
     }
 
     /// Borrows inert native replay material for canonical terminal projection.
-    ///
-    /// This candidate cannot itself promote an artifact; [`Self::pair_canonical`]
-    /// must close the exact raw/canonical pairing first.
     #[must_use]
     pub const fn artifact_candidate(&self) -> Option<&ResponsesArtifactCandidateInput> {
         self.artifact_candidate.as_ref()
     }
 
-    /// Closes raw/canonical output pairing before artifact or effect use.
-    ///
-    /// The returned value owns the exact canonical output and artifact input
-    /// together so an adapter can promote them atomically.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed error for count/order/replay disagreement or any raw
-    /// tool call that does not exactly match its canonical `ToolCallBlock`.
-    pub fn pair_canonical(
-        self,
-        producing_request: &ModelRequest,
-        canonical_output: Vec<ConversationItem>,
-    ) -> Result<ResponsesPairedTerminalProjection, ResponsesProjectError> {
-        let paired_artifact = match self.artifact_candidate {
-            Some(artifact) => {
-                if self.response.output().len() != canonical_output.len()
-                    || artifact.replay().len() != canonical_output.len()
-                {
-                    return Err(ResponsesProjectError::CanonicalPair(
-                        "raw and canonical output counts differ",
-                    ));
-                }
-                for (output_index, ((raw, replay), canonical)) in self
-                    .response
-                    .output()
-                    .iter()
-                    .zip(artifact.replay())
-                    .zip(&canonical_output)
-                    .enumerate()
-                {
-                    if usize::try_from(replay.output_index()).ok() != Some(output_index) {
-                        return Err(ResponsesProjectError::CanonicalPair(
-                            "raw replay coordinate differs from canonical output order",
-                        ));
-                    }
-                    validate_exact_replay_pair(replay.envelope(), canonical)?;
-                    validate_output_semantic_pair(
-                        raw,
-                        replay.envelope(),
-                        canonical,
-                        producing_request,
-                    )?;
-                }
-                Some(ResponsesPairedArtifactCandidate {
-                    canonical_output,
-                    artifact,
-                    producing_request: producing_request.identity(),
-                    producing_projection_items: u32::try_from(
-                        producing_request.input().items().len(),
-                    )
-                    .map_err(|_| ResponsesProjectError::OutputIndex)?,
-                })
-            }
-            None if canonical_output.is_empty() => None,
-            None => {
-                return Err(ResponsesProjectError::CanonicalPair(
-                    "failed terminal carried canonical output",
-                ));
-            }
-        };
-        Ok(ResponsesPairedTerminalProjection {
-            response: self.response,
-            finish: self.finish,
-            usage: self.usage,
-            paired_artifact,
-        })
-    }
-}
-
-/// Closed canonical output plus its exact native artifact candidate.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResponsesPairedArtifactCandidate {
-    canonical_output: Vec<ConversationItem>,
-    artifact: ResponsesArtifactCandidateInput,
-    producing_request: Digest,
-    producing_projection_items: u32,
-}
-
-impl ResponsesPairedArtifactCandidate {
-    /// Returns canonical output in exact provider output-item order.
-    #[must_use]
-    pub fn canonical_output(&self) -> &[ConversationItem] {
-        &self.canonical_output
+    #[cfg(test)]
+    pub(in crate::families::responses) fn validate_canonical(
+        &self,
+        request: &ModelRequest,
+        output: &[ConversationItem],
+    ) -> Result<(), ResponsesProjectError> {
+        let raw = self.response.output();
+        let candidate = self
+            .artifact_candidate()
+            .ok_or(ResponsesProjectError::CanonicalPair(
+                "successful terminal omitted replay candidates",
+            ))?;
+        if raw.len() != output.len() || candidate.replay.len() != output.len() {
+            return Err(ResponsesProjectError::CanonicalPair(
+                "raw and canonical output counts differ",
+            ));
+        }
+        for (index, ((item, replay), canonical)) in
+            raw.iter().zip(&candidate.replay).zip(output).enumerate()
+        {
+            validate_pair(index, item, replay, canonical, request)?;
+        }
+        Ok(())
     }
 
-    /// Seals exact production facts only after the runtime supplies committed coverage.
-    ///
-    /// # Errors
-    ///
-    /// Rejects a different producing plan, coverage that does not end exactly
-    /// after this provider output group, or inconsistent artifact facts.
-    pub fn seal(
+    pub(in crate::families::responses) fn into_artifact(
         self,
         plan: &ValidatedRequestPlan,
-        covered_projection: CanonicalItemPrefixIdentity,
-    ) -> Result<ResponsesSealedArtifactCandidate, ResponsesProjectError> {
-        let request = plan.request();
-        let expected_coverage = self
-            .producing_projection_items
-            .checked_add(self.artifact.output_count)
-            .ok_or(ResponsesProjectError::OutputIndex)?;
-        if request.identity() != self.producing_request
-            || u32::try_from(covered_projection.item_count()).ok() != Some(expected_coverage)
-        {
+        covered: CanonicalItemPrefixIdentity,
+        binding: ResponsesArtifactBinding,
+        now: Timestamp,
+    ) -> Result<ResponsesArtifact, ResponsesProjectError> {
+        let candidate = self
+            .artifact_candidate
+            .ok_or(ResponsesProjectError::InvalidArtifactCoverage)?;
+        let production = ResponsesArtifactProduction::from_admitted_response(
+            plan.request(),
+            plan,
+            candidate.physical_request,
+            candidate.terminal_response,
+            candidate.output_count,
+            covered.identity(),
+        )?;
+        if u32::try_from(covered.item_count()).ok() != Some(production.covered_projection_items()) {
             return Err(ResponsesProjectError::InvalidArtifactCoverage);
         }
-        let production = ResponsesArtifactProduction::from_admitted_response(
-            request,
-            plan,
-            self.artifact.physical_request,
-            self.artifact.terminal_response,
-            self.artifact.output_count,
-            covered_projection.identity(),
-        )?;
-        let continuation = if self.artifact.storage == ResponsesStorageMode::ProviderStored
-            && self.artifact.output_count != 0
-        {
-            Some(ResponsesContinuation::new(
-                self.artifact.response_id,
-                expected_coverage,
-                covered_projection.identity(),
-                self.artifact.terminal_response,
-            )?)
-        } else {
-            None
-        };
-        Ok(ResponsesSealedArtifactCandidate {
-            canonical_output: self.canonical_output,
+        let continuation = (candidate.storage == ResponsesStorageMode::ProviderStored
+            && candidate.output_count != 0)
+            .then(|| {
+                ResponsesContinuation::new(
+                    candidate.response_id,
+                    production.covered_projection_items(),
+                    covered.identity(),
+                    candidate.terminal_response,
+                )
+            })
+            .transpose()?;
+        Ok(ResponsesArtifact::new(
+            binding,
             production,
-            replay_contract: self.artifact.replay_contract,
-            replay: self.artifact.replay,
+            candidate.replay_contract,
+            candidate.replay,
             continuation,
-            storage: self.artifact.storage,
-        })
+            None,
+            candidate.storage,
+            None,
+            now,
+        )?)
     }
 }
 
-/// Runtime-covered canonical output plus complete Responses artifact facts.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResponsesSealedArtifactCandidate {
-    canonical_output: Vec<ConversationItem>,
-    production: ResponsesArtifactProduction,
-    replay_contract: ResponsesReplayContract,
-    replay: Vec<ResponsesReplayItem>,
-    continuation: Option<ResponsesContinuation>,
-    storage: ResponsesStorageMode,
-}
-
-impl ResponsesSealedArtifactCandidate {
-    /// Consumes the sealed candidate into exact artifact-constructor inputs.
-    #[must_use]
-    pub fn into_parts(
-        self,
-    ) -> (
-        Vec<ConversationItem>,
-        ResponsesArtifactProduction,
-        ResponsesReplayContract,
-        Vec<ResponsesReplayItem>,
-        Option<ResponsesContinuation>,
-        ResponsesStorageMode,
-    ) {
-        (
-            self.canonical_output,
-            self.production,
-            self.replay_contract,
-            self.replay,
-            self.continuation,
-            self.storage,
-        )
-    }
-}
-
-/// Encodes one paired and runtime-covered terminal as a neutral Responses sidecar.
-///
-/// The returned candidate carries no continuation, history, or terminal
-/// authority. The neutral runtime must validate it again at the atomic commit
-/// boundary before promoting its opaque bytes into a manifest.
-///
-/// # Errors
-///
-/// Rejects a foreign plan or binding, covered-prefix/count disagreement,
-/// invalid family-local state, or artifact encoding failure.
-pub fn seal_responses_family_artifact(
-    sealed: ResponsesSealedArtifactCandidate,
+pub(in crate::families::responses) fn seal_responses_family_artifact(
+    artifact: &ResponsesArtifact,
     plan: &ValidatedRequestPlan,
     covered_projection: CanonicalItemPrefixIdentity,
-    binding: ResponsesArtifactBinding,
-    now: Timestamp,
+    output_len: usize,
 ) -> Result<SealedFamilyArtifactCandidate, ResponsesProjectError> {
-    let (canonical_output, production, replay_contract, replay, continuation, storage) =
-        sealed.into_parts();
-    let artifact = ResponsesArtifact::new(
-        binding,
-        production,
-        replay_contract,
-        replay,
-        continuation,
-        None,
-        storage,
-        None,
-        now,
-    )?;
     let binding = artifact.binding();
     let production = artifact.production();
     let producer = FamilyArtifactProducerFacts::new(
@@ -600,34 +471,10 @@ pub fn seal_responses_family_artifact(
         RESPONSES_ARTIFACT_CODEC_REVISION,
         binding.identity(),
         producer,
-        ResponsesArtifactCodec::encode(&artifact)?,
+        ResponsesArtifactCodec::encode(artifact)?,
     )?;
-    candidate.validate_for_commit(plan, covered_projection, canonical_output.len())?;
+    candidate.validate_for_commit(plan, covered_projection, output_len)?;
     Ok(candidate)
-}
-
-/// One terminal aggregate whose raw/canonical output pairing is closed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResponsesPairedTerminalProjection {
-    response: ResponsesResponse,
-    finish: Option<FinishDetails>,
-    usage: Option<Usage>,
-    paired_artifact: Option<ResponsesPairedArtifactCandidate>,
-}
-
-impl ResponsesPairedTerminalProjection {
-    /// Consumes the closed terminal aggregate and paired promotion candidate.
-    #[must_use]
-    pub fn into_parts(
-        self,
-    ) -> (
-        ResponsesResponse,
-        Option<FinishDetails>,
-        Option<Usage>,
-        Option<ResponsesPairedArtifactCandidate>,
-    ) {
-        (self.response, self.finish, self.usage, self.paired_artifact)
-    }
 }
 
 /// Fail-closed terminal/project replay failure.
@@ -872,10 +719,19 @@ fn replay_envelope(
     )?)
 }
 
-fn validate_exact_replay_pair(
-    replay: &ReplayEnvelope,
+pub(super) fn validate_pair(
+    index: usize,
+    item: &ResponsesOutputItem,
+    replay: &ResponsesReplayItem,
     canonical: &ConversationItem,
+    request: &ModelRequest,
 ) -> Result<(), ResponsesProjectError> {
+    if usize::try_from(replay.output_index()).ok() != Some(index) {
+        return Err(ResponsesProjectError::CanonicalPair(
+            "raw replay coordinate differs from canonical output order",
+        ));
+    }
+    let replay = replay.envelope();
     let matches = canonical
         .blocks()
         .iter()
@@ -887,7 +743,7 @@ fn validate_exact_replay_pair(
         .filter(|candidate| candidate.digest() == replay.digest())
         .count();
     if matches == 1 {
-        Ok(())
+        validate_output_semantic_pair(item, replay, canonical, request)
     } else {
         Err(ResponsesProjectError::CanonicalPair(
             "canonical output lacks one exact native replay",

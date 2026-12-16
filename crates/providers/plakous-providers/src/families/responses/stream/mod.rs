@@ -3,8 +3,8 @@
 use std::fmt;
 
 use crate::families::responses::{
-    BomPolicy, FinishPolicy, ResponsesDialectProfile, ResponsesFieldError, SequencePolicy,
-    TerminalPolicy, required_object, required_provider_label, required_string, required_u32,
+    BomPolicy, FinishPolicy, ResponsesDialectProfile, SequencePolicy, TerminalPolicy,
+    required_object, required_provider_label, required_string, required_u32,
 };
 pub use event_kind::ResponsesStreamEventKind;
 use plakous_model::{Digest, DigestDomain};
@@ -19,7 +19,6 @@ use crate::families::responses::response::{
 
 mod error;
 
-use error::map_lifecycle_error;
 pub use error::{ResponsesFamilyStreamError, ResponsesFamilyStreamEvent};
 
 mod event_kind;
@@ -380,8 +379,7 @@ impl ResponsesFamilySseDecoder {
             return Err(ResponsesFamilyStreamError::InvalidField("item_id"));
         }
         self.lifecycle
-            .validate_output_item_id(output_index, item_id)
-            .map_err(map_lifecycle_error)?;
+            .validate_output_item_id(output_index, item_id)?;
         Ok(item_id.map(str::to_owned))
     }
 
@@ -389,13 +387,14 @@ impl ResponsesFamilySseDecoder {
         &mut self,
         value: &Value,
     ) -> Result<ResponsesFamilyStreamEvent, ResponsesFamilyStreamError> {
+        use super::optional_provider_label;
+        use ResponsesStreamEventKind as Event;
         let object = value
             .as_object()
             .ok_or(ResponsesFamilyStreamError::InvalidField("event"))?;
         let kind = required_provider_label(object, "type")?;
         self.lifecycle
-            .validate_intermediate_response_id(object, kind)
-            .map_err(map_lifecycle_error)?;
+            .validate_intermediate_response_id(object, kind)?;
         if !self.data.event_policy.is_typed(kind) {
             if !self
                 .data
@@ -409,7 +408,7 @@ impl ResponsesFamilySseDecoder {
                     "unknown event bytes",
                 ));
             }
-            return Ok(ResponsesStreamEventKind::Unknown {
+            return Ok(Event::Unknown {
                 kind: kind.to_owned(),
                 native: value.clone(),
             });
@@ -417,13 +416,17 @@ impl ResponsesFamilySseDecoder {
         let event = match kind {
             "response.created" => {
                 let response = required_object(object, "response")?;
-                ResponsesStreamEventKind::ResponseCreated {
-                    response_id: crate::families::responses::optional_provider_label(
-                        response, "id",
-                    )?
-                    .map(str::to_owned),
-                    model: crate::families::responses::optional_provider_label(response, "model")?
-                        .map(str::to_owned),
+                let response_id = optional_provider_label(response, "id")?;
+                let model = optional_provider_label(response, "model")?;
+                self.lifecycle.response_created(
+                    object,
+                    response_id,
+                    model,
+                    &self.data.expected_model,
+                )?;
+                Event::ResponseCreated {
+                    response_id: response_id.map(str::to_owned),
+                    model: model.map(str::to_owned),
                 }
             }
             "response.in_progress" => {
@@ -435,22 +438,13 @@ impl ResponsesFamilySseDecoder {
                 {
                     return Err(ResponsesFamilyStreamError::InvalidLifecycle);
                 }
-                ResponsesStreamEventKind::ResponseInProgress {
+                Event::ResponseInProgress {
                     response_id: response_id.to_owned(),
                     model: model.to_owned(),
                 }
             }
             "response.output_item.added" | "response.output_item.done" => {
-                let output_index = required_output_index(
-                    object,
-                    ResponsesDecodeLimits::new(
-                        self.data.response_limits.max_unknown_bytes(),
-                        self.data.response_limits.max_response_bytes(),
-                        usize::MAX,
-                        self.data.response_limits.max_output_items(),
-                    )
-                    .map_err(|_| ResponsesFamilyStreamError::ResourceLimit("decode limits"))?,
-                )?;
+                let output_index = output_index(object, self.data.response_limits)?;
                 let item = parse_output_item(
                     object
                         .get("item")
@@ -466,9 +460,13 @@ impl ResponsesFamilySseDecoder {
                     return Err(ResponsesFamilyStreamError::Unsupported("custom tools"));
                 }
                 if kind.ends_with("added") {
-                    ResponsesStreamEventKind::OutputItemAdded { output_index, item }
+                    self.lifecycle
+                        .output_item_added(output_index, item.native())?;
+                    Event::OutputItemAdded { output_index, item }
                 } else {
-                    ResponsesStreamEventKind::OutputItemDone { output_index, item }
+                    self.lifecycle
+                        .output_item_done(output_index, item.native())?;
+                    Event::OutputItemDone { output_index, item }
                 }
             }
             "response.content_part.added" | "response.content_part.done" => {
@@ -500,83 +498,89 @@ impl ResponsesFamilySseDecoder {
                     ));
                 }
                 if kind.ends_with("added") {
-                    ResponsesStreamEventKind::ContentPartAdded {
+                    self.lifecycle
+                        .content_part_added(output_index, content_index, &part)?;
+                    Event::ContentPartAdded {
                         output_index,
                         content_index,
                         part,
                     }
                 } else {
-                    ResponsesStreamEventKind::ContentPartDone {
+                    self.lifecycle
+                        .content_part_done(output_index, content_index, &part)?;
+                    Event::ContentPartDone {
                         output_index,
                         content_index,
                         part,
                     }
                 }
             }
-            "response.content_part.delta"
-                if self.data.event_policy == ResponsesEventPolicy::OpenRouter =>
+            "response.output_text.delta"
+            | "response.refusal.delta"
+            | "response.content_part.delta"
+                if kind != "response.content_part.delta"
+                    || self.data.event_policy == ResponsesEventPolicy::OpenRouter =>
             {
                 let output_index = output_index(object, self.data.response_limits)?;
-                let _ = self.correlated_item_id(object, output_index)?;
+                self.correlated_item_id(object, output_index)?;
                 let content_index = required_u32(object, "content_index")?;
                 let delta = required_string(object, "delta")?.to_owned();
-                match self
-                    .lifecycle
-                    .content_part_kind(output_index, content_index)
-                    .map_err(map_lifecycle_error)?
-                {
-                    "output_text" => ResponsesStreamEventKind::OutputTextDelta {
-                        output_index,
-                        content_index,
-                        delta,
-                    },
-                    "refusal" => ResponsesStreamEventKind::RefusalDelta {
-                        output_index,
-                        content_index,
-                        delta,
-                    },
+                let part = match kind {
+                    "response.output_text.delta" => "output_text",
+                    "response.refusal.delta" => "refusal",
+                    _ => self
+                        .lifecycle
+                        .content_part_kind(output_index, content_index)?,
+                };
+                match part {
+                    "output_text" => {
+                        self.lifecycle
+                            .output_text_delta(output_index, content_index, &delta)?;
+                        Event::OutputTextDelta {
+                            output_index,
+                            content_index,
+                            delta,
+                        }
+                    }
+                    "refusal" => {
+                        self.lifecycle
+                            .refusal_delta(output_index, content_index, &delta)?;
+                        Event::RefusalDelta {
+                            output_index,
+                            content_index,
+                            delta,
+                        }
+                    }
                     _ => return Err(ResponsesFamilyStreamError::InvalidLifecycle),
                 }
             }
-            "response.output_text.delta" => {
+            "response.output_text.done" | "response.refusal.done" => {
                 let output_index = output_index(object, self.data.response_limits)?;
-                let _ = self.correlated_item_id(object, output_index)?;
-                ResponsesStreamEventKind::OutputTextDelta {
-                    output_index,
-                    content_index: required_u32(object, "content_index")?,
-                    delta: required_string(object, "delta")?.to_owned(),
-                }
-            }
-            "response.output_text.done" => {
-                let output_index = output_index(object, self.data.response_limits)?;
-                let _ = self.correlated_item_id(object, output_index)?;
-                ResponsesStreamEventKind::OutputTextDone {
-                    output_index,
-                    content_index: required_u32(object, "content_index")?,
-                    text: required_string(object, "text")?.to_owned(),
-                }
-            }
-            "response.refusal.delta" => {
-                let output_index = output_index(object, self.data.response_limits)?;
-                let _ = self.correlated_item_id(object, output_index)?;
-                ResponsesStreamEventKind::RefusalDelta {
-                    output_index,
-                    content_index: required_u32(object, "content_index")?,
-                    delta: required_string(object, "delta")?.to_owned(),
-                }
-            }
-            "response.refusal.done" => {
-                let output_index = output_index(object, self.data.response_limits)?;
-                let _ = self.correlated_item_id(object, output_index)?;
-                ResponsesStreamEventKind::RefusalDone {
-                    output_index,
-                    content_index: required_u32(object, "content_index")?,
-                    refusal: required_string(object, "refusal")?.to_owned(),
+                self.correlated_item_id(object, output_index)?;
+                let content_index = required_u32(object, "content_index")?;
+                if kind == "response.refusal.done" {
+                    let refusal = required_string(object, "refusal")?.to_owned();
+                    self.lifecycle
+                        .refusal_done(output_index, content_index, &refusal)?;
+                    Event::RefusalDone {
+                        output_index,
+                        content_index,
+                        refusal,
+                    }
+                } else {
+                    let text = required_string(object, "text")?.to_owned();
+                    self.lifecycle
+                        .output_text_done(output_index, content_index, &text)?;
+                    Event::OutputTextDone {
+                        output_index,
+                        content_index,
+                        text,
+                    }
                 }
             }
             "response.reasoning_summary_part.added" | "response.reasoning_summary_part.done" => {
                 let output_index = output_index(object, self.data.response_limits)?;
-                let _ = self.correlated_item_id(object, output_index)?;
+                self.correlated_item_id(object, output_index)?;
                 let summary_index = required_u32(object, "summary_index")?;
                 let part = object
                     .get("part")
@@ -584,26 +588,21 @@ impl ResponsesFamilySseDecoder {
                     .ok_or(ResponsesFamilyStreamError::InvalidField("part"))?
                     .clone();
                 if kind.ends_with("added") {
-                    ResponsesStreamEventKind::ReasoningSummaryPartAdded {
+                    self.lifecycle
+                        .reasoning_part_added(output_index, summary_index, &part)?;
+                    Event::ReasoningSummaryPartAdded {
                         output_index,
                         summary_index,
                         part,
                     }
                 } else {
-                    ResponsesStreamEventKind::ReasoningSummaryPartDone {
+                    self.lifecycle
+                        .reasoning_part_done(output_index, summary_index, &part)?;
+                    Event::ReasoningSummaryPartDone {
                         output_index,
                         summary_index,
                         part,
                     }
-                }
-            }
-            "response.reasoning_summary_text.delta" => {
-                let output_index = output_index(object, self.data.response_limits)?;
-                let _ = self.correlated_item_id(object, output_index)?;
-                ResponsesStreamEventKind::ReasoningSummaryTextDelta {
-                    output_index,
-                    summary_index: required_u32(object, "summary_index")?,
-                    delta: required_string(object, "delta")?.to_owned(),
                 }
             }
             "response.reasoning_text.delta" | "response.reasoning_text.done"
@@ -616,87 +615,127 @@ impl ResponsesFamilySseDecoder {
                 let content_index = required_u32(object, "content_index")?;
                 let item_id = self.correlated_item_id(object, output_index)?;
                 if kind.ends_with("delta") {
-                    ResponsesStreamEventKind::ReasoningTextDelta {
+                    let delta = required_string(object, "delta")?.to_owned();
+                    self.lifecycle.reasoning_content_text_delta(
+                        output_index,
+                        content_index,
+                        item_id.as_deref(),
+                        &delta,
+                    )?;
+                    Event::ReasoningTextDelta {
                         output_index,
                         content_index,
                         item_id,
-                        delta: required_string(object, "delta")?.to_owned(),
+                        delta,
                     }
                 } else {
-                    ResponsesStreamEventKind::ReasoningTextDone {
+                    let text = required_string(object, "text")?.to_owned();
+                    self.lifecycle.reasoning_content_text_done(
+                        output_index,
+                        content_index,
+                        item_id.as_deref(),
+                        &text,
+                    )?;
+                    Event::ReasoningTextDone {
                         output_index,
                         content_index,
                         item_id,
-                        text: required_string(object, "text")?.to_owned(),
+                        text,
                     }
                 }
             }
-            "response.reasoning.delta"
-                if self.data.event_policy == ResponsesEventPolicy::OpenRouter =>
+            "response.reasoning_summary_text.delta"
+            | "response.reasoning_summary_text.done"
+            | "response.reasoning.delta"
+                if kind != "response.reasoning.delta"
+                    || self.data.event_policy == ResponsesEventPolicy::OpenRouter =>
             {
                 let output_index = output_index(object, self.data.response_limits)?;
-                let _ = self.correlated_item_id(object, output_index)?;
-                ResponsesStreamEventKind::ReasoningSummaryTextDelta {
-                    output_index,
-                    summary_index: object
-                        .get("summary_index")
-                        .map_or(Ok(0), |_| required_u32(object, "summary_index"))?,
-                    delta: required_string(object, "delta")?.to_owned(),
+                self.correlated_item_id(object, output_index)?;
+                let summary_index = if kind == "response.reasoning.delta"
+                    && !object.contains_key("summary_index")
+                {
+                    0
+                } else {
+                    required_u32(object, "summary_index")?
+                };
+                if kind.ends_with("delta") {
+                    let delta = required_string(object, "delta")?.to_owned();
+                    self.lifecycle
+                        .reasoning_delta(output_index, summary_index, &delta)?;
+                    Event::ReasoningSummaryTextDelta {
+                        output_index,
+                        summary_index,
+                        delta,
+                    }
+                } else {
+                    let text = required_string(object, "text")?.to_owned();
+                    self.lifecycle
+                        .reasoning_text_done(output_index, summary_index, &text)?;
+                    Event::ReasoningSummaryTextDone {
+                        output_index,
+                        summary_index,
+                        text,
+                    }
                 }
             }
-            "response.reasoning_summary_text.done" => {
-                let output_index = output_index(object, self.data.response_limits)?;
-                let _ = self.correlated_item_id(object, output_index)?;
-                ResponsesStreamEventKind::ReasoningSummaryTextDone {
-                    output_index,
-                    summary_index: required_u32(object, "summary_index")?,
-                    text: required_string(object, "text")?.to_owned(),
-                }
-            }
-            "response.function_call_arguments.delta" => {
-                let output_index = output_index(object, self.data.response_limits)?;
-                ResponsesStreamEventKind::FunctionCallArgumentsDelta {
-                    output_index,
-                    item_id: self.correlated_item_id(object, output_index)?,
-                    delta: required_string(object, "delta")?.to_owned(),
-                }
-            }
-            "response.function_call_arguments.done" => {
-                let output_index = output_index(object, self.data.response_limits)?;
-                ResponsesStreamEventKind::FunctionCallArgumentsDone {
-                    output_index,
-                    item_id: self.correlated_item_id(object, output_index)?,
-                    arguments: required_string(object, "arguments")?.to_owned(),
-                }
-            }
-            "response.custom_tool_call_input.delta" => {
-                if !self
-                    .data
-                    .capabilities
-                    .has(ResponsesStreamCapabilities::CUSTOM_TOOLS)
+            "response.function_call_arguments.delta"
+            | "response.function_call_arguments.done"
+            | "response.custom_tool_call_input.delta"
+            | "response.custom_tool_call_input.done" => {
+                let custom = kind.starts_with("response.custom_tool_call_input.");
+                if custom
+                    && !self
+                        .data
+                        .capabilities
+                        .has(ResponsesStreamCapabilities::CUSTOM_TOOLS)
                 {
                     return Err(ResponsesFamilyStreamError::Unsupported("custom tools"));
                 }
                 let output_index = output_index(object, self.data.response_limits)?;
-                ResponsesStreamEventKind::CustomToolCallInputDelta {
-                    output_index,
-                    item_id: self.correlated_item_id(object, output_index)?,
-                    delta: required_string(object, "delta")?.to_owned(),
-                }
-            }
-            "response.custom_tool_call_input.done" => {
-                if !self
-                    .data
-                    .capabilities
-                    .has(ResponsesStreamCapabilities::CUSTOM_TOOLS)
-                {
-                    return Err(ResponsesFamilyStreamError::Unsupported("custom tools"));
-                }
-                let output_index = output_index(object, self.data.response_limits)?;
-                ResponsesStreamEventKind::CustomToolCallInputDone {
-                    output_index,
-                    item_id: self.correlated_item_id(object, output_index)?,
-                    input: required_string(object, "input")?.to_owned(),
+                let item_id = self.correlated_item_id(object, output_index)?;
+                if kind.ends_with("delta") {
+                    let delta = required_string(object, "delta")?.to_owned();
+                    self.lifecycle.function_arguments_delta(
+                        output_index,
+                        item_id.as_deref(),
+                        &delta,
+                    )?;
+                    if custom {
+                        Event::CustomToolCallInputDelta {
+                            output_index,
+                            item_id,
+                            delta,
+                        }
+                    } else {
+                        Event::FunctionCallArgumentsDelta {
+                            output_index,
+                            item_id,
+                            delta,
+                        }
+                    }
+                } else {
+                    let input =
+                        required_string(object, if custom { "input" } else { "arguments" })?
+                            .to_owned();
+                    self.lifecycle.function_arguments_done(
+                        output_index,
+                        item_id.as_deref(),
+                        &input,
+                    )?;
+                    if custom {
+                        Event::CustomToolCallInputDone {
+                            output_index,
+                            item_id,
+                            input,
+                        }
+                    } else {
+                        Event::FunctionCallArgumentsDone {
+                            output_index,
+                            item_id,
+                            arguments: input,
+                        }
+                    }
                 }
             }
             "response.output_text.annotation.added" => {
@@ -724,7 +763,7 @@ impl ResponsesFamilySseDecoder {
                 }
                 let output_index = output_index(object, self.data.response_limits)?;
                 let _ = self.correlated_item_id(object, output_index)?;
-                ResponsesStreamEventKind::OutputTextAnnotationAdded {
+                Event::OutputTextAnnotationAdded {
                     output_index,
                     content_index: required_u32(object, "content_index")?,
                     annotation_index: required_u32(object, "annotation_index")?,
@@ -736,11 +775,9 @@ impl ResponsesFamilySseDecoder {
             }
             "response.error" if self.data.event_policy == ResponsesEventPolicy::OpenRouter => {
                 let payload = object.get("error").unwrap_or(value);
-                let request_id =
-                    crate::families::responses::optional_provider_label(object, "request_id")?;
-                let canonical_error_type =
-                    crate::families::responses::optional_provider_label(object, "error_type")?;
-                ResponsesStreamEventKind::Error(
+                let request_id = optional_provider_label(object, "request_id")?;
+                let canonical_error_type = optional_provider_label(object, "error_type")?;
+                Event::Error(
                     parse_provider_error_with_canonical_type(
                         payload,
                         self.data.response_limits,
@@ -752,15 +789,14 @@ impl ResponsesFamilySseDecoder {
             }
             "error" => {
                 let payload = object.get("error").unwrap_or(value);
-                let request_id =
-                    crate::families::responses::optional_provider_label(object, "request_id")?;
+                let request_id = optional_provider_label(object, "request_id")?;
                 let canonical_error_type =
                     if self.data.error_policy == ResponsesProviderErrorPolicy::OpenRouter {
-                        crate::families::responses::optional_provider_label(object, "error_type")?
+                        optional_provider_label(object, "error_type")?
                     } else {
                         None
                     };
-                ResponsesStreamEventKind::Error(
+                Event::Error(
                     parse_provider_error_with_canonical_type(
                         payload,
                         self.data.response_limits,
@@ -791,27 +827,12 @@ impl ResponsesFamilySseDecoder {
                         "unknown event bytes",
                     ));
                 }
-                ResponsesStreamEventKind::Unknown {
+                Event::Unknown {
                     kind: kind.to_owned(),
                     native: value.clone(),
                 }
             }
         };
-        if !matches!(
-            event,
-            ResponsesStreamEventKind::ResponseCompleted(_)
-                | ResponsesStreamEventKind::ResponseIncomplete(_)
-                | ResponsesStreamEventKind::ResponseFailed(_)
-                | ResponsesStreamEventKind::Error(_)
-        ) {
-            event
-                .apply_intermediate_lifecycle(
-                    &mut self.lifecycle,
-                    object,
-                    &self.data.expected_model,
-                )
-                .map_err(map_lifecycle_error)?;
-        }
         Ok(event)
     }
 
@@ -838,10 +859,7 @@ impl ResponsesFamilySseDecoder {
         if !response_object.contains_key("output")
             && self.data.lifecycle.sparse_terminal_output_from_completed
         {
-            let output = self
-                .lifecycle
-                .synthesize_missing_output()
-                .map_err(map_lifecycle_error)?;
+            let output = self.lifecycle.synthesize_missing_output()?;
             response_object.insert("output".to_owned(), Value::Array(output));
         }
         let mut response = ResponsesResponse::parse_reconciled_with_native(
@@ -892,24 +910,19 @@ impl ResponsesFamilySseDecoder {
             .iter()
             .map(ResponsesOutputItem::native)
             .collect::<Vec<_>>();
-        self.lifecycle
-            .terminal_response(TerminalResponseInput {
-                response_id: response.id(),
-                response_model: Some(response.model()),
-                event_status: expected_status,
-                response_status: actual_status,
-                incomplete_details: response
-                    .incomplete_details()
-                    .map(crate::families::responses::ResponsesIncompleteDetails::native),
-                has_error: response.error().is_some(),
-                output: &output,
-            })
-            .map_err(map_lifecycle_error)?;
+        self.lifecycle.terminal_response(TerminalResponseInput {
+            response_id: response.id(),
+            response_model: Some(response.model()),
+            event_status: expected_status,
+            response_status: actual_status,
+            incomplete_details: response
+                .incomplete_details()
+                .map(crate::families::responses::ResponsesIncompleteDetails::native),
+            has_error: response.error().is_some(),
+            output: &output,
+        })?;
         if !self.data.lifecycle.strict_terminal_output {
-            let streamed = self
-                .lifecycle
-                .synthesize_missing_output()
-                .map_err(map_lifecycle_error)?;
+            let streamed = self.lifecycle.synthesize_missing_output()?;
             if !streamed.is_empty() {
                 response = response
                     .with_authoritative_stream_output(&streamed, self.data.response_limits)?;
@@ -939,22 +952,6 @@ fn output_index(
     Ok(index)
 }
 
-fn required_output_index(
-    object: &Map<String, Value>,
-    limits: ResponsesDecodeLimits,
-) -> Result<u32, ResponsesFamilyStreamError> {
-    let index = required_u32(object, "output_index")?;
-    let index_usize = usize::try_from(index).map_err(|_| {
-        ResponsesFamilyStreamError::from(ResponsesFieldError::Invalid {
-            field: "output_index",
-        })
-    })?;
-    if index_usize >= limits.max_output_items() {
-        return Err(ResponsesFamilyStreamError::ResourceLimit("output items"));
-    }
-    Ok(index)
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -969,7 +966,4 @@ pub use lifecycle::{
     LifecycleDialectPolicy, ReasoningLifecycleMode, ResponseModelBinding, ResponsesLifecycle,
     ResponsesLifecycleError, TerminalResponseInput,
 };
-pub use limits::{
-    ResponsesDecodeLimitError, ResponsesDecodeLimits, ResponsesStreamLimitError,
-    ResponsesStreamLimits,
-};
+pub use limits::{ResponsesStreamLimitError, ResponsesStreamLimits};

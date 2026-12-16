@@ -15,8 +15,8 @@ use crate::families::responses::ResponsesStreamLimits;
 #[cfg(feature = "openai-native-auth")]
 use crate::families::responses::{
     PreparedResponsesModelExecution, ResponsesArtifactReplayBridge, ResponsesAttemptDialectData,
-    ResponsesAttemptService, ResponsesAttemptTarget, ResponsesAuthSlots,
-    ResponsesAuthorizationAdapter, ResponsesCanonicalDialectData, ResponsesProviderErrorPolicy,
+    ResponsesAttemptTarget, ResponsesAuthSlots, ResponsesAuthorizationAdapter,
+    ResponsesCanonicalDialectData, ResponsesHttpService, ResponsesProviderErrorPolicy,
     ResponsesReplayKind, ResponsesReplayProjection, ResponsesRequestAuthority,
     ResponsesResponseLimits, ResponsesStreamDialectData, canonical_local_tools,
     is_native_compaction_request, prepare_responses_attempt, start_prepared_responses_model_call,
@@ -378,7 +378,7 @@ struct CodexDispatchTarget {
 }
 
 #[cfg(feature = "openai-native-auth")]
-type CodexDispatchService = Arc<ResponsesAttemptService<CodexResponsesDialect, CodexDispatchGuard>>;
+type CodexDispatchService = Arc<ResponsesHttpService<CodexResponsesDialect, CodexDispatchGuard>>;
 
 #[cfg(feature = "openai-native-auth")]
 fn codex_authorization() -> Result<
@@ -404,7 +404,7 @@ fn codex_dispatch_service(
 ) -> Result<CodexDispatchService, StandardOpenAiHttpBuildError> {
     let dialect = Arc::new(CodexResponsesDialect::new(target.clone(), client.clone()));
     Ok(Arc::new(
-        ResponsesAttemptService::new(
+        ResponsesHttpService::guarded(
             client.clone(),
             dialect,
             attempt_data.clone(),

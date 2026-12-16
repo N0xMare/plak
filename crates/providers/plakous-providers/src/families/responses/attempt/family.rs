@@ -4,8 +4,8 @@ use std::future::{Future, ready};
 
 use crate::exchange::attempt::PhysicalRequestLedger;
 use crate::exchange::family::{
-    FamilyExchangeHooks, Generation, GenerationEnd, Reauthorization, RetryFailure,
-    TransportRejection, transport_fault,
+    FamilyExchangeHooks, Generation, GenerationEnd, PreflightFailure, Reauthorization,
+    RetryFailure, TransportRejection, preflight, transport_fault,
 };
 use crate::exchange::retry_phase;
 use crate::exchange::time::{self, FamilyInstant as Instant};
@@ -13,21 +13,14 @@ use plakous_model::{ModelRetry, ModelRetryDeclineReason, ModelRetryPhase, ModelT
 
 use super::dispatch::{AttemptResult, execute_admitted, refusal_status, status_outcome};
 use super::{
-    Arc, Client, PhysicalRequestOutcome, ResponsesAttempt, ResponsesAttemptDialectData,
-    ResponsesAttemptError, ResponsesAttemptResponse, ResponsesAuthorizationAdapter,
-    ResponsesFamilyStreamError, ResponsesHttpStatusClass, ResponsesObservation, StatusCode,
-    StreamProgress,
+    Arc, PhysicalRequestOutcome, ResponsesAttempt, ResponsesAttemptError, ResponsesAttemptResponse,
+    ResponsesFamilyStreamError, ResponsesHttpHooks, ResponsesHttpStatusClass, ResponsesObservation,
+    StatusCode, StreamProgress,
 };
 
-pub(super) struct ResponsesExchange<D, G> {
-    pub(super) client: Client,
-    pub(super) dialect: Arc<D>,
-    pub(super) data: ResponsesAttemptDialectData,
-    pub(super) authorization: ResponsesAuthorizationAdapter<D, G>,
-    pub(super) attempt: ResponsesAttempt,
-}
-
-impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks for ResponsesExchange<D, G> {
+impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks
+    for crate::exchange::family::HttpGeneration<Arc<ResponsesHttpHooks<D, G>>, ResponsesAttempt>
+{
     type Result = AttemptResult;
     type Terminal = AttemptResult;
 
@@ -43,15 +36,8 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks for Respon
         let attempt = &mut self.attempt;
         attempt.deadline = time::to_model(generation.deadline);
         attempt.stream.physical_started = Some(time::to_model(generation.started));
-        let (terminal, request_log) = execute_admitted(
-            &self.client,
-            self.dialect.as_ref(),
-            self.data.clone(),
-            self.authorization,
-            attempt,
-            generation,
-        )
-        .await;
+        let mut request_log = None;
+        let terminal = execute_admitted(&self.service, attempt, generation, &mut request_log).await;
         if let Err(ResponsesAttemptError::HttpStatus {
             retry_disabled: true,
             ..
@@ -107,7 +93,7 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks for Respon
             // Each new preflight obtains fresh authority rather than reusing a lease.
             return Reauthorization::Send(None);
         }
-        let Some(hook) = self.authorization.credential_rejected else {
+        let Some(hook) = self.service.policy.authorization.credential_rejected else {
             return Reauthorization::End;
         };
         let attempt = &self.attempt;
@@ -118,14 +104,15 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks for Respon
         let deadline = attempt
             .hard_deadline
             .map_or(deadline, |hard| deadline.min(time::from_model(hard)));
-        tokio::select! {
-            biased;
-            () = attempt.cancellation.cancelled() => Reauthorization::Cancelled,
-            () = time::sleep_until(deadline) => Reauthorization::Deadline,
-            refreshed = hook(self.dialect.as_ref()) => match refreshed {
-                Ok(()) => Reauthorization::Send(Some(started)),
-                Err(_) => Reauthorization::End,
-            },
+        match preflight(&attempt.cancellation, deadline, || {
+            hook(self.service.policy.dialect.as_ref())
+        })
+        .await
+        {
+            Ok(()) => Reauthorization::Send(Some(started)),
+            Err(PreflightFailure::Cancelled) => Reauthorization::Cancelled,
+            Err(PreflightFailure::Deadline) => Reauthorization::Deadline,
+            Err(PreflightFailure::Rejected(_)) => Reauthorization::End,
         }
     }
 

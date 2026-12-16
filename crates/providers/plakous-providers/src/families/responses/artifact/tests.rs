@@ -556,13 +556,25 @@ fn codec_round_trip_and_golden_are_canonical() {
         Some(digest(DigestDomain::CacheAffinity, b"branch-affinity-a"))
     );
     assert_eq!(encoded.len(), fixture.artifact.encoded_len());
-    assert_eq!(encoded.len(), 1011);
+    assert_eq!(encoded.len(), 3213);
+    // A correct checksum cannot make an alternate encoding authoritative.
+    let mut alternate = decoded.clone();
+    let mut body = alternate.canonical_body.to_vec();
+    body.push(b' ');
+    alternate.integrity = integrity(&body).expect("checksum");
+    alternate.encoded_len = envelope_len(body.len()).expect("length");
+    alternate.canonical_body = body.into();
+    assert_eq!(
+        ResponsesArtifactCodec::decode_inert(
+            &ResponsesArtifactCodec::encode(&alternate).expect("encode")
+        ),
+        Err(ResponsesArtifactError::NonCanonicalReplay)
+    );
     assert_eq!(
         *decoded.integrity(),
         [
-            0xdb, 0x01, 0x74, 0xb4, 0xc6, 0x34, 0x34, 0x0d, 0xc9, 0x72, 0xf2, 0xc8, 0x24, 0xba,
-            0xd0, 0x12, 0xad, 0xaf, 0xfb, 0x9b, 0x00, 0xaf, 0x3f, 0x44, 0x6a, 0x65, 0x07, 0xaa,
-            0x93, 0xe1, 0xa0, 0x05,
+            186, 59, 1, 32, 202, 63, 226, 158, 30, 159, 101, 213, 118, 217, 40, 168, 238, 200, 88,
+            52, 161, 32, 221, 55, 33, 103, 170, 201, 199, 201, 232, 234,
         ]
     );
 }
