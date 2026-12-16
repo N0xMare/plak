@@ -351,3 +351,150 @@ async fn a_read_only_fence_reaches_the_inner_tool_and_strips_it() {
     assert!(gone.joined_text().contains("no deferred tool"));
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn a_first_tool_larger_than_the_bound_is_listed_without_its_schema() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let small = tool("web", "small_tool", "Small.", ToolEffect::ReadOnly, &runs);
+    // As large a schema as a definition admits: four groups of 63 integer
+    // fields with bounded strings, over half the search bound.
+    let field = || {
+        json!({ "type": "integer", "minimum": -9_007_199_254_740_990_i64,
+            "maximum": 9_007_199_254_740_990_i64, "description": "x".repeat(68) })
+    };
+    let group = |g: usize| {
+        let fields = (0..63)
+            .map(|n| (format!("group_{g}_field_{n:03}"), field()))
+            .collect::<serde_json::Map<_, _>>();
+        json!({ "type": "object", "properties": fields, "required": [], "additionalProperties": false })
+    };
+    let properties = (0..4)
+        .map(|g| (format!("group_{g}"), group(g)))
+        .collect::<serde_json::Map<_, _>>();
+    let definition = ToolDefinition::new(
+        ToolName::new("huge_tool").unwrap(),
+        "test.v1",
+        "d".repeat(4000),
+        ToolInputContract::structured(object_schema(Value::Object(properties), &[])).unwrap(),
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::ReadOnly,
+    )
+    .unwrap();
+    let huge = DeferredTool::new(
+        "web",
+        ToolRegistration::new(
+            RegisteredToolId::new("test.huge_tool.v1").unwrap(),
+            ToolExecutorId::new("test.huge_tool.executor.v1").unwrap(),
+            ToolExecutorBindingIdentity::new(1, &[b"huge_tool"]).unwrap(),
+            definition,
+            Arc::new(Echo {
+                header: "",
+                runs: Arc::clone(&runs),
+            }),
+        ),
+    );
+    let full = describe(&huge).to_string().len();
+    assert!(full > MAX_SEARCH_BYTES, "{full}");
+    let catalog = DeferredCatalog::new(vec![huge, small], Arc::new(AlwaysAllowPolicy)).unwrap();
+    let result = catalog.search("web");
+    assert!(
+        result.to_string().len() <= MAX_SEARCH_BYTES,
+        "{}",
+        result.to_string().len()
+    );
+    assert_eq!(names(&result), ["huge_tool", "small_tool"]);
+    assert_eq!(result["tools"][0]["schema_omitted"], true);
+    assert_eq!(
+        result["tools"][0]["description"].as_str().unwrap().len(),
+        MAX_COMPACT_DESCRIPTION_BYTES
+    );
+    assert!(result["tools"][1].get("schema_omitted").is_none());
+}
+
+/// Counts how many of its calls run at once, claiming its server's key.
+struct Gate {
+    server: &'static str,
+    active: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+}
+
+impl ToolExecutor for Gate {
+    fn dispatch_concurrency(
+        &self,
+        _invocation: &ToolInvocation,
+        _environment: &ExecutionEnvironment,
+    ) -> Option<ToolConcurrency> {
+        Some(ToolConcurrency::ResourceExclusive(vec![
+            plakous_model::ToolResourceKey::new(format!("mcp-server:{}", self.server)).unwrap(),
+        ]))
+    }
+
+    fn execute(self: Arc<Self>, _invocation: ToolInvocation, _context: ToolContext) -> ToolFuture {
+        Box::pin(async move {
+            let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            ToolOutcome::success_text("ok")
+        })
+    }
+}
+
+fn gated(
+    server: &'static str,
+    name: &str,
+    active: &Arc<AtomicUsize>,
+    peak: &Arc<AtomicUsize>,
+) -> DeferredTool {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let base = tool(
+        &mcp_namespace(server),
+        name,
+        "Gated.",
+        ToolEffect::ReadOnly,
+        &runs,
+    );
+    let registration = ToolRegistration::new(
+        RegisteredToolId::new(format!("test.{name}.gated.v1")).unwrap(),
+        ToolExecutorId::new(format!("test.{name}.gated.executor.v1")).unwrap(),
+        ToolExecutorBindingIdentity::new(1, &[name.as_bytes(), b"gated"]).unwrap(),
+        base.definition().clone(),
+        Arc::new(Gate {
+            server,
+            active: Arc::clone(active),
+            peak: Arc::clone(peak),
+        }),
+    )
+    .with_owner(ToolOwnerClass::Mcp(McpServerName::new(server).unwrap()));
+    DeferredTool::new(mcp_namespace(server), registration)
+}
+
+/// Calls a cell runs at once to one MCP server's tools still run one at a
+/// time, as the scheduler runs that server's direct calls; another
+/// server's tools are not held up.
+#[tokio::test]
+async fn concurrent_calls_to_one_server_run_one_at_a_time() {
+    let (context, _workspace) = context(CancellationToken::new());
+    for (servers, expected) in [(["linear", "linear"], 1), (["linear", "github"], 2)] {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let catalog = DeferredCatalog::new(
+            vec![
+                gated(servers[0], "first", &active, &peak),
+                gated(servers[1], "second", &active, &peak),
+            ],
+            Arc::new(AlwaysAllowPolicy),
+        )
+        .unwrap();
+        let (first, second) = tokio::join!(
+            catalog.call("first", json!({ "text": "a" }), &context),
+            catalog.call("second", json!({ "text": "b" }), &context),
+        );
+        assert_eq!(first.unwrap().kind(), ToolOutcomeKind::Success);
+        assert_eq!(second.unwrap().kind(), ToolOutcomeKind::Success);
+        assert_eq!(peak.load(Ordering::SeqCst), expected, "{servers:?}");
+    }
+}

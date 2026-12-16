@@ -58,6 +58,11 @@ pub fn is_tool_call(id: &str, name: &str) -> bool {
 const MAX_SEARCH_RESULTS: usize = 10;
 /// Most bytes of one search result.
 const MAX_SEARCH_BYTES: usize = 48 * 1024;
+/// Most bytes of a search result's listed tools: the bound less the room
+/// its query and counts take.
+const MAX_SEARCH_ENTRY_BYTES: usize = MAX_SEARCH_BYTES - 1024;
+/// Most bytes of the description a compacted entry keeps.
+const MAX_COMPACT_DESCRIPTION_BYTES: usize = 1024;
 const ISSUER: &[u8] = b"plakous.deferred.v1";
 
 /// Whether an optional pack or MCP server is presented up front or found on
@@ -155,6 +160,10 @@ pub struct DeferredCatalog {
     tools: Vec<DeferredTool>,
     registry: FrozenToolRegistry,
     policy: Arc<dyn ToolPolicy>,
+    /// One lock per resource key an inner call claimed, so calls a cell
+    /// runs at once still run one at a time per key (per MCP server), as
+    /// the scheduler runs direct calls.
+    resources: std::sync::Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for DeferredCatalog {
@@ -196,6 +205,7 @@ impl DeferredCatalog {
             tools,
             registry: builder.freeze(),
             policy,
+            resources: std::sync::Mutex::default(),
         })
     }
 
@@ -360,12 +370,19 @@ impl DeferredCatalog {
         let mut bytes = 0;
         let mut truncated = total > MAX_SEARCH_RESULTS;
         for tool in matched.into_iter().take(MAX_SEARCH_RESULTS) {
-            let entry = describe(tool);
-            bytes += entry.to_string().len();
-            if bytes > MAX_SEARCH_BYTES && !listed.is_empty() {
+            let mut entry = describe(tool);
+            let mut size = entry.to_string().len() + 1;
+            // A first entry too large for the bound alone is listed without
+            // its schema, so the result stays within the bound.
+            if listed.is_empty() && size > MAX_SEARCH_ENTRY_BYTES {
+                entry = compact(tool);
+                size = entry.to_string().len() + 1;
+            }
+            if bytes + size > MAX_SEARCH_ENTRY_BYTES {
                 truncated = true;
                 break;
             }
+            bytes += size;
             listed.push(entry);
         }
         let mut result = json!({ "query": query, "tools": listed, "matched": total });
@@ -458,7 +475,31 @@ impl DeferredCatalog {
                 EffectAuthorizationGrantSource::Policy,
             ));
         let executor = self.registry.executor(&invocation)?;
+        // Hold the inner call's resource keys, sorted, for its whole run.
+        let mut keys = match executor.dispatch_concurrency(&invocation, context.environment()) {
+            Some(ToolConcurrency::ResourceExclusive(keys)) => keys
+                .iter()
+                .map(|key| key.as_str().to_owned())
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        keys.sort();
+        keys.dedup();
+        let locks = {
+            let mut resources = self
+                .resources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            keys.into_iter()
+                .map(|key| Arc::clone(resources.entry(key).or_default()))
+                .collect::<Vec<_>>()
+        };
+        let mut held = Vec::with_capacity(locks.len());
+        for lock in &locks {
+            held.push(lock.lock().await);
+        }
         let outcome = executor.execute(invocation, inner).await?;
+        drop(held);
         Ok(outcome.enforce_completed_output_contract(definition.output(), definition.effect()))
     }
 
@@ -527,6 +568,29 @@ fn describe(tool: &DeferredTool) -> Value {
         },
         "input_schema": input,
         "returns": returns,
+    })
+}
+
+/// A listed tool whose full entry does not fit one search result: its
+/// description bounded and its schema left out.
+fn compact(tool: &DeferredTool) -> Value {
+    let definition = tool.definition();
+    let description = definition.description();
+    let mut end = description.len().min(MAX_COMPACT_DESCRIPTION_BYTES);
+    while !description.is_char_boundary(end) {
+        end -= 1;
+    }
+    json!({
+        "name": definition.name().as_str(),
+        "namespace": tool.namespace(),
+        "description": &description[..end],
+        "mutability": match definition.effect() {
+            ToolEffect::ReadOnly => "read_only",
+            _ => "mutating",
+        },
+        "input_schema": { "type": "object" },
+        "returns": "text",
+        "schema_omitted": true,
     })
 }
 
@@ -665,7 +729,8 @@ pub fn search_result_schema() -> Value {
                     "description": string,
                     "mutability": { "type": "string", "enum": ["read_only", "mutating"] },
                     "input_schema": { "type": "object" },
-                    "returns": {}
+                    "returns": {},
+                    "schema_omitted": { "type": "boolean" }
                 },
                 "required": ["name", "namespace", "description", "mutability", "input_schema", "returns"]
             } }
