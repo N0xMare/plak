@@ -93,9 +93,11 @@ impl Tool {
         }
     }
 
-    /// Whether a successful result carries the remote agent's message text.
+    /// Whether a successful result carries text the remote platform wrote:
+    /// a thread's messages, or its title and last output in a listing or
+    /// status.
     const fn carries_messages(self) -> bool {
-        matches!(self, Self::Read | Self::Wait)
+        matches!(self, Self::Read | Self::Wait | Self::List | Self::Status)
     }
 
     /// Spawn and send start paid remote work and are never replayed.
@@ -1081,8 +1083,9 @@ impl ToolExecutor for ExternalAgentTool {
             let cancelled = Box::pin(context.cancellation().cancelled());
             match select(work, cancelled).await {
                 Either::Left((Some(Ok(value)), _)) => {
-                    // A remote agent's messages are a third party's text: a
-                    // result that carries them opens with the untrusted line.
+                    // A remote agent's messages, titles and outputs are a
+                    // third party's text: a result that carries them opens
+                    // with the untrusted line.
                     let header = self
                         .tool
                         .carries_messages()

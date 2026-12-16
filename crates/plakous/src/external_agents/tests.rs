@@ -716,10 +716,16 @@ async fn call(
     let outcome = executor.execute(invocation, context).await.unwrap();
     let text = outcome.joined_text();
     assert!(text.len() <= MAX_TOOL_OUTPUT_BYTES, "{}", text.len());
-    // A successful read or wait carries a remote agent's text, so it opens
-    // with the untrusted line; nothing else does.
+    // A successful read, wait, list or status carries a remote agent's
+    // text, so it opens with the untrusted line; nothing else does.
     let framed = outcome.kind() == ToolOutcomeKind::Success
-        && matches!(tool, "external_agent_read" | "external_agent_wait");
+        && matches!(
+            tool,
+            "external_agent_read"
+                | "external_agent_wait"
+                | "external_agent_list"
+                | "external_agent_status"
+        );
     let header = pack::untrusted_header("amp", tool);
     let body = match text.split_once('\n') {
         Some((first, body)) if first == header => {
