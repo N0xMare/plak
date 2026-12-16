@@ -186,13 +186,6 @@ impl ToolPresentation {
         }
     }
 
-    pub(in crate::runtime) fn registry_digest(&self) -> Digest {
-        match self {
-            Self::V1(exposure) => exposure.registry_digest(),
-            Self::V2(projection) => projection.registry_digest(),
-        }
-    }
-
     pub(in crate::runtime) fn digest(&self) -> Digest {
         match self {
             Self::V1(exposure) => exposure.digest(),
@@ -207,8 +200,8 @@ pub(in crate::runtime) fn validate_reopened_projection(
 ) -> Result<(), AgentError> {
     let message = match (provided, presentation) {
         (Some(provided), ToolPresentation::V2(persisted))
-            if provided.digest() == persisted.digest()
-                && provided.registry_digest() == persisted.registry_digest() =>
+            if provided.target() == persisted.target()
+                && provided.entries() == persisted.entries() =>
         {
             return Ok(());
         }

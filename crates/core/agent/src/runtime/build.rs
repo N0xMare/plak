@@ -863,8 +863,7 @@ impl PreparedAgent {
         let output_bound_rederived = bootstrap
             .as_ref()
             .and_then(|bootstrap| bootstrap.checkpoint.manifest().output_bound_rederived());
-        let persisted_presentation =
-            adopt_persisted_tool_semantics(&mut builder, bootstrap.as_ref())?;
+        adopt_persisted_tool_semantics(&mut builder, bootstrap.as_ref())?;
         let model_error_target = validate_construction_inputs(&builder, bootstrap.as_ref())?;
 
         let ConstructionIdentities {
@@ -884,17 +883,6 @@ impl PreparedAgent {
             resolve_construction_harness_plan(&builder, &tools)?;
         let tool_presentation =
             construction_tool_presentation(&builder, tool_exposure_map.clone())?;
-        if persisted_presentation.as_ref().is_some_and(|persisted| {
-            std::mem::discriminant(persisted) != std::mem::discriminant(&tool_presentation)
-                || persisted.digest() != tool_presentation.digest()
-                || persisted.registry_digest() != tool_presentation.registry_digest()
-        }) {
-            return Err(AgentError::new(
-                AgentErrorKind::IncompatibleSession,
-                "builder presentation disagrees with durable tool semantics",
-            )
-            .with_binding_change(crate::BindingChange::ToolPresentation));
-        }
         let stable_request_prefix = stable_prefix_from_effective_configuration(
             &builder.provider_configuration,
             &request_policy,
@@ -908,7 +896,6 @@ impl PreparedAgent {
                 &builder,
                 bootstrap,
                 &stable_request_prefix,
-                &harness_plan,
                 &tools,
                 &tool_presentation,
                 restored_frame.is_some() || local_terminal_recovery,
@@ -1064,18 +1051,17 @@ impl PreparedAgent {
 fn adopt_persisted_tool_semantics(
     builder: &mut AgentBuilder,
     bootstrap: Option<&DurableRuntimeBootstrap>,
-) -> Result<Option<ToolPresentation>, AgentError> {
-    let persisted_presentation = if let Some(bootstrap) = bootstrap {
+) -> Result<(), AgentError> {
+    if let Some(bootstrap) = bootstrap {
         let persisted_plan = bootstrap
             .checkpoint
             .manifest()
             .rehydrate_harness_plan()
             .map_err(runtime_manifest_error)?;
-        if builder
-            .harness_plan
-            .as_ref()
-            .is_some_and(|provided| provided != &persisted_plan)
-        {
+        if builder.harness_plan.as_ref().is_some_and(|provided| {
+            provided.profile_id() != persisted_plan.profile_id()
+                || provided.tools() != persisted_plan.tools()
+        }) {
             return Err(AgentError::new(
                 AgentErrorKind::IncompatibleSession,
                 "builder harness plan disagrees with durable semantics",
@@ -1098,11 +1084,8 @@ fn adopt_persisted_tool_semantics(
             ToolPresentation::V1(_) => None,
             ToolPresentation::V2(projection) => Some(projection.as_ref().clone()),
         };
-        Some(presentation)
-    } else {
-        None
-    };
-    Ok(persisted_presentation)
+    }
+    Ok(())
 }
 
 /// Validates the builder against the effective provider configuration and

@@ -770,12 +770,7 @@ impl RuntimeManifest {
         ) {
             return Err(RuntimeManifestError::RevisionDisagreement);
         }
-        let plan = match rehydrate_harness_plan(&harness_plan.bytes, RUNTIME_POLICY_REVISION)? {
-            HarnessPlanReadiness::Exact(plan) => plan,
-            HarnessPlanReadiness::Mismatch(_) => {
-                return Err(RuntimeManifestError::UnsupportedComponent);
-            }
-        };
+        let plan = rehydrate_stored_plan(&harness_plan)?;
         let output_bound_rederived = validate_provider_configuration(
             &provider_configuration,
             &canonical,

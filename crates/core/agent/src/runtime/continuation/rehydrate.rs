@@ -1,22 +1,20 @@
 use super::{
-    ActorCommandEffect, AgentError, AgentErrorKind, Arc, BTreeMap, BindingReference, CommandAck,
-    CommandId, CommandLedgerEntry, CompiledProviderConfiguration, Digest, DigestDomain,
+    ActorCommandEffect, AgentError, AgentErrorKind, Arc, BTreeMap, CommandAck, CommandId,
+    CommandLedgerEntry, CompiledProviderConfiguration, Digest, DigestDomain,
     DurableCommandDisposition, DurableCommandEnvelope, DurableCommandRecord, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, DurableTerminalResultRecord,
     FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2, FrozenToolRegistry,
-    FrozenToolRegistryDescriptor, LanguageModel, RuntimeCheckpoint, RuntimeComponentKind,
-    RuntimeLifecycle, RuntimeManifest, RuntimeOperationLedger, RuntimeRevalidationWitness,
-    RuntimeWorkingRoot, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
-    TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
-    TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, TerminalRecordRejection, Timestamp,
-    ToolBindingError, ToolExecutorBindings, ToolPresentation, ToolRuntime, WorkspacePolicy,
-    actor_command_effect, control_error_from_durable, read_terminal_result_record,
-    runtime_component, runtime_component_revision, runtime_manifest_error,
-    stable_runtime_environment_component, tool_descriptor_error,
+    FrozenToolRegistryDescriptor, LanguageModel, RuntimeCheckpoint, RuntimeLifecycle,
+    RuntimeManifest, RuntimeOperationLedger, RuntimeRevalidationWitness, RuntimeWorkingRoot,
+    TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION, TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION,
+    TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION,
+    TerminalRecordRejection, Timestamp, ToolBindingError, ToolExecutorBindings, ToolPresentation,
+    ToolRuntime, WorkspacePolicy, actor_command_effect, control_error_from_durable,
+    read_terminal_result_record,
 };
 
 pub(in crate::runtime) fn runtime_revalidation_witness(
-    _model: &dyn LanguageModel,
+    model: &dyn LanguageModel,
     provider_configuration: &CompiledProviderConfiguration,
     tools: &ToolRuntime,
     presentation: &ToolPresentation,
@@ -24,83 +22,27 @@ pub(in crate::runtime) fn runtime_revalidation_witness(
     admission: crate::RevalidationFact,
     checked_at: Timestamp,
 ) -> Result<RuntimeRevalidationWitness, AgentError> {
-    let descriptor = provider_configuration.effective().descriptor();
-    let semantic_descriptor_binding = descriptor.semantic_binding_digest().map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::InvalidInput,
-            "resolved model descriptor could not be revalidated",
-        )
-    })?;
-    let account = admission.reference().clone();
-    let profile = BindingReference::new("model-adapter", descriptor.profile().as_str(), 1)
-        .map_err(runtime_manifest_error)?;
-    let registry_descriptor = tools.registry_descriptor().map_err(tool_descriptor_error)?;
-    let (registry_revision, registry_bytes, exposure_revision, exposure_bytes) = match presentation
-    {
-        ToolPresentation::V1(exposure) => (
-            TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
-            registry_descriptor
-                .encode_v1()
-                .map_err(tool_descriptor_error)?,
-            TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
-            FrozenToolExposureDescriptor::capture(exposure)
-                .and_then(|descriptor| descriptor.encode_v1())
-                .map_err(tool_descriptor_error)?,
-        ),
-        ToolPresentation::V2(projection) => (
-            TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION,
-            registry_descriptor
-                .encode_v2()
-                .map_err(tool_descriptor_error)?,
-            TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION,
-            FrozenToolProjectionDescriptorV2::capture(projection)
-                .and_then(|descriptor| descriptor.encode_v2())
-                .map_err(tool_descriptor_error)?,
-        ),
-    };
-    let registry = runtime_component_revision(
-        RuntimeComponentKind::ToolRegistry,
-        registry_revision,
-        registry_bytes,
-    )?;
-    let exposure = runtime_component_revision(
-        RuntimeComponentKind::ToolExposure,
-        exposure_revision,
-        exposure_bytes,
-    )?;
-    let environment = stable_runtime_environment_component(
+    let (binding, manifest) = crate::runtime::build::runtime_manifest_binding_and_tools(
+        model,
+        provider_configuration,
+        tools,
+        presentation,
         workspace,
-        tools.environment().descriptor().backend(),
-        crate::runtime::build::live_job_config(tools)?,
+        checked_at,
+        Some(admission),
     )?;
-    let policy_revision = tools.policy_revision();
-    let effect_policy = runtime_component(
-        RuntimeComponentKind::EffectPolicy,
-        format!(
-            "{}:{}",
-            policy_revision.policy_id(),
-            policy_revision.revision()
-        )
-        .into_bytes(),
-    )?;
-    let policy = BindingReference::new(
-        "tool-policy",
-        policy_revision.policy_id(),
-        policy_revision.revision(),
-    )
-    .map_err(runtime_manifest_error)?;
     Ok(RuntimeRevalidationWitness::new(
         checked_at,
-        account,
-        profile,
-        semantic_descriptor_binding,
-        semantic_descriptor_binding,
-        admission,
-        registry.integrity(),
-        exposure.integrity(),
-        environment.integrity(),
-        effect_policy.integrity(),
-        policy,
+        binding.account().clone(),
+        binding.profile().clone(),
+        binding.model_binding(),
+        binding.model_binding(),
+        binding.admission().clone(),
+        manifest.registry().integrity(),
+        manifest.exposure().integrity(),
+        manifest.environment().integrity(),
+        manifest.effect_policy().integrity(),
+        manifest.policy().clone(),
     ))
 }
 

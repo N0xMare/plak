@@ -90,11 +90,9 @@ async fn base_sealed_file_descriptors_refuse_new_descriptions_without_rewriting_
         )
         .await;
     let error = result.err().ok_or("description drift silently reopened")?;
-    // The compiled plan already binds the changed registry, so it refuses
-    // before the later projection-digest comparison can adopt any new text.
     assert_eq!(
-        error.message(),
-        "builder harness plan disagrees with durable semantics"
+        error.binding_change(),
+        Some(&crate::BindingChange::ToolPresentation)
     );
     assert_eq!(
         store.load_branch(address.session(), "test").await?.head(),

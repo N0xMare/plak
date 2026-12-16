@@ -29,7 +29,6 @@ pub(super) fn reopened_checkpoint_authority(
     builder: &AgentBuilder,
     bootstrap: DurableRuntimeBootstrap,
     stable_request_prefix: &StableRequestPrefix,
-    harness_plan: &ResolvedHarnessPlan,
     tools: &ToolRuntime,
     tool_presentation: &ToolPresentation,
     restores_working: bool,
@@ -76,27 +75,19 @@ pub(super) fn reopened_checkpoint_authority(
         )?,
         builder.clock.now(),
     )?;
-    let restored_plan = match bootstrap
+    match bootstrap
         .checkpoint
         .rehydrate(&witness)
         .map_err(runtime_rehydration_error)?
     {
-        RuntimeRehydration::Quiescent { harness_plan, .. } => harness_plan,
-        RuntimeRehydration::WorkingRecovery { harness_plan, .. } if restores_working => {
-            harness_plan
-        }
+        RuntimeRehydration::Quiescent { .. } => (),
+        RuntimeRehydration::WorkingRecovery { .. } if restores_working => (),
         RuntimeRehydration::WorkingRecovery { .. } => {
             return Err(AgentError::new(
                 AgentErrorKind::OutcomeUnknown,
                 "working checkpoint requires the explicit recovery workflow",
             ));
         }
-    };
-    if &restored_plan != harness_plan {
-        return Err(AgentError::new(
-            AgentErrorKind::IncompatibleSession,
-            "builder harness plan disagrees with durable reconstruction",
-        ));
     }
     Ok(PreparedCheckpoint::new(
         bootstrap.checkpoint,
