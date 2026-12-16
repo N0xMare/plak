@@ -111,8 +111,8 @@ Rust libraries. `plak` pins its exit codes; its command set is not pinned.
 Embedders use the supported facade executor and construction, never the
 single-owner driver, effect/refresh claims, store settlement, route
 policy or auth internals. Doc-hidden nameability lets sibling packages
-compose; it grants no stable embedder API. Public compile contracts
-pin the authority split (05 §1.1).
+compose; it grants no stable embedder API. Public consumer contracts
+pin the supported surface (05 §1.1).
 
 ### 3.3 Package contents
 

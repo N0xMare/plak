@@ -8,14 +8,11 @@ parses or a route that renders is not a support or correctness promise.
 
 ### Binding, upgrade and construction evidence
 
-Pin normal-builder selected/effective configuration, model authority,
-tool schemas, bindings, canonical registry bodies, projection and plan
-across provider families, roles and compositions. Synthetic platform/time/
-workspace inputs enter normal parsers, never patch digests. Field-level
-review needs full canonical bodies; no ambient file facts or hash-only
-repin. An unchanged executor accepts the structural subset of its old
-schemas; narrowing is a binding cut. Distinguish changed executor, unknown
-executor and provider changes.
+Pin normal-builder selected and effective configuration, model authority,
+tool schemas, projection and plan across provider families, roles and
+compositions through the normal parsers. Prove that open rebinds changed
+instructions, tools and templates onto stored history, and that a changed
+model, route or account refuses with its named `BindingChange`.
 
 Use predecessor-authored SQLite fixtures and immutable non-dispatching
 workers. Linux checks exact locators; the other platform checks frozen
@@ -63,8 +60,8 @@ file-work oracle checks the file independently of the protocol terminal.
 
 ### Process lifetime and recovery regressions
 
-Pin prepare deadline before auth, exact idempotent/batch-atomic lease
-cleanup and release-before-seal. Interrupt alone leaves promoted jobs;
+Pin prepare deadline before auth, idempotent batch-atomic store release and
+release-before-seal. Interrupt alone leaves promoted jobs;
 live attempts/jobs block submit. Pin notice policy, admitted-turn limits,
 joined cleanup, once-only stdout, wake-driven waits and inert receipts.
 Branch-local job ownership protects transfer order, terminal capacity,
@@ -74,8 +71,9 @@ from PID/disconnect or one platform from the other.
 Preempt only at safe boundaries with durable proof for unstarted work.
 Nested effects settle once without top-level controls, preserving buffered
 delivery, deadline and output bounds. Named state is old-or-complete-new
-at result commit. Recovery completes recorded decisions, never redispatches;
-interruption is typed, queue remains paused, lease revival exact.
+at result commit. Crash recovery closes the turn at its last committed round,
+marks started tools interrupted and never redispatches; the queue remains
+paused.
 Compaction measures actual sanitized input, retains only valid reasoning
 and caps paid dispatch; fault allocation before mutation proves unchanged
 head and exact later publication (not a disk-fill or IOERR-as-quota test).
@@ -99,7 +97,7 @@ paperwork or source-size quota. Canonical groups:
 | rustdoc | workspace all-features, warnings denied |
 | rustdoc-alone | each supported surface (L0 and the product), default resolution, isolated target, warnings denied |
 | standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries compile with warnings denied |
-| contracts | positive and negative external compile contracts |
+| contracts | positive external consumer crates and runnable `plakous::faux` examples |
 | tooling | Python tests including real isolated socket/hello/directory/attach transcript and exact version refusal; fake private binding against the real loopback gateway |
 | tests-parallel | offline nextest profile |
 | tests-durability | core crash and SQLite SIGKILL profile |
@@ -120,7 +118,7 @@ explicit tests-install before handoff. Steps refuses unknown/empty groups
 and can share batch scope without adding groups implicitly.
 
 Landings that affect recovery run pinned-predecessor restart checks and
-any relevant strict crash-sweep cases in addition to batch. Compare both
+any relevant crash cuts (§2.6) in addition to batch. Compare both
 snapshots so a change cannot weaken its own test selection.
 `tools/gate/recovery_sensitive.py` owns the path and coverage rules.
 Landing subsets are not install evidence.
@@ -178,15 +176,16 @@ Bound every fixture shell loop by an explicit pass count and all sleeps/
 waits; no unbounded polling. Exact helper exports and watchdog bounds
 are owned by gate code. Live credential exceptions are §3.2 only.
 
-### 1.1 The public compile contracts
+### 1.1 The public consumer contracts
 
-Run locked offline external manifests with their own resolution and
-prefetched dependencies, not workspace feature inheritance. Positive
-fixtures pin supported inventories and executable public custom
-workflow/cancellation/durable reopen/shutdown; standalone JS needs no
-patch or repository seams. Negatives must fail for their exact unavailable
-authority, not any compiler error. The checker owns cases and selectors.
-These prove public boundaries, not provider, interpreter or distribution.
+Run locked offline external consumer crates with their own resolution and
+prefetched dependencies, not workspace feature inheritance. They use only the
+supported facade and pin the supported inventories and executable public
+workflows: construction, a turn over `plakous::faux`, cancellation, durable
+open and shutdown. Runnable `plakous::faux` examples double as documentation.
+Authority is enforced by ordinary Rust visibility (chapter 01 §12); there are
+no negative compile-fail crates or compile-fail doctests. These prove public
+usability, not provider, interpreter or distribution.
 
 ### 1.2 What is not gated, and why
 
@@ -316,8 +315,8 @@ or binding changes. Historical
 witnesses, such as the frozen epoch-39 runtime store, are not
 regenerations of current behavior; never regenerate one to resolve a merge.
 
-The contracts gate's public compile contracts verify that external
-callers can use the supported facade APIs. The standalone Worker build
+The contracts gate's consumer crates verify that external callers can use
+the supported facade APIs. The standalone Worker build
 checks the `sessions-wasm-sql` Durable Object store.
 
 ### 2.5 Prompt renders are checked structurally, not pinned
@@ -366,96 +365,28 @@ manufactured ResolvedProvider or exported credential authority.
 | Remote runner and skills | Workspace and user-root discovery is through the runner; exact reopen keeps frozen skills. Bounded slices must preserve file identity across reads and refuse escaping links, torn pages and unavailable runners, not read host fallbacks. Stop may return without a held link's answer. |
 | Host lifecycle | Real signal, blocked reader and failed-shutdown evidence checks bounded joins, published locators and terminal stream behavior. UI asset reload keeps the same session WebSocket on `SIGUSR1` and retains the previous assets on refusal; `SIGHUP` is planned handoff. |
 | Runner reconnect, startup and stop | Check exact physical owner and command receipts through acquisition, foreground/job transfer, terminal recording, job adoption and keyed stop. An answered start is not a committed terminal. Preserve the matching process and start environment on live reconnect; do not recreate it after proof is lost. Sweep all lines and collect failures; held work cannot block unrelated cleanup. Embedded open must not adopt running runner work implicitly. |
-| Host loss, release and handoff | Busy handoff continues at most once from its own durable decision; an unrecorded turn remains held and an idle handoff cannot borrow an old decision. Release does not turn an answered turn into loss. Real holders fence takeover until proved gone, with exact tree custody separate from runtime lease. A replacement cannot treat an absent daemon as proof that an orphan was stopped. |
+| Host loss, release and handoff | Busy handoff continues at most once from its own durable decision; an unrecorded turn remains held and an idle handoff cannot borrow an old decision. Release does not turn an answered turn into loss. A live store owner refuses a second opener, with tree custody separate from store ownership. A replacement cannot treat an absent daemon as proof that an orphan was stopped. |
 | Product bind and residency | Rebind/retry-attach restart from the actual custody fence, release, carried history or opened target; keep one canonical terminal and one actor, without replay. Explicit retry after pressure keeps exact input/mail and submission identity. Full capacity refusal and image-residency fallback preserve the paid guard and cannot publish unstaged authority. |
 | Durable tree and process work | Spawn, refreshed workspace, adoption and conflict resolution use real intent/feed boundaries. Retained copies keep pinned provenance, sealed artifacts and exact result mail once; live remote jobs retain their owner. The single-root sweep cannot enroll real child-turn recovery without multi-branch summaries and child-specific relaunch binding; the durability child matrix is separate. |
-| Recorded decisions | A checkpoint atomically records each decision and its history, control, usage and budget facts. Completion races may leave a durable decision without its consequence, never half a consequence. Open publishes it once; `recovery_verdict` is the sole predicate for live open, inspection and rehearsal. Every closure-table row has a synthetic witness for claim, note, closed operations and exact usage. |
+| Turn-boundary recovery | Each commit point is atomic: a cut leaves the previous round or the next, never half. Open closes a Working turn once; `recovery_verdict` is the sole predicate for open and rehearsal. Each closure claim has a witness for its note, interrupted tools and usage. |
 | Feed and projection | A commit appends its facts atomically; event and fact witnesses agree. Each row has an owning source; a stale cursor cannot overwrite newer derived rows or admit foreign work. A lingering owner's intents are revision-fenced, and its submissions cannot reach the provider. Incremental, clear-and-replay, and plain reopen produce exactly the same views. Export, GC, open and rehearsal share the same reconciliation path. |
 | Projector idempotence | Apply every pilot feed and a generated corpus of well-formed feeds twice in both projectors, exercising every page boundary and a replayed page. The second application leaves byte-identical views and plans no further writes or successors; on converged real-host memory and SQLite views the cursor advances zero. Compare all SQLite view cells, including head and keyed bookkeeping, and refuse unknown tables in the snapshot inventory. |
 | Capture versus inference | Read-only inspection must preserve main/WAL bytes. Runtime/test hooks and append-only dispatch evidence distinguish root, child, tool and paid summary operations. Provider-hosted tool results never cause local dispatch. A new explicit work request is distinct from replaying a recorded dispatch. |
 
-Exercise real create/open/release and signal cuts, including a lingering
-owner with a live lease. Keep feed-tail and projection proof separate from
+Exercise real create/open/release and signal cuts, including a second
+process opening an owned store. Keep feed-tail and projection proof separate from
 stopped-process evidence. UI reload and planned handoff are distinct.
 
-#### Indexed crash-point sweep
+#### Crash cuts
 
-Strict default means all tracked shapes, authority cases and root/child
-wire restart groups; a subset or pruning trial is not full qualification.
-Nightly run on exact main and shipped target. Shards bind clean unchanged
-source and target; keep all pilots/cuts per shape together. Rebuilds
-after initial compile refuse. Accept a merge only with exact inventory,
-each shard/cut/runner case/restart group once and all passing invariants.
-Update inventory from real unsharded affected cuts, not estimated cost.
-A wire-count refresh uses both complete restart families and issues no
-qualification evidence; use `tools/dev/crash-sweep.py --update-wire-inventory`.
-Receipts bind stored format identities; any format change changes at
-least one. Merged time is oldest shard; verify tracked driver/inventory,
-fingerprint and counts. Shards alone do not qualify. Apply chapter 06 §8
-with fresh main: ancestor receipt and commit both within 24h, completed
-after commit, exact matching formats. Receipts rely on private custody.
-
-Clean seed per cut; twin pilots agree per-store indexed signature and real
-effect/dispatch evidence. Cut only the selected store ordinal after its
-durable row, retaining exact prefix and other-store prefixes. Cross-store
-order and receipt/lease noise are not identities. Require actual busy-to-
-idle and progress bounds, no renewal-based progress, bounded divergence
-retry then report. Retirement twins compare exact facts/counters across
-interleavings, not randomized root IDs. Reclamation trials preserve
-deterministic scheduling and do not widen release claims.
-
-Rehearsal is read-only; keep main/WAL bytes. First real reopen closes
-obligations and catches up all cursors itself; second creates no extra
-publication/dispatch. Refusal preserves decoded authority. Classify by
-durable witness: completed once, abandoned with exact claim, requeued
-paused without admission, not admitted, fenced recovery, or exact refused.
-No generic UNCLASSIFIED, divergent or failed invariants. Refusal allowlist
-is empty; only genuine externally uncertain signatures could be named,
-never product/tree divergence. Every product/tree cut converges without
-duplicating output, usage, notices or effects. Paid compaction follows its
-recorded receipt or uncertainty, no redispatch; unadmitted summary
-withdraws with one remedy. Image residency proves offline one-CAS
-placeholder publication, not paid dispatch. Install root delivery cuts
-cover prepare through terminal-ready, not replacement for component,
-child, real-process, GC or facade cut families.
-
-Compare artifacts on exact pre-cut indexed prefixes and ledger inputs,
-not repeat number, random identity or recovered output. Separate floating
-and missing samples from genuine changes; pair equal outcomes first.
-Independently count failed tip outcomes against matching baseline failures
-one-to-one, including invalid/refused samples with no paired input.
-Success does not certify unavailable evidence.
-
-**Commit trace contract.** Tracing is repository-only. The harness dev
-edge alone traces runtime; full cuts require plakd/test-support to trace
-all three writable WAL stores (not telemetry, read-only or pre-install
-commits). Complete statement execution before settle: reset/finalize
-writes lose the WAL callback. SQL `RETURNING` is forbidden in the traced
-sources, including test string literals, and VACUUM is unsupported.
-Settle after commit/rollback and before reply, including unwind.
-`PLAK_TEST_COMMIT_TRACE` must name a new writable JSONL file per traced
-process, including each relaunch. The tracer owns hook installation and row
-schema. Publish and fsync one content-free record for a framed commit;
-no row or ordinal for a frameless commit.
-Renew/revive do not advance indexed counters. The kill key is store and
-indexed store ordinal, not global interleaving. Cut after fsync before
-later commit. Only externally joined SIGKILL can excuse one unterminated
-tail, never clean pilot/self-cut. Invalid controls, I/O, semaphore or
-ownership failure is divergent, not clean. Table names are observed
-rowid touches, not an authoritative mutation list; savepoint rollback
-can leave touches. Classification/retirement fields are content-free
-facts at that exact runtime checkpoint, not independently replayable
-history. Not a product format.
-
-Default strict is unpruned, not a short run or explicit shape subset.
-Install's tracked subset must include representative cut windows in
-every store, with the separate closed-cell and live-child campaigns.
-Other install shapes still prove deterministic twin pilots and a runtime
-publication. Inspectors compare incrementally maintained and replayed
-views against a plain reopen of byte-identical canonical twins; recover
-any legitimately unsettled input before cloning. The Rust inventory
-owns shape lists; the trace oracle must not depend on fixture labels
-as proof of a durable command.
+SIGKILL the real process after each durable commit point (prompt admission,
+round commit, tool started row, tool result, compaction successor, terminal)
+and reopen. The reopened branch must show exactly the committed prefix, close
+the interrupted turn once with the right claim, mark started mutating tools
+interrupted and dispatch nothing. A second reopen writes nothing. Paid
+compaction cut before its successor closes as not applied, never redispatched.
+The `plakous-offline-crash-harness` package (`tests/harnesses/offline-crash`)
+drives the cuts; its inventory is code-owned.
 
 ### 2.7 Offline performance workloads
 
@@ -471,25 +402,16 @@ hosted host's offline benchmark: it reports start-up, no-tool and
 one-tool turn times and fails only past bounds several times their usual
 values.
 
-### 2.8 Transport fault injection
+### 2.8 Transport failures
 
-Explicit test-only transport plans inject at the exact host/path,
-hop and occurrence; malformed plans refuse. Preserve pre-I/O,
-before-head, after-head and after-counted-event distinctions.
-SSE comments/keep-alives dispatch no event; same record assembly counts
-cut and oracle. MCP Streamable HTTP uses the same transport fault plans.
-A stall against a real endpoint is paid and not an
-offline fixture. Match typed phase, transmission and disposition, not
-prose. Provider hints/quota can deny otherwise retryable outcomes.
-
-Replay only when exact send/receipt or cost-only policy permits it.
-Discard provisional output, never replay a possibly mutating hosted
-effect, and do not repeat local tools. Pin cancel, retry budget,
-partial-stream discard, terminal/next-prompt behavior through actual
-Responses/Messages/Chat adapters and product faces. Gateway-hop vs
-upstream faults preserve distinct evidence; a lost relay before/after
-head is not proof of unsent. Test control names, event counts, timeout
-defaults and per-kernel scenarios are owned by code.
+Exercise retry classification through the real Responses, Messages and Chat
+adapters against controlled synthetic peers that refuse, reset, stall or cut
+the stream before head, after head and mid-body. Match typed phase,
+transmission and disposition, not prose. Replay only when unsent proof or the
+cost-only policy permits it; discard partial output, never replay a possibly
+mutating hosted effect and never repeat local tools. Gateway-hop and upstream
+failures keep distinct evidence. A stall against a real endpoint is paid and
+not an offline fixture.
 
 ### 2.9 Credential gateway evidence
 
@@ -498,7 +420,7 @@ real HTTP boundary and synthetic upstream, not provider reachability.
 Verify no secret leakage or route widening, mode/owner and restart
 authority, typed unsent vs ambiguous effects. Crash actual key publication
 and the claimed Claude refresh at durable boundaries: unsent restoration,
-possible-send quarantine, exact generation/login fencing, one terminal
+possible-send `Unknown`, exact generation/login fencing, one terminal
 publication and no duplicate upstream call. The gate uses isolated
 credentials and real stores. Paid gateway diagnostics are opt-in and bind
 only the tested route; do not treat them as qualification.
@@ -781,26 +703,21 @@ fixtures compare exact bytes; incomplete hunks refuse before writes.
 | Credentials | A synthetic profile GET hydrates a provider UUID without a new login. Hydration/refresh/reopen preserve identity and fence stale writers; malformed, missing and conflicting evidence refuses. Concurrent managers cannot block the executor while reading or replacing shared credentials; account, installation and session identities stay distinct. |
 | Finalization and codecs | Shutdown attempts remaining stages and exact release after an earlier dependency panic; fatal cleanup does not masquerade as a refused model command. Canonical codecs round-trip each closed typed capacity, store and tool failure, reject unknowns, and reopen the same result without preparation or dispatch. |
 | Admission reserves | Both stores enforce exact ordinary, settlement and recovery bounds. Ordinary refusal is definite before effect admission; already dispatched work may settle in reserve. A refused terminal settlement needs recovery and can consume only its own reserve. Repeats are inert; under-limit refusal does not prevent deletion or reclaim. Test doctor and CLI from observable typed classes, not backend failure text. |
-| Custody and deletion | Memory and SQLite run the same custody laws and seeded transition corpus. Only the exact prior holder/fence and independent evidence allow takeover; missing lock files alone prove nothing. A second face must refuse with the typed owner error and write nothing. Clean quit releases every held face. Withdrawal removes exact seeded fork state only; published forks keep their authority. Deleting a root cannot touch a child while the root is still owned. |
-| Lines and carry | Line head and generation publish atomically; old heads refuse even with a live lease. Branch-scoped jobs transfer only to the succeeding head/owner, with terminals and numbers preserved. Only the current head records/folds exact job terminals; duplicate receipts are inert. Carry requires a valid quiescent source and target binding, never creates an empty intent runtime, and after an interruption converges to one successor or an unchanged/withdrawn intent. |
-| Line conformance | Run one ordered corpus against memory and fully verified SQLite. A predecessor's commit, prune or second rebind refuses as `NotLineHead` without moving the head, even under a live lease. The driver self-fences after that refusal from commit or prune and makes no further store calls. An incorrect terminal fold refuses as `LineTerminalsNotFolded` without changing the head; same-store carry from a Working head refuses as `CarrySourceNotQuiescent`. Hosted carry refuses as `Ownership` under a lease-only holder and `NotQuiescent` for an unfinished turn. |
-| Line SIGKILL cuts | Cut rebind at `fork-before-commit` / `fork-after-commit`, carry at `carry-before-commit` / `carry-after-commit`, and lease-only terminal recording at `record-terminals-before-commit` / `record-terminals-after-commit`. Fully verified reopen has one committing head: the generation-1 source with no target, or the generation-2 successor with the source fenced. The terminal record is wholly present or absent. |
-| History retention | Reclaim preserves the exact retained ancestry, counters and typed receipt window; discarded checkpoints/receipts are `Pruned`, not corrupt. Cut-tests reopen either exact unpruned or exact pruned history. Working-head prune requires owner assent, retains the bounded terminal window and cannot run while a paid fold awaits its receipt. Child recovery consumes feed facts before deciding which retained head to open. |
+| Custody and deletion | Memory and SQLite run the same custody laws and seeded transition corpus. A second process opening an owned store refuses with typed `Busy` and writes nothing. Clean quit releases every held face. Withdrawal removes exact seeded fork state only; published forks keep their authority. Deleting a root cannot touch a child while the root is still owned. |
+| Lines and carry | Line head and generation publish atomically; old heads refuse. Branch-scoped jobs transfer only to the succeeding head/owner, with terminals and numbers preserved. Only the current head records/folds exact job terminals; duplicate receipts are inert. Carry requires a valid quiescent source and target binding, never creates an empty intent runtime, and after an interruption converges to one successor or an unchanged/withdrawn intent. |
+| Line conformance | Run one ordered corpus against memory and fully verified SQLite. A predecessor's commit, prune or second rebind refuses as `NotLineHead` without moving the head. The driver self-fences after that refusal from commit or prune and makes no further store calls. An incorrect terminal fold refuses as `LineTerminalsNotFolded` without changing the head; same-store carry from a Working head refuses as `CarrySourceNotQuiescent`. Hosted carry refuses as `Ownership` for an attached source and `NotQuiescent` for an unfinished turn. |
+| Line SIGKILL cuts | Cut rebind at `fork-before-commit` / `fork-after-commit`, carry at `carry-before-commit` / `carry-after-commit`, and re-adoption terminal recording at `record-terminals-before-commit` / `record-terminals-after-commit`. Fully verified reopen has one committing head: the generation-1 source with no target, or the generation-2 successor with the source fenced. The terminal record is wholly present or absent. |
+| History retention | Prune preserves the retained rows, counters and typed receipt window; pruned snapshots and receipts are `Pruned`, not corrupt. Cut-tests reopen either exact unpruned or exact pruned history. Prune refuses a Working head and retains the bounded terminal window. Child recovery consumes feed facts before deciding which retained head to open. |
 | Prune SIGKILL cuts | Cut at `prune-after-enqueue`, `prune-before-commit` and `prune-after-commit`. Fully verified reopen must see the exact unpruned or pruned store, not an intermediate state. |
 | GC and inspection | GC applies the feed before pruning, skips live/recovery/workflow authority and finishes eligible archived deletions. Pending workflows block GC and export until settled or withdrawn. Reopen must derive one compaction row even if the old projection was behind; read-only inspection uses the live recovery predicate without writing. |
 | Compaction queue | Summary-specific evidence distinguishes a paid fold from ordinary turns. At a cut, an accepted item survives in the paused queue and a draft without durable admission does not. Resume may authorize a new workflow, not a second dispatch of an uncertain one. Endpoint loss preserves the exact item and a typed queue remedy; that fixture is not a claim about ordinary reopen. |
 
-### 6.2 Lease admission regression evidence
+### 6.2 Dispatch admission regression evidence
 
-Grant validity is checked on the store authority clock at the actual admission
-boundary, strictly before expiry, not inferred from a heartbeat/response time.
-Drive dispatch after delayed ACK, exact receipt recovery, stale renewal,
-failed clock reads and lease expiry without a heartbeat. Refusal preserves the
-recorded receipt and makes no prepared start. Tools and evaluators recheck
-after waiting for a scheduler permit and before entering the executor; a
-lease, cancellation or policy refusal authorizes no effect. A fake evaluator
-entry witness checks the runtime callback contract, not placement inside each
-interpreter; those placements are separately reviewed and exercised offline.
+Tools and evaluators recheck policy and cancellation after waiting for a
+scheduler permit and before entering the executor; a refusal authorizes no
+effect. A fake evaluator entry witness checks the runtime callback contract,
+not placement inside each interpreter.
 
 Public cancellation joins a pending compaction start or stream once and never
 dispatches after the cancellation wins, even with a delayed store ACK.

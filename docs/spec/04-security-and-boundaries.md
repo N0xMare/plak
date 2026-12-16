@@ -18,8 +18,8 @@ workspace-change warning. Ordinary mail confers no acknowledgement;
 operator recovery is separate.
 
 Consumers reach runtime through the typed facade, not product read models.
-Hosted construction is sealed to production and the private repository
-test kit; test registrations grant no supported auth/rebind override.
+Hosted construction is restricted to production and the private
+repository test kit; test registrations grant no supported auth/rebind override.
 Provider decoders enforce independent wire, event and retained-payload
 bounds without partial canonical acceptance. Responses counts terminal
 events; Chat counts wire comments. Neither capacity nor continuation
@@ -66,59 +66,45 @@ pending or executed effects, earlier history or hosted reconciliation.
 
 Construction canonicalizes root and absolute cwd and verifies containment.
 Tool arguments first become relative suffixes: absolute paths require the
-canonical root as a lexical prefix; parent/root/prefix components refuse.
-Check canonical resolution beneath the root, including the nearest existing
-write parent. Linux opens descriptor-relative beneath the root, refusing
-links; macOS walks no-follow components and rejects cross-device traversal.
-Lexical policy alone is not race-free. A linked parent is a pre-effect
-`SymlinkEscape`, not absent; a file parent is pre-effect
-`NotADirectory` ("a parent component is not a directory"). Process cwd
-rechecks parents and canonical containment, not later shell access.
+canonical root as a lexical prefix; parent, root and prefix components refuse.
+Every target, and for a write its nearest existing parent, must resolve
+canonically beneath the root; a symlink that resolves outside refuses as
+`SymlinkEscape`, and a file parent refuses as `NotADirectory`. Containment is
+checked before each operation and is not race-free against a concurrent
+same-user writer; shells are the wider boundary anyway (§2.2). Process cwd
+rechecks canonical containment, not later shell access.
 
-Read and mutation preflight accept only regular files via nonblocking
-checked opens; query roots may also be directories. Search context rereads
-use the same backend. Agent listing/search walks are bounded, counting
-ignored/unreadable/admin entries and excluding case-insensitive Git/JJ
-administration; no global or parent ignore authority. Edit batches preflight
-all entries and commit with content/absence comparisons. Refuse .git/.jj
-components for edit_files, not .plak. Case/Unicode entry aliases refuse
-before publication; replacement breaks hardlinks rather than editing
-shared inodes.
+Reads and mutations accept only regular files within size bounds; query roots
+may also be directories. Agent listing and search walks are bounded, follow no
+symlinks, count skipped entries and exclude case-insensitive Git/JJ
+administration; there is no global or parent ignore authority. Edit batches
+preflight all entries, compare content or absence before publishing, and write
+each file through a temporary file and atomic rename. Refuse `.git` and `.jj`
+components for edits, not `.plak`.
 
-Operator Files/Changes are narrower: saved-workspace only, no exceptions,
-absolute/traversing/bad UTF-8/NUL/admin requests or link traversal. Skip
-bad UTF-8 result names with a count. Protect the product home and resolved
-XDG Plak state in both overlap directions on the execution machine, even
-for local unrestricted roots; Changes also checks Git/common directories.
-An identical spelling on another machine confers nothing. Use bounded,
-cancelable work including workspace resolution; audit only validated
+Operator Files/Changes are narrower: saved-workspace only, refusing absolute,
+traversing, bad UTF-8, NUL or administrative requests and paths that resolve
+outside. Skip bad UTF-8 result names with a count. Protect the product home and
+resolved XDG Plak state in both overlap directions on the execution machine,
+even for local unrestricted roots. An identical spelling on another machine
+confers nothing. Use bounded, cancelable work; audit only validated
 session/node ids, never paths, content or tokens. Changes is a separate
 fixed-query executor (§2.6).
 
-**Job output.** Text read/search only, for the exact spelling issued to
-the same session and branch in this process. Other job-prefix paths
-refuse before I/O: issued by an earlier process or another agent and
-cannot be read with this tool. Never persist or reissue admission.
-Other spellings use ordinary containment. Both platforms open from the
-retained private jobs-root descriptor without links/blocking and recheck
-ownership, single-link regular kind and original inode per slice. Missing
-or evicted, linked, replaced and nonprivate errors remain typed.
-Stream bounded pages/lines; don't claim completeness past the bound,
-or report cut UTF-8 tails as invalid. Search matches across slices with
-bounded context/rows; invalid UTF-8 uses replacement, found NUL withdraws
-matches, and context-only NUL omits that row. No listing or edit identity.
+**Job output.** Text read/search only, for the exact spelling issued to the
+same session and branch in this process. Other job-prefix paths refuse before
+I/O. Never persist or reissue admission. Reads open the private jobs directory,
+require a private regular file and stop with a typed error if the file was
+evicted or replaced. Stream bounded pages and lines; don't claim completeness
+past the bound. Search uses replacement for invalid UTF-8 and withdraws matches
+in a file containing NUL.
 
-**Skills.** The user skill root existing at construction/attach is fixed;
-exact reopen needs the frozen listing or Skill tool, and fork/rebind
-keep source enablement. Remote reads use the runner's home/root, never
-host fallback. Project skills use ordinary paths and discovery rejects
-escaping roots and internal links. User reads require an absolute below-root
-path with no dot/parent components; check containment and regular-file
-kind before/after nonblocking no-follow opens. In-root links are allowed;
-the separate check/open is not race-free. Use normal bounds and fence each
-remote slice and page by identity/size/mtime; no partial changed page.
-Cancellation/Stop need not await a stalled peer. No search, list, write or
-write-authorizing observation; the listing advertises readable paths.
+**Skills.** The user skill root existing at construction or attach is fixed.
+Remote reads use the runner's home and root, never a host fallback. Project
+skills use ordinary paths, and discovery rejects roots or links that resolve
+outside. User skill reads require an absolute path below the root without dot
+or parent components, resolve canonically inside it and read a bounded regular
+file. Stop need not await a stalled peer. There is no search, list or write.
 
 ### 2.2 Shells are not constrained
 
@@ -150,8 +136,8 @@ and no future cleanup promise. Process-group cleanup is not containment.
 
 ### 2.3 What the containment descriptor says
 
-`Host` is the only execution class. Files use Linux descriptor containment
-or checked host policy on macOS; processes and network inherit executor
+`Host` is the only execution class. Files use canonical-path containment
+(§2.1) on every platform; processes and network inherit executor
 authority, including services. Validate against the runner's own OS tag
 and refuse unsupported tags or mismatched axes. Fakes declare simulated
 processes and denied network, not host authority. A descriptor is not an
@@ -173,40 +159,33 @@ outside the protection boundary.
 
 ### 2.6 plakd's own git steps
 
-Operator Changes is not the occupancy query executor or a supported
-operator execution seam. Use fixed read-only commands against a captured
-canonical repository; revalidate protected roots, repo metadata, HEAD,
-index, modes and worktree identity. No client path/argv/revision authority.
-Changing inputs conflict; internal overflow refuses, never presents clean.
-Encoded runner status and bounded client projection are independent; report
-omissions. Diff bounds every source including unmerged stages and binary
-output. Resolve canonical Git outside workspace/repo using absolute PATH.
-Require Git 2.44+ and successful empty-tree/no-lazy-fetch fixture probes;
-unsupported build or runner refuses. The disposable probe does not affect
-the caller's repo. Empty environment, sanitized PATH, and fixed read-only
-settings disable external config/hooks/diff, prompts/credentials, network,
-index refresh and submodules. Untracked entries are listed, not diffed.
-Noncolocated JJ is unsupported; colocated is labeled Git. Stream bounded
-pipes, kill on limit/cancel/drop, and never signal a reaped leader's group.
+Operator Changes is not the occupancy query executor or a supported operator
+execution seam. It runs fixed read-only `git status` and `git diff` against a
+captured canonical repository with no client path, argv or revision authority.
+Output is bounded at every source, including unmerged stages and binary
+diffs; overflow refuses rather than presenting clean, and omissions are
+reported. Resolve canonical Git outside the workspace using absolute PATH. Run
+with an empty environment, sanitized PATH and fixed settings that disable
+external config, hooks, external diff, prompts, credentials and submodule
+recursion. Untracked entries are listed, not diffed. Noncolocated JJ is
+unsupported; colocated is labeled Git. Stream bounded pipes, kill on limit,
+cancel or drop, and never signal a reaped leader's group. Repository content
+such as attribute files is data: the bounds, not attribute auditing, limit what
+a hostile repository can cost.
 
-Product Git mutations strip inherited relocation/config/identity controls,
-disable hooks, prompts and fsmonitor and use private operation scratch.
-Adopt disables external diff/textconv. Filter preflight checks common,
-configured, index, HEAD, candidate and tracked/nonignored worktree
-attributes before effects, including system/global attributes for their
-drivers. Refuse attr.tree, unreadable sources or exhausted bounds.
-Dirt/divergence checks effective worktree/index, not committed trees,
-and refuses repo drivers. Never recurse into submodules or ignored-only
-trees. Keep tree-scoped markers/pins until their recorded removal;
-automatic cleanup retains unadopted work, explicit discard relinquishes
-it. Recover unrecorded same-id copy/branch/registration before mint.
+Product Git mutations strip inherited relocation, config and identity controls,
+disable hooks, prompts and fsmonitor, disable external diff, and use private
+operation scratch. Never recurse into submodules or ignored-only trees. Keep
+tree-scoped markers and pins until their recorded removal; automatic cleanup
+retains unadopted work, explicit discard relinquishes it. Recover unrecorded
+same-id copy/branch/registration before mint.
 
 JJ workspace operations run the `jj` CLI under the same bounds (chapter 03
 §6.2): neutral Git environment, no user or repository JJ configuration,
 pager, fsmonitor or signing, private scratch and a process-group kill at the
-deadline. Provenance refs use Plak's own Git steps above.
-An unreadable object or an inconclusive ancestry query is a refusal, not
-evidence that an object or dependency is absent.
+deadline. Provenance refs use Plak's own Git steps above. An unreadable object
+or an inconclusive ancestry query is a refusal, not evidence that an object or
+dependency is absent.
 
 ### 2.7 Network destination policy
 
@@ -320,7 +299,7 @@ object's leg, under the same per-leg bounds; a channel that overruns
 them, or fails authentication, closes without affecting other channels.
 A Home saves a hosted pin only after such a channel proves the runner
 key, machine and protocol version and the runner admits the bound home. Only the
-actual L0 lease owner can mint authority, not anyone who knows the owner.
+line's actual store owner can mint authority, not anyone who knows the owner.
 Fence effects, controls, key answers/transfers and acknowledgements by
 exact holder/key instance. Durable runner owner floors precede acceptance.
 Same-UID processes and duplicated homes are outside that fence's protection.
@@ -444,7 +423,7 @@ Allow one stop at a time per connection; log its face and login.
 Never open dormant work just to stop it or seize another holder.
 Maintain residency and target through detach/successor until reply;
 unsettled runner termination is not stopped. CLI mutations go through
-the host if held; only proven absence permits lease-fenced offline
+the host if held; only proven absence permits store-owning offline
 fallback, not handshake failure or an uncertain reply.
 
 Bound connections, upgrades, frame bytes and outbound queues, dropping
@@ -560,26 +539,21 @@ opens provider key files or native custody; embedders can use library-local
 custody. Default subscription slots and named slots use distinct private XDG
 stores, shared across builds; no fallback into a default.
 
-Named subscription slots instead use
+Named subscription slots use
 `$XDG_STATE_HOME/plak/subscriptions/accounts/<claude|codex|grok>/<name>/`.
-The directory is the account's lifecycle identity; no registry or tombstone is
-added. Its `credential.json`, `login-host`, `compatibility/` and `catalog/` stay
-inside that private directory. The compatibility lock is the sole account writer
-exclusion and its parent is distinct from the credential-store directory:
-compatibility → credential-store directory → execution → record. No lifecycle
-lock or recursive compatibility acquisition is added; default paths and their
-shared compatibility serialization are unchanged.
+The directory is the account's lifecycle identity; its `credential.json`,
+`login-host`, `compatibility/` and `catalog/` stay inside it. **One process
+owns the store**: the gateway, or the CLI when it holds custody locally. It
+serializes every account write behind one in-process `Mutex` and publishes each
+record by writing a private temporary file, syncing it and renaming it
+atomically. There are no cross-process locks, holder records or inode checks.
 
-Explicit login creates a missing named directory before capturing pending
-authority. Abandoned creation cleanup checks the original directory device/inode,
-absence of a record/recovery operation, and unchanged owned consent under the
-compatibility lock. A later writer, pre-existing or recreated directory is not
-deleted. Removing a signed-out named slot uses the same authority, verifies its
-token-free state, renames it to a unique hidden trash sibling, syncs the parent,
-then deletes trash. Busy writers and credential-bearing slots refuse. Old pending
-writers verify their retained path authority and cannot publish after this rename.
-Bare defaults cannot be removed. Named credential slot tokens derive from the
-validated name, so copying a record between names refuses as foreign.
+Explicit login creates a missing named directory. Abandoned creation removes
+only a directory it created that still holds no record. Removing a signed-out
+named slot verifies its token-free state, renames it to a hidden trash
+sibling, syncs the parent and deletes the trash; credential-bearing slots
+refuse. Bare defaults cannot be removed. Named credential slot tokens derive
+from the validated name, so copying a record between names refuses as foreign.
 
 One login per machine is required; credential directories must not be copied
 across hosts.
@@ -604,36 +578,24 @@ verified owned regular no-follow opens; unsafe targets degrade logging.
 
 ### 3.2 Permissions are verified, not merely set
 
-Open explicit paths, no ambient search. Check owned private directories
-and owner-readable, owner-only single-link regular files before reading;
-verify the opened identity through retained no-follow handles. Subscription
-metadata retains file/parent identity, including at publication. Writes
-are private (0700 directories, 0600 files) and atomic; unsupported
-ownership, type, links, permissions or changed identity refuse. Use
-zeroizing secret buffers, without serialization, Debug or unbounded input.
+Open explicit paths, no ambient search. Check that directories are owned and
+private and that files are owner-only regular files before reading. Writes
+are private (0700 directories, 0600 files) and atomic by temporary-file
+rename; unsupported ownership, type or permissions refuse. Use zeroizing
+secret buffers, without serialization, Debug or unbounded input.
 
 ### 3.3 Refresh is claim-based and crash-safe
 
-Bounded sweeps remove only aged owned private staging files, not published
-names, following no links or data; exclusive publication can prove no
-writer instead of age. Sweep failure does not block publication.
-Inspect the current fence and Ready verdict together under shared lock;
-return no secret or dispatch authority. Inactive profiles cannot lease.
-Peer contention stays retryable local Busy, not unsafe storage or provider
-failure. Reread under fence; changed login selection forbids borrowing
-the new grant. Readers don't wait for the network round trip.
-
-Persist next-generation Unknown and mint a consuming exclusive claim
-before sending. Only a started claim reaches the wire. Proven unsent
-restores at a new generation; possible send stays Unknown without
-replay. Clean complete same-account Ready and matching generation/lock
-are required to finish. Generic CAS cannot clear quarantine. Unknown plus
-live execution lock reads refreshing; only unowned is quarantined.
-Admission may wait boundedly then refuse; stale/dropped owners never
-restore by fiat. SuperGrok's documented retryable unknown uses a new
-claim, not ambiguous POST replay; Codex/Claude require new login.
-MCP definite invalid_grant retires; ambiguity quarantines, and a new
-refresh token is committed in the claimed generation before reuse.
+Persist the next generation as `Unknown` before sending a refresh or revoke;
+only that persisted claim reaches the wire. Proven unsent restores Ready at a
+new generation; possible send stays `Unknown` without replay. Finishing
+requires a clean, complete, same-account Ready at the matching generation.
+Readers never wait for the network round trip and get no secret or dispatch
+authority from status. Inactive profiles cannot lease. A changed login
+selection forbids borrowing the new grant. SuperGrok's documented retryable
+unknown uses a new claim, not ambiguous POST replay; Codex and Claude require
+new login. MCP definite `invalid_grant` retires; ambiguity leaves `Unknown`,
+and a new refresh token is committed in the claimed generation before reuse.
 
 Versioned credential, profile/receipt and recovery formats are refused,
 not converted. Older unusable records can retire locally; login warns
@@ -692,25 +654,14 @@ A lost reply after possible admission
 is not proof of an unsent request and does not authorize a relay-client
 resend. The gateway follows no redirect (a 3xx is relayed unchanged) and
 never retries an upstream request. Reattachment reads only the exact
-admitted response, under both original binding and current caller
-checks (Section 2.11). It acquires no provider credentials; a generation
-refresh does not replace that admission. An idle upstream socket may be reused
-only for a marked inference row, after the same caller,
-scope, disable, pin and credential checks as on a fresh connection. The pool
-adds the exact logical origin, gateway protocol version, custody slot, account
-binding and credential generation to the transport's connection key. Inference
-credentials remain per-request headers, not TLS client credentials or a
-connection login. Built-in TLS does not resume across sockets; direct inference
-keys additionally bind the authenticated route, account and credential
-authority (chapter 01 §13.1). The gateway reserves its aggregate relay-buffer
-budget before reading incoming relay bodies (chapter 02, credential gateway). The upstream peer may associate prior traffic with a live
-connection, so a different authority or credential generation never uses
-that socket. Only a fully sent request and cleanly drained response can return
-a socket. On a protocol error before the reused socket's TLS stream accepts
-any request plaintext, the gateway may replace the socket once within the
-same exchange. A failed write may have emitted ciphertext, but the peer can
-have received at most an incomplete request prefix. A failure after the TLS
-stream accepts any request plaintext is not replaced (chapter 01 §13.1).
+admitted response, under both original binding and current caller checks
+(Section 2.11). It acquires no provider credentials; a generation refresh does
+not replace that admission. The gateway may reuse upstream inference
+connections only within one key of origin, gateway protocol version, custody
+slot, account and credential generation, so a different authority never uses
+another's socket. Inference credentials remain per-request headers. The
+gateway reserves its aggregate relay-buffer budget before reading incoming
+relay bodies (chapter 02, credential gateway).
 
 For `openai-compat`, the gateway latches the one exact POST URL its own
 configuration names and reports that pin's digest; a route requires the
@@ -731,10 +682,10 @@ to a provider, and the placeholder carries only the account reference and
 non-secret fence digests. The repository-only dial override that maps a
 pinned origin to a loopback fixture is absent from product builds.
 
-Generation lookups expose no bearer. Built-in bearer resolution requires
-the integration's unforgeable concrete request and matching provider,
-origin, reference, source authority and admitted generation. The
-supported facade exposes no raw-text accessor or such constructor.
+Generation lookups expose no bearer. Built-in bearer resolution requires the
+integration's concrete request type, which only crate-internal code can
+build, and a matching provider, origin, reference, source authority and
+admitted generation. The supported facade exposes no raw-text accessor.
 Copying identical key bytes between slots does not merge authority.
 
 ### 3.5 Credentials never reach a prompt or a hook
@@ -776,7 +727,7 @@ paste-back (no listener; fallback only before displaying a device code).
 Validate scope alphabet before rendering remedy text; never echo
 arbitrary scopes or raw server text. Login-required/under-scoped calls
 refuse and name operator login. Remote logout verifies before effects;
-possible dispatched revocation failure quarantines, unsent restores.
+possible dispatched revocation failure stays Unknown, unsent restores.
 Unavailable revocation, explicit local logout or changed binding may
 retire locally without sending old secrets; say the grant may remain.
 Imported direct API state keeps its exact credential binding; no silent
@@ -786,18 +737,20 @@ credential replacement or replay.
 
 ### 4.1 One effect, one operation
 
-Persist intent and one exact claimed operation before dispatch. Claims
-are non-cloneable, internal, fence-bound; no public journal mutation.
-Uncertainty requires reconciliation, not replay or invented outcome.
-Approval is exact request/policy/environment/operation-bound. Tree seal
-and adoption also require scoped evidence, not log-based inference.
+Commit a started row for each mutating tool invocation before dispatch.
+A crash between that row and its result leaves the invocation interrupted:
+it may have acted, the model and operator are told so, and nothing replays
+it (chapter 01 §5.5). Approval is exact request/policy/environment/operation
+bound. Tree seal and adoption also require scoped evidence, not log-based
+inference.
 
 ### 4.2 Observations are not authority
 
-One authoritative terminal result and immutable checkpoint under exact
-lease/commit fences. SHM, logs, events, telemetry, display and provider
-attribution are not semantic recovery or approval. Verify version,
-line/head, content and exact binding on open; refusal writes nothing.
+One authoritative terminal result per turn, committed by the store's single
+writer: the `Line` Durable Object or the one native process that owns the
+SQLite file. SHM, logs, events, telemetry, display and provider attribution
+are not recovery or approval authority. Verify version, line/head and content
+on open; refusal writes nothing.
 Product extensions, product read models and queue views grant no runtime
 mutation. Restored queues pause; live dequeue is atomic/serial.
 Imported conversation is new construction, not runtime recovery or
@@ -818,8 +771,7 @@ unaffected rather than being upgraded or guessed from its name. Differential
 upgrade refusal is described in chapter 02 §4.5. Shell filesystem observations
 are not persisted as machine-specific executor identity inputs (chapter 01 §5).
 Within one runtime enrollment, each spawn revalidates the same canonical target,
-device/inode, regular-file kind and executable mode. Replacement or alias
-retarget refuses until a new runtime re-enrolls it. Existing exact route/auth
+regular-file kind and executable mode. Existing exact route/auth
 checks do not change.
 
 Expose prior provider provenance only from durable evidence joined to
@@ -1013,19 +965,12 @@ can disclose data via public URLs; no private-network guarantee applies
 to operator-configured MCP metadata URLs. Model results and tool output
 can carry sensitive data beyond the redactor's known patterns.
 
-### Lease-time trust boundary
+### Store ownership trust boundary
 
-Take the store's synchronous coherent, nonregressing lease time at
-actual admission, after waits, under lease gate. Match fixed boot/scope;
-deadline equality, changed domain or clock failure refuse. Do not move
-open handles across clock namespaces, refresh a receipt's TTL or use
-observation time. Boot change requires explicit open and never revives
-old grants. Provider start consumption/first poll, tool executor entry
-after permits and evaluator source start are separate fenced boundaries.
-Already admitted work remains owned/joined after expiry; evidence grants
-no fresh start. Same-owner revival needs exactly the active lease, same
-last fence, same host claim/clock and no intervening acquire or reopen.
-Power loss retires the grant on new boot.
+A session store has one writer by construction. A second native process
+opening an owned SQLite store receives typed `Busy`; it never takes over.
+Same-UID processes that bypass the store's lock, duplicated homes and copied
+store files are outside the protection boundary.
 
 Credential clocks use system time in supported builds, not review dates.
 Test clock seams are absent from default, release and maintainer and

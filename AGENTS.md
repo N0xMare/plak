@@ -94,14 +94,20 @@ are not prerequisites or authority for current behavior.
   formats; additive in-place store revisions remain supported. Running host
   upgrades are same-key; migrate across keys offline at declared format cuts.
 - Settled invariants: a single-owner driver with one terminal result per
-  admitted root turn, single-agent L0, exact-URL auth without fallback across
-  routes, and single-dispatch paid compaction. Amend the owning rule if it
-  changes; do not re-litigate these invariants in another change.
+  admitted root turn, single-agent L0, a single-writer append-only session
+  store, turn-boundary crash recovery that never replays a mutating tool,
+  exact-URL auth without fallback across routes, single-dispatch paid
+  compaction, wire protocol 14, and the three-way trust split: Cloudflare
+  Durable Objects hold no secrets, the gateway holds credentials, the runner
+  holds the workspace. Amend the owning rule if it changes; do not
+  re-litigate these invariants in another change.
 - Choose the simplest implementation that meets the architecture. Grow from
   a working end-to-end path; never trade it for unfinished work. Prefer
   existing libraries and avoid speculative abstractions or configuration.
-- Keep visibility narrow. Parsing and presentation stay at the product
-  boundary; provider names stay out of `plakous-model` and `plakous-agent`.
+- Keep visibility narrow with ordinary `pub`/`pub(crate)` and validated
+  constructors where invariants matter, not sealed capability tokens,
+  authority digests or negative compile-fail crates. Parsing and presentation
+  stay at the product boundary; provider names stay out of `plakous-model` and `plakous-agent`.
   Prefer explicit data flow, small modules, early returns, enums for distinct
   states, and typed errors with sources.
 - Test meaningful behavior and failure modes deterministically. Use offline
