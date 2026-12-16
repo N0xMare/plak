@@ -117,20 +117,6 @@ pub struct WorkflowRequest {
 }
 
 impl WorkflowRequest {
-    /// The successor's stable product identity, derived from this intent.
-    #[must_use]
-    pub fn successor_product_id(&self) -> String {
-        let digest = crate::hosted::sessions::digest_parts(&["plak:successor", &self.operation_id]);
-        format!(
-            "{}-{}-{}-{}-{}",
-            &digest[..8],
-            &digest[8..12],
-            &digest[12..16],
-            &digest[16..20],
-            &digest[20..32]
-        )
-    }
-
     /// The permanent content binding retained after a request is withdrawn.
     #[must_use]
     pub fn binding_digest(&self, session_id: &str) -> String {
@@ -143,35 +129,6 @@ impl WorkflowRequest {
             reason.unwrap_or(""),
             selection.as_deref().unwrap_or(""),
         ])
-    }
-
-    /// The one notice for a request withdrawn without an admission fact.
-    #[must_use]
-    pub const fn withdrawal_note(&self) -> &'static str {
-        match self.kind {
-            SessionWorkflowKind::Compact(_) => {
-                "compaction did not start; request compaction again explicitly"
-            }
-            SessionWorkflowKind::Fork => "fork did not start; request a fork again explicitly",
-            SessionWorkflowKind::Rebind(_) => "model change did not start; choose the model again",
-            SessionWorkflowKind::Switch(_) => "profile switch did not start; choose it again",
-            SessionWorkflowKind::New => {
-                "new session did not start; request a new session again explicitly"
-            }
-        }
-    }
-
-    /// The semantic repair for a definitely unstarted workflow.
-    #[must_use]
-    pub const fn withdrawal_remedy(&self) -> plakd_wire_types::notice_remedy::NoticeRemedy {
-        use plakd_wire_types::notice_remedy::NoticeRemedy;
-        match self.kind {
-            SessionWorkflowKind::Compact(_) => NoticeRemedy::RetryCompaction {},
-            SessionWorkflowKind::Fork => NoticeRemedy::RetryFork {},
-            SessionWorkflowKind::Rebind(_) => NoticeRemedy::Rebind {},
-            SessionWorkflowKind::Switch(_) => NoticeRemedy::ChooseProfile {},
-            SessionWorkflowKind::New => NoticeRemedy::StartFresh {},
-        }
     }
 
     /// The compaction reason, for a compact request.
@@ -528,30 +485,6 @@ impl ProductIntents {
             })
             .max_by_key(|(decision, _)| (decision.value.round, decision.anchor, decision.ordinal))
             .map(|(_, command)| command)
-    }
-
-    /// The (anchor, ordinal) of every host intent: what the next host
-    /// intent at an anchor is ordered after.
-    pub fn host_intent_positions(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
-        let position = |anchor: u64, ordinal: u32| (anchor, ordinal);
-        self.wake_suppressions
-            .iter()
-            .map(move |intent| position(intent.anchor, intent.ordinal))
-            .chain(
-                self.pause_causes
-                    .iter()
-                    .map(move |intent| position(intent.anchor, intent.ordinal)),
-            )
-            .chain(
-                self.root_interrupts
-                    .iter()
-                    .map(move |intent| position(intent.anchor, intent.ordinal)),
-            )
-            .chain(
-                self.root_continuations
-                    .iter()
-                    .map(move |intent| position(intent.anchor, intent.ordinal)),
-            )
     }
 
     /// Whether retention consumed a submission whose facts are no longer

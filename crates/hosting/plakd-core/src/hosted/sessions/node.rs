@@ -75,20 +75,6 @@ pub struct RootProfile {
 }
 
 impl RootProfile {
-    /// The profile a tree genesis freezes from `roster`: its root template
-    /// and its working set.
-    #[must_use]
-    pub fn from_roster(roster: &crate::orchestration::epoch::RosterInput) -> Self {
-        Self {
-            root_template: roster.root.template.clone(),
-            working_set: roster
-                .working_set
-                .iter()
-                .map(|name| name.as_str().to_owned())
-                .collect(),
-        }
-    }
-
     /// The stored encoding.
     ///
     /// # Errors

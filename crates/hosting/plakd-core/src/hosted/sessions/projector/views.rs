@@ -377,18 +377,6 @@ impl SessionViewState {
         self.directory_attention.get_or_insert_with(Box::default)
     }
 
-    /// Distinguishes a deliberately empty imported window from actual later pruning.
-    pub fn observe_retained_from(&mut self, retained_from: u64) {
-        if self
-            .imported_through
-            .is_some_and(|cut| retained_from <= cut.saturating_add(1))
-        {
-            return;
-        }
-        if retained_from > 1 {
-            self.retained_from = Some(retained_from);
-        }
-    }
     /// Settles historical intents without inventing feed facts.
     pub fn consume_before_retention(&mut self, intents: &ProductIntents) {
         for submission in &intents.submissions {

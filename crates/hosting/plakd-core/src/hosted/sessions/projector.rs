@@ -6,16 +6,11 @@
 //! page and returns the writes the store commits under the cursor CAS.
 
 mod intents;
-mod join;
 mod project;
 mod reads;
 mod view_writes;
 mod views;
 pub use view_writes::{Successor, ViewWrites};
-
-#[cfg(test)]
-#[path = "projector/read_fault_tests.rs"]
-pub(crate) mod read_fault;
 
 #[cfg(test)]
 mod tests;
@@ -27,17 +22,13 @@ pub use intents::{
     RootInterruptCause, RootLossIntent, RootStopAnchor, Submission, SubmissionKind,
     WorkflowRequest,
 };
-pub use join::{
-    ProductTreeJoin, pending_command_ids, pending_workflow_operation_ids, workflow_withdrawals,
-};
 pub use project::{
     NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, ProjectedTurnUsage, Projection,
     apply_nested, project, rebuild_behind_retention,
 };
 pub use reads::{
     CallRead, CallTarget, JobEnd, ProjectorReads, ReadActor, ReadCache, ReadItem, ReadPart,
-    ReadRequest, ReadValue, ResultRead, TerminalRead, load_reads, plan_reads, read_item,
-    record_checkpoint,
+    ReadRequest, ReadValue, ResultRead, TerminalRead, load_reads, plan_reads, record_checkpoint,
 };
 pub use views::{
     Anchored, CallView, Counters, Delivery, DirectoryAttention, Lane, LastRootOutcome,
@@ -61,28 +52,6 @@ pub(crate) fn compaction_call_id(workflow_id: &[u8]) -> String {
         "compaction-{}",
         plakous::model::hex_lower(&workflow_id[..8.min(workflow_id.len())])
     )
-}
-
-/// What a projector transaction did.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProjectionCommit {
-    /// The writes and the cursor committed.
-    Applied,
-    /// Another applier moved the cursor first; nothing was written.
-    CursorMoved,
-}
-
-/// What a child projection transaction did.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ChildProjectionCommit {
-    /// The writes and the cursor committed.
-    Applied,
-    /// Another applier moved the cursor or the selection changed; nothing
-    /// was written.
-    CursorMoved,
-    /// The fold holds an open turn its settled or retired node has ended;
-    /// nothing was written and the fold is served unsaved.
-    Withheld,
 }
 
 /// Why a projector run failed.
@@ -143,10 +112,7 @@ pub async fn run(
             });
         }
         let requests = plan_reads(record);
-        let session = record.header().session_id;
-        #[cfg(test)]
-        let session = read_fault::session_for_read(session, views.cursor, !requests.is_empty());
-        load_reads(sessions, session, requests, &mut cache)
+        load_reads(sessions, record.header().session_id, requests, &mut cache)
             .await
             .map_err(RunError::Read)?;
     }

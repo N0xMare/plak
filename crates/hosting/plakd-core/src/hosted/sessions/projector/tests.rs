@@ -247,6 +247,63 @@ impl Feed {
             Some(items),
         )
     }
+
+    /// One commit appending `items`, whose results answer `results`.
+    fn append(
+        &mut self,
+        turn_id: Option<TurnId>,
+        segment: HistorySegmentKind,
+        items: Vec<ReadItem>,
+        results: Vec<(CallId, CallRead)>,
+    ) {
+        let tool_results = results.iter().map(|(call, _)| *call).collect();
+        let (fact, items) = self.history(turn_id, segment, items, tool_results);
+        self.advance(
+            vec![fact],
+            Reads {
+                items: vec![(0, items)],
+                calls: results
+                    .into_iter()
+                    .map(|(call, read)| (CallTarget::Call(call), read))
+                    .collect(),
+                ..Reads::default()
+            },
+        );
+    }
+
+    /// One commit accepting root command `command_id` with its prompt.
+    fn begin_turn(
+        &mut self,
+        turn_id: TurnId,
+        command_id: &str,
+        sequence: u64,
+        origin: TurnOrigin,
+        text: &str,
+    ) {
+        let (prompt, items) = self.history(
+            Some(turn_id),
+            HistorySegmentKind::Conversation,
+            vec![text_item(ReadActor::User, text)],
+            Vec::new(),
+        );
+        self.advance(
+            vec![root_accepted(command_id, turn_id, sequence, origin), prompt],
+            Reads {
+                items: vec![(1, items)],
+                ..Reads::default()
+            },
+        );
+    }
+}
+
+fn root_accepted(command_id: &str, turn_id: TurnId, sequence: u64, origin: TurnOrigin) -> FeedFact {
+    FeedFact::CommandAccepted {
+        command_id: CommandId::new(command_id).unwrap(),
+        kind: FeedCommandKind::Root { origin },
+        turn_id: Some(turn_id),
+        sequence,
+        operation_id: None,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -287,6 +344,74 @@ fn text_item(actor: ReadActor, text: &str) -> ReadItem {
         harness_authored: false,
         parts: vec![ReadPart::Text(text.to_owned())],
     }
+}
+
+fn assistant_item(parts: Vec<ReadPart>) -> ReadItem {
+    ReadItem {
+        actor: ReadActor::Assistant,
+        harness_authored: false,
+        parts,
+    }
+}
+
+const LS_ARGUMENTS: &str = r#"{"command":"ls -la"}"#;
+
+/// The scripted `bash` call's read, with its result once committed.
+fn bash_read(arguments: Option<&str>, result: Option<(bool, &str)>) -> CallRead {
+    CallRead::Tool {
+        canonical: "process_session_start".to_owned(),
+        exposed: "bash".to_owned(),
+        arguments: arguments.map(str::to_owned),
+        result: result.map(|(succeeded, text)| ResultRead {
+            succeeded,
+            text: text.to_owned(),
+        }),
+    }
+}
+
+/// The scripted `bash` call's block in its response.
+fn bash_call_part(call: CallId) -> ReadPart {
+    ReadPart::Call {
+        call_id: call.to_string(),
+        canonical: "process_session_start".to_owned(),
+        exposed: "bash".to_owned(),
+        arguments: Some(LS_ARGUMENTS.to_owned()),
+        parent_call_id: None,
+        cell_id: None,
+        subject: None,
+    }
+}
+
+/// An operator-prompted root turn with `tools` direct calls.
+const fn prompt(tools: u8, end: End) -> Step {
+    Step::Turn {
+        host_wake: false,
+        submitted: true,
+        tools,
+        nested_duplicate: false,
+        steer: false,
+        end,
+    }
+}
+
+/// Recomputes the stored row bytes after a test edits rows directly.
+fn recount_row_bytes(views: &mut SessionViews) {
+    views.state.row_bytes = views
+        .rows
+        .values()
+        .map(|row| plakd_wire_types::views::presentation::row_bytes(row) as u64)
+        .sum();
+}
+
+/// Fills the transcript line bound with retained rows at `anchor`.
+fn fill_to_bound(views: &mut SessionViews, anchor: u64) {
+    for ordinal in 0..crate::hosted::sessions::MAX_TRANSCRIPT_LINES {
+        views.rows.insert(
+            RowKey::new(anchor, Lane::Runtime, u32::try_from(ordinal).unwrap()),
+            TranscriptRow::assistant("retained output"),
+        );
+    }
+    recount_row_bytes(views);
 }
 
 fn effect(
@@ -418,37 +543,44 @@ fn apply_step(feed: &mut Feed, step: &Step) {
             );
         }
         Step::Process { terminal } => {
-            let operation_id = feed.fresh();
-            let fact = |state| FeedFact::OperationAdvanced {
-                operation_id,
-                turn_id: None,
-                kind: FeedOperationKind::ProcessSession {
-                    job_number: Some(7),
-                },
-                state,
-            };
-            feed.advance(vec![fact(FeedOperationState::Dispatched)], Reads::default());
-            if terminal {
-                feed.advance(
-                    vec![fact(FeedOperationState::Completed)],
-                    Reads {
-                        calls: vec![(
-                            CallTarget::Operation(operation_id),
-                            CallRead::Job {
-                                number: Some(7),
-                                command: Some("echo done".to_owned()),
-                                end: Some(JobEnd {
-                                    stopped: false,
-                                    exit_code: Some(0),
-                                }),
-                            },
-                        )],
-                        ..Reads::default()
-                    },
-                );
-            }
+            process_session(feed, terminal.then_some("echo done"));
         }
     }
+}
+
+/// A process session job 7 dispatched, and when `command` is named, exited
+/// with code 0 running it.
+fn process_session(feed: &mut Feed, command: Option<&str>) {
+    let operation_id = feed.fresh();
+    let fact = |state| FeedFact::OperationAdvanced {
+        operation_id,
+        turn_id: None,
+        kind: FeedOperationKind::ProcessSession {
+            job_number: Some(7),
+        },
+        state,
+    };
+    feed.advance(vec![fact(FeedOperationState::Dispatched)], Reads::default());
+    let Some(command) = command else {
+        return;
+    };
+    feed.advance(
+        vec![fact(FeedOperationState::Completed)],
+        Reads {
+            calls: vec![(
+                CallTarget::Operation(operation_id),
+                CallRead::Job {
+                    number: Some(7),
+                    command: Some(command.to_owned()),
+                    end: Some(JobEnd {
+                        stopped: false,
+                        exit_code: Some(0),
+                    }),
+                },
+            )],
+            ..Reads::default()
+        },
+    );
 }
 
 #[allow(clippy::fn_params_excessive_bools, reason = "one scripted turn")]
@@ -475,34 +607,12 @@ fn turn(
             submitted_at_ms: 40 + n,
         });
     }
-    let (prompt, prompt_items) = feed.history(
-        Some(turn_id),
-        HistorySegmentKind::Conversation,
-        vec![text_item(ReadActor::User, &format!("prompt {n}"))],
-        Vec::new(),
-    );
-    feed.advance(
-        vec![
-            FeedFact::CommandAccepted {
-                command_id: CommandId::new(command_id.clone()).unwrap(),
-                kind: FeedCommandKind::Root {
-                    origin: if host_wake {
-                        TurnOrigin::HostWake
-                    } else {
-                        TurnOrigin::UserPrompt
-                    },
-                },
-                turn_id: Some(turn_id),
-                sequence: n,
-                operation_id: None,
-            },
-            prompt,
-        ],
-        Reads {
-            items: vec![(1, prompt_items)],
-            ..Reads::default()
-        },
-    );
+    let origin = if host_wake {
+        TurnOrigin::HostWake
+    } else {
+        TurnOrigin::UserPrompt
+    };
+    feed.begin_turn(turn_id, &command_id, n, origin, &format!("prompt {n}"));
     let calls: Vec<(u64, CallId)> = (0..tools)
         .map(|_| {
             let call = feed.fresh();
@@ -515,33 +625,16 @@ fn turn(
     ];
     let mut reads = Reads::default();
     for (operation, call) in &calls {
-        parts.push(ReadPart::Call {
-            call_id: call.to_string(),
-            canonical: "process_session_start".to_owned(),
-            exposed: "bash".to_owned(),
-            arguments: Some(r#"{"command":"ls -la"}"#.to_owned()),
-            parent_call_id: None,
-            cell_id: None,
-            subject: None,
-        });
+        parts.push(bash_call_part(*call));
         reads.calls.push((
             CallTarget::Operation(*operation),
-            CallRead::Tool {
-                canonical: "process_session_start".to_owned(),
-                exposed: "bash".to_owned(),
-                arguments: Some(r#"{"command":"ls -la"}"#.to_owned()),
-                result: None,
-            },
+            bash_read(Some(LS_ARGUMENTS), None),
         ));
     }
     let (response, response_items) = feed.history(
         Some(turn_id),
         HistorySegmentKind::Conversation,
-        vec![ReadItem {
-            actor: ReadActor::Assistant,
-            harness_authored: false,
-            parts,
-        }],
+        vec![assistant_item(parts)],
         Vec::new(),
     );
     reads.items.push((0, response_items));
@@ -559,12 +652,12 @@ fn turn(
     // effect, under one call id.
     let nested = nested_duplicate.then(|| {
         let call: CallId = id(feed.fresh());
-        let cell_operation = feed.fresh();
-        let edge = feed.fresh();
-        let execution = feed.fresh();
-        (call, cell_operation, edge, execution)
+        (call, feed.fresh(), feed.fresh(), feed.fresh())
     });
-    if let Some((call, cell_operation, edge, execution)) = nested {
+    let nested_effects = |state, facts: &mut Vec<FeedFact>, reads: &mut Reads| {
+        let Some((call, cell_operation, edge, execution)) = nested else {
+            return;
+        };
         let lineage = FeedCallerLineage::LocalProgrammatic {
             evaluation_operation_id: cell_operation,
             parent_call_id: None,
@@ -573,13 +666,7 @@ fn turn(
             depth: 1,
         };
         for operation in [edge, execution] {
-            facts.push(effect(
-                operation,
-                turn_id,
-                call,
-                lineage.clone(),
-                FeedOperationState::Dispatched,
-            ));
+            facts.push(effect(operation, turn_id, call, lineage.clone(), state));
             reads.calls.push((
                 CallTarget::Operation(operation),
                 CallRead::Nested {
@@ -588,7 +675,8 @@ fn turn(
                 },
             ));
         }
-    }
+    };
+    nested_effects(FeedOperationState::Dispatched, &mut facts, &mut reads);
     feed.advance(facts, reads);
     if steer {
         let operation = feed.fresh();
@@ -603,10 +691,9 @@ fn turn(
             Reads::default(),
         );
     }
-    let finishes_tools = matches!(end, End::Completed | End::Failed);
     let mut reads = Reads::default();
     let mut facts = Vec::new();
-    if finishes_tools && !calls.is_empty() {
+    if matches!(end, End::Completed | End::Failed) && !calls.is_empty() {
         let (results, items) = feed.history(
             Some(turn_id),
             HistorySegmentKind::ToolExchange,
@@ -620,15 +707,8 @@ fn turn(
         facts.push(results);
         reads.items.push((0, items));
         for (index, (operation, call)) in calls.iter().enumerate() {
-            let tool = CallRead::Tool {
-                canonical: "process_session_start".to_owned(),
-                exposed: "bash".to_owned(),
-                arguments: Some(r#"{"command":"ls -la"}"#.to_owned()),
-                result: Some(ResultRead {
-                    succeeded: index % 2 == 0,
-                    text: format!("output {index}"),
-                }),
-            };
+            let output = format!("output {index}");
+            let tool = bash_read(Some(LS_ARGUMENTS), Some((index % 2 == 0, &output)));
             reads.calls.push((CallTarget::Call(*call), tool.clone()));
             reads.calls.push((CallTarget::Operation(*operation), tool));
             facts.push(effect(
@@ -640,94 +720,68 @@ fn turn(
             ));
         }
     }
-    if let Some((call, cell_operation, edge, execution)) = nested {
-        let lineage = FeedCallerLineage::LocalProgrammatic {
-            evaluation_operation_id: cell_operation,
-            parent_call_id: None,
-            cell_id: "cell-1".to_owned(),
-            request_sequence: 1,
-            depth: 1,
-        };
-        for operation in [edge, execution] {
-            facts.push(effect(
-                operation,
-                turn_id,
-                call,
-                lineage.clone(),
-                FeedOperationState::Completed,
-            ));
-            reads.calls.push((
-                CallTarget::Operation(operation),
-                CallRead::Nested {
-                    name: "read_file".to_owned(),
-                    arguments: Some(r#"{"path":"a.rs"}"#.to_owned()),
-                },
-            ));
-        }
-    }
+    nested_effects(FeedOperationState::Completed, &mut facts, &mut reads);
     if matches!(end, End::Completed) {
+        let mut answers = vec![(
+            HistorySegmentKind::Conversation,
+            ReadActor::Assistant,
+            format!("done {n}"),
+        )];
         if steer {
-            let (applied, items) = feed.history(
-                Some(turn_id),
+            let steer = (
                 HistorySegmentKind::Steering,
-                vec![text_item(ReadActor::User, &format!("steer {n}"))],
+                ReadActor::User,
+                format!("steer {n}"),
+            );
+            answers.insert(0, steer);
+        }
+        for (segment, actor, text) in answers {
+            let (fact, items) = feed.history(
+                Some(turn_id),
+                segment,
+                vec![text_item(actor, &text)],
                 Vec::new(),
             );
             reads.items.push((facts.len(), items));
-            facts.push(applied);
+            facts.push(fact);
         }
-        let (answer, items) = feed.history(
-            Some(turn_id),
-            HistorySegmentKind::Conversation,
-            vec![text_item(ReadActor::Assistant, &format!("done {n}"))],
-            Vec::new(),
-        );
-        reads.items.push((facts.len(), items));
-        facts.push(answer);
     }
+    let failed = |reads: &mut Reads, text: String, model_kind, context| {
+        reads.terminals.push((turn_id, TerminalRead::Failed(text)));
+        FeedTurnOutcome::Failed {
+            kind: AgentErrorKind::Model,
+            model_kind,
+            context,
+        }
+    };
     let outcome = match end {
         End::Completed => FeedTurnOutcome::Completed {
             finish: FinishReason::Stop,
         },
-        End::Failed => {
-            reads.terminals.push((
-                turn_id,
-                TerminalRead::Failed(format!("agent turn failed: boom {n}")),
-            ));
-            FeedTurnOutcome::Failed {
-                kind: AgentErrorKind::Model,
-                model_kind: None,
-                context: None,
-            }
-        }
-        End::QuotaExceeded => {
-            reads.terminals.push((
-                turn_id,
-                TerminalRead::Failed(format!("agent turn failed: weekly limit {n}")),
-            ));
-            FeedTurnOutcome::Failed {
-                kind: AgentErrorKind::Model,
-                model_kind: Some(plakous::model::ModelErrorKind::QuotaExceeded),
-                context: None,
-            }
-        }
-        End::ContextCapacity => {
-            reads.terminals.push((
-                turn_id,
-                TerminalRead::Failed("context capacity exceeded".to_owned()),
-            ));
-            FeedTurnOutcome::Failed {
-                kind: AgentErrorKind::Model,
-                model_kind: None,
-                context: Some(
-                    serde_json::from_value(serde_json::json!({
-                        "withheld": false,
-                        "remedy": "compact",
-                    }))
-                    .unwrap(),
-                ),
-            }
-        }
+        End::Failed => failed(
+            &mut reads,
+            format!("agent turn failed: boom {n}"),
+            None,
+            None,
+        ),
+        End::QuotaExceeded => failed(
+            &mut reads,
+            format!("agent turn failed: weekly limit {n}"),
+            Some(plakous::model::ModelErrorKind::QuotaExceeded),
+            None,
+        ),
+        End::ContextCapacity => failed(
+            &mut reads,
+            "context capacity exceeded".to_owned(),
+            None,
+            Some(
+                serde_json::from_value(serde_json::json!({
+                    "withheld": false,
+                    "remedy": "compact",
+                }))
+                .unwrap(),
+            ),
+        ),
         End::Interrupted => FeedTurnOutcome::Cancelled {
             cause: FeedCancelCause::Requested,
         },
@@ -796,68 +850,45 @@ fn project_all(feed: &Feed) -> Projection {
     .unwrap()
 }
 
+/// Terminal usage is fact-derived: a rebuild reports each terminal's usage
+/// identically, a replay reports none, and the session ledger sums every
+/// terminal once, keeping a partial cost partial.
 #[test]
-fn terminal_usage_is_fact_derived_and_identical_on_rebuild_not_replay() {
+fn terminal_usage_is_fact_derived_and_the_ledger_sums_it_once() {
     let mut feed = Feed::new();
-    let usage = TurnUsage::new(plakous::model::Usage::new(123, 45, 6, 7, 8), 2, 1, 0).unwrap();
-    feed.advance(
-        vec![FeedFact::TurnTerminal {
-            turn_id: id(91),
-            command_id: CommandId::new("usage-root").unwrap(),
-            outcome: FeedTurnOutcome::Cancelled {
-                cause: FeedCancelCause::Abandoned {
-                    claim: AbandonedTurnClaim::ModelRequest,
-                    cause: AbandonmentCause::ProcessLost,
-                    model_round_completed: false,
-                    tool_round_completed: false,
-                },
-            },
-            closed_exchange: false,
-            steering_settled_unapplied: false,
-            usage,
-        }],
-        Reads::default(),
-    );
-    let live = project_all(&feed);
-    assert_eq!(live.terminal_usages.len(), 1);
-    assert_eq!(live.terminal_usages[0].usage, usage);
-    assert_eq!(live.terminal_usages[0].turn_id, id(91));
-    assert_eq!(live.terminal_usages[0].committed_at_ms, 2_000);
-    assert_eq!(project_all(&feed).terminal_usages, live.terminal_usages);
-    let replay = project(
-        live.views.clone(),
-        &feed.intents,
-        &feed.records,
-        &feed.reads,
-    )
-    .unwrap();
-    assert_eq!(replay.terminal_usages, [] as [ProjectedTurnUsage; 0]);
-}
-
-#[test]
-fn a_session_ledger_sums_its_terminals_once_and_keeps_a_partial_cost_partial() {
-    let mut feed = Feed::new();
-    let terminal = |turn: u64, usage: TurnUsage| FeedFact::TurnTerminal {
+    let terminal = |turn: u64, outcome, usage: TurnUsage| FeedFact::TurnTerminal {
         turn_id: id(turn),
         command_id: CommandId::new(format!("usage-{turn}")).unwrap(),
-        outcome: FeedTurnOutcome::Completed {
-            finish: FinishReason::Stop,
-        },
+        outcome,
         closed_exchange: false,
         steering_settled_unapplied: false,
         usage,
     };
+    let abandoned = FeedTurnOutcome::Cancelled {
+        cause: FeedCancelCause::Abandoned {
+            claim: AbandonedTurnClaim::ModelRequest,
+            cause: AbandonmentCause::ProcessLost,
+            model_round_completed: false,
+            tool_round_completed: false,
+        },
+    };
+    let completed = FeedTurnOutcome::Completed {
+        finish: FinishReason::Stop,
+    };
     let priced = plakous::model::Usage::new(1_000, 200, 50, 400, 30).with_cost_micros(Some(2_500));
-    feed.advance(
-        vec![terminal(91, TurnUsage::new(priced, 3, 3, 1).unwrap())],
-        Reads::default(),
-    );
-    let unpriced = plakous::model::Usage::new(10, 2, 0, 0, 0);
-    feed.advance(
-        vec![terminal(92, TurnUsage::new(unpriced, 2, 1, 0).unwrap())],
-        Reads::default(),
-    );
+    let priced = TurnUsage::new(priced, 3, 3, 1).unwrap();
+    let unpriced = TurnUsage::new(plakous::model::Usage::new(10, 2, 0, 0, 0), 2, 1, 0).unwrap();
+    feed.advance(vec![terminal(91, abandoned, priced)], Reads::default());
+    feed.advance(vec![terminal(92, completed, unpriced)], Reads::default());
     let live = project_all(&feed);
+    assert_eq!(
+        live.terminal_usages
+            .iter()
+            .map(|usage| (usage.turn_id, usage.committed_at_ms, usage.usage))
+            .collect::<Vec<_>>(),
+        [(id(91), 2_000, priced), (id(92), 3_000, unpriced)]
+    );
+    assert_eq!(project_all(&feed).terminal_usages, live.terminal_usages);
     assert_eq!(
         live.views.state.usage,
         SessionUsage {
@@ -879,6 +910,7 @@ fn a_session_ledger_sums_its_terminals_once_and_keeps_a_partial_cost_partial() {
         &feed.reads,
     )
     .unwrap();
+    assert_eq!(replay.terminal_usages, [] as [ProjectedTurnUsage; 0]);
     assert_eq!(replay.views.state.usage, live.views.state.usage);
 }
 
@@ -940,6 +972,10 @@ fn apply_keyed<K: Clone + Ord, V: Clone>(stored: &mut BTreeMap<K, V>, changes: &
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
+    /// Any scripted feed projects the same views and stored rows at every
+    /// paging and replay, a replay of the whole feed writes nothing, every
+    /// call id has one row counted once, and every stored row is a fixed
+    /// point of the row bound.
     #[test]
     fn rebuild_from_empty_equals_every_paging_and_replay(
         steps in prop::collection::vec(step(), 1..7),
@@ -955,41 +991,20 @@ proptest! {
         let (single, single_stored) = project_paged(&feed, &[1], 0);
         prop_assert_eq!(&single, &all.views);
         prop_assert_eq!(&single_stored, &all.views.rows);
-    }
 
-    #[test]
-    fn a_replayed_feed_changes_nothing(steps in prop::collection::vec(step(), 1..7)) {
-        let feed = feed_of(&steps);
-        let all = project_all(&feed);
         let again = project(all.views.clone(), &feed.intents, &feed.records, &feed.reads).unwrap();
         prop_assert_eq!(&again.views, &all.views);
         prop_assert!(again.writes.is_empty());
         prop_assert!(again.writes.successors.is_empty());
-    }
 
-    #[test]
-    fn deleting_the_views_and_rebuilding_is_identical(steps in prop::collection::vec(step(), 1..7)) {
-        let feed = feed_of(&steps);
-        let first = project_all(&feed);
-        let rebuilt = project(SessionViews::empty(), &feed.intents, &feed.records, &feed.reads).unwrap();
-        prop_assert_eq!(&rebuilt.views, &first.views);
-        prop_assert_eq!(
-            rebuilt.views.transcript(&feed.intents),
-            first.views.transcript(&feed.intents)
-        );
-    }
-
-    #[test]
-    fn every_call_id_has_one_row_and_counts_once(steps in prop::collection::vec(step(), 1..7)) {
-        let feed = feed_of(&steps);
-        let views = project_all(&feed).views;
         let mut ids = BTreeSet::new();
-        for row in views.rows.values() {
+        for row in all.views.rows.values() {
             if let TranscriptRow::Tool(tool) = row && tool.name != "compact" {
                 prop_assert!(ids.insert(tool.call_id.clone()), "duplicate row for {}", tool.call_id);
             }
         }
-        prop_assert_eq!(views.state.counters.tool_calls, ids.len() as u64);
+        prop_assert_eq!(all.views.state.counters.tool_calls, ids.len() as u64);
+        assert_rows_are_fixed_points(&all.views);
     }
 
     #[test]
@@ -1005,7 +1020,7 @@ proptest! {
         let mut source_initial = SessionViews::empty();
         if fork_of_fork {
             let ancestor = feed.branch;
-            append_test_branch(&mut feed, false, "plak:fork:ancestor");
+            append_test_branch(&mut feed, "plak:fork:ancestor");
             source_initial = SessionViews::empty_with_lineage(vec![
                 LineageStep { branch_id: ancestor, from_seq: 0 },
                 LineageStep { branch_id: feed.branch, from_seq: feed.seq },
@@ -1017,45 +1032,10 @@ proptest! {
             };
         }
         let source = SessionLocator::new(feed.session, feed.branch, feed.head);
-        let target_branch: BranchId = id(feed.fresh());
-        let target: CheckpointId = id(feed.fresh());
-        let workflow_id = SessionWorkflowRootId::new([9; 32]).unwrap();
         let operation_id = if rebind { "plak:rebind:1" } else { "plak:fork:1" }.to_owned();
         let transition = if rebind { FeedBranchTransition::Rebind } else { FeedBranchTransition::Fork };
-        let kind = if rebind { FeedWorkflowKind::Rebind } else { FeedWorkflowKind::Fork };
-        let target_locator = FeedLocator {
-            session_id: feed.session,
-            branch_id: target_branch,
-            checkpoint_id: target,
-        };
-        feed.push(
-            target_branch,
-            &serde_json::json!({"branched": {
-                "source": {
-                    "session_id": source.session_id().to_string(),
-                    "branch_id": source.branch_id().to_string(),
-                    "checkpoint_id": source.checkpoint_id().to_string(),
-                },
-                "target": target.to_string(),
-                "revision": 4,
-                "transition": if rebind { "rebind" } else { "fork" }, "line": "00000000-0000-4000-8000-00000000c0de", "new_head": rebind, "generation": if rebind { 2 } else { 1 },
-            }}),
-            target,
-            vec![
-                FeedFact::WorkflowAdmitted {
-                    workflow_id,
-                    operation_id: Some(operation_id.clone()),
-                    kind,
-                },
-                FeedFact::WorkflowSettled {
-                    workflow_id,
-                    operation_id: Some(operation_id.clone()),
-                    kind,
-                    outcome: FeedWorkflowOutcome::Published { target: target_locator },
-                },
-            ],
-            Reads::default(),
-        );
+        let target_locator = push_branch(&mut feed, rebind, &operation_id, 9);
+        let (target_branch, target) = (target_locator.branch_id, target_locator.checkpoint_id);
         let branched_at = feed.seq;
         // Delayed source publication must not leak later source work into
         // the seed; the alternative arm continues on the target branch.
@@ -1141,32 +1121,67 @@ proptest! {
     }
 }
 
-fn append_test_branch(feed: &mut Feed, rebind: bool, operation: &str) {
+/// Pushes a published fork or rebind of the current head; the feed stays on
+/// its source branch.
+fn push_branch(feed: &mut Feed, rebind: bool, operation: &str, workflow: u8) -> FeedLocator {
     let source = SessionLocator::new(feed.session, feed.branch, feed.head);
-    let target_branch: BranchId = id(feed.fresh());
-    let target: CheckpointId = id(feed.fresh());
-    let workflow_id = SessionWorkflowRootId::new([8; 32]).unwrap();
+    let target = FeedLocator {
+        session_id: feed.session,
+        branch_id: id(feed.fresh()),
+        checkpoint_id: id(feed.fresh()),
+    };
+    let workflow_id = SessionWorkflowRootId::new([workflow; 32]).unwrap();
     let kind = if rebind {
         FeedWorkflowKind::Rebind
     } else {
         FeedWorkflowKind::Fork
     };
-    feed.push(target_branch, &serde_json::json!({"branched": {
-        "source": { "session_id": source.session_id().to_string(), "branch_id": source.branch_id().to_string(), "checkpoint_id": source.checkpoint_id().to_string() },
-        "target": target.to_string(), "revision": 4, "transition": if rebind { "rebind" } else { "fork" }, "line": "00000000-0000-4000-8000-00000000c0de", "new_head": rebind, "generation": if rebind { 2 } else { 1 },
-    }}), target, vec![
-        FeedFact::WorkflowAdmitted { workflow_id, operation_id: Some(operation.to_owned()), kind },
-        FeedFact::WorkflowSettled { workflow_id, operation_id: Some(operation.to_owned()), kind,
-            outcome: FeedWorkflowOutcome::Published { target: FeedLocator { session_id: feed.session, branch_id: target_branch, checkpoint_id: target } } },
-    ], Reads::default());
-    feed.branch = target_branch;
-    feed.head = target;
+    let operation_id = Some(operation.to_owned());
+    feed.push(
+        target.branch_id,
+        &serde_json::json!({"branched": {
+            "source": {
+                "session_id": source.session_id().to_string(),
+                "branch_id": source.branch_id().to_string(),
+                "checkpoint_id": source.checkpoint_id().to_string(),
+            },
+            "target": target.checkpoint_id.to_string(),
+            "revision": 4,
+            "transition": if rebind { "rebind" } else { "fork" },
+            "line": "00000000-0000-4000-8000-00000000c0de",
+            "new_head": rebind,
+            "generation": if rebind { 2 } else { 1 },
+        }}),
+        target.checkpoint_id,
+        vec![
+            FeedFact::WorkflowAdmitted {
+                workflow_id,
+                operation_id: operation_id.clone(),
+                kind,
+            },
+            FeedFact::WorkflowSettled {
+                workflow_id,
+                operation_id,
+                kind,
+                outcome: FeedWorkflowOutcome::Published { target },
+            },
+        ],
+        Reads::default(),
+    );
+    target
+}
+
+/// Forks the current head and continues on the fork.
+fn append_test_branch(feed: &mut Feed, operation: &str) {
+    let target = push_branch(feed, false, operation, 8);
+    feed.branch = target.branch_id;
+    feed.head = target.checkpoint_id;
 }
 
 #[test]
 fn successor_with_a_read_requiring_branch_fact_falls_back_without_sticking_source() {
     let mut feed = Feed::new();
-    append_test_branch(&mut feed, false, "plak:fork:read-required");
+    append_test_branch(&mut feed, "plak:fork:read-required");
     let branch = feed.records.pop().unwrap();
     let mut facts = branch.facts().to_vec();
     facts.push(FeedFact::HistoryAppended {
@@ -1203,14 +1218,21 @@ fn rows(views: &SessionViews) -> Vec<&TranscriptRow> {
     views.rows.values().collect()
 }
 
+fn first_seq(feed: &Feed, wanted: impl Fn(&FeedFact) -> bool) -> u64 {
+    feed.records
+        .iter()
+        .find(|record| record.facts().iter().any(&wanted))
+        .unwrap()
+        .header()
+        .seq
+        .get()
+}
+
+/// The user row takes its send time from the submission only. A steer row
+/// is keyed at its committed application, not its acceptance, and does not
+/// guess a send time, even from a send-now submission naming its command.
 #[test]
-fn the_user_row_takes_its_send_time_from_the_submission_only() {
-    let (feed, views) = single_turn(End::Completed, true, false);
-    let submitted = feed.intents.submissions[0].submitted_at_ms;
-    assert!(rows(&views).iter().any(|row| matches!(
-        row,
-        TranscriptRow::User { sent_at_ms: Some(at), .. } if *at == submitted
-    )));
+fn user_and_steer_rows_take_their_keys_and_send_times_from_the_facts() {
     let (_, views) = single_turn(End::Completed, false, false);
     assert!(rows(&views).iter().any(|row| matches!(
         row,
@@ -1219,71 +1241,26 @@ fn the_user_row_takes_its_send_time_from_the_submission_only() {
             ..
         }
     )));
-}
-
-#[test]
-fn a_steer_row_is_keyed_at_its_committed_application_not_acceptance() {
-    let (mut feed, views) = single_turn(End::Completed, true, true);
-    let accepted = feed
-        .records
-        .iter()
-        .find(|record| {
-            record.facts().iter().any(|fact| {
-                matches!(
-                    fact,
-                    FeedFact::CommandAccepted {
-                        kind: FeedCommandKind::Steer,
-                        ..
-                    }
-                )
-            })
-        })
-        .unwrap()
-        .header()
-        .seq
-        .get();
-    let applied = feed
-        .records
-        .iter()
-        .find(|record| {
-            record.facts().iter().any(|fact| {
-                matches!(
-                    fact,
-                    FeedFact::HistoryAppended {
-                        segment: HistorySegmentKind::Steering,
-                        ..
-                    }
-                )
-            })
-        })
-        .unwrap()
-        .header()
-        .seq
-        .get();
-    let steer = views
-        .rows
-        .iter()
-        .find_map(|(key, row)| match row {
-            TranscriptRow::Steer { text, sent_at_ms } => Some((*key, text.clone(), *sent_at_ms)),
-            _ => None,
-        })
-        .unwrap();
-    assert!(steer.1.starts_with("steer "));
-    assert_eq!(steer.0.anchor, applied);
-    assert!(applied > accepted);
-    assert_eq!(steer.2, None);
-    feed.records
-        .retain(|record| record.header().seq.get() <= accepted);
-    assert!(
-        !rows(&project_all(&feed).views)
-            .iter()
-            .any(|row| matches!(row, TranscriptRow::Steer { .. }))
-    );
-}
-
-#[test]
-fn an_applied_steer_does_not_guess_a_submission_timestamp() {
     let (mut feed, _) = single_turn(End::Completed, true, true);
+    let submitted = feed.intents.submissions[0].submitted_at_ms;
+    let accepted = first_seq(&feed, |fact| {
+        matches!(
+            fact,
+            FeedFact::CommandAccepted {
+                kind: FeedCommandKind::Steer,
+                ..
+            }
+        )
+    });
+    let applied = first_seq(&feed, |fact| {
+        matches!(
+            fact,
+            FeedFact::HistoryAppended {
+                segment: HistorySegmentKind::Steering,
+                ..
+            }
+        )
+    });
     let command_id = feed
         .records
         .iter()
@@ -1307,24 +1284,37 @@ fn an_applied_steer_does_not_guess_a_submission_timestamp() {
         submitted_at_ms: 17,
     });
     let views = project_all(&feed).views;
-    let steers: Vec<_> = rows(&views)
-        .into_iter()
-        .filter(|row| matches!(row, TranscriptRow::Steer { .. }))
+    assert!(rows(&views).iter().any(|row| matches!(
+        row,
+        TranscriptRow::User { sent_at_ms: Some(at), .. } if *at == submitted
+    )));
+    let steers: Vec<_> = views
+        .rows
+        .iter()
+        .filter_map(|(key, row)| match row {
+            TranscriptRow::Steer { text, sent_at_ms } => Some((*key, text.clone(), *sent_at_ms)),
+            _ => None,
+        })
         .collect();
     assert_eq!(steers.len(), 1);
-    assert!(matches!(
-        steers[0],
-        TranscriptRow::Steer {
-            sent_at_ms: None,
-            ..
-        }
-    ));
+    let (key, text, sent_at_ms) = &steers[0];
+    assert!(text.starts_with("steer "));
+    assert_eq!(key.anchor, applied);
+    assert!(applied > accepted);
+    assert_eq!(*sent_at_ms, None);
+    feed.records
+        .retain(|record| record.header().seq.get() <= accepted);
+    assert!(
+        !rows(&project_all(&feed).views)
+            .iter()
+            .any(|row| matches!(row, TranscriptRow::Steer { .. }))
+    );
 }
 
 #[test]
 fn duplicate_applied_steers_keep_distinct_positions_and_identical_unapplied_text_adds_no_row() {
-    let (mut feed, _) = single_turn(End::Completed, true, true);
-    let existing = rows(&project_all(&feed).views)
+    let (mut feed, views) = single_turn(End::Completed, true, true);
+    let existing = rows(&views)
         .into_iter()
         .find_map(|row| match row {
             TranscriptRow::Steer { text, .. } => Some(text.clone()),
@@ -1343,18 +1333,11 @@ fn duplicate_applied_steers_keep_distinct_positions_and_identical_unapplied_text
             Reads::default(),
         );
         if index == 0 {
-            let (fact, items) = feed.history(
+            feed.append(
                 Some(id(999)),
                 HistorySegmentKind::Steering,
                 vec![text_item(ReadActor::User, &existing)],
                 Vec::new(),
-            );
-            feed.advance(
-                vec![fact],
-                Reads {
-                    items: vec![(0, items)],
-                    ..Reads::default()
-                },
             );
         }
     }
@@ -1371,17 +1354,6 @@ fn duplicate_applied_steers_keep_distinct_positions_and_identical_unapplied_text
     );
     assert_ne!(steers[0].0, steers[1].0);
     assert_eq!(steers[0].1, steers[1].1);
-}
-
-#[test]
-fn a_failed_turn_shows_the_terminal_record_error_once() {
-    let (_, views) = single_turn(End::Failed, true, false);
-    let errors: Vec<_> = rows(&views)
-        .into_iter()
-        .filter(|row| row.is_error())
-        .collect();
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].text().unwrap().contains("boom"));
 }
 
 #[test]
@@ -1415,22 +1387,6 @@ fn a_capacity_terminal_rebuilds_once_and_pauses_a_host_wake_from_facts() {
 }
 
 #[test]
-fn tool_rows_take_identity_from_the_effect_and_stamps_from_its_records() {
-    let (_, views) = single_turn(End::Completed, true, false);
-    let tool = rows(&views)
-        .into_iter()
-        .find_map(TranscriptRow::as_tool)
-        .unwrap();
-    assert_eq!(tool.name, "process_session_start");
-    assert_eq!(tool.exposed_name.as_deref(), Some("bash"));
-    assert_eq!(tool.subject.as_deref(), Some("ls -la"));
-    assert!(tool.started_at_ms.is_some());
-    assert!(tool.finished_at_ms > tool.started_at_ms);
-    assert_eq!(views.state.counters.tool_calls, 1);
-    assert_eq!(views.state.counters.root_turns, 1);
-}
-
-#[test]
 fn a_bound_dropped_call_is_a_settled_tombstone_and_a_late_result_stays_above_the_floor() {
     let (mut feed, _) = single_turn(End::Completed, true, false);
     let dispatched = feed
@@ -1460,21 +1416,7 @@ fn a_bound_dropped_call_is_a_settled_tombstone_and_a_late_result_stays_above_the
     call.settled = false;
     views.state.calls = BTreeMap::from([(call_id.clone(), call.clone())]);
     views.rows.retain(|key, _| *key == call.key);
-    for ordinal in 0..crate::hosted::sessions::MAX_TRANSCRIPT_LINES {
-        views.rows.insert(
-            RowKey::new(
-                call.key.anchor + 1,
-                Lane::Runtime,
-                u32::try_from(ordinal).unwrap(),
-            ),
-            TranscriptRow::assistant("retained output"),
-        );
-    }
-    views.state.row_bytes = views
-        .rows
-        .values()
-        .map(|row| plakd_wire_types::views::presentation::row_bytes(row) as u64)
-        .sum();
+    fill_to_bound(&mut views, call.key.anchor + 1);
     feed.advance(Vec::new(), Reads::default());
     let bounded = project(
         views.clone(),
@@ -1489,30 +1431,14 @@ fn a_bound_dropped_call_is_a_settled_tombstone_and_a_late_result_stays_above_the
         bounded.state.calls[&call_id].settled,
         "the dropped row has no unfinished presentation left"
     );
-    let (fact, items) = feed.history(
+    feed.append(
         call.turn_id.as_deref().map(|turn| turn.parse().unwrap()),
         HistorySegmentKind::Conversation,
         vec![text_item(ReadActor::Assistant, "late result committed")],
-        vec![call_id.parse().unwrap()],
-    );
-    feed.advance(
-        vec![fact],
-        Reads {
-            items: vec![(0, items)],
-            calls: vec![(
-                CallTarget::Call(call_id.parse().unwrap()),
-                CallRead::Tool {
-                    canonical: "process_session_start".into(),
-                    exposed: "bash".into(),
-                    arguments: None,
-                    result: Some(ResultRead {
-                        succeeded: true,
-                        text: "late result".into(),
-                    }),
-                },
-            )],
-            ..Reads::default()
-        },
+        vec![(
+            call_id.parse().unwrap(),
+            bash_read(None, Some((true, "late result"))),
+        )],
     );
     let late = project(
         bounded.clone(),
@@ -1532,19 +1458,13 @@ fn a_bound_dropped_call_is_a_settled_tombstone_and_a_late_result_stays_above_the
     );
 }
 
+/// A recovered call reuses its row and counter; an undispatched one is
+/// counted when recovered, and a truncated one is not counted again.
 #[test]
-fn a_non_mcp_recovered_call_reuses_its_row_and_counter() {
-    recovered_call(false, false);
-}
-
-#[test]
-fn an_undispatched_call_is_counted_when_recovered() {
-    recovered_call(true, false);
-}
-
-#[test]
-fn a_truncated_call_is_not_counted_again_after_terminal_recovery() {
-    recovered_call(false, true);
+fn a_recovered_call_counts_once_and_reuses_its_row() {
+    for (undispatched, truncated) in [(false, false), (true, false), (false, true)] {
+        recovered_call(undispatched, truncated);
+    }
 }
 
 fn recovered_call(undispatched: bool, truncated: bool) {
@@ -1572,17 +1492,7 @@ fn recovered_call(undispatched: bool, truncated: bool) {
         )
         .unwrap()
         .views;
-        for ordinal in 0..crate::hosted::sessions::MAX_TRANSCRIPT_LINES {
-            running.rows.insert(
-                RowKey::new(feed.seq, Lane::Runtime, u32::try_from(ordinal).unwrap()),
-                TranscriptRow::assistant("retained output"),
-            );
-        }
-        running.state.row_bytes = running
-            .rows
-            .values()
-            .map(|row| plakd_wire_types::views::presentation::row_bytes(row) as u64)
-            .sum();
+        fill_to_bound(&mut running, feed.seq);
         before = project(
             running.clone(),
             &feed.intents,
@@ -1634,15 +1544,7 @@ fn recovered_call(undispatched: bool, truncated: bool) {
         ));
         operation_reads.push((
             CallTarget::Operation(operation_id),
-            CallRead::Tool {
-                canonical: "process_session_start".into(),
-                exposed: "bash".into(),
-                arguments: None,
-                result: Some(ResultRead {
-                    succeeded: false,
-                    text: "recovered interruption".into(),
-                }),
-            },
+            bash_read(None, Some((false, "recovered interruption"))),
         ));
     }
     feed.advance(
@@ -1652,15 +1554,7 @@ fn recovered_call(undispatched: bool, truncated: bool) {
             calls: [
                 vec![(
                     CallTarget::Call(call),
-                    CallRead::Tool {
-                        canonical: "process_session_start".to_owned(),
-                        exposed: "bash".to_owned(),
-                        arguments: Some(r#"{"command":"ls -la"}"#.to_owned()),
-                        result: Some(ResultRead {
-                            succeeded: false,
-                            text: "recovered interruption".to_owned(),
-                        }),
-                    },
+                    bash_read(Some(LS_ARGUMENTS), Some((false, "recovered interruption"))),
                 )],
                 operation_reads,
             ]
@@ -1683,8 +1577,12 @@ fn recovered_call(undispatched: bool, truncated: bool) {
     }
 }
 
+/// Every terminal settles its turn's calls and keeps their rows. A tool row
+/// takes its identity from the effect and its stamps from its records; a
+/// failed turn shows its terminal record's error once; an interrupted turn derives the marker and cancels its open tool, and an
+/// abandoned one derives the live recovery line.
 #[test]
-fn terminal_turns_settle_calls_and_keep_their_transcript_rows() {
+fn terminal_turns_settle_calls_and_derive_their_markers() {
     for end in [
         End::Completed,
         End::Failed,
@@ -1694,47 +1592,55 @@ fn terminal_turns_settle_calls_and_keep_their_transcript_rows() {
     ] {
         let (_, views) = single_turn(end, true, false);
         assert!(views.state.calls.values().all(|call| call.settled));
-        assert!(views.rows.values().any(|row| row.as_tool().is_some()));
         assert_eq!(views.state.counters.tool_calls, 1);
+        let tool = rows(&views)
+            .into_iter()
+            .find_map(TranscriptRow::as_tool)
+            .unwrap();
+        match end {
+            End::Completed => {
+                assert_eq!(tool.name, "process_session_start");
+                assert_eq!(tool.exposed_name.as_deref(), Some("bash"));
+                assert_eq!(tool.subject.as_deref(), Some("ls -la"));
+                assert!(tool.started_at_ms.is_some());
+                assert!(tool.finished_at_ms > tool.started_at_ms);
+                assert_eq!(views.state.counters.root_turns, 1);
+            }
+            End::Failed => {
+                let errors: Vec<_> = rows(&views)
+                    .into_iter()
+                    .filter(|row| row.is_error())
+                    .collect();
+                assert_eq!(errors.len(), 1);
+                assert!(errors[0].text().unwrap().contains("boom"));
+            }
+            End::Interrupted => {
+                assert!(rows(&views).contains(&&TranscriptRow::Interrupted));
+                assert_eq!(tool.state, "cancelled");
+            }
+            End::Abandoned => assert!(rows(&views).iter().any(|row| matches!(
+                row,
+                TranscriptRow::Notice(notice)
+                    if notice.scope == NoticeScope::Recovery
+                        && notice.text.starts_with("plakd: recovered")
+            ))),
+            _ => {}
+        }
     }
-}
-
-#[test]
-fn an_interrupted_turn_derives_the_marker_and_cancels_its_open_tools() {
-    let (_, views) = single_turn(End::Interrupted, true, false);
-    assert!(rows(&views).contains(&&TranscriptRow::Interrupted));
-    let tool = rows(&views)
-        .into_iter()
-        .find_map(TranscriptRow::as_tool)
-        .unwrap();
-    assert_eq!(tool.state, "cancelled");
-}
-
-#[test]
-fn an_abandoned_turn_derives_the_live_recovery_line() {
-    let (_, views) = single_turn(End::Abandoned, true, false);
-    assert!(rows(&views).iter().any(|row| matches!(
-        row,
-        TranscriptRow::Notice(notice)
-            if notice.scope == NoticeScope::Recovery && notice.text.starts_with("plakd: recovered")
-    )));
 }
 
 /// The commit that closes a fenced turn carries no fact of its own: the
 /// projector asks for the abandonment the turn's terminal record carries,
 /// derives the recovery line once and reports the abandonment. A replay
 /// derives nothing more, and a rebuild of the whole feed the same one line.
-#[test]
-fn a_fenced_turns_closure_derives_its_recovery_line_once() {
-    fenced_closure_derives_its_line_once(false);
-}
-
 /// The derivation is keyed on the closing record and the turn's terminal,
 /// not on the views' pause: a session-wide refusal that replaces the pause
 /// between the fence and the closure changes nothing.
 #[test]
-fn a_fenced_turns_closure_derives_its_line_after_the_pause_moved() {
-    fenced_closure_derives_its_line_once(true);
+fn a_fenced_turns_closure_derives_its_recovery_line_once() {
+    for refused_between in [false, true] {
+        fenced_closure_derives_its_line_once(refused_between);
+    }
 }
 
 fn running_tool_abandonment() -> plakous::agent::AbandonedTurnReport {
@@ -1837,23 +1743,15 @@ fn a_recovery_required_terminal_pauses_until_the_next_user_prompt() {
         Some(PauseCause::RecoveryRequired { .. })
     ));
     let mut feed = feed;
-    apply_step(
-        &mut feed,
-        &Step::Turn {
-            host_wake: false,
-            submitted: true,
-            tools: 0,
-            nested_duplicate: false,
-            steer: false,
-            end: End::Completed,
-        },
-    );
+    apply_step(&mut feed, &prompt(0, End::Completed));
     let views = project_all(&feed).views;
     assert_eq!(views.pause_cause(&feed.intents), None);
 }
 
+/// A compact row carries the settled figures and counts once; a scheduled
+/// pass that did not compact pauses by its request, a manual one does not.
 #[test]
-fn compact_rows_carry_the_settled_figures_and_count_once() {
+fn compact_rows_carry_the_settled_figures_and_a_scheduled_miss_pauses() {
     let feed = feed_of(&[Step::Compact {
         compacted: true,
         scheduled: false,
@@ -1868,39 +1766,23 @@ fn compact_rows_carry_the_settled_figures_and_count_once() {
     assert_eq!(compact.subject.as_deref(), Some("199.7k → 12.4k"));
     assert!(compact.started_at_ms < compact.finished_at_ms);
     assert_eq!(views.state.counters.compactions, 1);
-}
-
-#[test]
-fn a_scheduled_pass_that_did_not_compact_pauses_by_its_request() {
-    let feed = feed_of(&[Step::Compact {
-        compacted: false,
-        scheduled: true,
-    }]);
-    let views = project_all(&feed).views;
-    assert!(matches!(
-        views.pause_cause(&feed.intents),
-        Some(PauseCause::CompactionNotApplied { .. })
-    ));
-    let manual = feed_of(&[Step::Compact {
-        compacted: false,
-        scheduled: false,
-    }]);
-    assert_eq!(
-        project_all(&manual).views.pause_cause(&manual.intents),
-        None
-    );
+    for scheduled in [true, false] {
+        let feed = feed_of(&[Step::Compact {
+            compacted: false,
+            scheduled,
+        }]);
+        let pause = project_all(&feed).views.pause_cause(&feed.intents);
+        assert_eq!(
+            matches!(pause, Some(PauseCause::CompactionNotApplied { .. })),
+            scheduled
+        );
+        assert!(scheduled || pause.is_none());
+    }
 }
 
 #[test]
 fn deliveries_and_pending_commands_follow_the_facts() {
-    let mut feed = feed_of(&[Step::Turn {
-        host_wake: false,
-        submitted: true,
-        tools: 0,
-        nested_duplicate: false,
-        steer: false,
-        end: End::Completed,
-    }]);
+    let mut feed = feed_of(&[prompt(0, End::Completed)]);
     feed.intents.submissions.push(Submission {
         command_id: "cmd-unrecorded".to_owned(),
         kind: SubmissionKind::RootStart,
@@ -1912,10 +1794,7 @@ fn deliveries_and_pending_commands_follow_the_facts() {
     });
     apply_step(&mut feed, &Step::Rejected);
     let views = project_all(&feed).views;
-    assert_eq!(
-        pending_command_ids(&views, &feed.intents),
-        vec!["cmd-unrecorded".to_owned()]
-    );
+    assert!(!views.state.deliveries.contains_key("cmd-unrecorded"));
     assert!(views.state.deliveries.values().any(
         |delivery| matches!(delivery, Delivery::Rejected { error } if error == "storage_pressure")
     ));
@@ -1927,14 +1806,7 @@ fn deliveries_and_pending_commands_follow_the_facts() {
 
 #[test]
 fn notices_and_imported_rows_merge_by_anchor() {
-    let mut feed = feed_of(&[Step::Turn {
-        host_wake: false,
-        submitted: true,
-        tools: 0,
-        nested_duplicate: false,
-        steer: false,
-        end: End::Completed,
-    }]);
+    let mut feed = feed_of(&[prompt(0, End::Completed)]);
     feed.intents
         .notices
         .push(OperatorNotice::imported(0, TranscriptRow::user("imported")));
@@ -1957,14 +1829,7 @@ fn notices_and_imported_rows_merge_by_anchor() {
 /// truncates exactly where a rebuild with every notice does.
 #[test]
 fn notices_count_in_the_transcript_bound_alike_incrementally_and_rebuilt() {
-    let turn = Step::Turn {
-        host_wake: false,
-        submitted: true,
-        tools: 1,
-        nested_duplicate: false,
-        steer: false,
-        end: End::Completed,
-    };
+    let turn = prompt(1, End::Completed);
     let feed = feed_of(&vec![turn; 6]);
     assert!(feed.records.len() > 9);
     let large = "n".repeat(crate::hosted::sessions::MAX_TRANSCRIPT_BYTES / 4 + 1);
@@ -2022,29 +1887,12 @@ fn notices_count_in_the_transcript_bound_alike_incrementally_and_rebuilt() {
 fn a_tool_round_keys_its_prose_at_its_provider_decision() {
     let mut feed = Feed::new();
     let turn_id: TurnId = id(feed.fresh());
-    let (prompt, prompt_items) = feed.history(
-        Some(turn_id),
-        HistorySegmentKind::Conversation,
-        vec![text_item(ReadActor::User, "list the files")],
-        Vec::new(),
-    );
-    feed.advance(
-        vec![
-            FeedFact::CommandAccepted {
-                command_id: CommandId::new("cmd-round").unwrap(),
-                kind: FeedCommandKind::Root {
-                    origin: TurnOrigin::UserPrompt,
-                },
-                turn_id: Some(turn_id),
-                sequence: 1,
-                operation_id: None,
-            },
-            prompt,
-        ],
-        Reads {
-            items: vec![(1, prompt_items)],
-            ..Reads::default()
-        },
+    feed.begin_turn(
+        turn_id,
+        "cmd-round",
+        1,
+        TurnOrigin::UserPrompt,
+        "list the files",
     );
     let attempt = feed.fresh();
     let attempt_id = id(feed.fresh());
@@ -2059,12 +1907,7 @@ fn a_tool_round_keys_its_prose_at_its_provider_decision() {
     );
     let decision = feed.seq;
     let (operation, call): (u64, CallId) = (feed.fresh(), id(feed.fresh()));
-    let read = CallRead::Tool {
-        canonical: "process_session_start".to_owned(),
-        exposed: "bash".to_owned(),
-        arguments: Some(r#"{"command":"ls -la"}"#.to_owned()),
-        result: None,
-    };
+    let read = bash_read(Some(LS_ARGUMENTS), None);
     feed.advance(
         vec![effect(
             operation,
@@ -2078,46 +1921,15 @@ fn a_tool_round_keys_its_prose_at_its_provider_decision() {
             ..Reads::default()
         },
     );
-    let (response, response_items) = feed.history(
+    feed.append(
         Some(turn_id),
         HistorySegmentKind::ToolExchange,
-        vec![ReadItem {
-            actor: ReadActor::Assistant,
-            harness_authored: false,
-            parts: vec![
-                ReadPart::Reasoning("look first".to_owned()),
-                ReadPart::Text("I will list them.".to_owned()),
-                ReadPart::Call {
-                    call_id: call.to_string(),
-                    canonical: "process_session_start".to_owned(),
-                    exposed: "bash".to_owned(),
-                    arguments: Some(r#"{"command":"ls -la"}"#.to_owned()),
-                    parent_call_id: None,
-                    cell_id: None,
-                    subject: None,
-                },
-            ],
-        }],
-        vec![call],
-    );
-    feed.advance(
-        vec![response],
-        Reads {
-            items: vec![(0, response_items)],
-            calls: vec![(
-                CallTarget::Call(call),
-                CallRead::Tool {
-                    canonical: "process_session_start".to_owned(),
-                    exposed: "bash".to_owned(),
-                    arguments: Some(r#"{"command":"ls -la"}"#.to_owned()),
-                    result: Some(ResultRead {
-                        succeeded: true,
-                        text: "a.rs".to_owned(),
-                    }),
-                },
-            )],
-            ..Reads::default()
-        },
+        vec![assistant_item(vec![
+            ReadPart::Reasoning("look first".to_owned()),
+            ReadPart::Text("I will list them.".to_owned()),
+            bash_call_part(call),
+        ])],
+        vec![(call, bash_read(Some(LS_ARGUMENTS), Some((true, "a.rs"))))],
     );
     let views = project_all(&feed).views;
     let order: Vec<(u64, &str)> = views
@@ -2156,30 +1968,7 @@ fn a_tool_round_keys_its_prose_at_its_provider_decision() {
 fn a_cancel_settled_by_an_abandonment_is_the_operators_interrupt() {
     let mut feed = Feed::new();
     let turn_id: TurnId = id(feed.fresh());
-    let (prompt, prompt_items) = feed.history(
-        Some(turn_id),
-        HistorySegmentKind::Conversation,
-        vec![text_item(ReadActor::User, "run it")],
-        Vec::new(),
-    );
-    feed.advance(
-        vec![
-            FeedFact::CommandAccepted {
-                command_id: CommandId::new("cmd-root").unwrap(),
-                kind: FeedCommandKind::Root {
-                    origin: TurnOrigin::UserPrompt,
-                },
-                turn_id: Some(turn_id),
-                sequence: 1,
-                operation_id: None,
-            },
-            prompt,
-        ],
-        Reads {
-            items: vec![(1, prompt_items)],
-            ..Reads::default()
-        },
-    );
+    feed.begin_turn(turn_id, "cmd-root", 1, TurnOrigin::UserPrompt, "run it");
     feed.advance(
         vec![FeedFact::CommandAccepted {
             command_id: CommandId::new("cmd-cancel").unwrap(),
@@ -2277,17 +2066,7 @@ fn wake_suppression_merges_intents_and_facts_by_anchor() {
     });
     let views = project_all(&feed).views;
     assert!(views.wake_suppressed(&feed.intents));
-    apply_step(
-        &mut feed,
-        &Step::Turn {
-            host_wake: false,
-            submitted: true,
-            tools: 0,
-            nested_duplicate: false,
-            steer: false,
-            end: End::Completed,
-        },
-    );
+    apply_step(&mut feed, &prompt(0, End::Completed));
     let views = project_all(&feed).views;
     assert!(!views.wake_suppressed(&feed.intents));
 }
@@ -2315,87 +2094,53 @@ fn pruned_items_derive_one_not_retained_marker() {
     );
 }
 
+/// Retention consumes an old submission or workflow request only when its
+/// retained facts are gone: an existing delivery or completion is kept.
 #[test]
-fn a_record_whose_read_was_not_loaded_is_refused_whole() {
-    let feed = feed_of(&[Step::Turn {
-        host_wake: false,
-        submitted: true,
-        tools: 1,
-        nested_duplicate: false,
-        steer: false,
-        end: End::Completed,
-    }]);
-    let error = project(
-        SessionViews::empty(),
-        &feed.intents,
-        &feed.records,
-        &ReadCache::default(),
-    )
-    .unwrap_err();
-    assert!(matches!(error, ProjectError::MissingRead(_)));
-}
-
-#[test]
-fn old_submission_anchor_preserves_retained_command_facts() {
-    for delivery in [
+fn old_anchors_preserve_retained_command_and_workflow_facts() {
+    let submission = Submission {
+        command_id: "old-command".into(),
+        kind: SubmissionKind::RootStart,
+        queue_item_id: "old-item".into(),
+        queue_item_revision: 1,
+        target_turn_id: None,
+        canonical_command: "prompt".into(),
+        submitted_at_ms: 1,
+    };
+    let request = WorkflowRequest {
+        operation_id: "old-workflow".into(),
+        kind: SessionWorkflowKind::Compact(ProductCompactReason::Scheduled),
+        source_locator: SessionLocator::new(id(1), id(2), id(3)),
+    };
+    let mut intents = ProductIntents::default();
+    intents
+        .submission_anchors
+        .insert(submission.command_id.clone(), 1);
+    intents.submissions.push(submission.clone());
+    intents
+        .workflow_anchors
+        .insert(request.operation_id.clone(), 1);
+    intents.workflow_requests.push(request.clone());
+    let deliveries = [
         Delivery::Accepted,
         Delivery::Rejected {
             error: "busy".into(),
         },
-    ] {
+    ];
+    for (delivery, settled) in deliveries
+        .into_iter()
+        .zip([None, Some(WorkflowSettlement::NoEligibleRange)])
+    {
         let mut views = SessionViews::empty();
         views.state.retained_from = Some(10);
-        let submission = Submission {
-            command_id: "old-command".into(),
-            kind: SubmissionKind::RootStart,
-            queue_item_id: "old-item".into(),
-            queue_item_revision: 1,
-            target_turn_id: None,
-            canonical_command: "prompt".into(),
-            submitted_at_ms: 1,
-        };
-        let mut intents = ProductIntents::default();
-        intents
-            .submission_anchors
-            .insert(submission.command_id.clone(), 1);
-        intents.submissions.push(submission.clone());
-        views
-            .state
-            .deliveries
-            .insert(submission.command_id.clone(), delivery.clone());
-
-        views.consume_before_retention(&intents);
-        views.consume_before_retention(&intents);
-        assert_eq!(views.state.deliveries[&submission.command_id], delivery);
-
-        views.state.deliveries.clear();
-        views.consume_before_retention(&intents);
-        assert_eq!(
-            views.state.deliveries[&submission.command_id],
-            Delivery::Consumed
-        );
-    }
-}
-
-#[test]
-fn old_workflow_anchor_preserves_retained_workflow_facts() {
-    for settled in [None, Some(WorkflowSettlement::NoEligibleRange)] {
-        let mut views = SessionViews::empty();
-        views.state.retained_from = Some(10);
-        let request = WorkflowRequest {
-            operation_id: "old-workflow".into(),
-            kind: SessionWorkflowKind::Compact(ProductCompactReason::Scheduled),
-            source_locator: SessionLocator::new(id(1), id(2), id(3)),
-        };
-        let mut intents = ProductIntents::default();
-        intents
-            .workflow_anchors
-            .insert(request.operation_id.clone(), 1);
-        intents.workflow_requests.push(request.clone());
         let completion = WorkflowCompletion {
             admitted_at: Some(10),
             settled,
         };
+        views
+            .state
+            .deliveries
+            .insert(submission.command_id.clone(), delivery.clone());
         views
             .state
             .workflows
@@ -2403,10 +2148,16 @@ fn old_workflow_anchor_preserves_retained_workflow_facts() {
 
         views.consume_before_retention(&intents);
         views.consume_before_retention(&intents);
+        assert_eq!(views.state.deliveries[&submission.command_id], delivery);
         assert_eq!(views.state.workflows[&request.operation_id], completion);
 
+        views.state.deliveries.clear();
         views.state.workflows.clear();
         views.consume_before_retention(&intents);
+        assert_eq!(
+            views.state.deliveries[&submission.command_id],
+            Delivery::Consumed
+        );
         assert_eq!(
             views.state.workflows[&request.operation_id],
             WorkflowCompletion {
@@ -2417,43 +2168,13 @@ fn old_workflow_anchor_preserves_retained_workflow_facts() {
     }
 }
 
-#[test]
-fn behind_retention_restarts_counters_behind_one_marker() {
-    let feed = feed_of(&[]);
-    let head = FeedLocator {
-        session_id: feed.session,
-        branch_id: feed.branch,
-        checkpoint_id: feed.head,
-    };
-    let views = rebuild_behind_retention(
-        vec![LineageStep {
-            branch_id: feed.branch,
-            from_seq: 0,
-        }],
-        feed.session,
-        FeedSeq::new(40),
-        FeedSeq::new(90),
-        head,
-        &[text_item(ReadActor::User, "tail prompt")],
-    );
-    assert_eq!(views.cursor, FeedSeq::new(39));
-    assert_eq!(views.state.counters, Counters::default());
-    let transcript = views.transcript(&feed.intents);
-    assert_eq!(transcript[0].1, TranscriptRow::Truncated);
-    assert_eq!(transcript[1].1, TranscriptRow::user("tail prompt"));
-}
-
+/// A behind-retention rebuild seeds the head's canonical tail behind one
+/// truncation marker with counters from zero and the cursor just before the
+/// retained window; retained rows cannot precede or evict that tail.
 #[test]
 fn retained_window_rows_cannot_precede_or_evict_the_seeded_canonical_tail() {
     let feed = feed_of(&[
-        Step::Turn {
-            host_wake: false,
-            submitted: true,
-            tools: 1,
-            nested_duplicate: false,
-            steer: false,
-            end: End::Interrupted,
-        },
+        prompt(1, End::Interrupted),
         Step::Compact {
             compacted: true,
             scheduled: false,
@@ -2474,6 +2195,8 @@ fn retained_window_rows_cannot_precede_or_evict_the_seeded_canonical_tail() {
         live.state.head.unwrap(),
         &history,
     );
+    assert_eq!(seed.cursor, FeedSeq::new(1));
+    assert_eq!(seed.state.counters, Counters::default());
     let rebuilt = project(seed.clone(), &feed.intents, &feed.records[1..], &feed.reads).unwrap();
     assert_eq!(rebuilt.views.rows, seed.rows);
     let rows = rebuilt.views.transcript(&ProductIntents::default());
@@ -2510,14 +2233,7 @@ fn retained_window_rows_cannot_precede_or_evict_the_seeded_canonical_tail() {
 
 #[test]
 fn retained_history_frontier_survives_an_interrupted_replay() {
-    let mut feed = feed_of(&[Step::Turn {
-        host_wake: false,
-        submitted: true,
-        tools: 1,
-        nested_duplicate: false,
-        steer: false,
-        end: End::Completed,
-    }]);
+    let mut feed = feed_of(&[prompt(1, End::Completed)]);
     let live = project_all(&feed).views;
     let history: Vec<_> = live
         .rows
@@ -2573,17 +2289,7 @@ fn retained_history_frontier_survives_an_interrupted_replay() {
         1
     );
     let start = feed.records.len();
-    apply_step(
-        &mut feed,
-        &Step::Turn {
-            host_wake: false,
-            submitted: true,
-            tools: 0,
-            nested_duplicate: false,
-            steer: false,
-            end: End::Completed,
-        },
-    );
+    apply_step(&mut feed, &prompt(0, End::Completed));
     let later = project(
         resumed.views.clone(),
         &feed.intents,
@@ -2602,33 +2308,34 @@ fn retained_history_frontier_survives_an_interrupted_replay() {
     );
 }
 
+/// A view state reads and writes back unchanged the fields another build
+/// writes (a line's Code Mode cell fields, the usage ledger, the last turn's
+/// timing), and a state without them writes none.
 #[test]
-fn a_view_state_reads_the_cell_fields_and_a_state_without_them_writes_none() {
-    // A build that shows a line's Code Mode cells writes these two fields.
-    // This one sets neither, reads both, and keeps what it read.
+fn a_view_state_keeps_fields_it_does_not_write() {
     let mut stored = serde_json::to_value(SessionViewState::default()).unwrap();
-    assert!(stored.get("nested_revision").is_none());
-    assert!(stored.get("effective_presentation").is_none());
+    for field in [
+        "nested_revision",
+        "effective_presentation",
+        "usage",
+        "last_turn",
+    ] {
+        assert!(stored.get(field).is_none(), "{field}");
+    }
     stored["nested_revision"] = 3.into();
     stored["effective_presentation"] = "native-ptc".into();
-    let read: SessionViewState = serde_json::from_value(stored.clone()).unwrap();
-    assert_eq!(read.nested_revision, 3);
-    assert_eq!(read.effective_presentation.as_deref(), Some("native-ptc"));
-    assert_eq!(serde_json::to_value(&read).unwrap(), stored);
-}
-
-#[test]
-fn a_view_state_reads_its_usage_and_a_state_without_usage_writes_none() {
-    // A build that records each session's usage writes this field; this one
-    // reads it and keeps it, and an empty ledger is not written.
-    let mut stored = serde_json::to_value(SessionViewState::default()).unwrap();
-    assert!(stored.get("usage").is_none());
     stored["usage"] = serde_json::json!({
         "turns": 2, "model_calls": 5, "input_tokens": 1200, "cached_input_tokens": 300,
         "output_tokens": 90, "reasoning_tokens": 40, "cache_write_tokens": 7,
         "cost_micros": 4100, "costed_turns": 1,
     });
+    stored["last_turn"] = serde_json::json!({
+        "marks": [{"phase": "admitted", "at_ms": 1}, {"phase": "turn_ended", "at_ms": 9}],
+        "elided": 0,
+    });
     let read: SessionViewState = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(read.nested_revision, 3);
+    assert_eq!(read.effective_presentation.as_deref(), Some("native-ptc"));
     assert_eq!(read.usage.input_tokens, 1200);
     assert_eq!(read.usage.cost_micros, Some(4100));
     assert_eq!(serde_json::to_value(&read).unwrap(), stored);
@@ -2657,17 +2364,7 @@ fn a_read_error_after_applied_records_restarts_from_the_committed_preimage() {
     let mut feed = Feed::new();
     let stored = project_all(&feed).views;
     apply_step(&mut feed, &Step::Rejected);
-    apply_step(
-        &mut feed,
-        &Step::Turn {
-            host_wake: false,
-            submitted: true,
-            tools: 1,
-            nested_duplicate: false,
-            steer: false,
-            end: End::Completed,
-        },
-    );
+    apply_step(&mut feed, &prompt(1, End::Completed));
     assert!(matches!(
         project(
             stored.clone(),
@@ -2705,20 +2402,22 @@ async fn pilot_records(
     }
 }
 
-/// A pilot over a real `AgentSessions`: two scripted turns (one with a tool
-/// round) and a manual compaction. The facade-read driver projects the same
-/// views at every page size and over replayed pages, and the rows carry what
-/// the live session did.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pilot_feed_projects_identically_at_every_page_boundary() -> TestResult {
+/// A scripted runtime session over a real SQLite `AgentSessions`.
+struct Pilot {
+    directory: tempfile::TempDir,
+    sessions: AgentSessions,
+    controller: plakous_offline_crash_harness::BoundaryController,
+    plan: std::sync::Arc<plakous_offline_crash_harness::script::ScriptPlan>,
+    session: plakous::sessions::OpenedSession,
+}
+
+/// Creates the session `name` running the script `plan`.
+async fn pilot(name: &str, plan: serde_json::Value) -> TestResult<Pilot> {
     use plakous::sessions::{
-        CompactReason, CompactSessionOutcome, CompactSessionRequest, CreateSessionOutcome,
-        CreateSessionRequest, SessionBackend, SessionOperationId,
+        CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionOperationId,
     };
-    use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
     use plakous_offline_crash_harness::{BoundaryController, protocol::CrashBoundary};
     use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
 
     let directory = tempfile::tempdir()?;
     let workspace = directory.path();
@@ -2727,34 +2426,65 @@ async fn a_pilot_feed_projects_identically_at_every_page_boundary() -> TestResul
         CrashBoundary::None,
         workspace.join("evidence.jsonl"),
     )?;
-    let plan: Arc<ScriptPlan> = Arc::new(serde_json::from_value(serde_json::json!({
-        "version": SCRIPT_VERSION,
-        "steps": [
-            {"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls"},
-            {"output": {"text": "child done"}},
-            {"output": {"text": "second answer"}}
-        ]
-    }))?);
+    let plan = Arc::new(serde_json::from_value(plan)?);
     let binding = plakous_offline_crash_harness::scripted_runtime_binding_with_cursor(
         workspace,
         controller.clone(),
         Arc::clone(&plan),
-        Arc::new(AtomicU64::new(1)),
+        Arc::new(std::sync::atomic::AtomicU64::new(1)),
     )?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
-            SessionOperationId::new("projector-pilot:create")?,
+            SessionOperationId::new(format!("{name}:create"))?,
             binding,
         ))
         .await?
     else {
         return Err("not created".into());
     };
+    Ok(Pilot {
+        directory,
+        sessions,
+        controller,
+        plan,
+        session,
+    })
+}
+
+/// A pilot over a real `AgentSessions`: two scripted turns (one with a tool
+/// round) and a manual compaction. The facade-read driver projects the same
+/// views at every page size and over replayed pages, and the rows carry what
+/// the live session did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pilot_feed_projects_identically_at_every_page_boundary() -> TestResult {
+    use plakous::sessions::{
+        CompactReason, CompactSessionOutcome, CompactSessionRequest, SessionOperationId,
+    };
+    use plakous_offline_crash_harness::script::SCRIPT_VERSION;
+
+    let Pilot {
+        directory,
+        sessions,
+        controller,
+        plan,
+        session,
+    } = pilot(
+        "projector-pilot",
+        serde_json::json!({
+            "version": SCRIPT_VERSION,
+            "steps": [
+                {"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls"},
+                {"output": {"text": "child done"}},
+                {"output": {"text": "second answer"}}
+            ]
+        }),
+    )
+    .await?;
     for prompt in ["child intent", "second intent"] {
         session.agent().prompt(prompt).await?.result().await?;
     }
     let compaction = plakous_offline_crash_harness::scripted_compaction_runtime_binding(
-        workspace,
+        directory.path(),
         controller,
         &plan,
         None,
@@ -2839,22 +2569,9 @@ async fn a_pilot_feed_projects_identically_at_every_page_boundary() -> TestResul
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reader_within_the_recency_margin_projects_exactly_across_an_in_turn_compaction()
 -> TestResult {
-    use plakous::sessions::{
-        CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionOperationId,
-    };
     use plakous_offline_crash_harness::gate::GateHandle;
-    use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
-    use plakous_offline_crash_harness::{BoundaryController, protocol::CrashBoundary};
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
+    use plakous_offline_crash_harness::script::SCRIPT_VERSION;
 
-    let directory = tempfile::tempdir()?;
-    let workspace = directory.path();
-    let sessions = AgentSessions::new(SessionBackend::sqlite(workspace.join("runtime.sqlite"))?)?;
-    let controller = BoundaryController::quiet_from_evidence_path(
-        CrashBoundary::None,
-        workspace.join("evidence.jsonl"),
-    )?;
     let gate = GateHandle::new();
     // Continuations stay one turn and barely grow the projected input, so a
     // Working prune can run before the fold. One oversized tool result then
@@ -2884,31 +2601,26 @@ async fn a_reader_within_the_recency_margin_projects_exactly_across_an_in_turn_c
         "output": {"text": "after the hold"},
         "usage": {}
     }));
-    let plan: Arc<ScriptPlan> = Arc::new(serde_json::from_value(serde_json::json!({
-        "version": SCRIPT_VERSION,
-        "maximum_projected_input": 40_000,
-        "scheduled_compaction": true,
-        "content_sensitive_projection": true,
-        "tool_result_bytes": 60_000,
-        "fold": "accept",
-        "max_model_rounds": 96,
-        "steps": steps
-    }))?);
-    let binding = plakous_offline_crash_harness::scripted_runtime_binding_with_cursor(
-        workspace,
-        controller,
-        Arc::clone(&plan),
-        Arc::new(AtomicU64::new(1)),
-    )?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("projector-margin:create")?,
-            binding,
-        ))
-        .await?
-    else {
-        return Err("not created".into());
-    };
+    // The directory outlives the session's store.
+    let Pilot {
+        directory: _directory,
+        sessions,
+        session,
+        ..
+    } = pilot(
+        "projector-margin",
+        serde_json::json!({
+            "version": SCRIPT_VERSION,
+            "maximum_projected_input": 40_000,
+            "scheduled_compaction": true,
+            "content_sensitive_projection": true,
+            "tool_result_bytes": 60_000,
+            "fold": "accept",
+            "max_model_rounds": 96,
+            "steps": steps
+        }),
+    )
+    .await?;
     let turn = session.agent().prompt("probe across the fold").await?;
     if tokio::time::timeout(std::time::Duration::from_secs(180), gate.entered())
         .await
@@ -3139,32 +2851,21 @@ fn a_provider_hosted_call_settles_from_its_response_segment() {
     let mut feed = Feed::new();
     let turn_id: TurnId = id(feed.fresh());
     let call: CallId = id(feed.fresh());
-    let (response, items) = feed.history(
+    feed.append(
         Some(turn_id),
         HistorySegmentKind::Conversation,
-        vec![ReadItem {
-            actor: ReadActor::Assistant,
-            harness_authored: false,
-            parts: vec![
-                call_part(call, "web_search", None),
-                ReadPart::Result {
-                    call_id: call.to_string(),
-                    result: ResultRead {
-                        succeeded: true,
-                        text: "3 results".to_owned(),
-                    },
+        vec![assistant_item(vec![
+            call_part(call, "web_search", None),
+            ReadPart::Result {
+                call_id: call.to_string(),
+                result: ResultRead {
+                    succeeded: true,
+                    text: "3 results".to_owned(),
                 },
-                ReadPart::Text("found it".to_owned()),
-            ],
-        }],
+            },
+            ReadPart::Text("found it".to_owned()),
+        ])],
         Vec::new(),
-    );
-    feed.advance(
-        vec![response],
-        Reads {
-            items: vec![(0, items)],
-            ..Reads::default()
-        },
     );
     let views = project_all(&feed).views;
     let tool = only_tool(&views);
@@ -3187,28 +2888,17 @@ fn a_rejected_call_takes_its_subject_from_its_call_block() {
     let mut feed = Feed::new();
     let turn_id: TurnId = id(feed.fresh());
     let call: CallId = id(feed.fresh());
-    let (response, response_items) = feed.history(
+    feed.append(
         Some(turn_id),
         HistorySegmentKind::Conversation,
-        vec![ReadItem {
-            actor: ReadActor::Assistant,
-            harness_authored: false,
-            parts: vec![call_part(call, "read_file", Some("src/"))],
-        }],
+        vec![assistant_item(vec![call_part(
+            call,
+            "read_file",
+            Some("src/"),
+        )])],
         Vec::new(),
     );
-    feed.advance(
-        vec![response],
-        Reads {
-            items: vec![(0, response_items)],
-            ..Reads::default()
-        },
-    );
-    let failed = ResultRead {
-        succeeded: false,
-        text: "invalid arguments: path is required".to_owned(),
-    };
-    let (results, result_items) = feed.history(
+    feed.append(
         Some(turn_id),
         HistorySegmentKind::ToolExchange,
         vec![ReadItem {
@@ -3222,23 +2912,18 @@ fn a_rejected_call_takes_its_subject_from_its_call_block() {
                 },
             }],
         }],
-        vec![call],
-    );
-    feed.advance(
-        vec![results],
-        Reads {
-            items: vec![(0, result_items)],
-            calls: vec![(
-                CallTarget::Call(call),
-                CallRead::Tool {
-                    canonical: "read_file".to_owned(),
-                    exposed: "read_file".to_owned(),
-                    arguments: Some("{}".to_owned()),
-                    result: Some(failed),
-                },
-            )],
-            ..Reads::default()
-        },
+        vec![(
+            call,
+            CallRead::Tool {
+                canonical: "read_file".to_owned(),
+                exposed: "read_file".to_owned(),
+                arguments: Some("{}".to_owned()),
+                result: Some(ResultRead {
+                    succeeded: false,
+                    text: "invalid arguments: path is required".to_owned(),
+                }),
+            },
+        )],
     );
     let views = project_all(&feed).views;
     let tool = only_tool(&views);
@@ -3258,18 +2943,6 @@ fn assert_rows_are_fixed_points(views: &SessionViews) {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-
-    #[test]
-    fn stored_rows_are_fixed_points(
-        steps in prop::collection::vec(step(), 1..7),
-    ) {
-        let feed = feed_of(&steps);
-        assert_rows_are_fixed_points(&project_all(&feed).views);
-    }
-}
-
 /// Rows the bounds change when stored, a redacted and truncated tool detail
 /// and a multi-line subject carrying a credential, are fixed points once
 /// stored. Product-lane rows are not projector output, so a restore still
@@ -3280,36 +2953,25 @@ fn bounded_stored_rows_restore_as_rebuilt_and_product_rows_are_bounded() {
     let turn_id: TurnId = id(feed.fresh());
     let call: CallId = id(feed.fresh());
     let secret = "sk-0123456789abcdefghijklmnop";
-    let (response, items) = feed.history(
+    feed.append(
         Some(turn_id),
         HistorySegmentKind::Conversation,
-        vec![ReadItem {
-            actor: ReadActor::Assistant,
-            harness_authored: false,
-            parts: vec![
-                call_part(
-                    call,
-                    "web_search",
-                    Some(&format!("first line\nAuthorization: Bearer {secret}")),
-                ),
-                ReadPart::Result {
-                    call_id: call.to_string(),
-                    result: ResultRead {
-                        succeeded: true,
-                        text: format!("key {secret}\n{}", "result line\n".repeat(1_000)),
-                    },
+        vec![assistant_item(vec![
+            call_part(
+                call,
+                "web_search",
+                Some(&format!("first line\nAuthorization: Bearer {secret}")),
+            ),
+            ReadPart::Result {
+                call_id: call.to_string(),
+                result: ResultRead {
+                    succeeded: true,
+                    text: format!("key {secret}\n{}", "result line\n".repeat(1_000)),
                 },
-                ReadPart::Reasoning("thinking ".repeat(20_000)),
-            ],
-        }],
+            },
+            ReadPart::Reasoning("thinking ".repeat(20_000)),
+        ])],
         Vec::new(),
-    );
-    feed.advance(
-        vec![response],
-        Reads {
-            items: vec![(0, items)],
-            ..Reads::default()
-        },
     );
     let imported = crate::hosted::sessions::ToolItem {
         wire_operation: None,
@@ -3345,33 +3007,22 @@ fn a_web_call_row_keeps_the_host_subject_over_the_runtime_subject() {
     let turn_id: TurnId = id(feed.fresh());
     let search: CallId = id(feed.fresh());
     let fetch: CallId = id(feed.fresh());
-    let (response, items) = feed.history(
+    feed.append(
         Some(turn_id),
         HistorySegmentKind::Conversation,
-        vec![ReadItem {
-            actor: ReadActor::Assistant,
-            harness_authored: false,
-            parts: vec![
-                call_part(search, "web_search", Some("plak")),
-                ReadPart::Call {
-                    call_id: fetch.to_string(),
-                    canonical: "web_fetch".to_owned(),
-                    exposed: "WebFetch".to_owned(),
-                    arguments: Some(r#"{"url":"https://a.test/x?q=1"}"#.to_owned()),
-                    parent_call_id: None,
-                    cell_id: None,
-                    subject: Some("https://a.test/x?q=1".to_owned()),
-                },
-            ],
-        }],
+        vec![assistant_item(vec![
+            call_part(search, "web_search", Some("plak")),
+            ReadPart::Call {
+                call_id: fetch.to_string(),
+                canonical: "web_fetch".to_owned(),
+                exposed: "WebFetch".to_owned(),
+                arguments: Some(r#"{"url":"https://a.test/x?q=1"}"#.to_owned()),
+                parent_call_id: None,
+                cell_id: None,
+                subject: Some("https://a.test/x?q=1".to_owned()),
+            },
+        ])],
         Vec::new(),
-    );
-    feed.advance(
-        vec![response],
-        Reads {
-            items: vec![(0, items)],
-            ..Reads::default()
-        },
     );
     let views = project_all(&feed).views;
     let subjects: BTreeSet<_> = views
@@ -3391,14 +3042,7 @@ fn a_web_call_row_keeps_the_host_subject_over_the_runtime_subject() {
 
 #[tokio::test]
 async fn sibling_records_need_no_reads_and_match_fully_loaded_views() -> TestResult {
-    let feed = feed_of(&[Step::Turn {
-        host_wake: false,
-        submitted: true,
-        tools: 1,
-        nested_duplicate: false,
-        steer: false,
-        end: End::Completed,
-    }]);
+    let feed = feed_of(&[prompt(1, End::Completed)]);
     let views = SessionViews::empty_with_lineage(vec![LineageStep {
         branch_id: id(999),
         from_seq: 0,
@@ -3429,35 +3073,9 @@ async fn sibling_records_need_no_reads_and_match_fully_loaded_views() -> TestRes
 #[test]
 fn a_stored_process_row_redacts_a_heredoc_secret() {
     let mut feed = Feed::new();
-    let operation_id = feed.fresh();
-    let fact = |state| FeedFact::OperationAdvanced {
-        operation_id,
-        turn_id: None,
-        kind: FeedOperationKind::ProcessSession {
-            job_number: Some(7),
-        },
-        state,
-    };
-    feed.advance(vec![fact(FeedOperationState::Dispatched)], Reads::default());
-    feed.advance(
-        vec![fact(FeedOperationState::Completed)],
-        Reads {
-            calls: vec![(
-                CallTarget::Operation(operation_id),
-                CallRead::Job {
-                    number: Some(7),
-                    command: Some(
-                        "gh auth login --with-token <<EOF\\nghp_abcdefghijklmnopqrstuvwxyz0123\\nEOF"
-                            .to_owned(),
-                    ),
-                    end: Some(JobEnd {
-                        stopped: false,
-                        exit_code: Some(0),
-                    }),
-                },
-            )],
-            ..Reads::default()
-        },
+    process_session(
+        &mut feed,
+        Some("gh auth login --with-token <<EOF\\nghp_abcdefghijklmnopqrstuvwxyz0123\\nEOF"),
     );
     let rows = project_all(&feed)
         .views
@@ -3640,18 +3258,4 @@ fn a_cells_nested_calls_are_rows_under_their_exec_call() {
     orphan.parent = uuid(904);
     assert!(apply_nested(&mut views, &feed.intents, &[orphan], None, false).is_empty());
     assert_eq!(views.state.nested_revision, 3);
-}
-
-#[test]
-fn a_view_state_keeps_a_last_turn_it_does_not_write() {
-    // The next build writes each session's last turn timing; this one reads
-    // the field and writes it back unchanged.
-    let mut stored = serde_json::to_value(SessionViewState::default()).unwrap();
-    assert!(stored.get("last_turn").is_none());
-    stored["last_turn"] = serde_json::json!({
-        "marks": [{"phase": "admitted", "at_ms": 1}, {"phase": "turn_ended", "at_ms": 9}],
-        "elided": 0,
-    });
-    let read: SessionViewState = serde_json::from_value(stored.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&read).unwrap(), stored);
 }

@@ -12,10 +12,9 @@ use plakous::sessions::feed::{
     FeedItemsOutcome, FeedItemsRequest, FeedOperationKind, FeedOperationState, FeedRecord,
     FeedTerminalOutcome, FeedTerminalRequest, FeedTurnOutcome,
 };
-use plakous::sessions::{AgentSessions, AgentSessionsError, SessionTranscriptItem};
-
-mod transcript;
-pub(crate) use transcript::TranscriptPart;
+use plakous::sessions::{
+    AgentSessions, AgentSessionsError, SessionTranscriptItem, SessionTranscriptPart,
+};
 
 /// What a call read names.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -541,8 +540,7 @@ fn terminal_read(result: &plakous::agent::TurnResult) -> TerminalRead {
 }
 
 /// One history item as the projector reads it.
-#[must_use]
-pub fn read_item(item: &SessionTranscriptItem) -> ReadItem {
+fn read_item(item: &SessionTranscriptItem) -> ReadItem {
     ReadItem {
         actor: match item.actor() {
             Actor::User => ReadActor::User,
@@ -550,50 +548,55 @@ pub fn read_item(item: &SessionTranscriptItem) -> ReadItem {
             _ => ReadActor::Other,
         },
         harness_authored: item.is_harness_authored(),
-        parts: transcript::transcript_parts(item, |_| None)
-            .filter_map(read_part)
-            .collect(),
+        parts: item.parts().iter().filter_map(read_part).collect(),
     }
 }
 
-fn read_part(part: TranscriptPart<'_>) -> Option<ReadPart> {
+fn read_part(part: &SessionTranscriptPart) -> Option<ReadPart> {
     match part {
-        TranscriptPart::Text(text) => Some(ReadPart::Text(text.to_owned())),
-        TranscriptPart::Reasoning { visibility, text } => matches!(
+        SessionTranscriptPart::Text(text) => Some(ReadPart::Text(text.clone())),
+        SessionTranscriptPart::Reasoning { visibility, text } => matches!(
             visibility,
             ReasoningVisibility::Visible | ReasoningVisibility::Summary
         )
-        .then(|| ReadPart::Reasoning(text.to_owned())),
-        TranscriptPart::Call {
+        .then(|| ReadPart::Reasoning(text.clone())),
+        SessionTranscriptPart::ToolCall {
             call_id,
-            canonical,
-            exposed,
+            canonical_name,
+            exposed_name,
             observation,
             lineage,
-            ..
         } => Some(ReadPart::Call {
-            call_id,
-            canonical: canonical.to_owned(),
-            exposed: exposed.to_owned(),
+            call_id: call_id.to_string(),
+            canonical: canonical_name.as_str().to_owned(),
+            exposed: exposed_name.as_str().to_owned(),
             arguments: Some(observation.arguments_preview().to_owned()),
             parent_call_id: lineage.parent_call_id().map(|parent| parent.to_string()),
             cell_id: lineage.cell_id().map(str::to_owned),
             subject: observation.subject().map(str::to_owned),
         }),
-        TranscriptPart::Result {
+        SessionTranscriptPart::ToolResult {
             call_id,
-            succeeded,
-            preview,
+            observation,
             ..
         } => Some(ReadPart::Result {
-            call_id,
+            call_id: call_id.to_string(),
             result: ResultRead {
-                succeeded,
-                text: preview.to_owned(),
+                succeeded: observation.succeeded(),
+                text: observation.preview().to_owned(),
             },
         }),
-        TranscriptPart::Compaction => Some(ReadPart::Compaction),
-        TranscriptPart::Image(chip) => Some(ReadPart::Image(chip)),
+        SessionTranscriptPart::Compaction => Some(ReadPart::Compaction),
+        SessionTranscriptPart::Image {
+            media_type,
+            byte_len,
+            dimensions,
+        } => Some(ReadPart::Image(crate::hosted::sessions::image_chip(
+            media_type,
+            *byte_len,
+            *dimensions,
+        ))),
+        _ => None,
     }
 }
 
