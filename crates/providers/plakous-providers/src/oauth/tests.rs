@@ -1030,3 +1030,17 @@ async fn codex_refresh_without_the_pinned_algorithm_keeps_the_login() {
     assert_eq!(facts.status, CustodyStatus::Ready);
     assert_eq!(facts.generation.unwrap().get(), 9);
 }
+
+/// Codex neither offers nor accepts ultra: the admitted row's effort ladder,
+/// which the route checks every requested effort against, omits it.
+#[tokio::test]
+async fn codex_rows_never_offer_ultra() {
+    let body = r#"{"models":[{"slug":"example","visibility":"list","shell_type":"local","supported_reasoning_levels":[{"effort":"high"},{"effort":"ultra"}],"default_reasoning_level":"ultra","context_window":100001,"priority":1}]}"#;
+    let dir = seed("codex");
+    let (core, slot, _) = local(dir.path(), "codex").await;
+    let facts = core.facts(&slot).await.unwrap();
+    let catalog = catalog::Catalog::decode(body.as_bytes(), &facts, 100).unwrap();
+    let row = catalog.admit("example", 100).unwrap().row().clone();
+    assert_eq!(row.reasoning, ["high"]);
+    assert_eq!(row.default_reasoning, None);
+}

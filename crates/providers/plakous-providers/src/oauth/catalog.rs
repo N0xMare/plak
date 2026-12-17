@@ -300,10 +300,8 @@ fn codex(row: &Value, slug: &str) -> Result<Row, CatalogError> {
         if !efforts.insert(effort) {
             return Err(Invalid);
         }
-        if matches!(
-            effort,
-            "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-        ) {
+        // Codex-only ultra is neither offered nor accepted.
+        if matches!(effort, "low" | "medium" | "high" | "xhigh" | "max") {
             reasoning.push(effort.to_owned());
         }
     }

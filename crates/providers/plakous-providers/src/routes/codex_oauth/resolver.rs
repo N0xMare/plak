@@ -129,7 +129,6 @@ fn effort(name: &str) -> Option<ReasoningEffort> {
         "high" => ReasoningEffort::High,
         "xhigh" => ReasoningEffort::XHigh,
         "max" => ReasoningEffort::Max,
-        "ultra" => ReasoningEffort::Ultra,
         _ => return None,
     })
 }
