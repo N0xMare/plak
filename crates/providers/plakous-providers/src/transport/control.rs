@@ -40,6 +40,7 @@ impl CancellationToken {
         self.inner.cancelled.load(Ordering::Acquire)
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
     pub(in crate::transport) async fn cancelled(&self) {
         loop {
             let notified = self.inner.notify.notified();
