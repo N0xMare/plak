@@ -432,11 +432,16 @@ async fn attempt(
         let request_id = response_request_id(&head.headers);
         // Retry-disabled advice on an accepted head also covers the stream.
         let disabled = retry::retry_disabled(&head.headers);
-        match stream(
+        let end = stream(
             dispatch, call, head.body, request_id, &http, activity, events,
         )
-        .await
+        .await;
+        if !matches!(end, End::Done)
+            && let Some(activity) = activity.emit(Instant::now(), true)
         {
+            let _ = events.send(Ok(ModelEvent::StreamActivity(activity))).await;
+        }
+        match end {
             End::Retry(error, failure) if disabled => End::Retry(
                 error,
                 failure.with_decline(ModelRetryDeclineReason::RetryDisabled),
@@ -866,6 +871,7 @@ async fn stream(
         let eof = chunk.is_none();
         let frames = match chunk {
             Some(Ok(bytes)) => {
+                activity.observe_bytes(&bytes);
                 let Some(left) = remaining.checked_sub(bytes.len()) else {
                     let _ = body.close().await;
                     return End::Fail(ModelError::new(
@@ -922,6 +928,16 @@ async fn stream(
                 return End::Fail(ModelError::cancelled());
             }
         }
+        // Content-free: it neither delivers output nor answers.
+        if let Some(activity) = activity.emit(Instant::now(), false)
+            && events
+                .send(Ok(ModelEvent::StreamActivity(activity)))
+                .await
+                .is_err()
+        {
+            let _ = body.close().await;
+            return End::Fail(ModelError::cancelled());
+        }
         if let Err(error) = pushed {
             let _ = body.close().await;
             return decode_failure(error, call, delivered, answered, loss);
@@ -932,6 +948,9 @@ async fn stream(
     }
     match decoder.finish() {
         Ok(response) => {
+            if let Some(activity) = activity.emit(Instant::now(), true) {
+                let _ = events.send(Ok(ModelEvent::StreamActivity(activity))).await;
+            }
             let _ = events
                 .send(Ok(ModelEvent::ResponseCompleted(response)))
                 .await;

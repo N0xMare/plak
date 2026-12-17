@@ -430,6 +430,9 @@ struct Outcome {
     sent: Vec<Sent>,
     dispatched: u32,
     retries: Vec<plakous_model::ModelRetry>,
+    activity: Vec<ModelStreamActivity>,
+    /// Whether an activity fact reported output before any content event.
+    output_before_content: bool,
     result: Result<ModelResponse, ModelError>,
 }
 
@@ -494,11 +497,19 @@ impl Case {
             .await
             .unwrap();
         let mut retries = Vec::new();
+        let mut activity = Vec::new();
+        let mut content = false;
+        let mut output_before_content = false;
         let mut result = Err(ModelError::incomplete());
         for item in stream.collect::<Vec<_>>().await {
             match item {
                 Ok(ModelEvent::Retry(retry)) => retries.push(retry),
                 Ok(ModelEvent::ResponseCompleted(response)) => result = Ok(response),
+                Ok(ModelEvent::StreamActivity(facts)) => {
+                    output_before_content |= facts.output_started && !content;
+                    activity.push(facts);
+                }
+                Ok(ModelEvent::TextDelta(_)) => content = true,
                 Ok(_) => {}
                 Err(error) => result = Err(error),
             }
@@ -508,6 +519,8 @@ impl Case {
             sent,
             dispatched: dispatched(&gate),
             retries,
+            activity,
+            output_before_content,
             result,
         }
     }
@@ -1260,6 +1273,8 @@ async fn a_stalled_answer_is_cut_despite_keepalives() {
         error.message()
     );
     assert_eq!(connections.load(Ordering::SeqCst), 1);
+    let last = outcome.activity.last().unwrap();
+    assert!(last.keepalive_count > 0 && last.semantic_gap_ms >= 600);
 
     let (origin, connections) = peer(vec![stalled]).await;
     let outcome = tokio::time::timeout(
@@ -1276,4 +1291,14 @@ async fn a_stalled_answer_is_cut_despite_keepalives() {
             fault: ModelTransportFault::Timeout
         }
     );
+}
+
+/// Tool input the codec does not project still reports that output
+/// started, so first output is stamped with no content event.
+#[tokio::test]
+async fn suppressed_tool_input_reports_output_started() {
+    let (origin, _) = peer(vec![Peer::Sse("data: tool\n\ndata: done\n\n")]).await;
+    let outcome = Case::new(ReplaySafety::CostOnly).run(origin).await;
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result.err());
+    assert!(outcome.output_before_content);
 }
