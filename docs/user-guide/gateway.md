@@ -38,7 +38,7 @@ Run every verb with the same `PLAK_HOME` and `XDG_STATE_HOME` as the service.
 | `login <account>` | Signs in to a subscription account. |
 | `logout <account> [--local]` | Revokes a subscription login at the provider and retires it. `--local` retires it without contacting the provider. |
 | `refresh <account>` | Refreshes a subscription credential now. |
-| `key set\|clear <account>`, `key status [account]` | Stores a typed API key (echo off), deletes it, or shows where each key comes from and its fingerprint. |
+| `key set\|clear <account>`, `key status [account]`, `key check [account]` | Stores a typed API key (echo off), deletes it, shows where each key comes from and its fingerprint, or [checks each credential with its provider](#checking-credentials). |
 | `remove <account> [--yes]` | Removes a named, signed-out account after you type its name. |
 
 The account verbs (`accounts` through `remove`) go to this home's own running
@@ -130,6 +130,16 @@ key files: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`,
 `the gateway environment variable <NAME> overrides the stored key`. Named
 accounts (`openai/work`) never read the environment. No `.env` file is read.
 Changing the environment needs a gateway restart.
+
+## Checking credentials
+
+`key check [account]` sends each account's pinned read-only request, a model
+or usage listing and never a model call, through the running service and
+prints one line per account: `ok`, or why the check failed. It never prints a
+credential, and it exits non-zero when any check fails. Without an account it
+checks every account that holds a key or login, except `amp`, MCP accounts
+and `openai-compat`, which have no such request. A subscription login is
+refreshed first when its refresh is due.
 
 ## A local or LAN model server
 

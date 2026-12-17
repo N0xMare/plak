@@ -94,6 +94,18 @@ impl Gateway {
         })
     }
 
+    /// The service with the Anthropic upstream dialed at loopback `port`.
+    #[cfg(test)]
+    pub(crate) fn anthropic_at(mut self, port: u16) -> Self {
+        self.server = plakous_offline_crash_harness::with_gateway_loopback(
+            self.server,
+            "https://api.anthropic.com",
+            port,
+        )
+        .unwrap();
+        self
+    }
+
     /// Foreground serve until SIGTERM, Ctrl-C or an admin drain. The holder
     /// lock is released only after in-flight relays and refresh claims
     /// settled (or their deadline passed), the runtime shuts down and the

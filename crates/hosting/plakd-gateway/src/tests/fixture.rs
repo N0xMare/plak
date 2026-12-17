@@ -32,6 +32,18 @@ impl GatewayFixture {
     /// # Panics
     /// The fixture cannot start; it is a test fixture.
     pub fn start_configured(paths: &AccountHome, state: &Path, tables: &str) -> Self {
+        Self::start_with(paths, state, tables, None)
+    }
+
+    /// Serves `paths`' gateway with its Anthropic upstream at loopback `port`.
+    ///
+    /// # Panics
+    /// The fixture cannot start; it is a test fixture.
+    pub fn start_with_anthropic_at(paths: &AccountHome, state: &Path, port: u16) -> Self {
+        Self::start_with(paths, state, "", Some(port))
+    }
+
+    fn start_with(paths: &AccountHome, state: &Path, tables: &str, anthropic: Option<u16>) -> Self {
         paths.ensure_layout().unwrap();
         let base = if cfg!(target_os = "macos") {
             std::path::PathBuf::from("/tmp")
@@ -55,7 +67,10 @@ impl GatewayFixture {
         .unwrap();
         let paths = paths.clone();
         let served = std::thread::spawn(move || {
-            let gateway = crate::service::Gateway::open_with(&paths, config)?;
+            let mut gateway = crate::service::Gateway::open_with(&paths, config)?;
+            if let Some(port) = anthropic {
+                gateway = gateway.anthropic_at(port);
+            }
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

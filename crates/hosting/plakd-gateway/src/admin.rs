@@ -1,6 +1,7 @@
 //! The account verbs an operator sends a gateway's admin endpoint: status,
-//! refresh, logout, login, API keys and removal. `plakd` sends them when a
-//! gateway holds its store; `plak-gateway` sends them to its own service.
+//! refresh, logout, login, API keys and removal, and the credential check
+//! relayed through it. `plakd` sends them when a gateway holds its store;
+//! `plak-gateway` sends them to its own service.
 
 use std::io::{self, Write};
 use std::thread;
@@ -12,6 +13,7 @@ use plakous::gateway::protocol::admin::{
 };
 use plakous::gateway::protocol::facts::{CredentialStatus, KeySource};
 use plakous::gateway::protocol::{BoundedText, GatewayAccount, SecretText};
+use plakous::gateway::{CredentialProbeFailure, GatewayCustody, GatewayEndpoint, SensitiveBytes};
 use plakous::subscriptions::NativeSubscriptions;
 
 use crate::address::GatewayAddress;
@@ -296,6 +298,107 @@ pub fn key_clear(
         },
     )?;
     writeln!(stdout, "cleared").map_err(|_| Failure::new("stdout failed"))
+}
+
+/// Checks each account's credential with the provider's read-only request,
+/// relayed through the gateway so the credential never leaves it: one
+/// `<account>: ok` or reason line each. Without `account`, every account
+/// that holds a credential and has a check.
+///
+/// # Errors
+/// The gateway did not answer, or a check failed.
+pub fn key_check(
+    address: &GatewayAddress,
+    key: Option<&str>,
+    account: Option<&str>,
+    stdout: &mut dyn Write,
+) -> Result<()> {
+    let accounts = match account {
+        Some(account) => vec![account_of(account)?],
+        None => listed_accounts(address, key)?,
+    };
+    let endpoint = match address {
+        GatewayAddress::Unix(socket) => GatewayEndpoint::Unix(socket.clone()),
+        GatewayAddress::Tcp(socket) => GatewayEndpoint::Tcp(*socket),
+    };
+    let caller = key.map(|key| SensitiveBytes::new(key.as_bytes().to_vec()));
+    let custody = GatewayCustody::connect(endpoint, caller, probe_headers)
+        .map_err(|_| Failure::new("the caller key is not a header value"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Failure::new("could not start the check"))?;
+    let mut failed = 0;
+    for checked in accounts {
+        let line = match runtime.block_on(custody.probe_credential(checked.as_str())) {
+            Ok(()) => "ok".to_owned(),
+            Err(CredentialProbeFailure::NotConfigured | CredentialProbeFailure::Unsupported)
+                if account.is_none() =>
+            {
+                continue;
+            }
+            Err(failure) => {
+                failed += 1;
+                probe_text(failure)
+            }
+        };
+        writeln!(stdout, "{checked}: {line}").map_err(|_| Failure::new("stdout failed"))?;
+    }
+    match failed {
+        0 => Ok(()),
+        1 => Err(Failure::auth("1 credential check failed")),
+        _ => Err(Failure::auth(format!("{failed} credential checks failed"))),
+    }
+}
+
+/// The credential headers the gateway fills for each kind a check reads.
+fn probe_headers(kind: &str) -> Option<&'static [&'static str]> {
+    use plakous::gateway::pins::{anthropic, openai, openrouter, xai};
+    Some(match kind {
+        "openai" => openai::OPENAI_API_CREDENTIAL_HEADERS,
+        "anthropic" => anthropic::ANTHROPIC_API_CREDENTIAL_HEADERS,
+        "xai-api" => xai::XAI_API_CREDENTIAL_HEADERS,
+        "openrouter" => openrouter::OPENROUTER_CREDENTIAL_HEADERS,
+        "claude" => anthropic::CLAUDE_CREDENTIAL_HEADERS,
+        "codex" => openai::CODEX_CREDENTIAL_HEADERS,
+        "grok" => xai::SUPERGROK_CREDENTIAL_HEADERS,
+        _ => return None,
+    })
+}
+
+/// Why a check failed, in the operator's words.
+fn probe_text(failure: CredentialProbeFailure) -> String {
+    use CredentialProbeFailure as Probe;
+    let source = |environment| {
+        if environment {
+            " (the key comes from an environment variable)"
+        } else {
+            ""
+        }
+    };
+    match failure {
+        Probe::NotConfigured => "no key or login is stored".to_owned(),
+        Probe::NotReady(_) => "the login is not ready; `accounts` shows its state".to_owned(),
+        Probe::Unauthorized { environment } => {
+            format!("the provider refused the credential{}", source(environment))
+        }
+        Probe::ProvisioningKey { environment } => format!(
+            "the key is a provisioning key, not an inference key{}",
+            source(environment)
+        ),
+        Probe::LimitExhausted => "the key has no allowance left".to_owned(),
+        Probe::ScopeNotVerifiable => "the login's grant does not allow the check".to_owned(),
+        Probe::ScopeDenied => "this caller may not use the account".to_owned(),
+        Probe::FenceMoved | Probe::CredentialChanged => {
+            "the credential changed during the check; run it again".to_owned()
+        }
+        Probe::AccountChanged => "the login now belongs to another provider account".to_owned(),
+        Probe::Transport => "the request to the provider did not complete".to_owned(),
+        Probe::Upstream(status) => format!("the provider answered HTTP {status}"),
+        Probe::InvalidReply => "the provider's answer was not the expected one".to_owned(),
+        Probe::Unsupported => "this kind of account has no check".to_owned(),
+        _ => "the gateway could not supply the credential".to_owned(),
+    }
 }
 
 /// Logs in to `account` through the gateway after the operator accepts its

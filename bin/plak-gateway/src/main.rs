@@ -136,6 +136,8 @@ enum KeyAction {
     Clear { account: String },
     /// Where each key comes from and its fingerprint.
     Status { account: Option<String> },
+    /// Check each credential with its provider; fails when any check fails.
+    Check { account: Option<String> },
 }
 
 fn main() -> ExitCode {
@@ -227,6 +229,9 @@ fn run(command: Command) -> plakd_gateway::Result<()> {
         Command::Key {
             action: KeyAction::Clear { account },
         } => admin::key_clear(address, key, &account, stdout),
+        Command::Key {
+            action: KeyAction::Check { account },
+        } => admin::key_check(address, key, account.as_deref(), stdout),
         Command::Remove { account, yes } => {
             admin::remove(address, key, &account, yes, stdin, stdout, stderr)
         }

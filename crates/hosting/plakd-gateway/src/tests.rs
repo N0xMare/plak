@@ -25,6 +25,7 @@ mod account_limit;
 mod adoption;
 pub(crate) mod fixture;
 pub(crate) mod gateway_seed;
+mod key_check;
 mod mcp_custody;
 mod openai_compat;
 mod resume;
