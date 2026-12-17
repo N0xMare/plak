@@ -1061,3 +1061,211 @@ async fn only_a_port_in_use_reads_as_a_busy_login() {
     let unavailable = core.begin_login().await.unwrap().bind(&[]).await;
     assert!(matches!(unavailable, Err(OAuthError::Transport)));
 }
+
+/// How the token endpoint answers one scripted refresh.
+#[derive(Clone, Copy)]
+enum Answer {
+    Status(&'static str, &'static str),
+    /// Reads the request, then closes the connection without a response.
+    Drop,
+}
+
+/// Runs one Operator refresh against `answer`, then serves the Codex
+/// `userinfo` subject when given, and returns the token request body.
+async fn refresh_once(
+    core: &OAuthCore,
+    slot: &CustodySlot,
+    endpoint: &TestEndpoint,
+    kind: &str,
+    answer: Answer,
+    userinfo: Option<&str>,
+) -> (
+    Result<crate::auth::custody::AccountFacts, CustodyError>,
+    String,
+) {
+    let peer = async {
+        let (socket, _) = endpoint.listener.accept().await.unwrap();
+        let mut tls = endpoint.acceptor.accept(socket).await.unwrap();
+        let request = read_request(&mut tls).await.unwrap();
+        assert!(request.starts_with(token_path(kind).as_bytes()), "{kind}");
+        if let Answer::Status(status, body) = answer {
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            tls.write_all(response.as_bytes()).await.unwrap();
+            tls.shutdown().await.unwrap();
+        }
+        if let Some(body) = userinfo {
+            serve(endpoint, "GET /api/accounts/oauth/userinfo ", body).await;
+        }
+        String::from_utf8(request).unwrap()
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(core.refresh(slot, RefreshRequest::Operator), peer)
+    })
+    .await
+    .unwrap()
+}
+
+/// The stored refresh token as the token request carries it.
+fn sends_stored_token(request: &str) -> bool {
+    request.contains(r#""refresh_token":"initial""#)
+}
+
+/// Claude and Codex share Grok's retry rule: a refresh that may have reached
+/// the provider but failed retryably returns the stored login to Ready, and
+/// the next refresh is a new claim that sends the same stored refresh token.
+#[tokio::test]
+async fn a_retryable_claude_or_codex_refresh_restores_ready_and_retries() {
+    let answers = [
+        Answer::Drop,
+        Answer::Status("408 Request Timeout", r#"{"error":"timeout"}"#),
+        Answer::Status("429 Too Many Requests", r#"{"error":"rate_limited"}"#),
+        Answer::Status("500 Internal Server Error", r#"{"error":"server"}"#),
+        Answer::Status("503 Service Unavailable", r#"{"error":"unavailable"}"#),
+        Answer::Status("200 OK", "{}"),
+    ];
+    for kind in ["claude", "codex"] {
+        for (case, answer) in answers.into_iter().enumerate() {
+            let dir = seed(kind);
+            let (core, slot, endpoint) = local(dir.path(), kind).await;
+            let (failed, first) = refresh_once(&core, &slot, &endpoint, kind, answer, None).await;
+            assert!(failed.is_err(), "{kind} {case}");
+            assert!(sends_stored_token(&first), "{kind} {case}");
+            // The claim took generation 8; Ready returns at 9 with the
+            // stored login unchanged.
+            let facts = core.facts(&slot).await.unwrap();
+            assert_eq!(facts.status, CustodyStatus::Ready, "{kind} {case}");
+            assert_eq!(facts.generation.unwrap().get(), 9, "{kind} {case}");
+            let lease = store(dir.path(), kind).try_current_ready().unwrap();
+            assert!(lease.payload().expose_secret() == fixture(kind).2.as_bytes());
+            drop(lease);
+            let (renewed, retried) = refresh_once(
+                &core,
+                &slot,
+                &endpoint,
+                kind,
+                Answer::Status("200 OK", ROTATED),
+                (kind == "codex").then_some(r#"{"sub":"subject"}"#),
+            )
+            .await;
+            assert!(sends_stored_token(&retried), "{kind} {case}");
+            let renewed = renewed.unwrap();
+            assert_eq!(renewed.status, CustodyStatus::Ready, "{kind} {case}");
+            assert_eq!(renewed.generation.unwrap().get(), 11, "{kind} {case}");
+        }
+    }
+}
+
+/// Asserts the login is durably Unknown at the claimed generation, that a
+/// request needs a new login and that nothing reclaims it to resend.
+async fn assert_unknown(
+    core: &OAuthCore,
+    slot: &CustodySlot,
+    dir: &Path,
+    endpoint: &TestEndpoint,
+    kind: &str,
+    case: &str,
+) {
+    let facts = core.facts(slot).await.unwrap();
+    assert_eq!(facts.status, CustodyStatus::Quarantined, "{kind} {case}");
+    assert_eq!(facts.generation.unwrap().get(), 8, "{kind} {case}");
+    assert_eq!(
+        store(dir, kind).status().unwrap(),
+        Some(CredentialStatus::RefreshOutcomeUnknown),
+        "{kind} {case}"
+    );
+    assert!(facts.expected_fence().is_none(), "{kind} {case}");
+    let again = core.refresh(slot, RefreshRequest::Operator).await.unwrap();
+    assert_eq!(again.status, CustodyStatus::Quarantined, "{kind} {case}");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), endpoint.listener.accept())
+            .await
+            .is_err(),
+        "{kind} {case} replayed the refresh"
+    );
+}
+
+/// A refused grant, any other 4xx and an account change leave Claude and
+/// Codex durably Unknown: the next use needs a login and nothing is replayed.
+#[tokio::test]
+async fn a_refused_claude_or_codex_refresh_stays_unknown() {
+    const OTHER: &str = r#"{"access_token":"second","refresh_token":"rotated","expires_in":3600,"scope":"user:inference","account":{"uuid":"fedcb321-4321-1234-2359-654321fedcba"}}"#;
+    let refusals = [
+        (
+            "invalid_grant",
+            "400 Bad Request",
+            r#"{"error":"invalid_grant"}"#,
+        ),
+        ("401", "401 Unauthorized", r#"{"error":"unauthorized"}"#),
+        ("403", "403 Forbidden", "{}"),
+        ("404", "404 Not Found", "{}"),
+    ];
+    for kind in ["claude", "codex"] {
+        for (case, status, body) in refusals {
+            let dir = seed(kind);
+            let (core, slot, endpoint) = local(dir.path(), kind).await;
+            let (failed, _) = refresh_once(
+                &core,
+                &slot,
+                &endpoint,
+                kind,
+                Answer::Status(status, body),
+                None,
+            )
+            .await;
+            assert!(failed.is_err(), "{kind} {case}");
+            assert_unknown(&core, &slot, dir.path(), &endpoint, kind, case).await;
+        }
+        let dir = seed(kind);
+        let (core, slot, endpoint) = local(dir.path(), kind).await;
+        let (changed, _) = refresh_once(
+            &core,
+            &slot,
+            &endpoint,
+            kind,
+            Answer::Status("200 OK", if kind == "claude" { OTHER } else { ROTATED }),
+            (kind == "codex").then_some(r#"{"sub":"other"}"#),
+        )
+        .await;
+        assert!(
+            matches!(changed, Err(CustodyError::AccountChanged)),
+            "{kind}"
+        );
+        assert_unknown(&core, &slot, dir.path(), &endpoint, kind, "account change").await;
+    }
+}
+
+/// A Claude or Codex refresh dropped after its request may have reached the
+/// provider leaves the login Unknown instead of restoring Ready.
+#[tokio::test]
+async fn a_cancelled_claude_or_codex_refresh_does_not_restore_ready() {
+    for kind in ["claude", "codex"] {
+        let dir = seed(kind);
+        let (core, slot, endpoint) = local(dir.path(), kind).await;
+        let (received, sent) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let listener = endpoint.listener;
+        let acceptor = endpoint.acceptor.clone();
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(socket).await.unwrap();
+            read_request(&mut tls).await.unwrap();
+            received.send(()).unwrap();
+            let _ = released.await;
+            listener
+        });
+        tokio::select! {
+            _ = core.refresh(&slot, RefreshRequest::Operator) => panic!("{kind} refresh answered"),
+            sent = sent => sent.unwrap(),
+        }
+        release.send(()).unwrap();
+        let listener = peer.await.unwrap();
+        let endpoint = TestEndpoint {
+            listener,
+            ..endpoint
+        };
+        assert_unknown(&core, &slot, dir.path(), &endpoint, kind, "cancelled").await;
+    }
+}
