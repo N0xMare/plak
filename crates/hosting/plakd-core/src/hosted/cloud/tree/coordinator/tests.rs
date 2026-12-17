@@ -4523,3 +4523,50 @@ fn stop_all_refuses_spawns_until_the_next_user_prompt_is_accepted() {
     let again = tool(&tree, 6, "spawn-3", spawn());
     assert!(spawned(&again), "{again:?}");
 }
+
+#[test]
+fn a_child_whose_line_is_refused_before_it_starts_fails_and_tells_its_parent() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    tool(&tree, 1, "spawn", spawn());
+    drain(&tree, dir, 20);
+    let line = line_for_node(ID, "c1").unwrap();
+    send(
+        &tree,
+        &line_object(&line),
+        1,
+        TreeRequest::LineRefused {
+            line,
+            reason: "model is not a reviewed xAI API model".to_owned(),
+        },
+        30,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
+    let wakes = host_wake_texts(&tree);
+    assert!(
+        wakes.len() == 1
+            && wakes[0].contains("purpose=\"result\"")
+            && wakes[0].contains("&quot;status&quot;:&quot;failed&quot;"),
+        "{wakes:?}"
+    );
+    let failure = tree
+        .store
+        .load(ID)
+        .unwrap()
+        .unwrap()
+        .rows()
+        .attempt("c1")
+        .and_then(|attempt| attempt.failure.clone())
+        .map(|failure| failure.message);
+    assert!(
+        failure
+            .as_deref()
+            .is_some_and(|message| message.contains("model is not a reviewed xAI API model")),
+        "{failure:?}"
+    );
+}

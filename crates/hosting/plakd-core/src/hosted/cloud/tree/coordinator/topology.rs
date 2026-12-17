@@ -913,6 +913,31 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         receipt_id: &str,
         now: i64,
     ) -> Result<()> {
+        // A child whose line never started a turn fails with the reason, and
+        // its Result reaches its parent; one that ran holds for recovery.
+        let unstarted = id != tree.root_agent_id
+            && tree.node(id).is_ok_and(|node| {
+                node.status == NodeStatus::Pending
+                    && !node.active_turn
+                    && tree
+                        .attempt(id)
+                        .is_some_and(|attempt| attempt.turn_id.is_none())
+            });
+        if unstarted {
+            tree.fail_attempt(
+                id,
+                crate::orchestration::tree::AttemptFailure {
+                    kind: "line_refused".to_owned(),
+                    message: format!(
+                        "the child's line could not start: {}",
+                        reason.unwrap_or("its line was refused")
+                    ),
+                },
+                now.max(0).unsigned_abs(),
+            );
+            self.settle_waits(tx, tree, now)?;
+            return self.wake_root(tx, tree, now);
+        }
         tree.hosted_line_refused(id);
         if id == tree.root_agent_id {
             let commands: Vec<_> = tree
