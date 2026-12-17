@@ -10,8 +10,9 @@ reusable composition, and prompt/profile primitives. Product composition and
 prompt selection stay in the core and shell.
 The MCP client and file, process, and web packs live in the facade; portable
 tool contracts remain in `plakous-tools`.
-**The host** is one actor host: the `Home`, `Tree`, `Line` and runner-link
-Durable Objects in `deploy/cloudflare/host`, built to wasm32 over the
+**The host** is one actor host: the `Home`, `Tree` and `Line` Durable
+Objects in `deploy/cloudflare/host`, with the runner-link object in
+`deploy/cloudflare/runner-link`. The host objects are built to wasm32 over the
 repository-only `plakd-core` crate (under `crates/hosting/`), which owns the
 hosted object protocol, the actors and the tree store with no supported Rust
 API and builds natively for its tests. It runs on Cloudflare or self-hosted
@@ -85,14 +86,13 @@ are not prerequisites or authority for current behavior.
 - Remove obsolete paths rather than preserve backward compatibility outside
   [the persisted-version rules](docs/spec/00-overview.md#persisted-versions).
   Bump the runtime epoch only when persisted runtime encoding changes.
-  Read the current and previous epoch in place and keep the state key
-  unchanged on non-cut bumps. Epoch 42 (state key `r29.e42.p40`) is the
-  last declared cut; an epoch-41 or older store is refused in place and its
-  settled sessions cross by export and import. Session export,
+  Read the current and previous epoch in place on non-cut bumps. Epoch 42
+  is the last declared cut; an epoch-41 or older store is refused in place
+  and its settled sessions cross by export and import. Session export,
   runner job retention and the credential gateway support the current and
-  previous version of their own
-  formats; additive in-place store revisions remain supported. Running host
-  upgrades are same-key; migrate across keys offline at declared format cuts.
+  previous version of their own formats; additive in-place store revisions
+  remain supported. Running host upgrades stay within a cut; sessions cross
+  a declared format cut offline.
 - Settled invariants: a single-owner driver with one terminal result per
   admitted root turn, single-agent L0, a single-writer session store whose
   history and feed rows are insert-only, turn-boundary crash recovery that
@@ -116,6 +116,6 @@ are not prerequisites or authority for current behavior.
   [comment style](docs/spec/06-build-and-support-surface.md#code-style).
 - Do not deploy, install or interrupt a running session merely to review a
   refactor. For an authorized host change, follow the deferred-update and
-  two-phase revision rules in [06 §6.3](docs/spec/06-build-and-support-surface.md#63-updating).
+  two-phase revision rules in [02 §4.6](docs/spec/02-plak-product.md#46-host-lifecycle-and-upgrades).
 - Never put credentials, auth headers, private session data or unsanitized
   provider fixtures in the tree, logs or tests. No `unsafe`.

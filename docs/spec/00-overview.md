@@ -1,4 +1,4 @@
-# Plakous and plakd: system overview
+# Plakous and Plak: system overview
 
 Plakous is an embeddable, multi-provider, **single-agent** harness library
 written in Rust. It runs one capable agent through one provider-neutral control
@@ -7,9 +7,10 @@ agent loop, canonical conversation, tools and effects, harness-plan
 compilation, provider integrations, authentication, admission and
 revalidation, durability, and semantic session recovery.
 
-plakd is the product built on it: a host server, operator/batch CLI, and long-lived
-JSONL transport that composes Plakous agents into a workspace-shaped coding tool
-with configuration, queues, presentation, and multi-agent topology.
+Plak is the product built on it: the actor host, the `plak` command line,
+the runner and the credential gateway, which compose Plakous agents into a
+workspace-shaped coding tool with configuration, queues, presentation, and
+multi-agent topology.
 
 ## The crate-set rule
 
@@ -27,8 +28,7 @@ chapter.
 
 Except for the product-owned host libraries under `crates/hosting` and the
 client library under `crates/client`, every other `crates/**` package is a
-Plakous library **below the facade** — `plakous-providers` and the
-engines — composed behind the facade. Direct
+Plakous library **below the facade**, composed behind it. Direct
 package nameability does not confer a support promise. The facade is the
 only L0 complete-workflow surface.
 
@@ -97,17 +97,15 @@ or `plakous-tools` (Custom tool integration).
 
 ## Platforms
 
-The workspace is Rust edition 2024 with MSRV 1.100.0 and forbids unsafe Rust in
-production code.
+The workspace is Rust edition 2024 and forbids unsafe Rust in production
+code. The supported targets are `x86_64-unknown-linux-musl` and
+`aarch64-apple-darwin`; the host runs as `wasm32-unknown-unknown` in preview.
+Chapter 06 §2 owns the platform table. On the supported targets, process
+tools and the in-process Code Mode evaluators run with host authority,
+without an OS sandbox (chapter 04).
 
-| Target | Status |
-| --- | --- |
-| `x86_64-unknown-linux-musl` | Supported; process tools and the in-process Code Mode evaluators run with host authority, without an OS sandbox (chapter 04) |
-| `aarch64-apple-darwin` | Supported; process tools and the in-process Code Mode evaluators run with host authority, without an OS sandbox (chapter 04) |
-| `x86_64-apple-darwin` | Not supported for process tools or Code Mode; fails closed |
-| `wasm32-unknown-unknown` on Cloudflare Workers | Preview hosted host only (chapter 06 §2); not supported |
-
-SQLite is statically embedded (3.54.0) with the reviewed compile options.
+SQLite is statically embedded at the version the workspace pins for
+`libsqlite3-sys`, with the reviewed compile options.
 
 ## Crate map
 
@@ -124,18 +122,19 @@ classes and directory policy.
 | `plakous-tools` | `crates/core/tools` | `core` | Portable tool contracts, registries, exposure maps, execution environments and policy, the `ToolPack` seam and its compiler, durable composition markers and the standard identity vocabulary |
 | `plakous-agent` | `crates/core/agent` | `core` | The single-agent runtime: private single-owner driver, canonical history, checkpoints, tool/effect scheduling, compaction, telemetry sink. Implementation lives in the unsupported `internal` tier of the same package |
 | `plakous-image` | `crates/common/image` | `common` | The one image sniffer (re-exported by `plakous-tools`) and, under `normalize`, the one tool-result image normalizer: decode within caller-given limits, downscale by area averaging and re-encode; no runtime, and it reads no files |
+| `plakous-codex-code-mode-protocol` | `crates/plakous/vendor/codex-code-mode-protocol` | `vendor` | Reviewed vendor snapshot of the Codex Code Mode description and schema rendering, linked under `codemode`; `PROVENANCE.md` names its upstream |
 | `plakous-runner` | `crates/runtimes/runner` | `engine` | Portable `protocol` framing and wire types (chapter 01 §8.4); with `native`, the host link, runner service and retention endpoint, joined in process as a loopback for conformance. Product use is through the facade's hidden `plakous::runner` |
 | `plakous-providers` | `crates/providers/plakous-providers` | `provider` | Three wire codecs, the route registry, one dispatch loop, subscription OAuth, bounded HTTP and SSE framing, exact-route auth and portable credential gateway framing |
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, the MCP client, file, process, and web packs, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | The host wire shared by the hosted session, the product and its clients: session intents and observations, the typed views, the topology wire vocabulary, the presentation limits, the framed protocol and its protocol 14 dialect, and the serialized product DTOs; no settings, store, probe or mailbox authority |
 | `plakd-accounts` | `crates/hosting/plakd-accounts` | `host` | Account identity (`AccountRef`, `Vertical`) and its admission errors, the product and state homes, no-follow private secret reads and, under `api-keys`, the home's API-key store and named secret shelves, and under `usage`, the Usage projection of one native subscription allowance read; portable identity, native files; no provider, subscription login, Code Mode or agent tree |
-| `plakd-runner` | `crates/hosting/plakd-runner` | `host` | The runner machine: runner home, native daemon serve and ssh bridge, edge uplink, operator-terminal admission and the `git`/`jj` workspace operations the daemon serves; no provider, credential store, Code Mode or agent tree |
+| `plakd-runner` | `crates/hosting/plakd-runner` | `host` | The runner machine: runner home, native daemon serve and ssh bridge, edge uplink and the `git`/`jj` workspace operations the daemon serves; no provider, credential store, Code Mode or agent tree |
 | `plakd-gateway` | `crates/hosting/plakd-gateway` | `host` | The credential gateway service: holder lock, Unix and TCP listeners, caller keys and scopes, the kill switch, audit, local API-key and subscription custody with an optional host custody extension, the account worker, the service verbs and the account admin verbs; no runner, Code Mode, agent tree or product configuration |
-| `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator over `plakd-runner`'s workspace operations, agent tree and its persistence, product session rows, intents and projections, hosted settings admission, wire v14 session handlers and the session directory |
+| `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator over the portable runner protocol's workspace operations, agent tree and its persistence, product session rows, intents and projections, hosted settings admission, wire v14 session handlers and the session directory |
 | `plak-client` | `crates/client/plak-client` | `host` | The client side of the host wire: host configuration, credentials, authenticated wire protocol 14 connections and the session API; depends on `plakd-wire-types` alone among workspace crates |
 | `plak` | `bin/plak` | `bin` | The command line over `plak-client`, argument parsing and output only, including the `plak mcp` stdio server; links no provider, runner, gateway or Code Mode crate |
 | `plak-runner` | `bin/plak-runner` | `bin` | The standalone runner binary over `plakd-runner`: `serve`, `connect --stdio`/`--edge`, `allow`, `edge-key`, `ps`, `status`; links no provider or Code Mode crate |
-| `plak-gateway` | `bin/plak-gateway` | `bin` | The standalone credential gateway binary over `plakd-gateway`: `serve`, `init`, `status`, `check`, `doctor`, `caller`, `disable`, `enable`, `drain`, `audit`, and the account verbs `accounts`, `login`, `logout`, `refresh`, `key`, `remove`; accepts `plakd gateway`'s group word; links no runner or Code Mode crate |
+| `plak-gateway` | `bin/plak-gateway` | `bin` | The standalone credential gateway binary over `plakd-gateway`: `serve`, `init`, `status`, `check`, `doctor`, `caller`, `disable`, `enable`, `drain`, `audit`, and the account verbs `accounts`, `login`, `logout`, `refresh`, `key`, `remove`; accepts an optional leading `gateway` group word; links no runner or Code Mode crate |
 | `plakd-cloudflare` | `deploy/cloudflare/host` | `bin` | Preview hosted composition root: Worker and object entry points and platform adapters over `plakd-core`; no runtime, tree or wire logic of its own |
 | `plakous-test-support` | `tests/support/plakous-test-support` | `test` | Shared offline fixtures |
 | `plakous-offline-crash-harness` | `tests/harnesses/offline-crash` | `test` | Offline crash and recovery driver |
@@ -149,27 +148,30 @@ in process under `codemode`. Releases ship `plak`, `plak-runner` and
 ## Facade features
 
 `plakous` default features are empty. The embedder-safe workflow surface —
-agent, application, construction, sessions, model, tools, profiles, `VERSION` — is always on.
+agent, construction, model, tools, profiles, `VERSION` — is always on, and
+`application` on native targets; `crates/plakous/Cargo.toml` owns the
+feature closures.
 
 | Feature | Gates |
 | --- | --- |
-| `openai`, `xai`, `anthropic`, `openrouter` | Re-export that provider crate as `plakous::<name>`. Provider internals, not a presentation surface |
+| `openai`, `xai`, `anthropic`, `openrouter`, `openai-compat` | The curated provider surface `plakous::<name>` (`plakous::openai_compat`) over `plakous-providers`. Provider internals, not a presentation surface |
 | `auth` | `plakous::auth` secret, credential-store, OAuth, pin, and account-binding foundations; enables no provider |
-| `web-fetch` | The independent plakd-run `fetch_url` HTTP tool and HTML-to-Markdown converter; enables no provider |
+| `web-fetch` | The independent Plak-run `fetch_url` HTTP tool and HTML-to-Markdown converter; enables no provider |
 | `codemode` | `plakous::codemode`: the in-process djs and micro-monty engines with bounded resources and durable suspend and resume; pure Rust, builds for `wasm32-unknown-unknown` |
 | `codex`, `grok`, `claude` | Each selects exactly its native subscription implementation, without a provider re-export or evaluator. Subscription vocabulary remains readable without any route |
 | `mcp` | The MCP client (Streamable HTTP over the portable `HttpTransport`, native stdio, and the tool pack) through `plakous::mcp`; it builds for `wasm32-unknown-unknown`. The frozen `McpToolRecord` vocabulary remains available without the client or its transports. It enables only `plakous-providers/transport` of the provider crate |
-| `gateway` | The credential gateway (chapter 01 §7.5) through the doc-hidden, unsupported `plakous::gateway` module: the wire protocol, and as they land the remote custodian and the relay server core. Implies `auth`; enables no provider and no JWT crypto. plakd always enables it |
-| `runner` | The native runner link, service and retention, and the wire protocol (chapter 01 §8.4), through the doc-hidden, unsupported `plakous::runner` module. plakd always enables it |
-| `runner-protocol` | Only the portable runner wire protocol, as doc-hidden `plakous::runner::protocol`, for hosts without the native link; the hosted host enables it |
-| `store` | `plakous::sessions`: the session workflows, the feed, portable histories and the SQLite `SessionStore`, file-backed or `:memory:` on native targets |
+| `coding-tools` | The native files and process packs and the standard coding menus in `plakous::tools` |
+| `image-decode` | The tool-result image normalizer `plakous::tools::ToolImageDecoder` |
+| `external-agents` | `plakous::external_agents`: the external cloud agent seam, the Amp Threads client and its tool pack; builds for `wasm32-unknown-unknown` |
+| `gateway-client` | The credential gateway caller (chapter 01 §7.5) through the doc-hidden, unsupported `plakous::gateway` module: the wire protocol, the relay client and the remote custodian. Implies `auth`; enables no provider and no JWT crypto. The host enables it |
+| `gateway` | `gateway-client` plus the relay server core. Enables no provider and no JWT crypto. `plakd-gateway` enables it |
+| `runner` | The native runner link, service and retention, and the wire protocol (chapter 01 §8.4), through the doc-hidden, unsupported `plakous::runner` module; native only. `plakd-runner` enables it |
+| `runner-protocol` | Only the portable runner wire protocol, as doc-hidden `plakous::runner::protocol`, for hosts without the native link; the host enables it |
+| `store` | `plakous::sessions`: the session workflows, the feed, portable histories and the SQLite session store, file-backed or `:memory:` on native targets |
 | `sessions-sqlite` | Alias of `store` |
-| `sessions-wasm-sql` | The Durable Object SQLite `SessionStore` on wasm32 (`SessionBackend::open_wasm_sql`); implies `store`. Not in `full` |
-| `full` | All of the supported features above, plus the unsupported `gateway` and `runner` integrations |
-
-Evaluator capability and subscription authentication are separate choices. An
-embedder that wants JavaScript or Python selects `codemode` and links the
-in-process engines without shared auth or transport. No facade consumer needs a `[patch]` table.
+| `sessions-wasm-sql` | The Durable Object SQLite session store on wasm32 (`SessionBackend::open_wasm_sql`); implies `store`. Not in `full` |
+| `wasm-runtime` | `plakous::runtime::WasmRuntime`, the JavaScript-host runtime on wasm32. Not in `full` |
+| `full` | Every feature above except `sessions-wasm-sql` and `wasm-runtime`, including the unsupported `gateway` and `runner` integrations |
 
 ## Persisted versions
 
@@ -177,41 +179,28 @@ Backward compatibility is not preserved outside the rules below.
 Remove obsolete paths rather than add compatibility layers, fallbacks or
 migrations. Unshipped APIs and databases have no compatibility claim.
 
-The latest workspace release is **0.0.4**. This build opens only its current
-state key, `r29.e42.p40` (runtime schema 29, format cut 42, product
-generation 40), as native authority (chapter 02 §2.5).
-The 0.0.4 release uses `r28.e38.p38.t11`, and the previous cut `r28.e41.p40`;
-migrate their settled sessions offline using export and import (chapter 02
-§2.5.1).
+This build admits only runtime format epoch **42**. The latest release,
+0.0.7, writes epoch 40; its settled sessions cross by export and import
+(chapter 02 §2.5.1).
 
 | Store | Owner | Current version |
 | --- | --- | --- |
-| Runtime session store (`runtime.sqlite3`), including the change feed | Plakous | row schema **29**: eleven plain tables, no triggers |
-| Runtime session rows and feed records (inside `runtime.sqlite3`) | Plakous | reads and writes **42** only, state key component **e42**, context codec **5** |
-| Product store (`product.sqlite3`): session and tree intents, views and effect records | plakd | generation **40**, revision **40** |
-| Telemetry store (`telemetry/telemetry-v<schema>.sqlite3`) | plakd | schema **22**, disposable, never recovery authority |
+| Runtime session store, including the change feed: a SQLite file the caller names natively, a Line object's storage when hosted | Plakous | row schema **29**, format epoch **42**, context codec **5** |
 | Session export document | hosted Home and `plak` | writes **15**; admits **15** and **14** by envelope; Home restores **15** only |
-| Hosted home and tree stores, object protocol (preview) | plakd | admission row per object; two-phase revisions |
+| Hosted Home, Tree and Line stores and the object protocol (preview) | `plakd-core` | admission row per object; two-phase revisions |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
 not on a release or protocol cadence. Epoch 42 is the last declared runtime
-format cut: it replaced the checkpoint object graph with session rows. The
-runtime admits only an epoch-42 store and refuses an epoch-41 one as
-unsupported; older stores, including epochs 39 to 41, need offline
-migration. Between cuts, read the current and immediately previous epochs
-in place within the same key. Non-cut bumps leave the key's
-epoch component at the last declared cut, separate from the writer epoch
-(chapter 02 §2.5). Batch incompatible stored-format changes into declared
-cuts. Running host upgrades stay within their current key. Migrate across
-keys offline, never by opening a foreign key as native session authority.
-Settled export and import is the portable carrier (chapter 02 §2.5.1).
+format cut. The runtime admits only an epoch-42 store and refuses an
+epoch-41 one as unsupported; older stores need offline migration. Between
+cuts, read the current and immediately previous epochs in place. Batch
+incompatible stored-format changes into declared cuts. Running host
+upgrades stay within a cut. Sessions cross a cut offline by settled export
+and import (chapter 02 §2.5.1), never by opening an older-epoch store as
+session authority.
 
-Reopening a checkpoint with retired composition semantics returns
-`IncompatibleSession`: a
-non-Direct tool mode, a composition marker in the tool registry, the
-attachment suffix in the execution environment, an interpreter observation,
-a Code Cell obligation or an unfinalized composition operation each refuse
-the reopen. Direct sessions reopen unchanged.
+Reopening a checkpoint that holds retired local-composition state returns
+`IncompatibleSession` (chapter 01 §9.2). Direct sessions reopen unchanged.
 
 The first exception is the session export document. A reader MUST admit
 export documents of its own version and of the immediately previous version
@@ -221,62 +210,35 @@ documents. Changes to the document, including history or binding encodings,
 bump the version. Version 15 is the hosted Home's: it carries the root line's
 history and named state with its seed commitment, the frozen binding,
 runner placement and root transcript rows, not subagents or tree seal
-outcomes. Version 14 was native `plakd`'s; its body needs the retired native
-carrier, so Home refuses to restore it with that reason (chapter 02
-§2.5.1).
+outcomes. Home refuses to restore version 14, whose body needs a carrier
+this build does not have (chapter 02 §2.5.1).
 
-The second exception is the runner job-retention endpoint: a runner daemon MUST
-serve, and the next build's daemon MUST speak, the retention endpoint of its own
-version and of the immediately previous version, so that jobs started by the
-previous build survive a planned upgrade within the same native runner protocol.
-Across native protocols it provides inspection, not adoption. The endpoint is a same-user,
-same-machine private socket with a fixed verb set (lines, transfer, jobs
-snapshot/watch, read/poll, write, stop, disown, ack); it never starts work,
-performs workspace effects or replays effects. Any change to its verbs or
-encodings bumps its version; the previous version's speaker is kept for one
-bump only.
+The second exception is the runner job-retention endpoint (chapter 01
+§8.4): a runner daemon MUST serve, and the next build's daemon MUST speak,
+the retention endpoint of its own version and of the immediately previous
+version, so that jobs started by the previous build survive a planned
+upgrade within the same native runner protocol. Across native protocols it
+provides inspection, not adoption. Any change to its verbs or encodings
+bumps its version; the previous version's speaker is kept for one bump
+only. It grants no cross-build native-store reader and changes no runtime
+schema.
 
 The third exception is the credential gateway protocol (chapter 01 §7.5): a
 gateway MUST serve, and the next build's callers MUST speak, the gateway
 protocol of its own version and of the immediately previous version, so that
 a planned upgrade of either side keeps inference and account operations
-working. Its endpoints are fixed and path-versioned; the gateway serves
-v3 and v2. It relays at most one upstream exchange per relay request or
-v3 transmission and grants no session or store authority. It never
-retries, translates or fails over; the pre-plaintext idle-socket replacement
-rule (chapters 02 §4.7 and 04 §3.4) stays within that exchange. Changes to
-endpoints, encodings or binding facts bump its version; the previous version's
-speaker is kept for one bump only. Reattachment and cancellation never send
-upstream.
+working. Its endpoints are fixed and path-versioned. It never retries,
+translates or fails over, and reattachment and cancellation never send
+upstream. Changes to endpoints, encodings or binding facts bump its version;
+the previous version's speaker is kept for one bump only.
 
-The fourth exception is in-place product store revisions. A build
-can advance an older revision of its own generation by additive changes only,
-after exclusive owner admission, a consistent copy, and exact schema validation.
-The revision moves in one transaction, and older builds refuse newer
-revisions without writing. The first real revision can ship only when
-no build that predates revision admission can run against that key; those
-builds may write before their version checks. Generation changes discard the
-revision steps and require offline migration (chapter 02 §2.5.1).
-
-The additive runtime admission revision requires a stopped store, exclusive
-SQLite ownership and a synced backup;
-one transaction changes the shape without rewriting encoded payloads or
-retained authority (chapter 01 §5.2).
-
-Retention-only authority is irreversible for a host/line during that worker's
-lifetime. Downgrading or reinstalling the drainer's own build triple does not
-restore native control of that line: native adoption refuses until its retained
-jobs are finished and consumed or explicitly disowned through a compatible
-retention endpoint. Unrelated native lines remain usable. This exception grants
-no cross-build native-store reader and changes no runtime schema or state key.
-
-Hosted line objects store runtime sessions under the runtime rules above:
-the same schema, format epochs and cut boundaries. The
-hosted home and tree stores and the object protocol (chapter 02 §4.8)
-carry no compatibility claim across hosted homes; a change that is not an
-additive revision starts a fresh hosted home and moves sessions by export
-and import. Their revisions change in two phases, reading the next
-revision before writing it.
+The fourth exception is in-place store revisions. Hosted Line objects store
+runtime sessions under the runtime rules above. The hosted Home, Tree and
+Line object stores and the object protocol (chapter 02 §4.8) carry no
+compatibility claim across hosted homes; a change that is not an additive
+revision starts a fresh hosted home and moves sessions by export and import.
+Their revisions change in two phases, reading the next revision before
+writing it (chapter 02 §2.5).
 
 ## How to read the rest of these docs
 

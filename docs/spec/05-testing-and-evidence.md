@@ -23,19 +23,16 @@ Read-only inspection preserves main/WAL bytes and one coherent snapshot.
 Compare source and destination to find new live refusals, not inactive
 rows, original failures or external unavailability.
 
-Same-key restart tests planned SIGTERM handoff of admitted root/child
-work exactly once without a client, retained promoted jobs on local and
-paired runners (including changed triples), and no replay of stopped
-foreground work. Rehearsed and live pre-stop probes agree without writes.
-Across keys prove portable history, named state and paused queue in a
+Restart tests within a cut retained promoted jobs on local and paired runners
+(including changed triples) and no replay of stopped foreground work.
+Across a cut prove portable history, named state and paused queue in a
 fresh successor, not exact reopen. Test overrides do not establish
 cross-version evidence. Use actual producer/consumer builds at cuts.
 
-Install evidence on both platforms runs the deployed predecessor and
-candidate with real daemons and isolated stores: admit work under old,
-plan stop, take the stopped backup, restart under new. Exercise each
-format exception with its real producer/consumer. Bounded fixtures
-do not replace production-shaped staging. Scripted hosted construction
+Install evidence runs the deployed predecessor and candidate with real
+daemons and isolated stores: admit work under old, restart under new.
+Exercise each format exception with its real producer/consumer. Bounded
+fixtures do not replace production-shaped staging. Scripted hosted construction
 shares the production port, with rooted immutable registrations, scoped
 observers and no prompt retention or cross-registration removal.
 The external workflow and its limits are in §1.1.
@@ -94,16 +91,16 @@ paperwork or source-size quota. Canonical groups:
 | Group | Coverage |
 | --- | --- |
 | static | warning-denied workspace all-features/all-targets clippy; Rust/Python formatting and lint, locked fetch offline-first, structure and feature checks (Mac batch shares those checks with Linux) |
-| builds | plakd default (release) and maintainer resolutions and linkage proof, warnings denied |
+| builds | `plak-gateway` and `plak-runner` default resolutions, warnings denied, and linkage proof over `plak`, `plak-gateway` and `plak-runner` |
 | rustdoc | workspace all-features, warnings denied |
-| rustdoc-alone | each supported surface (L0 and the product), default resolution, isolated target, warnings denied |
+| rustdoc-alone | each supported L0 package, default resolution, isolated target, warnings denied |
 | standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries compile with warnings denied |
-| contracts | positive external consumer crates and runnable `plakous::faux` examples |
-| tooling | Python tests including real isolated socket/hello/directory/attach transcript and exact version refusal; fake private binding against the real loopback gateway |
+| contracts | positive external consumer crates, runnable facade examples and the crates.io cohort packaging rehearsal |
+| tooling | Python tooling tests; fake private binding against the real loopback gateway |
 | tests-parallel | offline nextest profile |
 | tests-durability | core crash and SQLite SIGKILL profile |
 | tests-serial | wall-clock bounded profile |
-| tests-install | complete install profile including exclusive indexed campaigns |
+| tests-install | complete install profile including its exclusive families |
 | cloudflare | `plakd-cloudflare` wasm build and offline workerd suite: home, tree and line object admission across restarts and a refused newer stored revision, and Worker ingress (Access assertions, origin, assets and headers, admin routes and the private Home upgrade) under Node and workerd; compatibility dates match the workerd pin; required tools are pinned and a missing tool fails the group; the Line's shell tool against a fake runner through the runner-link object, with connection cuts, resets, lease lapse, tamper and backpressure; a burst of lines past the runner's channels, timed as the offline benchmark; the built `plak` binary against the local entry and the fake runner, its output and exit codes, and `plak mcp` over stdio |
 
 Tiers are not nested. Fast is static and scoped parallel for touched
@@ -121,7 +118,6 @@ and can share batch scope without adding groups implicitly.
 Landings that affect recovery run pinned-predecessor restart checks and
 any relevant crash cuts (§2.6) in addition to batch. Compare both
 snapshots so a change cannot weaken its own test selection.
-`tools/gate/recovery_sensitive.py` owns the path and coverage rules.
 Landing subsets are not install evidence.
 
 Independent install shards retain the install profile's reservations.
@@ -132,19 +128,18 @@ predecessor images, not candidate build directories.
 Fast scopes own tests to affected packages (or explicit package list),
 including reverse deps only with `--rdeps`; clippy includes reverse deps
 and workspace manifest inputs select all. Global formatting/structure
-remains; facade/hosted profile compiles can be scoped. Use Git working
+remains; fast skips the feature check. Use Git working
 tree or applicable JJ root/copy base; `PLAK_FAST_BASE` overrides fast only.
 
 Set `PLAK_BATCH_BASE` to pre-batch commit. Include nonignored untracked
 files; choose longest-prefix package, shared Cargo/nextest/fixture
-inputs select workspace, reference config selects plakd, standalone MCP
-test server is a package. No Rust inputs selects no parallel work.
+inputs select workspace, standalone MCP test server is a package. No
+Rust inputs selects no parallel work.
 Absent batch base selects `all()`, never the fast base. Install and
-native full ignore batch scope. Add runtime binary edges on top of
-parallel reverse deps: cell and workers → facade/hosted/plakd;
-MCP fake → MCP/hosted/plakd; plakd → crash harness; follow transitively.
-Mac intersects the same scope with F/F_SERIAL and lane predicates;
-empty intersection passes. Shared checks run once on Linux.
+native full ignore batch scope. Add the runtime binary edges
+`tools/gate/changed_packages.py` declares on top of parallel reverse
+deps and follow them transitively. Mac intersects the same scope with
+`tools/gate/mac-selection.filter`; empty intersection passes. Shared checks run once on Linux.
 Batch always runs the mandatory tooling subset declared in the runner;
 changes to tool/test/config inputs, unknown scope or unscoped
 tooling run all. The private-binding fixture also runs when Node.js supports
@@ -181,9 +176,9 @@ are owned by gate code. Live credential exceptions are §3.2 only.
 
 Run locked offline external consumer crates with their own resolution and
 prefetched dependencies, not workspace feature inheritance. They use only the
-supported facade and pin the supported inventories and executable public
+supported packages and pin the supported inventories and executable public
 workflows: construction, a turn over `plakous::faux`, cancellation, durable
-open and shutdown. Runnable `plakous::faux` examples double as documentation.
+open and shutdown. Runnable facade examples double as documentation.
 Authority is enforced by ordinary Rust visibility (chapter 01 §12); there are
 no negative compile-fail crates or compile-fail doctests. These prove public
 usability, not provider, interpreter or distribution.
@@ -196,12 +191,11 @@ correctness.
 
 | Not gated | Run it when |
 | --- | --- |
-| `cargo deny --config .config/deny.toml check advisories bans licenses sources` (`just dev-tools deny`) | Dependencies change. It needs advisory acquisition, so it is not offline |
+| `cargo deny check --config .config/deny.toml advisories bans licenses sources` (`just dev-tools deny`) | Dependencies change. It needs advisory acquisition, so it is not offline |
 | `cargo check --workspace --all-features --all-targets --locked` as an MSRV probe | The MSRV is the toolchain pin, so the ordinary build already is the MSRV build |
-| `python3 tools/perf/check_prod_loc.py` (`just perf density`) | A density question is live. It always exits 0 |
+| `python3 tools/perf/check_prod_loc.py` (`just perf density`) | A density question is live |
 | `tools/perf/perf-check.sh` (`just perf check`) | A performance question is live. It runs the checked-in offline benchmark workloads (§2.7); informational |
 | `cargo bench` for `perf_core`, `perf_project`, `perf_store` | A performance claim needs numbers. There is no portable numeric baseline; every claim carries its emitted host, feature, and toolchain metadata |
-| `cargo nextest run -p plakous-offline-crash-harness` | Process-crash matrices are wanted on demand. Unix only |
 | Live scenarios (§3.2); the pre-release bar (§3.4) | A claim needs live evidence. Paid and opt-in. The bar is not a gate tier |
 | `python3 tools/dev/api_model_census.py` | Before an install, to diff the API tables in the bundled model registry against the providers' lists and docs. Opt-in, networked, never a gate tier. See spec 01 §6.3 |
 
@@ -221,8 +215,9 @@ No real network, operator credentials or provider reviews on the clock
 in offline tests. Use real adapters against controlled synthetic peers
 where transport matters. Freeze fixture authority in the normal
 construction path; support seams never enter shipping builds. A fixture
-owns its child/group, has finite waits/sleeps (never above 600 seconds),
-and joins on failure as well as success. Shared tests never depend on an
+owns its child/group, has finite waits/sleeps (shell sleeps within
+`MAX_FIXTURE_SLEEP_SECONDS` in `tools/gate/check_workspace.py`), and joins
+on failure as well as success. Shared tests never depend on an
 operator's config. Representative refusal covers exact account names,
 no alias/slot inheritance and visible typed diagnostics, not guesses
 from provider text. Use fixed clocks for review advisories and expiry tests.
@@ -235,7 +230,7 @@ public integration tests in crate integration targets, consumer and
 shared fixture code in tests, private tools in tooling, paid drivers in
 live. Never ship feature-gated fixture authority. The offline harness
 uses public facade composition and deliberate test seams, no alternate
-runtime. Reference homes load offline (§4).
+runtime.
 
 Use real process/link cuts for runner ownership: distinguish live,
 stalled, transiently disconnected, replaced or proved gone, generation
@@ -259,7 +254,7 @@ queries grant no authority.
 
 ### Model fuzz targets
 
-Fuzz through the separate nested workspace and its toolchain; no fuzz-only
+Fuzz through the separate nested workspace; no fuzz-only
 dependency enters ordinary resolution or release.
 
 ### 2.2 nextest profiles
@@ -291,11 +286,9 @@ and barriers, not sleeps, for ordering.
 
 Serial, durability and install are sequential lanes. Pin reviewed
 thread limits against env overrides. Weighted durability/install
-scale to a bounded host pool; restart families reserve a fraction.
-Install's internally parallel indexed campaigns reserve the full pool
-at late priority; closed-cell signature-sensitive work is exclusive
-and early. Ensure a single partition across named profiles; no empty
-required families or missing root/child restart groups. Install is
+scale to a bounded host pool. Isolated install families reserve the
+full pool at late priority. Ensure a single partition across named
+profiles; no empty required families. Install is
 unconditionally complete and not batch-scoped. Ignored full soaks run
 one at a time. A wall-clock hang watchdog is not a latency assertion;
 don't weaken proofs under contention. The exact selectors and counts
@@ -322,12 +315,11 @@ Resolve a generated conflict by taking either generated side, merging
 its inputs and running `just regenerate <part>`. Review and commit the
 result, never hand-merge digests. Regeneration does not approve prompt
 or binding changes. Historical
-witnesses, such as the frozen epoch-39 runtime store, are not
-regenerations of current behavior; never regenerate one to resolve a merge.
+witnesses are not regenerations of current behavior; never regenerate one
+to resolve a merge.
 
-The contracts gate's consumer crates verify that external callers can use
-the supported facade APIs. The standalone Worker build
-checks the `sessions-wasm-sql` Durable Object store.
+The standalone Worker build checks the `sessions-wasm-sql` Durable Object
+store.
 
 ### 2.5 Prompt renders are checked structurally, not pinned
 
@@ -373,7 +365,7 @@ manufactured ResolvedProvider or exported credential authority.
 | Family | Required observations |
 | --- | --- |
 | Remote runner and skills | Workspace and user-root discovery is through the runner; exact reopen keeps frozen skills. Bounded slices must preserve file identity across reads and refuse escaping links, torn pages and unavailable runners, not read host fallbacks. Stop may return without a held link's answer. |
-| Host lifecycle | Real signal, blocked reader and failed-shutdown evidence checks bounded joins, published locators and terminal stream behavior. UI asset reload keeps the same session WebSocket on `SIGUSR1` and retains the previous assets on refusal; `SIGHUP` is planned handoff. |
+| Host lifecycle | Real signal, blocked reader and failed-shutdown evidence checks bounded joins, published locators and terminal stream behavior. |
 | Runner reconnect, startup and stop | Check exact physical owner and command receipts through acquisition, foreground/job transfer, terminal recording, job adoption and keyed stop. An answered start is not a committed terminal. Preserve the matching process and start environment on live reconnect; do not recreate it after proof is lost. Sweep all lines and collect failures; held work cannot block unrelated cleanup. Embedded open must not adopt running runner work implicitly. |
 | Host loss, release and handoff | Busy handoff continues at most once from its own durable decision; an unrecorded turn remains held and an idle handoff cannot borrow an old decision. Release does not turn an answered turn into loss. A live store owner refuses a second opener, with tree custody separate from store ownership. A replacement cannot treat an absent daemon as proof that an orphan was stopped. |
 | Product bind and residency | Rebind/retry-attach restart from the actual custody fence, release, carried history or opened target; keep one canonical terminal and one actor, without replay. Explicit retry after pressure keeps exact input/mail and submission identity. Full capacity refusal and image-residency fallback preserve the paid guard and cannot publish unstaged authority. |
@@ -385,7 +377,7 @@ manufactured ResolvedProvider or exported credential authority.
 
 Exercise real create/open/release and signal cuts, including a second
 process opening an owned store. Keep feed-tail and projection proof separate from
-stopped-process evidence. UI reload and planned handoff are distinct.
+stopped-process evidence.
 
 #### Crash cuts
 
@@ -481,7 +473,7 @@ an identified rebuild. Explicit long-session covers growth, overflow,
 kill/reopen and child_compaction; jobs cover promotion, steer, notices,
 waiting, crash, live-work submit and parent stop. Features are separate
 opt-in cases and grant only listed tools; a bind refusal records the
-product decision. Harness-owned exact names/recipes live in tests/live.
+product decision.
 
 Long-session size uses the exact admitted route window and per-round/
 call bounds, not a nonexistent configuration override. Independent
@@ -588,8 +580,8 @@ crash_jobs) and the one-hour headless soak on Apple Silicon. Run them at
 least once per release cycle and after changes to the areas they exercise.
 Run the long-session and jobs cells on full rows and the soak on the
 least-used full row. Short or filtered diagnostics cannot fill complete
-cells. These runs do not block releases. Record red results in
-`tests/live/STATUS.md` and fix them forward as ordinary defects.
+cells. These runs do not block releases. Fix red results forward as
+ordinary defects.
 Informational lanes run at their row's depth and keep their class scoring.
 Set a separate input ceiling for each enrolled OpenRouter protocol.
 Refused crash reopen is harness regardless of diagnostic bucket.
@@ -645,31 +637,23 @@ synthetic fixtures, and name the tested client/path and limits.
 
 ## 4. Reference product homes
 
-`docs/reference-config/` holds the annotated reference plakd home, and
+`docs/reference-config/` holds the annotated reference home, and
 `tests/fixtures/config-scenarios/` holds complete scenario homes. Each is a
 `config.toml` plus one flat template file per agent under `agents/`. They are
-opt-in copies, never loaded automatically. To use one, run
-`plakd config show | head -1` to learn the home, copy the scenario's
-`config.toml` and its `agents/*.toml` beside it, and `plakd login` to the
-accounts it names — templates name accounts only, and no credential ever appears
-in these files. A project may also carry templates under
-`<project>/.plak/agents/`, where a project file wins over the user file of the
-same name.
+TOML references, not hosted settings, and nothing loads them automatically.
+Templates name accounts only, and no credential ever appears in these files.
 
-The shipped default — an empty `[roster] working_set` and no `[root] agent` —
-remains in force when no config file exists, so these scenarios never change
-default behavior. Each scenario's `config.toml` opens with a comment that names
-it and describes the configuration, and no scenario pins
-`gpt-5.3-codex-spark` or `gpt-5.4-mini`. No offline test loads them since the
-native loader was retired, so a schema change must update them by hand.
+Each scenario's `config.toml` opens with a comment that names it and
+describes the configuration, and no scenario pins `gpt-5.3-codex-spark` or
+`gpt-5.4-mini`. No offline test loads them, so a schema change must update
+them by hand.
 
 ## 5. Known flaky classes
 
 Remove environmental assumptions without weakening assertions. Physical
 scratch, isolated Git and ephemeral auth ports address ambient collisions;
 serial lanes cover real-clock timing and CLI interference; weighted lanes
-isolate actual crash work. Signature-sensitive closed-cell twins have
-whole-pool containment, not a proven product fix. On reproduction compare
+isolate actual crash work. On reproduction compare
 both traces; report ordering defects instead of changing the oracle.
 
 Use explicit script/notify barriers; keep setup outside timed transport
@@ -715,9 +699,9 @@ fixtures compare exact bytes; incomplete hunks refuse before writes.
 | Admission reserves | Both stores enforce exact ordinary, settlement and recovery bounds. Ordinary refusal is definite before effect admission; already dispatched work may settle in reserve. A refused terminal settlement needs recovery and can consume only its own reserve. Repeats are inert; under-limit refusal does not prevent deletion or reclaim. Test doctor and CLI from observable typed classes, not backend failure text. |
 | Custody and deletion | Memory and SQLite run the same custody laws and seeded transition corpus. Live branch leases fence concurrent owners; clean quit releases every held face, and a dead holder's freed lock allows immediate takeover. Withdrawal removes exact seeded fork state only; published forks keep their authority. Deleting a root cannot touch a child while the root is still owned. |
 | Lines and carry | Line head and generation publish atomically; old heads refuse. Branch-scoped jobs transfer only to the succeeding head/owner, with terminals and numbers preserved. Only the current head records/folds exact job terminals; duplicate receipts are inert. Carry requires a valid quiescent source and target binding, never creates an empty intent runtime, and after an interruption converges to one successor or an unchanged/withdrawn intent. |
-| Line conformance | Run one ordered corpus against memory and fully verified SQLite. A predecessor's commit, prune or second rebind refuses as `NotLineHead` without moving the head. The driver self-fences after that refusal from commit or prune and makes no further store calls. An incorrect terminal fold refuses as `LineTerminalsNotFolded` without changing the head; same-store carry from a Working head refuses as `CarrySourceNotQuiescent`. Hosted carry refuses as `Ownership` for an attached source and `NotQuiescent` for an unfinished turn. |
-| Store SIGKILL cuts | Cut SQLite commits at `PreCommitHook`, `BeforeCommit` and `PostCommitPreReply` (`CrashCut::ALL`). Fully verified reopen sees either the exact previous committed state or the exact new committed state, never an intermediate write, and never redispatches a committed paid compaction or tool turn. |
-| History retention | Prune preserves the retained rows, counters and typed receipt window; pruned snapshots and receipts are `Pruned`, not corrupt. Reopen preserves either exact unpruned or exact pruned history while retaining the bounded terminal window, and SQLite commit atomicity is verified at `CrashCut::ALL`. Child recovery consumes feed facts before deciding which retained head to open. |
+| Line conformance | Run one ordered corpus against memory and fully verified SQLite. A predecessor's commit, prune or second rebind refuses as `NotLineHead` without moving the head. The driver self-fences after that refusal from commit or prune and makes no further store calls. An incorrect terminal fold refuses without changing the head; same-store carry from a Working head refuses. Hosted carry refuses as `Ownership` for an attached source and `NotQuiescent` for an unfinished turn. |
+| Store SIGKILL cuts | SIGKILL the process around SQLite commits. Fully verified reopen sees either the exact previous committed state or the exact new committed state, never an intermediate write, and never redispatches a committed paid compaction or tool turn. |
+| History retention | Prune preserves the retained rows, counters and typed receipt window; pruned snapshots and receipts are `Pruned`, not corrupt. Reopen preserves either exact unpruned or exact pruned history while retaining the bounded terminal window, and SQLite commit atomicity is verified under the same SIGKILL cuts. Child recovery consumes feed facts before deciding which retained head to open. |
 | GC and inspection | GC applies the feed before pruning, skips live/recovery/workflow authority and finishes eligible archived deletions. Pending workflows block GC and export until settled or withdrawn. Reopen must derive one compaction row even if the old projection was behind; read-only inspection uses the live recovery predicate without writing. |
 | Compaction queue | Summary-specific evidence distinguishes a paid fold from ordinary turns. At a cut, an accepted item survives in the paused queue and a draft without durable admission does not. Resume may authorize a new workflow, not a second dispatch of an uncertain one. Endpoint loss preserves the exact item and a typed queue remedy; that fixture is not a claim about ordinary reopen. |
 
@@ -753,7 +737,7 @@ propagation is projection-order independent. Test intent without effect.
 
 Reload inspection and staged tests own no live creds, holder locks,
 paid work or child recovery proof. Cleanup on signal/refusal and keep
-busy remedy categorical (06 §6.1). Coverage is informational; use matching
+busy remedy categorical. Coverage is informational; use matching
 real executables, not mocks to inflate subprocess coverage.
 
 Reclaim compares independent reachability and pre/post SIGKILL ancestry,
@@ -777,5 +761,5 @@ Pin the protocol 10 operator frames and verify that a paired runner refuses
 operator control as unsupported. Retention exercises
 current/previous codecs and exact original/receiver owners, no foreground
 adoption or double capacity; actual daemon loss resolves receipts without
-inventing death or resetting lifetime. Install owns restart, durability
-owns publication SIGKILL, wall-clock discovery remains serial.
+inventing death or resetting lifetime. Durability owns restart and
+publication SIGKILL; wall-clock discovery remains serial.

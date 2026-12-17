@@ -78,8 +78,8 @@ doc-hidden facade.
 Tools' wire fixtures may use the runner protocol through a dev-only edge
 without defaults or features. The native engine consumes Tools, not the reverse.
 Agent fixtures may use facade pack implementations through a dev-only facade
-edge without defaults or features; the normal dependency still points from the
-facade to the agent.
+edge without defaults, selecting only `coding-tools`; the normal dependency
+still points from the facade to the agent.
 
 The image leaf owns inspection and limits; only normalization links a
 decoder. The facade's `image-decode` feature links it and a host selects
@@ -118,7 +118,7 @@ pin the supported surface (05 §1.1).
 
 Embedded assets live in the package that embeds them. The workspace checker
 keeps `include_str!` and `include_bytes!` inside the package root, including
-in tests. The vendored Code Mode grammar retains its upstream license,
+in tests. The vendored Code Mode protocol snapshot retains its upstream license,
 notice and provenance.
 
 ## 4. Product features
@@ -131,9 +131,8 @@ metadata and presentation. Native routes do not imply Code Mode. The
 vendored Code Mode protocol, no provider or credential, and also builds for
 `wasm32-unknown-unknown`. The neutral named-state
 JSON carrier is always on. MCP is independent except under full; its auth
-implementation is not a public auth feature. JWT supports only the
-explicit provider selections. Manifest edges own the remaining closure
-inventory, including default-web.
+implementation is not a public auth feature. Manifest edges own the
+remaining closure inventory.
 
 Provider selectors enable only their wire codecs; native auth is a separate
 selection. The facade's `openai-compat` capability is off by default and has a
@@ -157,15 +156,14 @@ authority.
 
 Only OpenAI/xAI native auth requests JWT; auth, MCP and Anthropic
 closures exclude it.
-The reviewed optional-feature ceiling is 24 per package. Ceilings are not
+The reviewed per-package optional-feature ceiling is `MAX_OPTIONAL_FEATURES`
+in `tools/gate/check_features.py`. Ceilings are not
 raised without review. Use 2n+3 closure witnesses (none, single,
 all-minus-single, default, full/public union), not a cross-product.
 Repository-only seam features are excluded. Verify named transitive
 exclusions and actual standalone compile profiles, including minimal
 Code Mode and default and all-features executable builds; a Cargo graph is not a
-compile result. Cache hits still validate checkout-specific inputs;
-without a Git inventory bypass the cache. Build/no-cache selections
-query Cargo directly.
+compile result.
 
 The structure checker enforces source and capability ownership on the
 live checkout, including authority imports, environment/process/cwd
@@ -231,9 +229,9 @@ stable synthetic machine identity and a matching named account, not the
 operator's machine identity. Report source, image and lane results;
 only qualification mode may record a missing wasm-target skip (§7.5).
 
-The host bundle builds with `deploy/cloudflare/host/build.sh` under the
-`wasm-release` profile with the pinned worker-build and wasm-bindgen
-tools. It needs a Clang with the wasm32 target (§7.1).
+The host bundle builds with `deploy/cloudflare/host/build.sh` and the
+pinned wasm-bindgen; its release flavor uses the `wasm-release` profile
+and the pinned wasm-opt. It needs a Clang with the wasm32 target (§7.1).
 
 ### Embeddable library build
 
@@ -261,13 +259,10 @@ artifacts. Use the qualifying release target and selection for such claims.
 
 ### 6.2 Self-hosted local host
 
-`deploy/cloudflare/host/local/run.sh` serves the same bundle and the same
-SQLite Durable Objects under the pinned workerd, with no Cloudflare
-account. Its state directory holds every object's storage; one host
-serves a state directory at a time. Back it up with workerd stopped.
-Local authentication admits only loopback HTTP with the state
-directory's tokens and fails closed otherwise; a Cloudflare deployment
-imports no local authentication path.
+`deploy/cloudflare/host/local/run.sh` serves the same bundle under the
+pinned workerd. Its state directory, backup and authentication follow
+chapter 02 [§4.5](02-plak-product.md#45-ingress) and
+[§4.6](02-plak-product.md#46-host-lifecycle-and-upgrades).
 
 ### 6.3 Updating
 
@@ -277,13 +272,11 @@ follow the stable link and running processes keep their images.
 Installation is not migration or restart. Drain and restart the gateway
 to adopt a new one; restart the runner's uplink the same way.
 
-Deploy a new host bundle with deferred Durable Object code updates:
-existing objects keep the old code while new instances start with the new
-one, so every hosted store and the object protocol change revision in two
-phases (chapter 02 §4.8). An immediate code update is an incident action.
-Rolling back below a written revision requires a fresh hosted home. A
-local host updates by rebuilding its bundle and restarting workerd on the
-same state directory.
+Deploy a new host bundle with deferred Durable Object code updates under
+the two-phase revision and rollback rules of chapter 02
+[§4.6](02-plak-product.md#46-host-lifecycle-and-upgrades). A local host
+updates by rebuilding its bundle and restarting workerd on the same state
+directory.
 
 ### 6.4 Linkers
 
@@ -396,16 +389,14 @@ notices; the allowlist and confidence threshold live in cargo-deny policy.
 
 ### 7.3 Dependency overrides and the Code Mode engines
 
-No dependency uses a workspace patch. The only Git sources are the
-in-process Code Mode engines, djs and micro-monty, each pinned to one
-reviewed revision in the workspace manifest and allowed by the cargo-deny
-policy.
+No dependency uses a workspace patch. The cargo-deny policy allows only
+the Code Mode engine Git sources of §7.1.
 
 Code Mode uses the facade's in-process djs and micro-monty evaluators. No
 upstream Codex remote client or official native host binary is part of this
 execution path.
 
-The Codex Code Mode grammar, pragma parser and description renderer come from
+The Codex Code Mode pragma parser and description renderer come from
 `plakous-codex-code-mode-protocol`, a workspace path package under
 `crates/plakous/vendor/`, not a Git source. It is a reviewed Apache-2.0
 snapshot of upstream Codex that keeps the upstream `LICENSE` and `NOTICE`;
@@ -420,7 +411,6 @@ semantic admission, duplicate detection or resource limits. Only
 explicitly open provider envelopes tolerate additive fields; persisted,
 internal and semantic JSON remain strict. SQLite is bundled and
 source-ID-checked, not system SQLite; exact pins reach fresh consumers.
-The runtime bootstrap and product use the bundled SQLite backup API.
 PRAGMA overhead stays inside the
 fixed admission statement budget. Pin reviewed dependency artifacts
 exactly in Cargo.
