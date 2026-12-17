@@ -406,7 +406,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             session: session_runner.as_deref(),
             paired: paired.as_ref(),
         };
-        let changes = |tree: &mut ProductAgentTree, target: &str, action| -> Result<_> {
+        let changes = |tree: &mut ProductAgentTree,
+                       target: &str,
+                       action,
+                       expected: Option<&str>|
+         -> Result<_> {
             let Some(runner) = runners.session else {
                 return Ok(Err(TopologyError::new(
                     TopologyErrorCode::MintUnavailable,
@@ -414,7 +418,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 )));
             };
             let stage = match action {
-                AgentChangesAction::Adopt => tree.hosted_begin_adopt(caller, target, runner),
+                AgentChangesAction::Adopt => {
+                    tree.hosted_begin_adopt(caller, target, expected, runner)
+                }
                 AgentChangesAction::Discard => {
                     match tree.hosted_begin_discard(caller, target, runner) {
                         Ok((output, None)) => return Ok(Ok(Some(encode(output)?))),
@@ -512,7 +518,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 if !discard {
                     return Ok(Ok(Some(json!({"agent_ids": ids, "mode": request.mode}))));
                 }
-                match changes(tree, &request.agent_id, AgentChangesAction::Discard)? {
+                match changes(tree, &request.agent_id, AgentChangesAction::Discard, None)? {
                     Err(error) if error.code == TopologyErrorCode::LiveWork => Ok(Some(json!({
                         "agent_ids": ids,
                         "mode": "close",
@@ -522,9 +528,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     other => other,
                 }
             }
-            TopologyTool::ApplyAgentChanges(request) => {
-                changes(tree, &request.agent_id, request.action)?
-            }
+            TopologyTool::ApplyAgentChanges(request) => changes(
+                tree,
+                &request.agent_id,
+                request.action,
+                request.expected_target.as_deref(),
+            )?,
             TopologyTool::SubmitResult(request) => match tree.hosted_submit_result(caller, request)
             {
                 Ok(output) => Ok(Some(encode(output)?)),

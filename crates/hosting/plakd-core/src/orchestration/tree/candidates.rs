@@ -265,6 +265,7 @@ impl ProductAgentTree {
         &mut self,
         caller: &str,
         agent_id: &str,
+        expected_target: Option<&str>,
         runner: &str,
     ) -> Result<VcsStageIntent, TopologyError> {
         if !self.grant(caller)?.may_adopt {
@@ -360,7 +361,7 @@ impl ProductAgentTree {
             base_commit: &candidate.base_commit,
             base_change_id: candidate.base_change_id.as_deref(),
             candidate: &snapshot,
-            expected_target: None,
+            expected_target,
             namespace: &namespace,
             candidate_id: candidate.candidate_id.as_str(),
             source_agent_id: retained.then_some(candidate.producing_agent_id.as_str()),

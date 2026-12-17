@@ -552,6 +552,7 @@ fn adopt(agent: &str) -> TopologyTool {
     TopologyTool::ApplyAgentChanges(ApplyAgentChangesRequest {
         agent_id: agent.to_owned(),
         action: AgentChangesAction::Adopt,
+        expected_target: None,
     })
 }
 
@@ -559,6 +560,7 @@ fn discard(agent: &str) -> TopologyTool {
     TopologyTool::ApplyAgentChanges(ApplyAgentChangesRequest {
         agent_id: agent.to_owned(),
         action: AgentChangesAction::Discard,
+        expected_target: None,
     })
 }
 
@@ -646,6 +648,59 @@ fn two_forked_children_seal_and_only_one_lands() {
                 "{op}: {effects:?}"
             );
         }
+    });
+}
+
+/// An adopt fenced on a snapshot of the parent's checkout lands only on
+/// that snapshot: a checkout that moved after the parent read it refuses
+/// `target_changed`, naming its current snapshot, and changes nothing.
+#[test]
+fn an_adopt_fenced_on_a_moved_checkout_is_refused_and_changes_nothing() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let one = fixture.fork(&tree, "one");
+        settle_stages(&tree, &host).await;
+        assert_eq!(
+            run_child(&fixture, &tree, &one, 1, "one\n", 100),
+            NodeStatus::Sealing
+        );
+        settle_stages(&tree, &host).await;
+        let fenced = |target: &str| {
+            TopologyTool::ApplyAgentChanges(ApplyAgentChangesRequest {
+                agent_id: one.clone(),
+                action: AgentChangesAction::Adopt,
+                expected_target: Some(target.to_owned()),
+            })
+        };
+        let run = async |key: &str, target: &str| {
+            fixture.call(&tree, key, fenced(target));
+            settle_stages(&tree, &host).await;
+            fixture.call(&tree, key, fenced(target))["result"].clone()
+        };
+        let current = |result: &Value| {
+            assert_eq!(result["outcome"], "refused", "{result}");
+            assert_eq!(result["error"]["code"], "target_changed", "{result}");
+            let message = result["error"]["message"].as_str().unwrap();
+            message["the target moved: current is ".len()..]
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        // The parent reads its checkout's snapshot from a refusal.
+        let read = current(&run("adopt-read", "unknown").await);
+        assert_eq!(seed(&fixture), "seed\n");
+        // The checkout moves before the adopt.
+        std::fs::write(fixture.repo.join("NOTES.txt"), "moved\n").unwrap();
+        let moved = run("adopt-stale", &read).await;
+        let now = current(&moved);
+        assert_ne!(now, read);
+        assert_eq!(seed(&fixture), "seed\n", "a refused adopt changes nothing");
+        assert_eq!(copy(&tree, &one).1, WorkspaceStatus::Active);
+        let landed = run("adopt-fresh", &now).await;
+        assert_eq!(landed["outcome"], "adopted", "{landed}");
+        assert_eq!(seed(&fixture), "one\n");
     });
 }
 

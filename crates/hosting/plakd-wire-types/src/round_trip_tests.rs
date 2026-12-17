@@ -92,8 +92,17 @@ fn every_topology_request_kind_round_trips() {
         &ApplyAgentChangesRequest {
             agent_id: "a1".into(),
             action: AgentChangesAction::Discard,
+            expected_target: None,
         },
         json!({"agent_id": "a1", "action": "discard"}),
+    );
+    round_trip(
+        &ApplyAgentChangesRequest {
+            agent_id: "a1".into(),
+            action: AgentChangesAction::Adopt,
+            expected_target: Some("c0ffee:7ree".into()),
+        },
+        json!({"agent_id": "a1", "action": "adopt", "expected_target": "c0ffee:7ree"}),
     );
 }
 

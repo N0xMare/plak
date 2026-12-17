@@ -258,6 +258,7 @@ fn wire_identity_topology_payloads_are_pinned() {
             encoded(&ApplyAgentChangesRequest {
                 agent_id: "a2".into(),
                 action: AgentChangesAction::Adopt,
+                expected_target: None,
             }),
         ),
         (
@@ -265,6 +266,7 @@ fn wire_identity_topology_payloads_are_pinned() {
             encoded(&ApplyAgentChangesRequest {
                 agent_id: "a2".into(),
                 action: AgentChangesAction::Discard,
+                expected_target: None,
             }),
         ),
         (

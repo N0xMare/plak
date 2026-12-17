@@ -1312,6 +1312,12 @@ pub struct ApplyAgentChangesRequest {
     pub agent_id: String,
     /// `adopt` or `discard`.
     pub action: AgentChangesAction,
+    /// For `adopt`, the snapshot of the caller's checkout the landing must
+    /// find, as the `<commit>:<content>` token a `target_changed` refusal
+    /// names; a checkout that moved refuses `target_changed` and changes
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_target: Option<String>,
 }
 
 /// `submit_result` arguments: the result object itself, validated against

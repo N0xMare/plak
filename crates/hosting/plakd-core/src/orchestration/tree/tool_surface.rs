@@ -120,7 +120,11 @@ fn tool_schema(name: &str, spawnable_templates: &[String], result_schema: &str) 
         "apply_agent_changes" => object_schema(
             json!({
                 "agent_id": { "type": "string" },
-                "action": { "type": "string", "enum": ["adopt", "discard"] }
+                "action": { "type": "string", "enum": ["adopt", "discard"] },
+                "expected_target": {
+                    "type": "string",
+                    "description": "adopt only: your checkout's snapshot token, as a target_changed refusal names it; the adopt lands only on that snapshot."
+                }
             }),
             &["agent_id", "action"],
         ),
