@@ -77,6 +77,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:e2
 # the tree projected the compacted head, runs after the compaction.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:compactrace"
+# A start the busy root line refuses reaches the client as a refusal row.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:busyprompt"
 # A root line whose configure is refused fails its prompt visibly and deletes.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:refused"

@@ -395,7 +395,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 let (effect, outcome) =
                     rows::settle_effect(tx, tree, frame, receipt).map_err(operation)?;
                 if outcome != ControlReply::Accepted {
-                    tree.withdraw_command(&effect.command.command_id);
+                    let withdrawn = tree.withdraw_command(&effect.command.command_id);
+                    // The client was told its prompt is accepted, and no
+                    // feed fact will name a command the line refused.
+                    if withdrawn && let Some(root) = &effect.root {
+                        Self::refuse_root_command(tx, tree, root, outcome, receipt)
+                            .map_err(operation)?;
+                    }
                     // A child's Start, corrective round or follow-up is the
                     // only command that runs its attempt; once refused,
                     // nothing else would, so the attempt settles instead of

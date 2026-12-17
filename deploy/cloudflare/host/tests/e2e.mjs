@@ -1609,3 +1609,46 @@ export const compactrace = {
         console.log("e2e: a prompt that raced a compaction's head ran after it");
     },
 };
+
+// A start the root's Line refuses because a turn is still running reaches
+// the client as a refusal row; it is never dropped in silence.
+export const busyprompt = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        check((await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
+            new Response(JSON.stringify(SETTINGS)).body)).status === 204, "settings pushed");
+        check((await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
+            new Response(JSON.stringify(pin)).body)).status === 204, "runner pin staged");
+        const client = wireClient(await openSocket(home));
+        client.hello();
+        await client.read(frame => frame.frame === "welcome", "welcome");
+        client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
+            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+        const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
+        check(created?.answer === "created", "session created", created);
+        client.req(2, { op: "attach", node: created.node });
+        const attachment = (await client.read(frame => frame.id === 2, "attach")).outcome.ok.attachment;
+        const prompt = async (id, text) => {
+            client.req(id, { op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
+                intent: { kind: "prompt", body: { text, images: [] } } });
+            check((await client.read(frame => frame.id === id, text + " receipt")).outcome.ok?.answer === "accepted",
+                text + " accepted");
+        };
+
+        await prompt(3, "stall please");
+        await client.read(frame => frame.observation?.body?.phase === "admitted", "stalled turn admitted");
+        // A start, not a follow-up: the Line holds a running turn and refuses it.
+        await prompt(4, "while busy");
+        const refused = "prompt was not admitted: ";
+        const notice = await client.read(frame => rowsOf(frame).some(item => item.row?.text?.startsWith(refused)),
+            "the refusal of the start sent while busy", 30_000);
+        const row = rowsOf(notice).find(item => item.row?.text?.startsWith(refused)).row;
+        check(row.kind === "notice" && row.text.length > refused.length, "the refusal names its reason", row);
+        check(!client.all.some(frame => frame !== "pong" && hasText("echo while busy")(frame)),
+            "the refused start ran");
+        client.req(5, { op: "intent", attachment, intent: { kind: "interrupt" }, blobs: [] });
+        await client.read(frame => frame.observation?.body?.phase === "cancelled", "stall cancelled");
+        client.socket.close(1000);
+        console.log("e2e: a start refused by a busy root line reached the client: " + row.text);
+    },
+};

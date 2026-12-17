@@ -852,6 +852,40 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(())
     }
 
+    /// Tells the root's transcript that its line refused an operator's
+    /// prompt, steer or follow-up, so the client that was told the prompt
+    /// is accepted sees why it never ran. A host wake was no one's prompt.
+    pub(super) fn refuse_root_command(
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        root: &crate::hosted::product::RootCommandSubmission,
+        outcome: ControlReply,
+        receipt: &Receipt,
+    ) -> Result<()> {
+        let reason = match (&receipt.settlement, outcome, root.kind) {
+            (_, _, SubmissionKind::HostWake) => return Ok(()),
+            (Settlement::Fenced, ..) => "the session moved on before it arrived",
+            (_, ControlReply::OutcomeUnknown, _) => "its outcome is unknown",
+            (_, _, SubmissionKind::SendNowSteer) => "the turn it steers is no longer running",
+            _ if root.target_turn_id.is_some() => "the session's queue is full",
+            _ => "another turn is running or queued; send it as a follow-up",
+        };
+        rows::post_notice(
+            tx,
+            &root.session_id,
+            None,
+            TranscriptRow::warning(
+                NoticeScope::Queue,
+                format!(
+                    "{}: {reason}",
+                    crate::hosted::projection_text::PROMPT_NOT_ADMITTED
+                ),
+            ),
+        )?;
+        tree.hosted_transcript_changed();
+        Ok(())
+    }
+
     /// The node of `line` when it sent this message about its own command.
     pub(super) fn line_command_node(
         tree: &ProductAgentTree,
