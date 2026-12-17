@@ -359,6 +359,17 @@ pub(super) fn mutate_workspace_sync(
     let mut observed = Vec::with_capacity(transaction.mutations().len());
     for item in transaction.mutations() {
         check_workspace_control(control)?;
+        if item.path().components().any(|component| {
+            component.as_os_str().to_str().is_some_and(|name| {
+                name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case(".jj")
+            })
+        }) {
+            return Err(path_error(
+                ExecutionBackendErrorKind::WorkspacePolicy,
+                "workspace mutation refuses version-control metadata paths",
+                item.path(),
+            ));
+        }
         let target = observe_mutation_target(workspace, item.path(), item.expected(), control)?;
         let disposition = mutation_disposition(
             item.expected(),

@@ -1580,6 +1580,55 @@ async fn workspace_mutation_any_creates_or_overwrites() -> Result<(), TestError>
 }
 
 #[tokio::test]
+async fn workspace_mutation_refuses_version_control_metadata() -> Result<(), TestError> {
+    let workspace = tempfile::tempdir()?;
+    fs::create_dir_all(workspace.path().join(".git"))?;
+    fs::write(workspace.path().join(".git/config"), b"kept")?;
+    fs::create_dir_all(workspace.path().join(".plak"))?;
+    let environment = host(workspace.path(), 55, limits(64, 64, 128, 64)?)?;
+    let write = |path: &'static str| {
+        let environment = environment.clone();
+        async move {
+            environment
+                .mutate_workspace(
+                    WorkspaceMutationTransaction::new([
+                        WorkspaceMutation::new(
+                            "ordinary.txt",
+                            WorkspaceExpectedFileState::Any,
+                            WorkspaceReplacement::content(b"x".to_vec()),
+                        )?,
+                        WorkspaceMutation::new(
+                            path,
+                            WorkspaceExpectedFileState::Any,
+                            WorkspaceReplacement::content(b"x".to_vec()),
+                        )?,
+                    ])?,
+                    control(),
+                )
+                .await
+                .map_err(TestError::from)
+        }
+    };
+    for path in [
+        ".git/config",
+        ".GIT/hooks/pre-commit",
+        "sub/.Jj/repo",
+        ".jj",
+    ] {
+        let refused = write(path).await.err().ok_or(path)?;
+        assert!(refused.to_string().contains("version-control"), "{refused}");
+    }
+    assert_eq!(fs::read(workspace.path().join(".git/config"))?, b"kept");
+    assert!(!workspace.path().join("ordinary.txt").exists());
+    assert!(!workspace.path().join("sub").exists());
+    // `.plak` and names that only contain `.git` are ordinary files.
+    for path in [".plak/notes", ".gitignore", "a.git/file"] {
+        write(path).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn workspace_mutation_any_rejects_missing_parent_directory() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     let parent = workspace.path().join("missing-dir");
