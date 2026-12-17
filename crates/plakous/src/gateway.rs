@@ -6,6 +6,19 @@ pub use plakous_providers::auth::custody;
 pub use plakous_providers::gateway::protocol;
 /// Every compiled route row: its account kind, authentication and the exact
 /// upstream pins its credential may reach, as a gateway custodies them.
+#[cfg(all(
+    feature = "gateway",
+    any(
+        feature = "anthropic",
+        feature = "openai",
+        feature = "xai",
+        feature = "openrouter",
+        feature = "openai-compat",
+        feature = "claude",
+        feature = "codex",
+        feature = "grok",
+    )
+))]
 pub use plakous_providers::registry::{AuthSpec, ROUTES, RouteSpec};
 pub use plakous_providers::transport::SensitiveBytes;
 #[cfg(not(target_arch = "wasm32"))]

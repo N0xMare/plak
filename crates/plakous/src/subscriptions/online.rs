@@ -16,6 +16,7 @@ use super::{
 pub(super) type Gate = Option<Arc<dyn SubscriptionRequestGate>>;
 pub(super) type StartedLogin = Result<Box<dyn NativePendingLogin>, NativeSubscriptionError>;
 
+#[cfg(any(feature = "codex", feature = "grok"))]
 macro_rules! gateway_manager {
     ($error:path) => {
         async fn gateway(
@@ -30,6 +31,7 @@ macro_rules! gateway_manager {
         }
     };
 }
+#[cfg(any(feature = "codex", feature = "grok"))]
 pub(super) use gateway_manager;
 
 #[cfg(any(feature = "grok", feature = "claude"))]
@@ -42,6 +44,7 @@ pub(super) fn inference_client(
 }
 
 // Keep the object-safe vertical boundary separate from concrete manager futures.
+#[cfg(any(feature = "codex", feature = "grok"))]
 macro_rules! manager_operations {
     ($error:path, $force:ident, $status:expr) => {
         fn catalog<'a>(
@@ -112,6 +115,7 @@ macro_rules! manager_operations {
         }
     };
 }
+#[cfg(any(feature = "codex", feature = "grok"))]
 pub(super) use manager_operations;
 
 // Codex runs its own blocking tasks. The synchronous slot APIs must instead

@@ -385,8 +385,8 @@ fn assert_model_content(
             context,
             model: descriptor.requested_model().as_str(),
             max_output: 8192.try_into()?,
-            wire_identity: &Default::default(),
-            extensions: &Default::default(),
+            wire_identity: &BTreeMap::new(),
+            extensions: &serde_json::Map::new(),
         },
     )?;
     let body: Value = serde_json::from_slice(&lowered.body)?;

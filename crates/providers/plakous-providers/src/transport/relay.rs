@@ -34,6 +34,9 @@ use crate::transport::{
 };
 
 mod facts_cache;
+#[cfg(feature = "gateway-client")]
+pub use crate::gateway::protocol::resume::{Cancelled, RelayTransmission};
+
 mod frames;
 mod resume;
 

@@ -61,7 +61,7 @@ mod model_catalog;
 mod models;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod online;
-#[cfg(any(feature = "grok", feature = "claude"))]
+#[cfg(feature = "grok")]
 mod paste;
 mod paths;
 mod provider;
@@ -140,6 +140,8 @@ use plakous_model::{ModelError, ModelPreparationContext};
 use runtime::{MODEL_CATALOG_DEADLINE, timestamp_now};
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use std::future::Future;
+#[cfg(any(feature = "codex", feature = "grok"))]
+use telemetry::credential_refresh_observer;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use {
     plakous_model::SubscriptionUsageCredentialState,
@@ -149,7 +151,6 @@ use {
     resolution::SubscriptionResolutionEvidence,
     runtime::{detached, run_blocking, unix_now},
     state::{LoadedAcceptance, LoginRecoveryOperation, PrivateFilesystemLock, SubscriptionState},
-    telemetry::credential_refresh_observer,
 };
 
 /// Installs process-wide refresh observation for compiled subscription managers.

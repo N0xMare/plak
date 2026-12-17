@@ -520,8 +520,8 @@ pub(crate) async fn recover(
     locator: &plakous_model::ModelJournalLocator,
     cancellation: CancellationToken,
 ) -> plakous_model::ModelJournalRecovery {
-    use crate::gateway::protocol::resume::{Cancelled, RelayTransmission};
     use crate::transport::relay::RelayBodyFrame;
+    use crate::transport::relay::{Cancelled, RelayTransmission};
     use plakous_model::ModelJournalRecovery;
 
     let Some(relay) = transport.gateway() else {

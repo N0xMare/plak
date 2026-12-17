@@ -1,6 +1,7 @@
 //! Where a route's exchanges go: directly upstream, or through a credential
 //! gateway's relay (spec 01 §7.1).
 
+#[cfg(feature = "gateway-client")]
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]

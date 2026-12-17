@@ -1,17 +1,22 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
+use plakous_agent::TelemetryEmitter;
+#[cfg(any(feature = "codex", feature = "grok", test))]
 use plakous_agent::{
     Clock, CredentialProviderLabel, CredentialRefreshDetail, CredentialRefreshFailureClass,
     CredentialRefreshFailureReason, CredentialRefreshPhase, HttpStatusClass, TelemetryContext,
-    TelemetryEmitter, TelemetryObservation, TelemetryObservationKind,
+    TelemetryObservation, TelemetryObservationKind,
 };
+#[cfg(any(feature = "codex", feature = "grok", test))]
 use plakous_model::{SystemClock, Timestamp};
+#[cfg(any(feature = "codex", feature = "grok", test))]
 use plakous_providers::auth::oauth_orchestrator::{
     CredentialRefreshEvent as AuthRefreshEvent, CredentialRefreshFailureClass as AuthFailureClass,
     CredentialRefreshFailureReason as AuthFailureReason, CredentialRefreshObserver,
     CredentialRefreshPhase as AuthRefreshPhase, HttpStatusClass as AuthHttpStatusClass,
 };
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 use super::NativeProvider;
 
 static CREDENTIAL_TELEMETRY: OnceLock<Mutex<Option<Arc<TelemetryEmitter>>>> = OnceLock::new();
@@ -27,6 +32,7 @@ pub fn install_credential_telemetry(emitter: Arc<TelemetryEmitter>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(emitter);
 }
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 pub(super) fn credential_refresh_observer(
     provider: NativeProvider,
     account: Option<String>,
@@ -51,12 +57,14 @@ pub(super) fn credential_refresh_observer(
     }))
 }
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 struct FacadeCredentialObserver {
     account: Option<plakous_agent::CredentialAccountLabel>,
     provider: CredentialProviderLabel,
     emitter: Arc<TelemetryEmitter>,
 }
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 impl CredentialRefreshObserver for FacadeCredentialObserver {
     fn observe(&self, event: AuthRefreshEvent) {
         let timestamp = observation_timestamp();
@@ -87,10 +95,12 @@ impl CredentialRefreshObserver for FacadeCredentialObserver {
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 fn observation_timestamp() -> Timestamp {
     SystemClock.now()
 }
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 fn map_refresh_phase(phase: AuthRefreshPhase) -> CredentialRefreshPhase {
     match phase {
         AuthRefreshPhase::Began => CredentialRefreshPhase::Began,
@@ -101,6 +111,7 @@ fn map_refresh_phase(phase: AuthRefreshPhase) -> CredentialRefreshPhase {
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 fn map_refresh_failure(class: AuthFailureClass) -> CredentialRefreshFailureClass {
     match class {
         AuthFailureClass::Timeout => CredentialRefreshFailureClass::Timeout,
@@ -115,6 +126,7 @@ fn map_refresh_failure(class: AuthFailureClass) -> CredentialRefreshFailureClass
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 fn map_failure_reason(reason: AuthFailureReason) -> Option<CredentialRefreshFailureReason> {
     Some(match reason {
         AuthFailureReason::TokenShape => CredentialRefreshFailureReason::TokenShape,
@@ -145,6 +157,7 @@ fn map_failure_reason(reason: AuthFailureReason) -> Option<CredentialRefreshFail
     })
 }
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 fn map_http_status_class(class: AuthHttpStatusClass) -> HttpStatusClass {
     match class {
         AuthHttpStatusClass::ClientError => HttpStatusClass::ClientError,
@@ -153,6 +166,7 @@ fn map_http_status_class(class: AuthHttpStatusClass) -> HttpStatusClass {
     }
 }
 
+#[cfg(any(feature = "codex", feature = "grok", test))]
 fn map_transport_phase(
     phase: plakous_providers::transport::Phase,
 ) -> plakous_model::ModelRetryPhase {
