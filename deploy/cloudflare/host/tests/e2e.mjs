@@ -22,7 +22,18 @@ async function stored(ctx) {
 const lineNames = new Set();
 
 export class Tree extends WorkerTree {
+    // Whether line facts wait before the tree applies them.
+    #factsHeld = false;
+
     stored() { return stored(this.ctx); }
+
+    /** Holds or releases the facts lines deliver, so the tree projects a line's head late. */
+    holdFacts(held) { this.#factsHeld = held; }
+
+    async deliverFacts(stream, batch, ack) {
+        while (this.#factsHeld) await sleep(20);
+        return super.deliverFacts(stream, batch, ack);
+    }
 }
 
 export class Line extends WorkerLine {
@@ -1525,5 +1536,76 @@ export const outage = {
         await gateway(false);
         console.log("e2e: a gateway outage held root prompts without refusal; interrupt withdrew one, "
             + "one started once the gateway returned, and a waiting session deleted");
+    },
+};
+
+// A prompt that reaches the root's Line after its compaction committed the
+// compacted head, but before the Tree projected that head, still runs: the
+// Line queues it behind the compaction rather than fencing it on the head
+// the Tree last saw.
+export const compactrace = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        check((await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
+            new Response(JSON.stringify(SETTINGS)).body)).status === 204, "settings pushed");
+        check((await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
+            new Response(JSON.stringify(pin)).body)).status === 204, "runner pin staged");
+        const client = wireClient(await openSocket(home));
+        client.hello();
+        await client.read(frame => frame.frame === "welcome", "welcome");
+        client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
+            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+        const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
+        check(created?.answer === "created", "session created", created);
+        const node = created.node;
+        client.req(2, { op: "attach", node });
+        const attachment = (await client.read(frame => frame.id === 2, "attach")).outcome.ok.attachment;
+        const answer = async (id, what) => (await client.read(frame => frame.id === id, what)).outcome;
+        const prompt = async (id, text) => {
+            client.req(id, { op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
+                intent: { kind: "prompt", body: { text, images: [] } } });
+            check((await answer(id, text + " receipt"))?.ok?.answer === "accepted", text + " accepted");
+        };
+        const idle = what => client.read(frame => frame.observation?.kind === "set_busy"
+            && frame.observation.body === false, what, 60_000);
+
+        // Compaction keeps the newest exchange, so the older one is its
+        // range; it is long enough that a short summary shrinks the input.
+        await prompt(3, "hello there " + "and more ".repeat(1000));
+        await client.read(hasText("echo hello there"), "first answer");
+        await idle("first turn idle");
+        await prompt(6, "hello again");
+        await client.read(hasText("echo hello again"), "second answer");
+        await idle("second turn idle");
+        const tree = objectStub(env.TREE, "tree:" + node.tree_id);
+        const { roster } = await tree.attach({ node: node.agent_id, conn: "e2e", cursor: null });
+        const line = objectStub(env.LINE, "line:" + roster[0].line_id);
+
+        // The Line commits the compacted head and settles the compaction
+        // while the Tree has not yet applied the facts that carry that head.
+        await tree.holdFacts(true);
+        try {
+            client.req(4, { op: "intent", attachment, intent: { kind: "compact" }, blobs: [] });
+            check((await answer(4, "compact"))?.ok?.answer === "accepted", "compact accepted");
+            let compactions = [];
+            for (const end = Date.now() + 30_000; compactions[0]?.outcome == null && Date.now() < end; await sleep(50)) {
+                compactions = await line.compactions();
+            }
+            check(compactions.length === 1 && compactions[0].outcome === "compacted",
+                "the compaction committed a new head", compactions);
+            await prompt(5, "after the race");
+        } finally {
+            await tree.holdFacts(false);
+        }
+
+        const lost = "prompt was lost: no answer, refusal or withdrawal";
+        const outcome = await client.read(frame => hasText("echo after the race")(frame)
+            || rowsOf(frame).some(item => /^prompt was (not admitted|withdrawn)/.test(item.row?.text ?? "")),
+        lost, 30_000).catch(error => { throw new Error(lost + ": " + error.message); });
+        check(hasText("echo after the race")(outcome), "the prompt was refused instead of run",
+            rowsOf(outcome).map(item => item.row?.text));
+        await idle("the prompt's turn settled");
+        client.socket.close(1000);
+        console.log("e2e: a prompt that raced a compaction's head ran after it");
     },
 };

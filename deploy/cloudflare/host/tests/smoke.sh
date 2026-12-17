@@ -73,6 +73,10 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:o
 cp "$host/tests/e2e.capnp" "$host/tests/e2e.mjs" "$host/tests/e2e-gateway.mjs" "$line/"
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:e2e"
+# A prompt that reaches the root line after its compaction committed, before
+# the tree projected the compacted head, runs after the compaction.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:compactrace"
 # A root line whose configure is refused fails its prompt visibly and deletes.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:refused"
