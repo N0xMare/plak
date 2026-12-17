@@ -236,11 +236,14 @@ stored receipt for a duplicate submit, interrupt, close and seeded forks.
 Its `hibernation` stage checks that a settled line, and one parked on a
 settings outage, release their activation and arm no keepalive, then evicts
 each and checks that its durable state and the alarm resume it with one
-dispatch per turn. The harnesses set `LINE_WARM_MS` to `0`; the runner
-harness's `warm` stage gives one root and one child line a window and checks
-that the root's follow-up turns reuse its session after its channel went
-back, that it releases with no timer or alarm once the window ends, and that
-the child releases at once.
+dispatch per turn. Its `failed_admission` stage fails a line's startup after
+the generation advance, once from its constructor and once from a call after
+a release, and checks that the object is reset and the next call admits
+again from committed state and serves its turn. The harnesses set
+`LINE_WARM_MS` to `0`; the runner harness's `warm` stage gives one root and
+one child line a window and checks that the root's follow-up turns reuse its
+session after its channel went back, that it releases with no timer or alarm
+once the window ends, and that the child releases at once.
 The reset controls live only in the harness's `TestLine` subclass;
 `check-config.py` refuses a `LINE_TEST_HOOKS` variable.
 
@@ -400,7 +403,10 @@ object and a fake runner (built with `runner-fixture`) with per-run keys:
 cuts before and after the runner accepts a call and after its answer, a
 reset mid-call, re-adoption only with runner work, an idle lapse that
 keeps a promoted job, a tampered runner record and a runner that overruns
-the relay window.
+the relay window. Its `durable_send` stage resets the line when the runner
+receives its call and checks that the successor already holds the call's
+record and never runs it again: the record is committed before the request
+leaves, against an in-process reset, not a crash or power loss.
 
 ## MCP servers and Code Mode
 
