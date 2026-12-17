@@ -292,6 +292,10 @@ pub struct RequestCx<'a> {
     pub wire_identity: &'a BTreeMap<String, String>,
     /// The runtime's preparation context: cache affinity and continuation.
     pub context: &'a ModelPreparationContext,
+    /// The validated request plan being lowered.
+    pub plan: &'a plakous_model::ValidatedRequestPlan,
+    /// Root vs spawned-child session lineage.
+    pub lineage: plakous_model::SessionLineage,
 }
 
 /// Credential header names a hook may never set.

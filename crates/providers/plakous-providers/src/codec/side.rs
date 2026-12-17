@@ -508,6 +508,10 @@ fn codex_pure(body: &Value) -> bool {
 /// Every side request is metered as inference.
 const CLASS: SubscriptionRequestClass = SubscriptionRequestClass::Inference;
 
+/// Mutates a lowered retrieval body in place before sending (e.g. Claude `cch`
+/// attestation).
+pub type BodyHook = fn(&mut [u8]) -> Result<(), &'static str>;
+
 /// One session's side requests on its own route.
 pub struct SideRoute {
     spec: &'static RouteSpec,
@@ -518,6 +522,7 @@ pub struct SideRoute {
     timeout: Duration,
     jitter: Option<Jitter>,
     wrapped_overload: bool,
+    finalize: Option<BodyHook>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -579,7 +584,16 @@ impl SideRoute {
             timeout: RETRIEVAL_TIMEOUT,
             jitter: None,
             wrapped_overload: false,
+            finalize: None,
         }
+    }
+
+    /// Attaches a body-finalization hook invoked on every retrieval body after
+    /// the allowlist check and before sending.
+    #[must_use]
+    pub const fn with_body_hook(mut self, hook: BodyHook) -> Self {
+        self.finalize = Some(hook);
+        self
     }
 
     /// The route's non-secret headers for every side request.
@@ -635,11 +649,14 @@ impl SideRoute {
         };
         let (mut content, mut usage) = (Vec::<Value>::new(), SideUsage::default());
         for exchange in 1..=MAX_CONTINUATIONS + 1 {
-            let body = request.body(&content)?;
+            let mut body = request.body(&content)?;
             if request.classify(&body) != ReplaySafety::CostOnly {
                 return Err(invalid_request(
                     "side request body is outside the retrieval allowlist",
                 ));
+            }
+            if let Some(f) = self.finalize {
+                f(&mut body).map_err(invalid_request)?;
             }
             let spec = Exchange {
                 path,

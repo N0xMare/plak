@@ -48,6 +48,8 @@ pub struct RouteModel {
     wire_identity: BTreeMap<String, String>,
     extensions: Map<String, Value>,
     endpoint: Option<(String, String)>,
+    lineage: plakous_model::SessionLineage,
+    authority_valid_for: Option<u64>,
 }
 
 impl RouteModel {
@@ -59,6 +61,7 @@ impl RouteModel {
 
     fn request_cx<'a>(
         &'a self,
+        plan: &'a ValidatedRequestPlan,
         context: &'a ModelPreparationContext,
         body: &'a [u8],
     ) -> RequestCx<'a> {
@@ -68,6 +71,8 @@ impl RouteModel {
             body,
             wire_identity: &self.wire_identity,
             context,
+            plan,
+            lineage: self.lineage,
         }
     }
 
@@ -88,6 +93,7 @@ impl RouteModel {
             self.account_binding,
             self.credential_authority,
             checked_at,
+            self.authority_valid_for,
         )
     }
 
@@ -164,6 +170,7 @@ fn authority_from(
     account_binding: Digest,
     credential_authority: Digest,
     checked_at: Timestamp,
+    valid_for_secs: Option<u64>,
 ) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
     match facts.account_binding {
         Some(current) if current != account => {
@@ -176,13 +183,19 @@ fn authority_from(
     else {
         return Err(RuntimeModelAuthorityError::AwaitingCredential);
     };
+    let valid_until = valid_for_secs.and_then(|secs| {
+        checked_at
+            .seconds()
+            .checked_add(secs)
+            .and_then(|seconds| Timestamp::new(seconds, checked_at.nanoseconds()).ok())
+    });
     RuntimeModelAuthority::new(
         descriptor,
         account_binding,
         credential_authority,
         generation.get(),
         checked_at,
-        None,
+        valid_until,
     )
 }
 
@@ -213,14 +226,17 @@ impl LanguageModel for RouteModel {
         )?;
         if let Some(finalize) = self.spec.hooks.finalize_body {
             let body = finalize(
-                &self.request_cx(&context, &lowered.body),
+                &self.request_cx(&plan, &context, &lowered.body),
                 lowered.body.clone(),
             )?;
             lowered.body = body;
         }
         let record = self.seal(&plan, &context, &lowered)?;
         let mut headers = HeaderList::new();
-        (self.spec.hooks.headers)(&self.request_cx(&context, &lowered.body), &mut headers)?;
+        (self.spec.hooks.headers)(
+            &self.request_cx(&plan, &context, &lowered.body),
+            &mut headers,
+        )?;
         let dispatch = Dispatch {
             spec: self.spec,
             codec: self.codec,
@@ -303,12 +319,27 @@ pub enum ConnectError {
 }
 
 /// Optional overrides for [`connect_with`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ConnectOptions {
     /// Dynamic `(origin, path)` override for routes without fixed URLs.
     pub endpoint: Option<(String, String)>,
     /// Register as a custom integration (`ConfiguredLanguageModel::custom`).
     pub custom: bool,
+    /// Root vs spawned-child session lineage.
+    pub lineage: plakous_model::SessionLineage,
+    /// Authority validity duration in seconds after observation, if bounded.
+    pub authority_valid_for: Option<u64>,
+}
+
+impl Default for ConnectOptions {
+    fn default() -> Self {
+        Self {
+            endpoint: None,
+            custom: false,
+            lineage: plakous_model::SessionLineage::Root,
+            authority_valid_for: None,
+        }
+    }
 }
 
 /// Configures the route `request` names over its custodian.
@@ -345,6 +376,7 @@ pub async fn connect_with(
         request.account_binding,
         request.credential_authority,
         request.clock.now(),
+        options.authority_valid_for,
     )?;
     let model = Arc::new(RouteModel {
         spec,
@@ -360,6 +392,8 @@ pub async fn connect_with(
         wire_identity: facts.wire_identity,
         extensions: request.extensions,
         endpoint: options.endpoint,
+        lineage: options.lineage,
+        authority_valid_for: options.authority_valid_for,
     });
     let model = if options.custom {
         ConfiguredLanguageModel::custom(model, request.configuration, authority)?
