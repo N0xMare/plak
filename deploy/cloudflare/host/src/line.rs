@@ -1062,7 +1062,6 @@ async fn configure(
         catalog_share,
         full_window: line.full_window,
         retrieval: ports.retrieval.is_some(),
-        image_gen: ports.image_gen.is_some(),
         lineage: if binding.spawned_child {
             SessionLineage::SpawnedChild
         } else {
@@ -1407,7 +1406,23 @@ struct RoutePorts {
     reresolution: Option<(Arc<dyn ModelReresolver>, Timestamp)>,
 }
 
-/// A configured route and the ports the line asked it for.
+impl RoutePorts {
+    /// An API-key route's hosted retrieval and, where it has one, its image
+    /// port. Both are plain handles on the configured route; the line drops
+    /// the ones its tools do not use.
+    fn hosted(
+        retrieval: impl RetrievalPort + 'static,
+        image_gen: Option<Arc<dyn ImageGenPort>>,
+    ) -> Self {
+        Self {
+            retrieval: Some(Arc::new(retrieval)),
+            image_gen,
+            reresolution: None,
+        }
+    }
+}
+
+/// A configured route and its ports.
 type Configured = (ConfiguredLanguageModel, RoutePorts);
 
 /// The exact route inputs shared by every hosted provider.
@@ -1433,10 +1448,9 @@ struct Route<'a> {
     /// `[api] full_window`: a direct API route binds its model's full
     /// input window instead of its working window.
     full_window: bool,
-    /// Whether the line uses the route's hosted retrieval.
+    /// Whether the line uses the route's hosted retrieval, which `OpenRouter`
+    /// builds only on request.
     retrieval: bool,
-    /// Whether the line uses the route's image generation.
-    image_gen: bool,
 }
 
 fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposition {
@@ -1458,8 +1472,6 @@ async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         effort,
         tools,
         full_window,
-        retrieval,
-        image_gen,
         ..
     } = route;
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
@@ -1525,12 +1537,6 @@ async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let selected = authority
         .selected_configuration(behavior)
         .map_err(refused)?;
-    if !retrieval && !image_gen {
-        return plakous::openai::configured_with_gateway(gateway, utc, authority, selected)
-            .await
-            .map(|model| (model, RoutePorts::default()))
-            .map_err(transient);
-    }
     let retrieval_effort =
         effort.and_then(|effort| plakous::openai::lowest_responses_effort(&[effort]));
     let (model, retrieval, images) = plakous::openai::configured_with_gateway_and_ports(
@@ -1542,14 +1548,7 @@ async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     )
     .await
     .map_err(transient)?;
-    Ok((
-        model,
-        RoutePorts {
-            retrieval: Some(Arc::new(retrieval)),
-            image_gen: Some(Arc::new(images)),
-            reresolution: None,
-        },
-    ))
+    Ok((model, RoutePorts::hosted(retrieval, Some(Arc::new(images)))))
 }
 
 /// The reviewed xAI API model `id`, when it is usable.
@@ -1561,10 +1560,12 @@ fn xai_model(id: &str) -> Option<XaiApiModel> {
         .find(|model| model.id() == id && *model.status() == XaiApiModelStatus::Usable)
 }
 
-/// The admitted facts and the input window a line binds: a changed review or
-/// window changes the line's configuration identity.
-fn binding_evidence(facts: &str, window: u64) -> Vec<u8> {
-    format!("plak.cloud.model-binding.v1;{facts};window:{window};").into_bytes()
+/// The admitted facts and the input window a line binds, with that window:
+/// a changed review or window changes the line's configuration identity.
+fn bound_window(facts: &str, window: u64) -> Result<(Vec<u8>, NonZeroU64), ConfigureFailure> {
+    let evidence = format!("plak.cloud.model-binding.v1;{facts};window:{window};").into_bytes();
+    let window = NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?;
+    Ok((evidence, window))
 }
 
 /// Behavior shared by the direct API-key routes: the template's effort,
@@ -1612,7 +1613,6 @@ async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         effort,
         tools,
         full_window,
-        retrieval,
         ..
     } = route;
     let model = AnthropicApiModel::bundled(model).map_err(refused)?;
@@ -1652,29 +1652,13 @@ async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         )?
     };
     let authority = account.source_authority("plak/anthropic");
-    let evidence = binding_evidence(&model.facts_digest(), window);
-    let window = NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?;
-    if !retrieval {
-        return plakous::anthropic::configured_with_gateway(
-            gateway, utc, source, &authority, &model, &evidence, behavior, window,
-        )
-        .await
-        .map(|model| (model, RoutePorts::default()))
-        .map_err(transient);
-    }
+    let (evidence, window) = bound_window(&model.facts_digest(), window)?;
     let (model, port) = plakous::anthropic::configured_with_gateway_and_retrieval(
         gateway, utc, source, &authority, &model, &evidence, behavior, window,
     )
     .await
     .map_err(transient)?;
-    Ok((
-        model,
-        RoutePorts {
-            retrieval: Some(Arc::new(port)),
-            image_gen: None,
-            reresolution: None,
-        },
-    ))
+    Ok((model, RoutePorts::hosted(port, None)))
 }
 
 /// xAI Platform Responses for a reviewed model, stateless with encrypted
@@ -1690,8 +1674,6 @@ async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         effort,
         tools,
         full_window,
-        retrieval,
-        image_gen,
         ..
     } = route;
     let model = xai_model(model).ok_or_else(|| refused("model is not a reviewed xAI model"))?;
@@ -1737,16 +1719,7 @@ async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     };
     let selected =
         plakous::xai::xai_platform_selection_for(model.id(), behavior).map_err(refused)?;
-    let evidence = binding_evidence(&model.facts_digest(), window);
-    let window = NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?;
-    if !retrieval && !image_gen {
-        return plakous::xai::configured_with_gateway(
-            gateway, utc, authority, source, window, selected, &evidence,
-        )
-        .await
-        .map(|model| (model, RoutePorts::default()))
-        .map_err(transient);
-    }
+    let (evidence, window) = bound_window(&model.facts_digest(), window)?;
     let retrieval_effort = plakous::xai::lowest_responses_effort(model.efforts());
     let (configured, retrieval, images) = plakous::xai::configured_with_gateway_and_ports(
         gateway,
@@ -1762,11 +1735,7 @@ async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     .map_err(transient)?;
     Ok((
         configured,
-        RoutePorts {
-            retrieval: Some(Arc::new(retrieval)),
-            image_gen: Some(Arc::new(images)),
-            reresolution: None,
-        },
+        RoutePorts::hosted(retrieval, Some(Arc::new(images))),
     ))
 }
 
@@ -2167,8 +2136,7 @@ async fn openrouter(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         configured,
         RoutePorts {
             retrieval: port,
-            image_gen: None,
-            reresolution: None,
+            ..RoutePorts::default()
         },
     ))
 }

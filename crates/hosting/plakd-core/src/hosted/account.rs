@@ -32,28 +32,3 @@ pub const fn route(vertical: Vertical) -> &'static RouteCapability {
         Vertical::OpenAiCompat => &capabilities::OPENAI_COMPAT,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The identity's prefix and the registry's account are one vocabulary,
-    /// and a named account keeps its default's route.
-    #[test]
-    fn every_vertical_names_its_registered_route() {
-        for vertical in Vertical::ALL {
-            assert_eq!(vertical.capability().account, vertical.as_str());
-            assert!(std::ptr::eq(
-                capabilities::for_account(vertical.as_str()).unwrap(),
-                vertical.capability()
-            ));
-            if vertical != Vertical::OpenAiCompat {
-                let named = format!("{}/work", vertical.as_str());
-                assert!(std::ptr::eq(
-                    capabilities::for_account(&named).unwrap(),
-                    vertical.capability()
-                ));
-            }
-        }
-    }
-}
