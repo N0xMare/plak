@@ -1,8 +1,7 @@
-//! A parent's loss notice (spec 03 section 14.1, what the parent learns):
-//! the children a lost host interrupted, named once per host generation to
-//! the parent's next turn, in the process-notice encoding. Nothing is
-//! stored: which children this process already named is held by the tree's
-//! driver, so the next host generation names them again.
+//! A parent's loss notice as an earlier host appended it to a command: the
+//! children a lost host interrupted, in the process-notice encoding. This
+//! host writes none; it only splits a stored notice off a command's text so
+//! the transcript row can show it.
 
 /// Opens a loss notice after the command's text and mail.
 const MARKER: &str = "\n\n[harness]\n";

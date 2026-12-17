@@ -220,7 +220,7 @@ impl ProductAgentTree {
     }
 
     /// Places a session's cursor just below its retained feed, for a tree
-    /// that must rebuild from a feed behind its retention (spec 03 §14.1).
+    /// that must rebuild from a feed behind its retention.
     /// Never moves a cursor backwards.
     pub fn seed_feed_cursor(&mut self, session_id: &str, below_retained: u64) {
         let cursor = self.feed_cursors.entry(session_id.to_owned()).or_default();

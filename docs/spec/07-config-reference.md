@@ -28,8 +28,8 @@ never forwards API-key or proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
 The settings document is JSON; `runner.toml`, `gateway.toml` and the client
 `config.toml` are TOML. Each accepts only its closed keys, types and choices.
 Duplicate, unknown, mistyped or invalid input refuses, never a lenient
-fallback. A TOML file's refusal names the file and location; a settings
-push answers a bare `400` (chapter 02 §3.1). Removing an optional key or
+fallback. A TOML file's refusal names the file and location; a refused
+settings push answers `400` with its reason (chapter 02 §3.1). Removing an optional key or
 an optional file restores its defaults. Bare `xai` is not an account; use
 the explicit subscription or API vertical.
 
@@ -69,9 +69,9 @@ deployment's `LINE_TOOLS` (chapter 02 §4.8) for that home.
 | `<profile>.working_set` | array of string | `(required)` | 0..=5 names, no duplicates, each a template with a non-blank description | Templates the root may spawn this epoch; every other node spawns from its own template's spawns list. |
 | `subagents` | bool | `(required)` | true or false | Selects the delegation variant of the line prompt profile. |
 | `orchestration.max_depth` | integer | `1` | 1..=4 | Deepest node the tree admits, counting the root as depth 0. |
-| `orchestration.max_children` | integer | `8` | 1..=64 | Active or undelivered direct children; dormant children release slots. |
-| `orchestration.max_nodes` | integer | `32` | 1..=65 | Root plus active, undelivered or recovery-required nodes. |
-| `orchestration.workspace_idle_seconds` | integer | `600` | 1..=65535 | Idle seconds before lossless dormant-checkout reclamation. |
+| `orchestration.max_children` | integer | `8` | 1..=64 | Unsettled direct children of one node; a settled child frees its slot. |
+| `orchestration.max_nodes` | integer | `32` | 1..=65 | Unsettled nodes, the root included. |
+| `orchestration.workspace_idle_seconds` | integer | `600` | 1..=65535 | Idle seconds before an idle fork whose work is covered is reclaimed. |
 | `orchestration.workspace_budget_mib` | integer | `4096` | 1..=65535 | Soft fork-checkout disk budget in MiB; retains uncovered work. |
 | `max_model_rounds` | integer | `(required)` | 1..=1024 | Model rounds one turn may run; the next round must answer without tools. A turn has no wall clock, so this is what stops a runaway turn. A line keeps the value of the settings revision its tree pinned. |
 | `api.full_window` | bool | `false` | true or false | Admit direct API sessions (openai, anthropic, xai-api) under the model's full input window instead of the provider's price threshold. |
@@ -88,8 +88,7 @@ Bounds are closed; admission names and refuses out-of-range values rather
 than clamp. Snapshot finalization clamps already-resolved tree inputs for
 defense in depth. Changing a ceiling requires a code and spec change.
 Per-account concurrency is the gateway's `max_inflight_per_account`,
-launch-bound and not epoch identity. Writer mode, the cell spawn budget,
-the attempt cap, transient resumes, review evidence and child retention are
+launch-bound and not epoch identity. Writer mode and the attempt cap are
 fixed at the epoch defaults in
 `crates/hosting/plakd-core/src/orchestration/epoch.rs`, not config; unknown
 keys refuse.
@@ -209,9 +208,9 @@ The child uses its own list, not a comparison to its parent's.
 
 ## 5. Named load and save errors
 
-A TOML file's refusal identifies the file and location/field; give migration
-hints for retired syntax, never accept it. A settings push that fails
-decoding or admission answers a bare `400` without the reason.
+Give migration hints for retired TOML syntax, never accept it. A settings
+push whose body cannot be read answers a bare `400`; one that fails decoding
+or admission answers `400` with its reason as a text body.
 
 A settings push replaces the whole document under `If-Match` on the current
 revision; a stale revision writes nothing (chapter 02 §3.1). Validate the

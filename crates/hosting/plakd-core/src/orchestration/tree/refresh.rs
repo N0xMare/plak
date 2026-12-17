@@ -1,4 +1,4 @@
-//! Hosted live-fork catch-up before a followup (spec 03 §6.8, §14.4): a
+//! Hosted live-fork catch-up before a followup (spec 03 §6.7, §14.4): a
 //! followup to an idle child in its own Git copy first merges the parent's
 //! current state into that copy. The refresh is one `vcs_stage` the
 //! followup parks on: its probe prepares the merge, the plan it returns is

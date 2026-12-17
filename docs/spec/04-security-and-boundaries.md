@@ -78,7 +78,7 @@ symlinks, count skipped entries and exclude case-insensitive Git/JJ
 administration; there is no global or parent ignore authority. Edit batches
 preflight all entries, compare content or absence before publishing, and write
 each file through a temporary file and atomic rename. Refuse `.git` and `.jj`
-components for edits, not `.plak`.
+components for edits in any letter case, not `.plak`.
 
 Operator Files/Changes are narrower: saved-workspace only, refusing absolute,
 traversing, bad UTF-8, NUL or administrative requests and paths that resolve
@@ -123,9 +123,9 @@ Procfs visibility limits and escaped descendants are residual risks.
 Joined leaders without proven cleanup transfer to a reaper. Stop, release,
 attempt end and hard cap terminate the group. Ordinary tool PTYs ignore
 HUP for joined leftovers; macOS may revoke output after leader exit.
-Host loss relinquishes leftovers, never signals stored PIDs. Only an
-explicit disown releases them alive, with no later cleanup (chapter 01
-§8.5). Process-group cleanup is not containment.
+Host loss relinquishes leftovers, never signals stored PIDs. No current
+path releases them alive; a stored `released` row records relinquished
+ownership, not exit (chapter 01 §8.5). Process-group cleanup is not containment.
 
 ### 2.3 What the containment descriptor says
 
@@ -492,9 +492,9 @@ secret buffers, without serialization, Debug or unbounded input.
 
 Persist the next generation as `Unknown` before sending a refresh or revoke;
 only that persisted claim reaches the wire. Proven unsent restores Ready at a
-new generation. A transport error, 408, 429 or 5xx, or a 2xx that fails
-validation restores Ready at the claimed generation unless the account
-changed; any other possible send stays `Unknown` without replay. Finishing
+new generation. A transport error other than cancellation, a 408, 429 or
+5xx whose whole body arrived, or a 2xx that fails validation also restores
+Ready at a new generation unless the account changed; any other possible send stays `Unknown` without replay. Finishing
 requires a clean, complete, same-account Ready at the matching generation.
 Readers never wait for the network round trip and get no secret or dispatch
 authority from status. Inactive profiles cannot lease. A changed login

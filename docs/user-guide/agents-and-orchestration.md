@@ -98,8 +98,9 @@ whose arguments are the result object; an invalid object is refused with
 closes them, and its result stands.
 
 `message_agent` picks the delivery itself: a parent's message steers its
-running child, re-tasks its idle finished child on a new turn, and otherwise
-waits in the recipient's inbox. `stop_agent` interrupts a child's turn
+running child, re-tasks its idle finished, interrupted or recovery-required
+child on a new attempt, and otherwise waits in the recipient's inbox. A child
+whose line stopped cannot run again: the message is refused with the reason. `stop_agent` interrupts a child's turn
 (`mode: "interrupt"`, the default) or closes it (`mode: "close"`);
 `discard_workspace: true` on a close also discards a forked child's copy.
 `list_agents` returns one page of at most 100 rows under a fixed byte cap,
@@ -148,9 +149,10 @@ removed once its work is sealed; its candidates stay adoptable.
 - No session history tools: `sessions_list`, `sessions_search`,
   `sessions_read` and `sessions_query` are offered to root lines only.
 
-A child that fails with `refused` keeps the provider's content-policy message.
-Start a fresh child with a handoff of the completed work rather than mailing
-the failed one.
+A failed child's result names its failure kind and why it failed; one the
+provider refused under its usage policy fails with `provider_policy`. Change
+the task before re-tasking it, or start a fresh child with a handoff of the
+completed work.
 
 ## Seeded forks
 

@@ -171,7 +171,8 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
 /// The most of a retryable status body read to prove it arrived whole.
 const MAX_STATUS_BODY: usize = 64 * 1024;
 
-/// Restores Ready at exactly the claimed generation.
+/// Restores Ready, at the generation after the claimed one, only while the
+/// stored record is still exactly the claimed one.
 async fn restore_ready(store: &PrivateCredentialStore, claimed: CredentialFence) -> bool {
     store
         .on_disk(move |store| store.restore_unknown_to_ready(&claimed))

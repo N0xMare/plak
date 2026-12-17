@@ -257,7 +257,7 @@ its atomic dispatch fence, not between spawns. Live/restored approval checks
 again before effect admission. Clear the flag only after committing the
 steering segment with no newer steer queued; reset at root start and restore
 pending steering on reopen. Dispatch origin, not lineage parent, selects
-top-level preemption. Nested calls get Notice, not Steer or Background.
+top-level preemption.
 
 `notice()` never cancels, consumes mail or supersedes calls. Waiting tools
 yield ordinary successful partials with running status, handle and output;
@@ -325,7 +325,7 @@ restart dispatched work (Section 5.4).
 A completed Responses response with explicit `end_turn: false`, no local
 call and no refusal commits output and usage and continues the same root,
 without synthesizing user or tool input. Omission, null or true keeps normal
-completion; malformed values fail, and local tools and refusals win. This is
+completion, and local tools and refusals win. This is
 not a hosted server-pause baton.
 
 When the round budget is exhausted, append a visible budget-spent instruction
@@ -535,8 +535,8 @@ Every branch fixes one line and its head generation. New-line genesis,
 ordinary fork and new-line rebind start at generation one. A continuing rebind
 or carry moves the line head to the next generation atomically with its job and
 pending-notice transfer (Section 5.7). A predecessor stays readable, exportable
-and forkable but returns `NotLineHead` for open and work, and the driver treats
-that refusal as final.
+and forkable; opening it for work refuses `StaleLocator` naming the current
+head.
 
 A commit is atomic: the rows of one commit point (Section 3.5), the snapshot
 when it ends a turn, and its one feed record (Section 5.11) survive or roll
@@ -791,11 +791,9 @@ and pins. Proof cannot authorize another archived revision. Read-only
 quiescent proof needs a complete retained suffix after its feed cursor,
 not necessarily empty: release/prune do not publish a new head.
 
-Only a line head prunes without archive; predecessors return Superseded and
-keep history until deletion. Fork sources stay pinned. Deleting the head
-session ends the line and deletes line terminals atomically without promoting
-predecessors. Those remain readable and fork/carry to a new line; open/verify
-returns LineEnded, not NotFound, and explicit prune likewise returns LineEnded.
+Only a line head prunes without archive; open and prune of a stale head refuse
+`StaleLocator` naming the current head. Fork sources stay pinned. Deleting the
+session ends its line.
 
 ### 5.10 Portable history and seeded sessions
 
@@ -1059,9 +1057,8 @@ usage, response and plan identity and metadata survive. Optional category and
 explanation are stripped of controls, redacted (chapter 04 Section 5) and cut to
 the public diagnostic bound (`MAX_SAFE_DIAGNOSTIC_BYTES` in
 `crates/core/model/src/diagnostic.rs`); absent or
-null values add nothing. Observations are not history or replay; only a
-committed refusal emits typed `ModelRefusal`, including after recovery, without
-changing durability. No refused tool runs, no result is fabricated, and earlier
+null values add nothing. Observations are not history or replay. No refused
+tool runs, no result is fabricated, and earlier
 history and admitted input survive.
 
 With closed client input, even cut input, Messages `max_tokens` likewise
@@ -1844,7 +1841,7 @@ valid logins do not depend on discovery polling or persisted drift.
 Only reviewed wire shapes classify version refusal. Grok `VersionGate`
 requires the pinned HTTP 426 outdated-CLI JSON error; Claude `UnknownBeta`
 requires HTTP 400 `invalid_request_error` with the pinned unexpected-beta
-wording and a quoted beta actually sent. Both are permanent invalid
+wording and a quoted beta this build sends. Both are permanent invalid
 configuration with a newer-build remedy; other response shapes keep normal
 classification. Do not match a documentation suffix, guess why a beta was
 refused, install or send the advertised version, remove betas or retry. Codex
@@ -2065,8 +2062,9 @@ that validates commits one replacement Ready or revoke tombstone, never both.
 A possibly sent request whose outcome is unknown stays `Unknown` and is never
 replayed: Codex and Claude require explicit login, and Grok's retryable
 Unknown can be reclaimed only as a new generation of the stored token.
-Transport errors, 408/429/5xx and failed validation of a 2xx restore Ready at
-a new generation only while the record stands at the claimed generation; other
+Transport errors other than cancellation, 408/429/5xx whose whole body arrived
+and failed validation of a 2xx restore Ready at a new generation only while the
+record stands at the claimed generation; other
 4xx, `invalid_grant` and `AccountChanged` stay Unknown. AfterRejection waits
 within the refresh bound and returns current facts; a changed login returns
 `FenceMoved` without taking the replacement. Revoke rereads once for the same
@@ -3005,10 +3003,8 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   unseen key replayed at least 23 hours after its claim (24 hours less a 1 hour
   margin for that clock stepping back) answers `Expired` and is not tombstoned,
   since the runner may have run it and forgotten it: its outcome is unknown. A
-  model read keeps the 120 s effect-call answer window on a healthy link, even
-  though it reserves no effect key. A lost link interrupts the read at the next
-  1 s link recheck; a runner restart interrupts it immediately. Both return
-  `ReadInterrupted`, never an unknown effect. Placement-hold-eligible reads
+  lost link or a runner restart interrupts a model read, which reserves no
+  effect key, with `ReadInterrupted`, never an unknown effect. Placement-hold-eligible reads
   retain their model-call flag and owner: the hold waits and reissues the same
   arguments and cursor after release. A live keyed effect remains retained and
   replayed under its original key; excluding reads changes neither its retention
@@ -3238,7 +3234,7 @@ Native adoption of retained jobs works only within the same native protocol.
 For obsolete native builds the endpoint provides inspection, not adoption;
 settle their jobs and terminal receipts with the source build before upgrading.
 The closed verbs are lines, transfer, jobs snapshot/watch, read/poll, write,
-stop, disown and ack. It never starts a process, performs workspace effects,
+stop and ack. It never starts a process, performs workspace effects,
 looks up arbitrary effects or replays source effects. Strict JSON fixtures pin
 v1; any change to its verbs or encodings requires an endpoint-version bump.
 Frames are at most 1 MiB, data controls at most 64 KiB, and inventory pages are
@@ -3261,8 +3257,8 @@ foreground work and native-only foreground reports must already be settled; the
 retention transfer refuses them rather than stopping or adopting them.
 Retention-only authority is independent of the same instance's native lease
 expiry and foreground cleanup. Native adoption of a retention-only line always
-refuses, including downgrade or reinstall of that build; finish, consume or
-disown through a compatible retention peer instead. This rule is per host/line,
+refuses, including downgrade or reinstall of that build; finish or
+consume through a compatible retention peer instead. This rule is per host/line,
 not a ban on unrelated work.
 
 Original workers retain process handles, output cursors, wait status and hard
@@ -3306,7 +3302,7 @@ Lines, unbound inspection and qualification do not sweep.
 Job controls retain their original key, digest, replay age and original-worker
 receipt; ambiguous input is not resent. Proven answers survive a failed later
 inventory refresh. Consumption is persisted at the receiver, so a late snapshot
-cannot resurrect an acknowledged allocation. Stop/disown attempts continue to
+cannot resurrect an acknowledged allocation. Stop attempts continue to
 other independently validated originals when one is unavailable, reporting
 unknown overall rather than suppressing healthy cleanup. Job watch ends on
 loss of the native controller's authority or closure of its consumer. Native
@@ -3911,12 +3907,9 @@ writes after leader exit; macOS revokes the controlling terminal and later
 writes fail. Redirect to a file if output must survive. `leftover` reports
 status and count, not signal authority.
 
-Explicit disown applies only to promoted leftovers and joins their supervisors
-under one bound. Each read end moves to an unowned process that appends a
-bounded prefix to an already-open spool if available, then drains to `/dev/null`
-through EOF or terminal revocation. It opens no new spool path and has no
-session/attempt/hard-cap authority. Released records reopen as Released, missing
-terminal evidence as unknown; neither authorizes signalling a stored PID.
+A stored `Released` terminal reopens as Released and missing terminal evidence
+as unknown; neither authorizes signalling a stored PID, and no current path
+writes `Released`.
 
 Observe leader exit with `waitid WNOWAIT` to pin the PGID. Retain the leader
 until proof of group absence or explicit relinquishment; a reaper that takes
@@ -4061,16 +4054,13 @@ close or stop its replacement's jobs.
 
 Stop, join and terminal-recording failures do not bypass store release. Cleanup
 collects errors, attempts every captured backend release, and returns a combined
-failure. Facade release errors expose `released_locator` only when the exact
-owner's release committed, including cleanup failures after release; hosts must
-publish that locator before returning the failure.
+failure.
 
 On open, an exact registry snapshot takes precedence over a durable terminal;
 without either, `Agent::jobs` reports `OutcomeUnknown`. A store release is never
 used to infer an exit. Open performs no auto-wake, persists no PID and signals
-no process from checkpoint metadata. Explicitly relinquishing leftover ownership
-(`JoinedSessionsPort::disown_leftovers`) records a distinct `Released` terminal
-under the current owner's authority. Reopen projects `JobStatus::Released`,
+no process from checkpoint metadata. A stored `Released` terminal records
+relinquished leftover ownership; no current path writes one. Reopen projects `JobStatus::Released`,
 never an inferred exit, stop or `OutcomeUnknown`. An unsuccessful handoff and an
 ordinary store release do not prove this fact. Already recorded exact exit/stop
 evidence remains unchanged. The released process notice says ownership was
@@ -5286,10 +5276,7 @@ native response-head deadline without importing the provider client.
 ownership loss.
 
 Section 5.7 owns head advance, same-store carry and fork, including ownership,
-quiescence, running-job refusals and job transfer. Superseded sources are
-read-only; reopen for work, commit, rebind and prune refuse as NotLineHead.
-Prune preserves superseded branches; deletion reclaims them. An ended line
-refuses predecessor open and prune as LineEnded. A new line retains terminal
+quiescence, running-job refusals and job transfer. A new line retains terminal
 job rows and numbers under its new owner, not running rows.
 
 A job owner binds line, generation, session, branch and fence. Services can

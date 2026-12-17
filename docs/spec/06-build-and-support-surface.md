@@ -30,7 +30,7 @@ toolchain file, so offline toolchain entry does not try to download it.
 | --- | --- |
 | `x86_64-unknown-linux-musl` | Supported for `plak`, `plak-gateway` and `plak-runner`; musl evidence comes from an explicit `--target x86_64-unknown-linux-musl` build |
 | `aarch64-apple-darwin` | Supported for `plak`, `plak-gateway`, `plak-runner`, the local host and daily development builds |
-| `x86_64-apple-darwin` | Not supported. Process tools fail closed |
+| `x86_64-apple-darwin` | Not supported and untested |
 | `wasm32-unknown-unknown` on Cloudflare Workers or workerd | The host (`plakd-cloudflare`), in preview |
 
 Anything else is unsupported: it may compile, and compiling is not support.
@@ -368,8 +368,9 @@ exception is the Code Mode engines, `djs-core`, `djs-prelude` and
 `micro-monty`, pinned to immutable revisions in the workspace manifest; while
 they stay Git pins, `plakous` with `codemode` builds only as a path or Git
 dependency, and crates.io publication waits until the engines publish. Any
-other exception requires immutable revision, provenance and §7.3 review. Deny yanked/vulnerable versions and wildcards except versionless
-repository-only path edges. Material duplicate-version costs need release
+other exception requires immutable revision, provenance and §7.3 review.
+Deny yanked versions and warn on wildcards, except versionless
+repository-only path edges, while the Code Mode engines stay Git pins. Material duplicate-version costs need release
 justification. Run the dependency audit for dependency changes. Provider
 SDKs are references/oracles, not production dependencies. The hosted
 composition root alone links rustls with the ring provider on wasm32 for
@@ -442,9 +443,7 @@ Mac sensitivity. Audit lock/policy changes and every RC.
 
 Production install requires exact-tree Linux batch and complete Linux
 install tier on shipped musl, including artifact linkage and the whole
-install profile. A merged receipt is equivalent only when it verifies
-complete disjoint profile coverage and unscoped install preparation on
-the same tree. Mac deployment or RC also requires exact-tree
+install profile. Mac deployment or RC also requires exact-tree
 `install-checks`. No prior-tree install evidence. Detached Mac gate
 checkout is dedicated, clean and exclusive; separate checkout, target and
 scratch for independent runners. Compile and test overlap only as allowed

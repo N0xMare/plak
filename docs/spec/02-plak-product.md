@@ -604,10 +604,11 @@ change that read a request body. The routes are owned by
   `null` and the ETag is `"0"`.
 - `PUT /admin/settings` pushes a whole `HostedSettings` document. It requires
   one strong `If-Match: "<revision>"`; without it the answer is `428`. A
-  stale revision answers `412` and changes nothing; an invalid or oversized
-  document answers `400`. Success answers `204` with the new ETag, wakes the
-  wire's settings readers and closes every socket of a principal the new
-  document no longer allows. Settings documents cannot set runner pins.
+  stale revision answers `412` and changes nothing; an invalid document
+  answers `400` with its reason as text, an unreadable one a bare `400`.
+  Success answers `204` with the new ETag, wakes the wire's settings readers
+  and closes every socket of a principal the new document no longer allows.
+  Settings documents cannot set runner pins.
 - `GET` and `POST /admin/gateway/status` are the owner's view of the gateway
   readiness read of section 4.7.
 - `POST /admin/runners/<name>/pair` proves a candidate runner pairing over
@@ -758,37 +759,37 @@ tools per template (section 4.8).
 A turn settles only on a published feed fact naming its command: its
 `CommandRejected` or its single `TurnTerminal`. A start the runtime refused
 without recording it is retried with exponential backoff, or after the
-session is released and reopened when the driver shut down, and is
-re-issued under the same command id. After a bounded number of consecutive
-refused starts without a retry hint, the line settles `refused` and reports
-`TreeRequest::LineRefused` with its reason; the tree holds the node for
-recovery. For a root, the tree withdraws every root command the line had
-not settled, keeping a receipt the line already gave, and posts one error
-row naming the reason with the recover remedy; no feed fact is fabricated.
-The session is then idle and deletable, and the root takes no command until
-the operator's recover reopens its line. A transient
-configure failure (settings read, gateway custody, discovery) backs off
-without counting toward that bound; a deterministic configure refusal
-refuses the line at once. A refused session open refuses the line at once
-when no retry can change it: it names a frozen binding input the current
-configuration reconstructs differently or another provider account, or its
-kind holds until something outside the line changes
-(`crates/hosting/plakd-core/src/hosted/cloud/line/actor.rs`). An
-open refused only because the selected credential cannot produce fresh
-runtime authority now, with no changed binding input or account, is an
-outage of the credential's authority: it backs off as a transient configure
-failure does and never counts toward the bound. While a root's unstarted prompt waits on
+session is released and reopened when the driver shut down, and is re-issued
+under the same command id. After a bounded number of consecutive refused
+starts without a retry hint, the line settles `refused` and reports
+`TreeRequest::LineRefused` with its reason. A child refused before its first
+turn fails its attempt `line_refused`; one that ran stays
+`recovery_required` for good (chapter 03 section 14.2). For a root, the tree
+withdraws every root command the line had not settled, keeping a receipt the
+line already gave, and posts one error row naming the reason with the
+recover remedy; no feed fact is fabricated. The session is then idle and
+deletable, and the root takes no command until the operator's recover
+reopens its line. A transient configure failure (settings read, gateway
+custody, discovery) backs off without counting toward that bound; a
+deterministic configure refusal refuses the line at once. A refused session
+open refuses the line at once when no retry can change it: it names a frozen
+binding input the current configuration reconstructs differently or another
+provider account, or its kind holds until something outside the line changes
+(`crates/hosting/plakd-core/src/hosted/cloud/line/actor.rs`). An open
+refused only because the selected credential cannot produce fresh runtime
+authority now, with no changed binding input or account, is an outage of the
+credential's authority: it backs off as a transient configure failure does
+and never counts toward the bound. While a root's unstarted prompt waits on
 such a backoff, the line reports it to the tree once per command, and the
 root's transcript shows one retry notice that gives the redacted reason and
-says plak keeps retrying; the notice goes when the prompt starts, settles
-or is withdrawn. An interrupt while no root turn runs withdraws that prompt
-unless the session's feed recorded its start, and the tree withdraws it as
-a deleted follow-up. Any other open failure, including one of
-the line's own session store, backs off and counts toward that bound. A
-reset after dispatch reopens the session, which
-reattaches to the gateway v3 response journal (chapter 01 section 5.5);
-without journal evidence the round settles as an abandoned model request.
-It is never redispatched.
+says plak keeps retrying; the notice goes when the prompt starts, settles or
+is withdrawn. An interrupt while no root turn runs withdraws that prompt
+unless the session's feed recorded its start, and the tree withdraws it as a
+deleted follow-up. Any other open failure, including one of the line's own
+session store, backs off and counts toward that bound. A reset after
+dispatch reopens the session, which reattaches to the gateway v3 response
+journal (chapter 01 section 5.5); without journal evidence the round settles
+as an abandoned model request. It is never redispatched.
 
 A model refusal settles the turn but does not fulfill the request; the
 host never retries, falls back, clears or dispatches automatically.
@@ -840,10 +841,10 @@ follow on; a retry is new paid work.
 
 ### 4.3 Topology and call detail
 
-The tree owns topology (chapter 03 section 16). A line keys each topology
+The tree owns topology (chapter 03 section 14.4). A line keys each topology
 call by its turn and provider call id and sends it to the tree as
 `TreeRequest::Topology` through the outbox; the answer comes from the tree's
-receipt or, for a parked wait, its later wait result. Operator topology
+receipt or, for a pending wait, its later wait result. Operator topology
 requests on the wire travel through Home's durable outbox to the tree;
 close and interrupt of a node are checked against the attached node's
 topology grant. Operator mail reaches the root as a root
@@ -2049,10 +2050,6 @@ once it is anchored; an unanchored total is shown and never fires
 auto-compact by itself (chapter 01 section 10.3). Admission uses the
 anchored item-delta bound, capped by the conservative whole-wire upper bound
 and padded by the route margin (chapter 01 section 6.8).
-
-**Prompt token counts are bytes over four.** The footprint budgets of
-section 6.7 compare routes proportionally; they are not provider-accurate
-token counts.
 
 **SuperGrok publishes no plan or tier on its billing route,** so its usage
 block carries no account line unless the billing body itself carries a

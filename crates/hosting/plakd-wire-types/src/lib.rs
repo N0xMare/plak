@@ -356,8 +356,8 @@ pub enum SurfaceIntent {
 impl SurfaceIntent {
     /// Whether the intent is for a local face only: it execs or hands off
     /// the host's own build, or answers with the host machine's paths and
-    /// its same-user channels (spec 04 §4.6). A connection whose transport
-    /// is not a local face refuses it.
+    /// its same-user channels. A connection whose transport is not a local
+    /// face refuses it.
     #[must_use]
     pub const fn local_only(&self) -> bool {
         matches!(

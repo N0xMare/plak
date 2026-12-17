@@ -115,15 +115,8 @@ dependencies or the command-line client change; Mac batch never does. Batch does
 explicit tests-install before handoff. Steps refuses unknown/empty groups
 and can share batch scope without adding groups implicitly.
 
-Landings that affect recovery run pinned-predecessor restart checks and
-any relevant crash cuts (§2.6) in addition to batch. Compare both
-snapshots so a change cannot weaken its own test selection.
-Landing subsets are not install evidence.
-
-Independent install shards retain the install profile's reservations.
-Their results cover exactly the runnable install profile, without overlap.
-Use separate checkout, target and scratch for each shard; share verified
-predecessor images, not candidate build directories.
+Landings that affect recovery run any relevant crash cuts (§2.6) in
+addition to batch. Landing subsets are not install evidence.
 
 Fast scopes own tests to affected packages (or explicit package list),
 including reverse deps only with `--rdeps`; clippy includes reverse deps
@@ -276,13 +269,12 @@ not evidence of product authority.
 
 ### 2.3 Serial groups and the budget lane
 
-Keep CLI contract interference separately serialized; OAuth fixtures
-use ephemeral ports, never production callback ports. Use serial for
-idle-machine wall clocks, real PTY/process joins and script-controlled
-watchdogs that measure timing. Use durability for explicit ownership/
-restart/publication cuts, never retry to mask a race. Paused-time and
-deterministic tests stay parallel; use notifications, settle markers
-and barriers, not sleeps, for ordering.
+OAuth fixtures use ephemeral ports, never production callback ports. Use
+serial for idle-machine wall clocks, real PTY/process joins and
+script-controlled watchdogs that measure timing. Use durability for explicit
+ownership/restart/publication cuts, never retry to mask a race. Paused-time
+and deterministic tests stay parallel; use notifications, settle markers and
+barriers, not sleeps, for ordering.
 
 Serial, durability and install are sequential lanes. Pin reviewed
 thread limits against env overrides. Weighted durability/install

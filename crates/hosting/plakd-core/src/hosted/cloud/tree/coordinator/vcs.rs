@@ -17,7 +17,7 @@
 //! under the next step. A key whose outcome the runner can no longer tell
 //! (another instance's `NotSeen`, `Spent`, `Expired`) reruns a stage whose
 //! rerun reproduces one result, and faults an adopt, whose effect on the
-//! adopter's checkout cannot be proved either way (spec 03 §16).
+//! adopter's checkout cannot be proved either way (spec 03 §14.4).
 
 use std::pin::pin;
 
