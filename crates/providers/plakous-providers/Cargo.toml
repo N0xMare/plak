@@ -180,7 +180,13 @@ required-features = ["xai"]
 name = "parity"
 path = "tests/parity/main.rs"
 required-features = [
-    "anthropic", "fault-injection", "openai", "openai-compat", "openrouter", "xai",
+    "anthropic",
+    "anthropic-native-auth",
+    "fault-injection",
+    "openai",
+    "openai-compat",
+    "openrouter",
+    "xai",
 ]
 
 [[test]]
