@@ -591,6 +591,27 @@ impl ProductAgentTree {
         }
     }
 
+    /// Records why a child's line stopped on its attempt. A child line never
+    /// recovers, so the parent is told it cannot be reopened.
+    pub(crate) fn hosted_line_stopped(&mut self, node: &str, reason: &str) {
+        if let Some(attempt) = self
+            .nodes
+            .get(node)
+            .filter(|row| row.status == NodeStatus::RecoveryRequired)
+            .and_then(|row| row.attempt_id.as_ref())
+            .and_then(|id| self.attempts.get_mut(id))
+            .filter(|attempt| attempt.failure.is_none())
+        {
+            attempt.failure = Some(super::AttemptFailure {
+                kind: "line_refused".to_owned(),
+                message: format!(
+                    "the child's line stopped and cannot run again: {reason}; close it or spawn a new agent"
+                ),
+            });
+            self.bump();
+        }
+    }
+
     /// Withdraws a node's commands that would start a turn of its attempt:
     /// its Start, a corrective round or a followup's Start.
     pub(crate) fn hosted_withdraw_starts(&mut self, node: &str) {
@@ -810,6 +831,18 @@ impl ProductAgentTree {
         target: &NodeRecord,
         prompt_since: u64,
     ) -> Result<()> {
+        // A child whose line stopped cannot run again.
+        if target.status == NodeStatus::RecoveryRequired
+            && let Some(failure) = self
+                .attempt(&target.agent_id)
+                .and_then(|attempt| attempt.failure.as_ref())
+                .filter(|failure| failure.kind == "line_refused")
+        {
+            return Err(TopologyError::new(
+                Code::RecipientRecoveryRequired,
+                failure.message.clone(),
+            ));
+        }
         if target.session_locator.is_none() {
             return Err(TopologyError::new(
                 Code::FollowupClosed,

@@ -5073,3 +5073,85 @@ fn a_parent_reopens_its_child_that_needs_recovery_on_the_same_conversation() {
         "{text}"
     );
 }
+
+#[test]
+fn a_child_whose_line_stopped_mid_turn_says_why_and_is_not_reopened() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    // c1's line gives up mid-turn. A child line never recovers, so it
+    // refuses every command from now on.
+    send(
+        &tree,
+        &child,
+        2,
+        TreeRequest::LineRefused {
+            line: line_for_node(ID, "c1").unwrap(),
+            reason: "the line's session store failed".to_owned(),
+        },
+        120,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
+    // The parent's wait returns at once and says why.
+    let waited = tool(
+        &tree,
+        2,
+        "wait",
+        TopologyTool::WaitAgents(WaitAgentsRequest {
+            agent_ids: Some(vec!["c1".to_owned()]),
+            timeout_ms: Some(1_000),
+        }),
+    );
+    let Settlement::Applied(body) = &waited else {
+        panic!("{waited:?}")
+    };
+    let row = &body["result"]["agents"][0];
+    assert_eq!(row["status"], "recovery_required", "{body}");
+    assert_eq!(row["attempt"]["failure"]["kind"], "line_refused", "{body}");
+    // Reopening it is refused with that reason, rather than starting an
+    // attempt its line would reject.
+    let reopened = tool(
+        &tree,
+        3,
+        "reopen",
+        TopologyTool::MessageAgent(mail_to("c1", "inspect, then finish")),
+    );
+    if let Settlement::Applied(body) = &reopened
+        && body["result"]["disposition"] == "started"
+    {
+        let delivery = tree
+            .alarm(130)
+            .unwrap()
+            .into_iter()
+            .find(|delivery| {
+                decode::<CommandEffect>(&delivery.envelope.body)
+                    .is_ok_and(|effect| effect.command.kind == AgentCommandKind::Followup)
+            })
+            .expect("the reopen's Start");
+        tree.acknowledge(&fake_line(dir, &delivery, false, false), 130)
+            .unwrap();
+        let attempt = tree
+            .store
+            .update_with(|_, rows| Ok(rows.attempt("c1").cloned()))
+            .unwrap()
+            .unwrap();
+        panic!(
+            "the reopen started; its line rejected it and c1 is {:?} with attempt {} {:?}, failure {:?}",
+            status(&tree, "c1"),
+            attempt.attempt_id,
+            attempt.status,
+            attempt.failure
+        );
+    }
+    assert!(
+        matches!(&reopened, Settlement::Applied(body)
+            if body["code"] == "recipient_recovery_required"
+                && body["message"].as_str().is_some_and(|text| text.contains("session store failed"))),
+        "{reopened:?}"
+    );
+}

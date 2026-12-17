@@ -977,6 +977,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return self.wake_root(tx, tree, now);
         }
         tree.hosted_line_refused(id);
+        if id != tree.root_agent_id {
+            tree.hosted_line_stopped(id, reason.unwrap_or("its line was refused"));
+        }
         if id == tree.root_agent_id {
             let commands: Vec<_> = tree
                 .commands()
