@@ -722,7 +722,7 @@ esac""",
         )
 
     def stub(self, name: str, body: str) -> None:
-        (self.stubs / name).write_text(f"#!/bin/bash\n{body}\n")
+        (self.stubs / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
         (self.stubs / name).chmod(0o755)
 
     def run_script(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:

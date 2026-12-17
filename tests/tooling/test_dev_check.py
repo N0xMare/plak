@@ -1150,7 +1150,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
 
     def test_clippy_failure_without_a_status_still_names_the_step(self):
         script = self.root / 'tools/gate/clippy.sh'
-        script.write_text('#!/bin/bash\nexit 1\n')
+        script.write_text('#!/usr/bin/env bash\nexit 1\n')
         script.chmod(0o755)
         result, calls, _scripts = self.run_gate('--steps', 'static')
         self.assertEqual(result.returncode, 1, result.stderr)

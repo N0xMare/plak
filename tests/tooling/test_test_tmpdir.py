@@ -601,7 +601,7 @@ class TestTmpdirSelectorTests(unittest.TestCase):
 
     def test_eval_of_test_env_does_not_fail_open(self):
         failing = self.base / "fail-env.sh"
-        failing.write_text("#!/bin/bash\necho boom >&2\nexit 9\n")
+        failing.write_text("#!/usr/bin/env bash\necho boom >&2\nexit 9\n")
         failing.chmod(0o755)
         closed = subprocess.run(
             [

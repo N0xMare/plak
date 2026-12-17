@@ -10,6 +10,9 @@ import unittest
 from tests.tooling.path_fixtures import path_without_jj
 
 ROOT = Path(__file__).resolve().parents[2]
+# Resolved from this process's PATH, so a test that narrows the script's
+# PATH still runs it under bash.
+BASH = shutil.which("bash")
 
 
 class DevToolsTests(unittest.TestCase):
@@ -96,7 +99,7 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
 
     def run_script(self, *args, env=None):
         return subprocess.run(
-            ["/bin/bash", str(self.root / "tools/gate/dev-tools.sh"), *args],
+            [BASH, str(self.root / "tools/gate/dev-tools.sh"), *args],
             env=env or self.env,
             text=True,
             capture_output=True,

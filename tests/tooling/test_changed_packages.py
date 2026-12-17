@@ -4,6 +4,7 @@ import importlib.util
 import io
 import sys
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -21,6 +22,10 @@ CHANGED = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = CHANGED
 SPEC.loader.exec_module(CHANGED)
 from run_tooling_tests import TREE_READERS, selected_modules  # noqa: E402
+
+# A cleared environment whose PATH holds only the directory of this
+# process's git, so no GIT_* or PLAK_* variable reaches the helper.
+GIT_DIRECTORY = os.path.dirname(shutil.which("git") or "/usr/bin/git")
 
 DIRS = {
     "bin/plak-gateway": "plak-gateway",
@@ -57,7 +62,7 @@ class TouchedPackagesTests(unittest.TestCase):
     def test_ignored_proptest_regressions_are_package_inputs(self):
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}, clear=True),
+            patch.dict(os.environ, {"PATH": GIT_DIRECTORY}, clear=True),
         ):
             root = Path(temporary)
 
@@ -84,7 +89,7 @@ class TouchedPackagesTests(unittest.TestCase):
     def test_unbased_batches_ignore_dirt_and_never_fall_back_to_fast_base(self):
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}, clear=True),
+            patch.dict(os.environ, {"PATH": GIT_DIRECTORY}, clear=True),
         ):
             root = Path(temporary)
 

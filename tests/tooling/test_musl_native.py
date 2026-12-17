@@ -21,7 +21,7 @@ class MuslNativeTests(unittest.TestCase):
         (self.root / 'tools/gate').mkdir(parents=True)
         for name in ('musl-native.sh', 'musl-toolchain.sh'):
             shutil.copyfile(ROOT / 'tools/musl' / name, self.root / 'tools/musl' / name)
-        (self.root / 'tools/gate/dev-check.sh').write_text('''#!/bin/bash
+        (self.root / 'tools/gate/dev-check.sh').write_text('''#!/usr/bin/env bash
 python3 - "$@" <<'PY'
 import json, os, sys
 print(json.dumps(dict(args=sys.argv[1:], target=os.environ.get('CARGO_BUILD_TARGET'),

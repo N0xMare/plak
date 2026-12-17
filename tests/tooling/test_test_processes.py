@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import selectors
+import shutil
 import signal
 import subprocess
 import sys
@@ -19,6 +20,8 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
+# The shell that stands in for a leaked host, found on PATH.
+BASH = shutil.which("bash")
 GUARD = ROOT / "tools/gate/test-processes.py"
 SPEC = importlib.util.spec_from_file_location("test_process_guard", GUARD)
 MODULE = importlib.util.module_from_spec(SPEC)
@@ -314,7 +317,7 @@ class TestProcessGuardTests(unittest.TestCase):
             (old / "host").write_text("sleep 60 & wait\n")
             child = subprocess.Popen(
                 ["plakd", "host"],
-                executable="/bin/bash",
+                executable=BASH,
                 cwd=old,
                 start_new_session=True,
                 stdout=subprocess.DEVNULL,
@@ -343,10 +346,10 @@ class TestProcessGuardTests(unittest.TestCase):
             guards = []
             roots = []
             script = textwrap.dedent("""
-                import os, pathlib, signal, subprocess, sys
+                import os, pathlib, shutil, signal, subprocess, sys
                 root = pathlib.Path(os.environ['TMPDIR'])
                 (root / 'host').write_text('sleep 60 & wait\\n')
-                child = subprocess.Popen(['plakd', 'host'], executable='/bin/bash',
+                child = subprocess.Popen(['plakd', 'host'], executable=shutil.which('bash'),
                     cwd=root, start_new_session=True, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL)
                 try:
@@ -600,7 +603,7 @@ class TestProcessGuardTests(unittest.TestCase):
                 shutil.copy({str(root / 'runner')!r}, run / 'runner')
                 def stopping(signum, frame):
                     subprocess.Popen(
-                        ['plakd', 'runner', 'serve', '--local'], executable='/bin/bash',
+                        ['plakd', 'runner', 'serve', '--local'], executable=shutil.which('bash'),
                         cwd=run, start_new_session=True,
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
@@ -608,7 +611,7 @@ class TestProcessGuardTests(unittest.TestCase):
                     raise SystemExit(0)
                 signal.signal(signal.SIGTERM, stopping)
                 child = subprocess.Popen(
-                    ['plakd', 'host'], executable='/bin/bash', cwd=run,
+                    ['plakd', 'host'], executable=shutil.which('bash'), cwd=run,
                     start_new_session=True, stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
@@ -645,12 +648,12 @@ class TestProcessGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             script = textwrap.dedent(f"""
-                import os, pathlib, subprocess, time
+                import os, pathlib, shutil, subprocess, time
                 workspace = pathlib.Path(os.environ['TMPDIR']) / 'offline-tui/workspace'
                 workspace.mkdir(parents=True)
                 (workspace / 'host').write_text('echo ready > ready; sleep 60 & wait\\n')
                 child = subprocess.Popen(
-                    ['plakd', 'host'], executable='/bin/bash', cwd=workspace,
+                    ['plakd', 'host'], executable=shutil.which('bash'), cwd=workspace,
                     start_new_session=True, stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
@@ -685,7 +688,7 @@ class TestProcessGuardTests(unittest.TestCase):
             (root / "host").write_text("sleep 60 & wait\n")
             child = subprocess.Popen(
                 ["plakd", "host"],
-                executable="/bin/bash",
+                executable=BASH,
                 cwd=root,
                 start_new_session=True,
                 stdout=subprocess.DEVNULL,
