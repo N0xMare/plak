@@ -928,6 +928,13 @@ export const e2e = {
         check(stopAnswer?.ok?.answer === "accepted" || stopAnswer?.refused?.refusal === "session_unavailable",
             "the Line answered the wire's stop", stopAnswer);
         console.log("e2e: stop_processes " + JSON.stringify(stopAnswer));
+        // Two more turns give the compaction a range to summarize.
+        for (const [id, text] of [[34, "second turn"], [35, "third turn"]]) {
+            prompt(id, text);
+            await client.read(hasText("echo " + text), text);
+            await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+                text + " idle");
+        }
         // Manual compaction runs once the line is idle; the next turn waits
         // for its single dispatch and then answers from the new head.
         intent(31, { kind: "compact" });
@@ -940,8 +947,8 @@ export const e2e = {
             .attach({ node: node.agent_id, conn: "e2e", cursor: null });
         const rootLine = objectStub(env.LINE, "line:" + rootRoster[0].line_id);
         const compactions = await rootLine.compactions();
-        check(compactions.length === 1 && ["compacted", "not_needed", "no_eligible_range", "failed"]
-            .includes(compactions[0].outcome), "one manual compaction settled by the facade", compactions);
+        check(compactions.length === 1 && compactions[0].outcome === "compacted"
+            && (await counts(env)).summaries === 1, "one manual compaction compacted by the facade", compactions);
         console.log("e2e: manual compaction outcome " + compactions[0].outcome);
         await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
             "post-compact idle");

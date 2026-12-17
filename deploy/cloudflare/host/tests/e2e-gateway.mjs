@@ -18,6 +18,9 @@ const stalls = new Set();
 // turn's last round after its first text chunk. Each held stream polls this in its
 // own request: workerd drops a promise settled from another request.
 let hold = null;
+// How both compaction instructions begin. Only a fenced ordinary round
+// reserves its relay; a compaction summary relays unreserved.
+const summarize = "Summarize the conversation above so the work can continue from your summary alone.";
 // Whether the fixture plays a gateway outage (`/fixture-outage`).
 let down = false;
 // How long `/versions` waits before it answers (`/fixture-slow-status`).
@@ -354,8 +357,13 @@ export default {
         if (envelope.account !== account || envelope.expected.account_binding !== binding
             || envelope.url !== "https://api.openai.com/v1/responses") return invalid("custody envelope");
         const [seenInstance, id] = (request.headers.get("plak-gateway-transmission") || "").split(".");
-        if (seenInstance !== instance || !reservations.delete(id)) return invalid("relay reservation");
+        const summary = body.input.filter(item => item.role === "user").map(textOf).at(-1)?.startsWith(summarize);
+        if (!summary && (seenInstance !== instance || !reservations.delete(id))) return invalid("relay reservation");
         if (body.stream !== true || body.store !== false) return invalid("responses lowering");
+        if (summary) {
+            counts.summaries = (counts.summaries ?? 0) + 1;
+            return respond(events(body.model, { text: "Summary of earlier work:\nRequests: done." }), false);
+        }
         counts.dispatches++;
         const step = script(body.input);
         const prompt = body.input.filter(item => item.role === "user").map(textOf).at(-1) ?? "";
