@@ -353,6 +353,28 @@ pub async fn connect(host: &Host) -> Result<Connection, Failure> {
         .map_err(|error| Failure::from_error(&format!("connect to {}", host.name), &error))
 }
 
+/// Connects to the host and finds the session `target` names.
+pub async fn session(
+    host_name: Option<&str>,
+    target: &Target,
+) -> Result<(Connection, plakd_wire_types::v14::SessionRow), Failure> {
+    let host = host(host_name)?;
+    let mut connection = connect(&host).await?;
+    let row = turn::resolve(&mut connection, target).await?;
+    Ok((connection, row))
+}
+
+/// Attaches `node` and waits for its first page.
+pub async fn attach(
+    connection: &mut Connection,
+    node: &plakd_wire_types::wire::NodeAddress,
+) -> Result<plak_client::session::View, Failure> {
+    connection
+        .attach(node)
+        .await
+        .map_err(|error| Failure::from_error("attach the session", &error))
+}
+
 /// `30`, `30s`, `500ms`, `5m` or `2h`.
 pub fn duration(text: &str) -> Result<Duration, String> {
     let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());

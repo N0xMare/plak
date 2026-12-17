@@ -11,17 +11,19 @@ use plakous::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
 use plakous::gateway::protocol::scope::{CallerId, CallerKey, ScopeSet, SourceNet};
 use plakous::gateway::protocol::{Endpoint, GatewayAccount, KEY_HEADER};
 
+use super::accounts::GatewayAccounts;
 use super::auth::Peer;
-use super::bridge::MemoryBridge;
 use super::callers::Callers;
 use super::dispatch::{self, GatewayState};
 use super::flags::Flags;
 use super::http::Request;
 use super::server_config::ServerConfig;
+use super::worker::AccountWorker;
 use plakd_accounts::home::{AccountHome, SecretHome as _};
 
 mod account_limit;
 mod adoption;
+pub(crate) mod fixture;
 pub(crate) mod gateway_seed;
 mod mcp_custody;
 mod openai_compat;
@@ -52,13 +54,17 @@ pub(crate) fn state_with(paths: &AccountHome, settings: &str) -> Arc<GatewayStat
     let config = ServerConfig::parse(paths, &text).unwrap();
     let instance = UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap();
     let account_limit = super::account_limit::AccountLimit::for_config(&config);
+    let accounts = open_accounts_with(&config, paths, &instance);
+    // The worker thread detaches; it ends when the state drops its queue.
+    let (accounts, _thread) =
+        AccountWorker::start(accounts, Arc::new(super::holder::HolderLock::vacant())).unwrap();
     Arc::new(GatewayState {
         instance: instance.clone(),
         config,
         callers: Mutex::new(Callers::load(&super::server_config::callers_path(paths)).unwrap()),
         flags: Mutex::new(Flags::load(&super::server_config::flags_path(paths)).unwrap()),
         audit: super::audit::Audit::open(super::server_config::audit_dir(paths), 30).unwrap(),
-        bridge: Mutex::new(Box::new(MemoryBridge::new(instance))),
+        accounts,
         inflight: std::sync::atomic::AtomicU32::new(0),
         caller_inflight: Mutex::new(std::collections::HashMap::new()),
         draining: std::sync::atomic::AtomicBool::new(false),
@@ -68,6 +74,77 @@ pub(crate) fn state_with(paths: &AccountHome, settings: &str) -> Arc<GatewayStat
         relays: Mutex::new(std::collections::HashMap::new()),
         account_limit,
     })
+}
+
+/// The accounts of a gateway serving `paths` with no `gateway.toml` tables.
+pub(crate) fn open_accounts(paths: &AccountHome) -> GatewayAccounts {
+    let state_root = paths.home().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let text = format!(
+        "socket = \"{}\"\nstate_root = \"{}\"\n",
+        paths.home().join("gateway.sock").display(),
+        state_root.display(),
+    );
+    let config = ServerConfig::parse(paths, &text).unwrap();
+    let instance = UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap();
+    open_accounts_with(&config, paths, &instance)
+}
+
+/// The accounts are built off any test runtime: their executor is one.
+fn open_accounts_with(
+    config: &ServerConfig,
+    paths: &AccountHome,
+    instance: &UuidText,
+) -> GatewayAccounts {
+    let (config, paths, instance) = (config.clone(), paths.clone(), instance.clone());
+    std::thread::spawn(move || GatewayAccounts::open(&config, paths, instance, None).unwrap())
+        .join()
+        .unwrap()
+}
+
+/// Authenticates one buffered call as the listener does, then serves it.
+pub(crate) fn handle(
+    state: &Arc<GatewayState>,
+    peer: &Peer,
+    request: &Request,
+) -> super::http::Response {
+    let started = std::time::Instant::now();
+    if state.draining.load(std::sync::atomic::Ordering::Relaxed) {
+        return dispatch::refusal_response(&GatewayRefusal::Busy {
+            retry_after_ms: 1000,
+        });
+    }
+    if state.inflight.load(std::sync::atomic::Ordering::Relaxed) >= state.config.max_inflight {
+        return dispatch::refusal_response(&GatewayRefusal::Busy {
+            retry_after_ms: 1000,
+        });
+    }
+    let authed = {
+        let callers = match state.callers.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let presented = request.headers.get(KEY_HEADER).map(String::as_str);
+        match super::auth::authenticate_key(&callers, peer, presented) {
+            Ok((principal, record)) => Ok((principal, record.map(|record| record.scopes.clone()))),
+            Err(refusal) => Err(refusal),
+        }
+    };
+    let (principal, record_scopes) = match authed {
+        Ok(pair) => pair,
+        Err(refusal) => {
+            dispatch::audit(
+                state,
+                "unauthenticated",
+                "",
+                None,
+                Some(refusal.code()),
+                started,
+            );
+            return dispatch::refusal_response(&refusal);
+        }
+    };
+    dispatch::serve_authed(state, &principal, record_scopes.as_ref(), request, started)
 }
 
 fn request(method: &str, path: &str, key: Option<&str>, body: Vec<u8>) -> Request {
@@ -110,7 +187,7 @@ fn admin(
     request_body: &AdminRequest,
 ) -> AdminResponse {
     let body = call::encode(request_body).unwrap();
-    let response = dispatch::handle(
+    let response = handle(
         state,
         peer,
         &request("POST", &Endpoint::Admin.path(2), key, body),
@@ -128,7 +205,7 @@ fn admin(
 fn tcp_without_a_key_is_a_uniform_401() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let response = dispatch::handle(
+    let response = handle(
         &state,
         &tcp("127.0.0.1"),
         &request("GET", "/versions", None, Vec::new()),
@@ -159,7 +236,7 @@ fn a_key_from_outside_its_source_is_unauthenticated() {
     let AdminResponse::CallerKeyIssued { key, .. } = issued else {
         panic!("expected a key");
     };
-    let response = dispatch::handle(
+    let response = handle(
         &state,
         &tcp("127.0.0.1"),
         &request("GET", "/versions", Some(key.expose()), Vec::new()),
@@ -177,7 +254,7 @@ fn relay_scope_cannot_disable_and_admin_scope_can() {
     let state = state_for(&paths);
     let relay = mint(&state, "relay-only", "relay:*", "127.0.0.1");
     let admin_key = mint(&state, "admin-one", "relay:*,admin:*", "127.0.0.1");
-    let denied = dispatch::handle(
+    let denied = handle(
         &state,
         &tcp("127.0.0.1"),
         &request(
@@ -203,7 +280,7 @@ fn relay_scope_cannot_disable_and_admin_scope_can() {
         },
     );
     assert!(matches!(disabled, AdminResponse::Disabled {}));
-    let blocked = dispatch::handle(
+    let blocked = handle(
         &state,
         &tcp("127.0.0.1"),
         &request("GET", "/versions", Some(&admin_key), Vec::new()),
@@ -334,7 +411,7 @@ fn kill_switch_is_per_account_and_per_caller() {
             cut: false,
         },
     );
-    let facts = dispatch::handle(
+    let facts = handle(
         &state,
         &tcp("127.0.0.1"),
         &request(
@@ -363,7 +440,7 @@ fn kill_switch_is_per_account_and_per_caller() {
             cut: false,
         },
     );
-    let blocked = dispatch::handle(
+    let blocked = handle(
         &state,
         &tcp("127.0.0.1"),
         &request(
@@ -451,8 +528,10 @@ async fn upstream_failure_audit_appends_only_closed_transport_fields() {
     );
 }
 
+/// A login the local administrator starts reaches the account store, which
+/// refuses another notice revision before any provider call.
 #[test]
-fn login_fixture_covers_device_code_paste_and_replacement() {
+fn a_login_start_reaches_the_store_and_its_refusal_is_audited() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
     let started = admin(
@@ -465,181 +544,76 @@ fn login_fixture_covers_device_code_paste_and_replacement() {
             replace_newer: false,
         },
     );
-    let AdminResponse::Challenge {
-        attempt,
-        method,
-        user_code,
-        ..
-    } = started
-    else {
-        panic!("challenge");
-    };
     assert_eq!(
-        method,
-        plakous::gateway::protocol::admin::LoginMethod::DeviceCode
-    );
-    assert!(user_code.is_some());
-    let polled = admin(&state, &local(), None, &AdminRequest::LoginPoll { attempt });
-    assert!(matches!(
-        polled,
-        AdminResponse::Progress {
-            phase: LoginPhase::Succeeded,
-            ..
-        }
-    ));
-    paste_login_and_remote_replacement(&state);
-}
-
-fn paste_login_and_remote_replacement(state: &Arc<GatewayState>) {
-    let paste = admin(
-        state,
-        &local(),
-        None,
-        &AdminRequest::LoginStart {
-            account: GatewayAccount::new("claude").unwrap(),
-            notice_revision: plakous::gateway::protocol::BoundedText::new("notice").unwrap(),
-            replace_newer: false,
-        },
-    );
-    let AdminResponse::Challenge { attempt, .. } = paste else {
-        panic!("paste challenge");
-    };
-    let bad = admin(
-        state,
-        &local(),
-        None,
-        &AdminRequest::LoginComplete {
-            attempt: attempt.clone(),
-            pasted: plakous::gateway::protocol::SecretText::new(zeroize::Zeroizing::new(
-                "nope".to_owned(),
-            ))
-            .unwrap(),
-        },
-    );
-    assert!(matches!(
-        bad,
+        started,
         AdminResponse::Refused {
-            refusal: plakous::gateway::protocol::admin::AdminRefusal::PasteInvalid {}
+            refusal: plakous::gateway::protocol::admin::AdminRefusal::NoticeMismatch {}
         }
-    ));
-    let good = admin(
-        state,
-        &local(),
-        None,
-        &AdminRequest::LoginComplete {
-            attempt,
-            pasted: plakous::gateway::protocol::SecretText::new(zeroize::Zeroizing::new(
-                "fixture-ok".to_owned(),
-            ))
-            .unwrap(),
-        },
     );
-    assert!(matches!(
-        good,
-        AdminResponse::Progress {
-            phase: LoginPhase::Succeeded,
-            ..
-        }
-    ));
-    admin(
-        state,
-        &local(),
-        None,
-        &AdminRequest::KeySet {
-            account: GatewayAccount::new("codex/replace").unwrap(),
-            secret: plakous::gateway::protocol::SecretText::new(zeroize::Zeroizing::new(
-                "fixture".to_owned(),
-            ))
-            .unwrap(),
-        },
-    );
-    let remote = mint(state, "remote-admin", "relay:*,admin:*", "127.0.0.1");
-    let replaced = admin(
-        state,
-        &tcp("127.0.0.1"),
-        Some(&remote),
-        &AdminRequest::LoginStart {
-            account: GatewayAccount::new("codex/replace").unwrap(),
-            notice_revision: plakous::gateway::protocol::BoundedText::new("notice").unwrap(),
-            replace_newer: false,
-        },
-    );
-    assert!(matches!(
-        replaced,
-        AdminResponse::Refused {
-            refusal: plakous::gateway::protocol::admin::AdminRefusal::LocalAdminRequired {}
-        }
-    ));
+    let lines = super::audit::read_lines(&super::server_config::audit_dir(&paths), None, None)
+        .unwrap()
+        .join("\n");
+    assert!(lines.contains("\"login_start\""), "{lines}");
+    assert!(lines.contains("notice_mismatch"), "{lines}");
 }
 
 #[test]
-fn account_verbs_run_end_to_end_on_the_fixture() {
+fn account_verbs_run_end_to_end_on_the_store() {
+    use plakous::gateway::protocol::admin::AdminRefusal;
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let account = GatewayAccount::new("openai").unwrap();
-    admin(
-        &state,
-        &local(),
-        None,
-        &AdminRequest::KeySet {
+    let account = GatewayAccount::new("openai/fixture").unwrap();
+    let local_admin = |request: AdminRequest| admin(&state, &local(), None, &request);
+    assert!(matches!(
+        local_admin(AdminRequest::KeySet {
             account: account.clone(),
             secret: plakous::gateway::protocol::SecretText::new(zeroize::Zeroizing::new(
                 "fixture".to_owned(),
             ))
             .unwrap(),
-        },
-    );
-    let listed = admin(&state, &local(), None, &AdminRequest::List {});
-    let AdminResponse::Accounts { accounts } = listed else {
+        }),
+        AdminResponse::Changed { .. }
+    ));
+    let AdminResponse::Accounts { accounts } = local_admin(AdminRequest::List {}) else {
         panic!("list");
     };
     assert!(accounts.iter().any(|item| item == &account));
-    let status = admin(
-        &state,
-        &local(),
-        None,
-        &AdminRequest::Status {
-            accounts: vec![account.clone()],
-        },
+    let AdminResponse::Status { rows } = local_admin(AdminRequest::Status {
+        accounts: vec![account.clone()],
+    }) else {
+        panic!("status");
+    };
+    assert_eq!(
+        rows[0].facts.credential.status,
+        plakous::gateway::protocol::facts::CredentialStatus::Ready
     );
-    assert!(matches!(status, AdminResponse::Status { .. }));
-    let allowance = admin(
-        &state,
-        &local(),
-        None,
-        &AdminRequest::Allowance {
+    assert!(matches!(
+        local_admin(AdminRequest::Allowance {
             account: account.clone(),
-        },
-    );
-    assert!(matches!(allowance, AdminResponse::Allowance { .. }));
-    let refreshed = admin(
-        &state,
-        &local(),
-        None,
-        &AdminRequest::Refresh {
-            account: account.clone(),
-        },
-    );
-    assert!(matches!(refreshed, AdminResponse::Refreshed { .. }));
-    admin(
-        &state,
-        &local(),
-        None,
-        &AdminRequest::Logout {
+        }),
+        AdminResponse::Allowance { .. }
+    ));
+    // An API key has no login to log out of.
+    assert_eq!(
+        local_admin(AdminRequest::Logout {
             account: account.clone(),
             mode: plakous::gateway::protocol::admin::LogoutMode::Local,
-        },
+        }),
+        AdminResponse::Refused {
+            refusal: AdminRefusal::WrongAccountClass {}
+        }
     );
-    let removed = admin(
-        &state,
-        &local(),
-        None,
-        &AdminRequest::Remove {
+    assert!(matches!(
+        local_admin(AdminRequest::Remove {
             account: account.clone(),
-        },
-    );
-    assert!(matches!(removed, AdminResponse::Changed { .. }));
-    let facts = dispatch::handle(
+        }),
+        AdminResponse::Changed { .. }
+    ));
+    let AdminResponse::Accounts { accounts } = local_admin(AdminRequest::List {}) else {
+        panic!("list");
+    };
+    assert!(!accounts.contains(&account));
+    let facts = handle(
         &state,
         &local(),
         &request(
@@ -647,20 +621,20 @@ fn account_verbs_run_end_to_end_on_the_fixture() {
             &Endpoint::Facts.path(2),
             None,
             call::encode(&FactsRequest {
-                accounts: vec![account],
+                accounts: vec![GatewayAccount::new("unknown").unwrap()],
             })
             .unwrap(),
         ),
     );
     assert_eq!(facts.status, 404);
-    let _ = call::decode::<FactsReply>(&facts.body);
+    assert_eq!(refusal(&facts), GatewayRefusal::AccountUnknown {});
 }
 
 #[test]
 fn an_authenticated_relay_is_refused_internal_without_an_upstream() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let response = dispatch::handle(
+    let response = handle(
         &state,
         &local(),
         &request("POST", &Endpoint::Relay.path(2), None, Vec::new()),
@@ -678,7 +652,7 @@ fn drain_stops_later_calls() {
     let state = state_for(&paths);
     let drained = admin(&state, &local(), None, &AdminRequest::Drain {});
     assert!(matches!(drained, AdminResponse::Draining {}));
-    let response = dispatch::handle(
+    let response = handle(
         &state,
         &local(),
         &request("GET", "/versions", None, Vec::new()),
@@ -728,7 +702,7 @@ impl KillFixture {
         let (dir, paths) = home();
         let state = state_for(&paths);
         let key = mint(&state, "operator", "relay:*,admin:*", "127.0.0.1");
-        let account = GatewayAccount::new("fixture").unwrap();
+        let account = GatewayAccount::new("openai/fixture").unwrap();
         admin(
             &state,
             &local(),
@@ -750,7 +724,7 @@ impl KillFixture {
     }
 
     fn facts(&self, peer: &Peer, key: Option<&str>) -> super::http::Response {
-        dispatch::handle(
+        handle(
             &self.state,
             peer,
             &request(
@@ -774,7 +748,7 @@ impl KillFixture {
     }
 
     fn raw(&self, peer: &Peer, key: Option<&str>, call: &AdminRequest) -> u16 {
-        dispatch::handle(
+        handle(
             &self.state,
             peer,
             &request(
@@ -948,14 +922,8 @@ fn a_globally_disabled_service_still_drains_and_exits() {
         ),
     )
     .unwrap();
-    let instance = UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap();
-    let gateway = super::service::Gateway::open_with(
-        &paths,
-        config,
-        Box::new(MemoryBridge::new(instance)),
-        None,
-    )
-    .unwrap();
+    let gateway =
+        super::service::Gateway::open_with(&paths, config, super::Composition::default()).unwrap();
     let lock = super::holder::lock_path(&state_root);
     assert!(super::holder::is_busy(
         &super::holder::advertised_socket(&lock).unwrap_err()
@@ -1009,14 +977,8 @@ fn the_service_replaces_only_its_own_stale_socket() {
         ),
     )
     .unwrap();
-    let instance = UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap();
-    let gateway = super::service::Gateway::open_with(
-        &paths,
-        config,
-        Box::new(MemoryBridge::new(instance)),
-        None,
-    )
-    .unwrap();
+    let gateway =
+        super::service::Gateway::open_with(&paths, config, super::Composition::default()).unwrap();
     let refused = gateway.serve_foreground().unwrap_err();
     assert!(refused.contains("not this user's socket"), "{refused}");
     assert_eq!(std::fs::read_to_string(&socket).unwrap(), "not a socket");
@@ -1344,7 +1306,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
     let row_accounts: Vec<_> = rows.into_iter().map(|row| row.facts.account).collect();
     assert_eq!(row_accounts, vec![sandbox.clone()]);
 
-    let denied_status = dispatch::handle(
+    let denied_status = handle(
         &state,
         &tcp("127.0.0.1"),
         &request(
@@ -1362,7 +1324,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
 
     // 3. DisableTarget::Caller: narrow admin cannot disable another caller,
     //    can disable self; relay-only cannot disable anyone; broad admin:* can disable others.
-    let narrow_other = dispatch::handle(
+    let narrow_other = handle(
         &state,
         &tcp("127.0.0.1"),
         &request(
@@ -1381,7 +1343,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
     assert_eq!(narrow_other.status, 403);
     assert_eq!(refusal(&narrow_other), GatewayRefusal::ScopeDenied {});
 
-    let relay_self = dispatch::handle(
+    let relay_self = handle(
         &state,
         &tcp("127.0.0.1"),
         &request(
@@ -1440,18 +1402,12 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         "127.0.0.1",
     );
     let claude = GatewayAccount::new("claude").unwrap();
-    let AdminResponse::Challenge { attempt, .. } = admin(
-        &state,
-        &tcp("127.0.0.1"),
-        Some(&claude_admin),
-        &AdminRequest::LoginStart {
-            account: claude.clone(),
-            notice_revision: plakous::gateway::protocol::BoundedText::new("notice").unwrap(),
-            replace_newer: false,
-        },
-    ) else {
-        panic!("expected login challenge");
-    };
+    let owner = super::auth::Principal::Caller(CallerId::new("claude-admin").unwrap());
+    let seeded = claude.clone();
+    let attempt = state
+        .accounts
+        .run(move |accounts| accounts.seed_login(owner, seeded))
+        .unwrap();
 
     for attacker_key in [&codex_admin, &broad_admin] {
         for req in [
@@ -1469,7 +1425,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
                 attempt: attempt.clone(),
             },
         ] {
-            let denied = dispatch::handle(
+            let denied = handle(
                 &state,
                 &tcp("127.0.0.1"),
                 &request(
@@ -1514,7 +1470,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
             attempt: attempt.clone(),
         },
     ] {
-        let blocked = dispatch::handle(
+        let blocked = handle(
             &state,
             &tcp("127.0.0.1"),
             &request(
@@ -1537,23 +1493,17 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
             },
         },
     );
-    // Owner can still complete cleanly after re-enable.
-    let completed = admin(
+    // The owner still reaches its attempt after re-enable.
+    let cancelled = admin(
         &state,
         &tcp("127.0.0.1"),
         Some(&claude_admin),
-        &AdminRequest::LoginComplete {
-            attempt,
-            pasted: plakous::gateway::protocol::SecretText::new(zeroize::Zeroizing::new(
-                "fixture-ok".to_owned(),
-            ))
-            .unwrap(),
-        },
+        &AdminRequest::LoginCancel { attempt },
     );
     assert!(matches!(
-        completed,
+        cancelled,
         AdminResponse::Progress {
-            phase: LoginPhase::Succeeded,
+            phase: LoginPhase::Cancelled,
             ..
         }
     ));
@@ -1578,14 +1528,19 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         dispatch::gate_relay(&state, &caller_principal, None, &sandbox),
         Err(GatewayRefusal::ScopeDenied {})
     );
-    assert_eq!(
-        dispatch::gate_admin_allowance(&state, &caller_principal, None, &sandbox),
-        Err(GatewayRefusal::ScopeDenied {})
-    );
-    assert_eq!(
-        dispatch::gate_admin_refresh(&state, &caller_principal, None, &sandbox),
-        Err(GatewayRefusal::ScopeDenied {})
-    );
+    for request in [
+        AdminRequest::Allowance {
+            account: sandbox.clone(),
+        },
+        AdminRequest::Refresh {
+            account: sandbox.clone(),
+        },
+    ] {
+        assert_eq!(
+            dispatch::gate_admin(&state, &caller_principal, None, &request, &sandbox),
+            Err(GatewayRefusal::ScopeDenied {})
+        );
+    }
 }
 
 #[test]

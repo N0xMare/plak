@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Args;
-use plak_client::session::{self, Finished, Mode, NewSession, Outcome, Row, Sent, Until, View};
+use plak_client::session::{Finished, Mode, NewSession, Outcome, Row, Sent, Settled, Until, View};
 use plak_client::{Connection, Error};
 use plakd_wire_types::intent::DraftImage;
 use plakd_wire_types::observation::TurnPhase;
@@ -306,10 +306,7 @@ pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, F
         out.note(&format!("session {session}"));
     }
     let started = Instant::now();
-    let mut view = connection
-        .attach(&created.node)
-        .await
-        .map_err(|error| Failure::from_error("attach the session", &error))?;
+    let mut view = crate::attach(&mut connection, &created.node).await?;
     let sent = submit(&mut connection, &view, &session, Mode::Prompt, text, images).await?;
     if args.detach {
         return detach(
@@ -373,10 +370,7 @@ pub async fn send(out: &Out, host: Option<&str>, mut args: SendArgs) -> Result<E
     let mut connection = crate::connect(&host).await?;
     let row = resolve(&mut connection, &target).await?;
     let started = Instant::now();
-    let mut view = connection
-        .attach(&row.node)
-        .await
-        .map_err(|error| Failure::from_error("attach the session", &error))?;
+    let mut view = crate::attach(&mut connection, &row.node).await?;
     let mode = match (args.queue, args.steer) {
         (true, _) => Mode::FollowUp,
         (_, true) => Mode::Steer,
@@ -408,16 +402,11 @@ pub async fn send(out: &Out, host: Option<&str>, mut args: SendArgs) -> Result<E
 }
 
 pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit, Failure> {
-    let host = crate::host(host)?;
-    let mut connection = crate::connect(&host).await?;
-    let row = resolve(&mut connection, &args.target).await?;
+    let (mut connection, row) = crate::session(host, &args.target).await?;
     let started = Instant::now();
-    let mut view = connection
-        .attach(&row.node)
-        .await
-        .map_err(|error| Failure::from_error("attach the session", &error))?;
-    if view.busy == Some(false) && !view.draining() {
-        let finished = last_turn(&view);
+    let mut view = crate::attach(&mut connection, &row.node).await?;
+    if view.idle() {
+        let finished = view.last_turn();
         return conclude(
             out,
             &mut connection,
@@ -457,21 +446,6 @@ pub fn refuse_busy(view: &View, mode: Mode, session: &str) -> Result<(), Failure
             "plak send {session} --queue PROMPT, or plak send {session} --steer PROMPT"
         ))
     })
-}
-
-/// How an idle session's last turn ended. An attach never replays the last
-/// terminal: the rows tell how the last turn ended, where they show it.
-pub fn last_turn(view: &View) -> Finished {
-    let start = view.last_prompt();
-    Finished {
-        outcome: Outcome::Ended {
-            phase: session::read_phase(&view.turn(start)),
-            model_error_kind: None,
-            seen: false,
-        },
-        start,
-        reconnected: false,
-    }
 }
 
 /// Sends the draft once. A connection lost once it may have left exits 7.
@@ -682,53 +656,10 @@ pub async fn await_turn(
     progress: &mut dyn FnMut(&View),
 ) -> Result<Finished, Failure> {
     let delivered = sent.is_some();
-    match sent {
-        Some((sent, until)) => {
-            connection
-                .wait_sent(view, sent, until, deadline, progress)
-                .await
-        }
-        None => connection.wait_idle(view, deadline, progress).await,
-    }
-    .map_err(|error| lost(&error, session, delivered))
-}
-
-/// What an ended turn left: its rows, its answer read whole, and usage.
-pub struct Settled {
-    pub rows: Vec<Row>,
-    pub text: Option<String>,
-    pub usage: Option<session::Usage>,
-    /// Why the answer could not be read, when it could not.
-    pub unread: Option<String>,
-}
-
-/// Reads the ended turn `finished` names. A row the page cut is read whole.
-/// The turn has ended, so a failure here leaves its outcome known, only its
-/// answer unread.
-pub async fn settle(connection: &mut Connection, view: &mut View, finished: &Finished) -> Settled {
-    let rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
-    let usage = view.usage;
-    let mut unread = None;
-    let answer = match session::answer_row(&rows.iter().collect::<Vec<_>>()) {
-        Some(row) => match connection.whole(view, row).await {
-            Ok(row) => Some(row),
-            Err(error) => {
-                unread = Some(format!("its answer could not be read: {error}"));
-                None
-            }
-        },
-        None => None,
-    };
-    let text = answer.and_then(|row| match row.row {
-        TranscriptRow::Assistant { text } => Some(text),
-        _ => None,
-    });
-    Settled {
-        rows,
-        text,
-        usage,
-        unread,
-    }
+    connection
+        .wait(view, sent, deadline, progress)
+        .await
+        .map_err(|error| lost(&error, session, delivered))
 }
 
 /// Prints the turn's answer, and in JSON mode its rows and result, then
@@ -757,7 +688,7 @@ async fn conclude(
         text,
         usage,
         unread,
-    } = settle(connection, view, &finished).await;
+    } = connection.settle(view, &finished).await;
     if out.json {
         for row in &rows {
             out.object(&row_object(row));
@@ -966,10 +897,7 @@ pub async fn read(
         },
         None => session.node.clone(),
     };
-    let mut view = connection
-        .attach(&node)
-        .await
-        .map_err(|error| Failure::from_error("attach the session", &error))?;
+    let mut view = crate::attach(connection, &node).await?;
     if !matches!(range, Range::Last) {
         let reached = |view: &View| match range {
             Range::Since(since) => view.rows().next().is_some_and(|row| row.key <= since),
@@ -1047,7 +975,7 @@ async fn follow(
             }
         };
         connection
-            .wait_idle(view, None, &mut live)
+            .wait(view, None, None, &mut live)
             .await
             .map_err(|error| Failure::from_error("follow the session", &error))?;
         for row in view.rows() {

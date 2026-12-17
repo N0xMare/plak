@@ -378,29 +378,12 @@ async fn session(
         session: Some(args.required("session")?),
         last: false,
     };
-    let host = crate::host(host)?;
-    let mut connection = crate::connect(&host).await?;
-    let row = turn::resolve(&mut connection, &target).await?;
-    Ok((connection, row))
-}
-
-async fn attach(
-    connection: &mut Connection,
-    row_node: &wire::NodeAddress,
-) -> Result<View, Failure> {
-    connection
-        .attach(row_node)
-        .await
-        .map_err(|error| Failure::from_error("attach the session", &error))
+    crate::session(host, &target).await
 }
 
 /// `running` while the session works or will start a queued prompt.
 fn state(view: &View) -> &'static str {
-    if view.busy != Some(false) || view.draining() {
-        "running"
-    } else {
-        "idle"
-    }
+    if view.idle() { "idle" } else { "running" }
 }
 
 /// Names the session and its state in a failure that does not.
@@ -448,7 +431,7 @@ async fn run(host: Option<&str>, args: &Arguments<'_>, started: Instant) -> Resu
     let mut connection = crate::connect(&host).await?;
     let created = turn::create(&mut connection, &new).await?;
     let session = created.session;
-    let mut view = attach(&mut connection, &created.node)
+    let mut view = crate::attach(&mut connection, &created.node)
         .await
         .map_err(|failure| located(failure, &session, None))?;
     let sent = turn::submit(
@@ -478,7 +461,7 @@ async fn send_prompt(
     };
     let wait = args.seconds("wait_seconds")?;
     let (mut connection, row) = session(host, args).await?;
-    let mut view = attach(&mut connection, &row.node).await?;
+    let mut view = crate::attach(&mut connection, &row.node).await?;
     turn::refuse_busy(&view, mode, &row.session)?;
     let sent = turn::submit(
         &mut connection,
@@ -537,12 +520,12 @@ async fn wait(
     args.check(&["session", "timeout_seconds"])?;
     let timeout = args.seconds("timeout_seconds")?;
     let (mut connection, row) = session(host, args).await?;
-    let mut view = attach(&mut connection, &row.node).await?;
-    if state(&view) == "idle" {
+    let mut view = crate::attach(&mut connection, &row.node).await?;
+    if view.idle() {
         if view.last_prompt().is_none() {
             return Ok(json!({"session": row.session, "state": "idle"}));
         }
-        let finished = turn::last_turn(&view);
+        let finished = view.last_turn();
         return report(&mut connection, &mut view, &row.session, finished).await;
     }
     let finished = turn::await_turn(
@@ -576,7 +559,7 @@ async fn report(
         Outcome::Ended { .. } => {}
     }
     let (outcome, _) = turn::verdict(&finished.outcome);
-    let settled = turn::settle(connection, view, &finished).await;
+    let settled = connection.settle(view, &finished).await;
     // The turn's terminal arrives before the session's idle: only a queued
     // prompt it starts next keeps it running.
     let state = if view.draining() { "running" } else { "idle" };
@@ -722,7 +705,7 @@ async fn stop(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure
     args.check(&["session", "mode"])?;
     let mode = args.choice("mode", &["interrupt", "stop"])?;
     let (mut connection, row) = session(host, args).await?;
-    let mut view = attach(&mut connection, &row.node).await?;
+    let mut view = crate::attach(&mut connection, &row.node).await?;
     if mode == "stop" {
         connection
             .call(wire::Op::StopSession {

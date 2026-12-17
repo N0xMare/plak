@@ -1,10 +1,9 @@
-//! Repository test hooks a spawned gateway service reads. Without the
-//! `test-support` feature they change nothing.
+//! Repository test hooks a spawned gateway service reads, compiled only
+//! with the `test-support` feature.
 
 /// Dials the Anthropic upstream at the loopback port the repository gate
 /// names in `PLAK_TEST_GATEWAY_ANTHROPIC_PORT`; every pin check still runs on
 /// the logical origin.
-#[cfg(feature = "test-support")]
 pub(crate) fn gateway_loopback_anthropic<S: plakous::gateway::server::GatewayService>(
     server: plakous::gateway::server::RelayServer<S>,
 ) -> Result<plakous::gateway::server::RelayServer<S>, String> {
@@ -19,19 +18,7 @@ pub(crate) fn gateway_loopback_anthropic<S: plakous::gateway::server::GatewaySer
         .map_err(|error| error.to_string())
 }
 
-#[cfg(not(feature = "test-support"))]
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "same seam when test hooks are disabled"
-)]
-pub(crate) const fn gateway_loopback_anthropic<S: plakous::gateway::server::GatewayService>(
-    server: plakous::gateway::server::RelayServer<S>,
-) -> Result<plakous::gateway::server::RelayServer<S>, String> {
-    Ok(server)
-}
-
 /// Publishes the bound TCP port to `PLAK_TEST_GATEWAY_BOUND_PORT_FILE`.
-#[cfg(feature = "test-support")]
 pub(crate) fn gateway_bound_port(port: u16) -> Result<(), String> {
     use std::io::Write as _;
 

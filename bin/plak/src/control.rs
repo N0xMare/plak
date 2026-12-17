@@ -104,13 +104,8 @@ async fn attached(
     host: Option<&str>,
     target: &Target,
 ) -> Result<(Connection, SessionRow, View), Failure> {
-    let host = crate::host(host)?;
-    let mut connection = crate::connect(&host).await?;
-    let row = crate::turn::resolve(&mut connection, target).await?;
-    let view = connection
-        .attach(&row.node)
-        .await
-        .map_err(|error| Failure::from_error("attach the session", &error))?;
+    let (mut connection, row) = crate::session(host, target).await?;
+    let view = crate::attach(&mut connection, &row.node).await?;
     Ok((connection, row, view))
 }
 
@@ -131,9 +126,7 @@ async fn session_op(
     what: &str,
     op: impl FnOnce(String) -> wire::Op,
 ) -> Result<String, Failure> {
-    let host = crate::host(host)?;
-    let mut connection = crate::connect(&host).await?;
-    let row = crate::turn::resolve(&mut connection, target).await?;
+    let (mut connection, row) = crate::session(host, target).await?;
     connection
         .call(op(row.session.clone()))
         .await
@@ -263,7 +256,7 @@ pub async fn until_idle(
     }
     let deadline = Instant::now() + INTERRUPT_WAIT;
     let finished = connection
-        .wait_idle(view, Some(deadline), &mut |_| {})
+        .wait(view, None, Some(deadline), &mut |_| {})
         .await
         .map_err(|error| Failure::from_error("wait for the turn to end", &error))?;
     if finished.outcome == Outcome::Deadline {

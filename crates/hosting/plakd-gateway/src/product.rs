@@ -23,7 +23,7 @@ use super::account_limit::TicketKey;
 use super::audit::{AuditEvent, stamp};
 use super::auth::{self, Peer, Principal};
 use super::custody::{self, local_custody};
-use super::dispatch::{self, GatewayState};
+use super::dispatch::{self, CallHold, GatewayState};
 use super::http::Request;
 use plakd_accounts::home::AccountHome;
 
@@ -49,11 +49,6 @@ impl Drop for RelayCutGuard {
     fn drop(&mut self) {
         lock_relays(&self.state).remove(&self.id);
     }
-}
-
-struct CallHold {
-    state: Arc<GatewayState>,
-    principal: Principal,
 }
 
 impl ProductGateway {
@@ -85,39 +80,6 @@ impl ProductGateway {
             &self.state.config.mcp,
             self.extension.as_deref(),
         )
-    }
-}
-
-impl CallHold {
-    fn acquire(state: &Arc<GatewayState>, principal: &Principal) -> Result<Self, GatewayRefusal> {
-        if state.draining.load(Ordering::Relaxed) {
-            return Err(busy(1000));
-        }
-        let max = state.config.max_inflight;
-        if state
-            .inflight
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                (current < max).then_some(current + 1)
-            })
-            .is_err()
-        {
-            return Err(busy(1000));
-        }
-        if !dispatch::admit_caller(state, principal) {
-            state.inflight.fetch_sub(1, Ordering::AcqRel);
-            return Err(busy(500));
-        }
-        Ok(Self {
-            state: Arc::clone(state),
-            principal: principal.clone(),
-        })
-    }
-}
-
-impl Drop for CallHold {
-    fn drop(&mut self) {
-        self.state.inflight.fetch_sub(1, Ordering::AcqRel);
-        dispatch::release_caller(&self.state, &self.principal);
     }
 }
 
@@ -386,7 +348,7 @@ impl ProductGateway {
         }
         let state = Arc::clone(&self.state);
         let account = account.clone();
-        tokio::task::spawn_blocking(move || dispatch::bridge_facts(&state, &[account]))
+        tokio::task::spawn_blocking(move || state.accounts.facts(&[account]))
             .await
             .map_err(|_| GatewayRefusal::Internal {})?
     }
@@ -454,10 +416,11 @@ impl ProductGateway {
                 .await;
         }
         let hold = CallHold::acquire(&self.state, &principal.principal)?;
-        dispatch::gate_admin_refresh(
+        dispatch::gate_admin(
             &self.state,
             &principal.principal,
             principal.scopes.as_ref(),
+            &request,
             account,
         )?;
         let custody = Arc::clone(&self.custody);
@@ -478,10 +441,14 @@ impl ProductGateway {
         account: &GatewayAccount,
     ) -> Result<Vec<u8>, GatewayRefusal> {
         let _hold = CallHold::acquire(&self.state, &principal.principal)?;
-        dispatch::gate_admin_allowance(
+        let request = AdminRequest::Allowance {
+            account: account.clone(),
+        };
+        dispatch::gate_admin(
             &self.state,
             &principal.principal,
             principal.scopes.as_ref(),
+            &request,
             account,
         )?;
         let response = super::allowance::read(&self.home, account).await;

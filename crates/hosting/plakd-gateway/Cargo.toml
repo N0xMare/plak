@@ -42,7 +42,6 @@ zeroize.workspace = true
 # The repository gate's loopback upstream for the spawned service, under
 # `test-support` only.
 plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash", optional = true }
-tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash" }
@@ -53,7 +52,7 @@ tokio = { workspace = true, features = ["test-util"] }
 [features]
 # Test hooks a spawned service reads: the gateway's loopback Anthropic
 # upstream and its bound TCP port. Never in a release build.
-test-support = ["plakous/test-support", "dep:plakous-offline-crash-harness", "dep:tempfile"]
+test-support = ["plakous/test-support", "dep:plakous-offline-crash-harness"]
 
 [lints]
 workspace = true

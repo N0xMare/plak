@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 use super::home;
-use crate::test_service::GatewayFixture;
+use crate::tests::fixture::GatewayFixture;
 use crate::{Composition, GatewayAddress, client};
 
 const SERVER: &str = "lebop_docs";

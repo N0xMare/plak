@@ -307,6 +307,23 @@ impl View {
         })
     }
 
+    /// Whether the session is idle with nothing it will start on its own.
+    pub fn idle(&self) -> bool {
+        self.busy == Some(false) && !self.draining()
+    }
+
+    /// How an idle session's last turn ended. An attach never replays the
+    /// last terminal: the rows tell how the last turn ended, where they show
+    /// it.
+    pub fn last_turn(&self) -> Finished {
+        let start = self.last_prompt();
+        Finished {
+            outcome: Outcome::read(&self.turn(start)),
+            start,
+            reconnected: false,
+        }
+    }
+
     /// The key of the last user row.
     pub fn last_prompt(&self) -> Option<RowKey> {
         self.rows
@@ -446,6 +463,15 @@ pub struct Finished {
     pub start: Option<RowKey>,
     /// Whether the wait opened a new connection.
     pub reconnected: bool,
+}
+
+/// What an ended turn left: its rows, its answer read whole, and usage.
+pub struct Settled {
+    pub rows: Vec<Row>,
+    pub text: Option<String>,
+    pub usage: Option<Usage>,
+    /// Why the answer could not be read, when it could not.
+    pub unread: Option<String>,
 }
 
 /// A prompt the host accepted, and what tells its turn apart.
@@ -790,9 +816,8 @@ impl Connection {
         let mut view = View::new(attachment, node.clone());
         let deadline = Instant::now() + ATTACH_WAIT;
         while !view.paged || view.busy.is_none() {
-            let frame = self.until(deadline, "the first page").await?;
-            check_ended(&view, &frame)?;
-            view.apply(&frame);
+            self.read_into(&mut view, Some(deadline), "the first page")
+                .await?;
         }
         Ok(view)
     }
@@ -873,15 +898,10 @@ impl Connection {
         progress: &mut dyn FnMut(&View),
     ) -> Result<Finished> {
         loop {
-            let frame = match deadline {
-                Some(deadline) => match self.until(deadline, "the turn").await {
-                    Err(Error::Timeout(_)) => return Ok(tracker.finished(Outcome::Deadline)),
-                    other => other?,
-                },
-                None => self.next().await?,
+            let frame = match self.read_into(view, deadline, "the turn").await {
+                Err(Error::Timeout(_)) => return Ok(tracker.finished(Outcome::Deadline)),
+                other => other?,
             };
-            check_ended(view, &frame)?;
-            view.apply(&frame);
             progress(view);
             let observed = match seen(&frame) {
                 Some((attachment, Seen::Session(observed))) if attachment == view.attachment => {
@@ -895,33 +915,50 @@ impl Connection {
         }
     }
 
-    /// Waits for `sent`'s turn to be admitted or to end, or for the
-    /// session to refuse it. A dropped connection is replaced and the node
+    /// Waits for a sent prompt's turn to be admitted or to end, as its
+    /// `Until` says, or for the session to refuse it. With no prompt, waits
+    /// until the session, seen busy or draining its queue, goes idle with
+    /// nothing left to drain. A dropped connection is replaced and the node
     /// attached again; nothing is sent twice.
-    pub async fn wait_sent(
+    pub async fn wait(
         &mut self,
         view: &mut View,
-        sent: Sent,
-        until: Until,
+        sent: Option<(Sent, Until)>,
         deadline: Option<Instant>,
         progress: &mut dyn FnMut(&View),
     ) -> Result<Finished> {
-        self.follow(view, Tracker::new(Some(sent)), until, deadline, progress)
-            .await
+        let until = sent.as_ref().map_or(Until::Ended, |(_, until)| *until);
+        let mut tracker = Tracker::new(sent.map(|(sent, _)| sent));
+        if tracker.sent.is_none() {
+            tracker.busy_seen = view.busy == Some(true) || view.draining();
+        }
+        self.follow(view, tracker, until, deadline, progress).await
     }
 
-    /// Waits until the session, seen busy or draining its queue, goes idle
-    /// with nothing left to drain.
-    pub async fn wait_idle(
-        &mut self,
-        view: &mut View,
-        deadline: Option<Instant>,
-        progress: &mut dyn FnMut(&View),
-    ) -> Result<Finished> {
-        let mut tracker = Tracker::new(None);
-        tracker.busy_seen = view.busy == Some(true) || view.draining();
-        self.follow(view, tracker, Until::Ended, deadline, progress)
-            .await
+    /// Reads the ended turn `finished` names. A row the page cut is read
+    /// whole. The turn has ended, so a failure here leaves its outcome
+    /// known, only its answer unread.
+    pub async fn settle(&mut self, view: &mut View, finished: &Finished) -> Settled {
+        let rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
+        let usage = view.usage;
+        let mut unread = None;
+        let mut text = None;
+        if let Some(row) = answer_row(&rows.iter().collect::<Vec<_>>()) {
+            match self.whole(view, row).await {
+                Ok(Row {
+                    row: TranscriptRow::Assistant { text: answer },
+                    ..
+                }) => text = Some(answer),
+                Ok(_) => {}
+                Err(error) => unread = Some(format!("its answer could not be read: {error}")),
+            }
+        }
+        Settled {
+            rows,
+            text,
+            usage,
+            unread,
+        }
     }
 
     async fn follow(
@@ -980,10 +1017,27 @@ impl Connection {
         }
     }
 
-    async fn until(&mut self, deadline: Instant, what: &'static str) -> Result<HostFrame> {
-        tokio::time::timeout_at(deadline, self.next())
-            .await
-            .map_err(|_| Error::Timeout(what))?
+    /// Reads one frame into `view` by `deadline`, if any. A frame that ends
+    /// the view's attachment is an error.
+    async fn read_into(
+        &mut self,
+        view: &mut View,
+        deadline: Option<Instant>,
+        what: &'static str,
+    ) -> Result<HostFrame> {
+        let frame = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, self.next())
+                .await
+                .map_err(|_| Error::Timeout(what))??,
+            None => self.next().await?,
+        };
+        if let Some((attachment, why)) = ended(&frame)
+            && attachment == view.attachment
+        {
+            return Err(Error::Closed(format!("the attachment ended: {why}")));
+        }
+        view.apply(&frame);
+        Ok(frame)
     }
 
     /// Prepends older pages until `enough` holds or none is left. A
@@ -1006,7 +1060,9 @@ impl Connection {
             }
             let deadline = Instant::now() + ATTACH_WAIT;
             loop {
-                let frame = self.until(deadline, "an older page").await?;
+                let frame = self
+                    .read_into(view, Some(deadline), "an older page")
+                    .await?;
                 if let HostFrame::Draft(draft) = &frame
                     && let HostFrameV14::HistoryPage {
                         id: page_id,
@@ -1030,10 +1086,7 @@ impl Connection {
                         view.older_cursor.clone_from(older_cursor);
                         break;
                     }
-                    continue;
                 }
-                check_ended(view, &frame)?;
-                view.apply(&frame);
             }
             // Committed rows before the current page are history; the
             // page itself, live row included, is the newest word.
@@ -1106,9 +1159,7 @@ impl Connection {
         pick: &mut dyn FnMut(&SessionObservation) -> Option<T>,
     ) -> Result<T> {
         loop {
-            let frame = self.until(deadline, what).await?;
-            check_ended(view, &frame)?;
-            view.apply(&frame);
+            let frame = self.read_into(view, Some(deadline), what).await?;
             if let Some((attachment, Seen::Session(observed))) = seen(&frame)
                 && attachment == view.attachment
                 && let Some(value) = pick(observed)
@@ -1185,15 +1236,6 @@ impl Connection {
             },
         )
         .await
-    }
-}
-
-fn check_ended(view: &View, frame: &HostFrame) -> Result<()> {
-    match ended(frame) {
-        Some((attachment, why)) if attachment == view.attachment => {
-            Err(Error::Closed(format!("the attachment ended: {why}")))
-        }
-        _ => Ok(()),
     }
 }
 

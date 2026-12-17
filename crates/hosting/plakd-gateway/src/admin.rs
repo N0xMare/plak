@@ -431,8 +431,8 @@ fn accepted_notice(account: &str, prompt: &mut dyn LoginPrompt) -> Result<String
     let parsed: AccountRef = account
         .parse()
         .map_err(|error: plakd_accounts::AccountAdmissionError| Failure::new(error.to_string()))?;
-    let provider = crate::accounts::native_provider(&parsed)
-        .map_err(|_| Failure::new(format!("{account} is not a subscription account")))?;
+    let provider = crate::accounts::subscription_provider(parsed.vertical())
+        .ok_or_else(|| Failure::new(format!("{account} is not a subscription account")))?;
     let notice =
         NativeSubscriptions::notice(provider).map_err(|error| Failure::auth(error.to_string()))?;
     let answer = prompt.answer(&format!(

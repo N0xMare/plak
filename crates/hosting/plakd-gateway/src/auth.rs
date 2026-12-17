@@ -3,14 +3,10 @@
 
 use std::net::IpAddr;
 
-#[cfg(test)]
-use plakous::gateway::protocol::KEY_HEADER;
 use plakous::gateway::protocol::refusal::GatewayRefusal;
 use plakous::gateway::protocol::scope::{CallerId, CallerKey};
 
 use super::callers::{CallerRecord, Callers};
-#[cfg(test)]
-use super::http::Request;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Principal {
@@ -50,16 +46,6 @@ pub(crate) fn authenticate_key<'a>(
         return Err(GatewayRefusal::Unauthenticated {});
     }
     Ok((Principal::Caller(record.caller.clone()), Some(record)))
-}
-
-#[cfg(test)]
-pub(crate) fn authenticate<'a>(
-    callers: &'a Callers,
-    peer: &Peer,
-    request: &Request,
-) -> Result<(Principal, Option<&'a CallerRecord>), GatewayRefusal> {
-    let presented = request.headers.get(KEY_HEADER).map(String::as_str);
-    authenticate_key(callers, peer, presented)
 }
 
 impl Principal {

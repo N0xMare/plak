@@ -13,8 +13,8 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use super::accounts::GatewayAccounts;
 use super::audit::Audit;
-use super::bridge::{AccountBridge, AccountThread, AccountWorker};
 use super::callers::Callers;
 use super::dispatch::GatewayState;
 use super::flags::Flags;
@@ -24,6 +24,7 @@ use super::holder::{self, HolderLock};
 use super::io_file::ensure_private_dir;
 use super::product::ProductGateway;
 use super::server_config::{self, MAX_TCP_CONNECTIONS, MAX_UNIX_CONNECTIONS, ServerConfig};
+use super::worker::{AccountThread, AccountWorker};
 use plakd_accounts::home::AccountHome;
 
 pub(crate) struct Gateway {
@@ -34,12 +35,13 @@ pub(crate) struct Gateway {
 }
 
 impl Gateway {
-    /// Opens the service files and takes the exclusive holder.
+    /// Opens the service files and takes the exclusive holder. The service
+    /// is the store's custodian: it never relays to a gateway, even when the
+    /// shared home's config.toml names this one.
     pub(crate) fn open_with(
         home: &AccountHome,
         config: ServerConfig,
-        bridge: Box<dyn AccountBridge>,
-        extension: Option<Arc<dyn super::custody::CustodyExtension>>,
+        composition: super::Composition,
     ) -> Result<Self, String> {
         let _ = ensure_private_dir(&ServerConfig::gateway_dir(home));
         let lock_path = holder::lock_path(&config.state_root);
@@ -61,8 +63,14 @@ impl Gateway {
             .publishing_failures(server_config::audit_failures_path(home), instance.as_str());
         let upstream = plakous::gateway::server::http1_upstream()
             .map_err(|error| format!("gateway upstream client: {error}"))?;
+        let accounts = GatewayAccounts::open(
+            &config,
+            home.clone(),
+            instance.clone(),
+            composition.before_refresh,
+        )?;
         let lock = Arc::new(lock);
-        let (bridge, accounts) = AccountWorker::start(bridge, Arc::clone(&lock))
+        let (worker, accounts) = AccountWorker::start(accounts, Arc::clone(&lock))
             .map_err(|error| format!("could not start gateway account worker: {error}"))?;
         let account_limit = super::account_limit::AccountLimit::for_config(&config);
         let state = Arc::new(GatewayState {
@@ -71,7 +79,7 @@ impl Gateway {
             callers: Mutex::new(callers),
             flags: Mutex::new(flags),
             audit,
-            bridge: Mutex::new(Box::new(bridge)),
+            accounts: worker,
             inflight: std::sync::atomic::AtomicU32::new(0),
             caller_inflight: Mutex::new(std::collections::HashMap::new()),
             draining: std::sync::atomic::AtomicBool::new(false),
@@ -81,10 +89,15 @@ impl Gateway {
             relays: Mutex::new(std::collections::HashMap::new()),
             account_limit,
         });
-        let product = Arc::new(ProductGateway::new(home, Arc::clone(&state), extension));
+        let product = Arc::new(ProductGateway::new(
+            home,
+            Arc::clone(&state),
+            composition.custody,
+        ));
         let bound = usize::try_from(state.config.max_request_body_bytes).unwrap_or(usize::MAX);
         let server = RelayServer::new(product, upstream, state.instance.clone())
             .with_max_request_body_bytes(bound);
+        #[cfg(feature = "test-support")]
         let server = crate::test_hooks::gateway_loopback_anthropic(server)?;
         Ok(Self {
             state,
@@ -333,44 +346,22 @@ impl std::fmt::Display for super::callers::CallerError {
 mod tests {
     use std::sync::mpsc;
 
-    use plakous::gateway::protocol::GatewayAccount;
     use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
-    use plakous::gateway::protocol::facts::{AccountFacts, RefreshRequest};
-    use plakous::gateway::protocol::refusal::GatewayRefusal;
     use plakous::gateway::protocol::{Endpoint, PROTOCOL_VERSION, call};
     use plakous::gateway::{GatewayEndpoint, RelayCallError, RelayClient};
 
     use super::*;
 
-    struct HeldCall {
+    /// Parks the worker until `release` sends, after saying so on `started`.
+    fn hold(
+        worker: &AccountWorker,
         started: mpsc::Sender<()>,
         release: mpsc::Receiver<()>,
-    }
-
-    impl AccountBridge for HeldCall {
-        fn call(
-            &mut self,
-            _caller: &crate::auth::Principal,
-            _scopes: Option<&plakous::gateway::protocol::scope::ScopeSet>,
-            _request: AdminRequest,
-        ) -> AdminResponse {
-            self.started.send(()).unwrap();
-            self.release.recv_timeout(Duration::from_secs(10)).unwrap();
-            AdminResponse::Accounts {
-                accounts: Vec::new(),
-            }
-        }
-
-        fn facts(
-            &mut self,
-            _accounts: &[GatewayAccount],
-        ) -> Result<Vec<AccountFacts>, GatewayRefusal> {
-            Err(GatewayRefusal::Internal {})
-        }
-
-        fn refresh(&mut self, _request: &RefreshRequest) -> Result<AccountFacts, GatewayRefusal> {
-            Err(GatewayRefusal::Internal {})
-        }
+    ) -> Option<()> {
+        worker.run(move |_| {
+            started.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(10)).unwrap();
+        })
     }
 
     #[tokio::test]
@@ -454,17 +445,11 @@ mod tests {
         let (_temp, home) = crate::tests::home();
         let mut state = crate::tests::state_for(&home);
         Arc::get_mut(&mut state).unwrap().config.listen_tcp = Some("127.0.0.1:0".parse().unwrap());
-        let (started, entered) = tokio::sync::oneshot::channel();
-        let (started_sync, entered_sync) = mpsc::channel();
+        let (started, entered) = mpsc::channel();
         let (release, released) = mpsc::channel();
-        *state.bridge.lock().unwrap() = Box::new(HeldCall {
-            started: started_sync,
-            release: released,
-        });
-        let transfer = tokio::task::spawn_blocking(move || {
-            entered_sync.recv_timeout(Duration::from_secs(5)).unwrap();
-            started.send(()).unwrap();
-        });
+        let parked = Arc::clone(&state);
+        let holding = std::thread::spawn(move || hold(&parked.accounts, started, released));
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
         let server = RelayServer::new(
             Arc::new(ProductGateway::new(&home, Arc::clone(&state), None)),
             plakous::gateway::server::http1_upstream().unwrap(),
@@ -515,8 +500,14 @@ mod tests {
         let mut peer = peer.into_std().unwrap();
         let relay = RelayClient::new(GatewayEndpoint::Unix(socket), None).unwrap();
         let control = RelayClient::call_control();
-        entered.await.unwrap();
-        transfer.await.unwrap();
+        // The list call is in flight, queued behind the held worker.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.inflight.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         let acknowledgement = relay
             .call(
                 Endpoint::Admin,
@@ -536,16 +527,13 @@ mod tests {
         assert!(holder::is_busy(&error), "{error}");
         assert!(!service.is_finished());
         release.send(()).unwrap();
+        assert_eq!(holding.join().unwrap(), Some(()));
         service.await.unwrap().unwrap();
         let mut reply = String::new();
         peer.read_to_string(&mut reply).unwrap();
-        let expected = call::encode(&AdminResponse::Accounts {
-            accounts: Vec::new(),
-        })
-        .unwrap();
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         assert!(
-            reply.contains(std::str::from_utf8(&expected).unwrap()),
+            reply.contains(r#"{"response":"accounts","accounts":["#),
             "{reply}"
         );
     }
@@ -591,21 +579,10 @@ mod tests {
         let retained = Arc::downgrade(&lock);
         let (started, entered) = mpsc::channel();
         let (release, released) = mpsc::channel();
-        let (mut worker, accounts) = AccountWorker::start(
-            Box::new(HeldCall {
-                started,
-                release: released,
-            }),
-            Arc::clone(&lock),
-        )
-        .unwrap();
-        let call = std::thread::spawn(move || {
-            worker.call(
-                &crate::auth::Principal::LocalAdmin,
-                None,
-                AdminRequest::List {},
-            )
-        });
+        let (_dir, home) = crate::tests::home();
+        let (worker, accounts) =
+            AccountWorker::start(crate::tests::open_accounts(&home), Arc::clone(&lock)).unwrap();
+        let call = std::thread::spawn(move || hold(&worker, started, released));
         entered.recv_timeout(Duration::from_secs(2)).unwrap();
         accounts.close();
         assert!(finish_accounts(accounts, lock, Instant::now()).is_err());
@@ -615,10 +592,7 @@ mod tests {
         };
         check_exclusive();
         release.send(()).unwrap();
-        assert!(matches!(
-            call.join().unwrap(),
-            AdminResponse::Accounts { .. }
-        ));
+        assert_eq!(call.join().unwrap(), Some(()));
         let deadline = Instant::now() + Duration::from_secs(2);
         while retained.strong_count() > 1 {
             assert!(

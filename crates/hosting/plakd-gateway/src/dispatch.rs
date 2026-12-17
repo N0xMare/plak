@@ -1,7 +1,6 @@
 //! One authenticated gateway call. The listener dials relays through the shared
 //! server core; this buffered dispatcher is the admin, facts and refresh path
-//! and the policy the tests call. It cannot stream a relay, so a decoded relay
-//! here is refused `internal` and nothing is dialed.
+//! and the policy the tests call. It never relays.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,13 +15,11 @@ use plakous::gateway::protocol::{GatewayAccount, SecretText};
 
 use super::audit::{Audit, AuditEvent};
 use super::auth::Principal;
-#[cfg(test)]
-use super::auth::{self, Peer};
-use super::bridge::AccountBridge;
 use super::callers::{CallerError, Callers};
 use super::flags::Flags;
 use super::http::{Request, Response};
 use super::server_config::ServerConfig;
+use super::worker::AccountWorker;
 
 pub(crate) struct GatewayState {
     pub instance: plakous::gateway::protocol::UuidText,
@@ -30,7 +27,7 @@ pub(crate) struct GatewayState {
     pub callers: Mutex<Callers>,
     pub flags: Mutex<Flags>,
     pub audit: Audit,
-    pub bridge: Mutex<Box<dyn AccountBridge>>,
+    pub accounts: AccountWorker,
     pub inflight: AtomicU32,
     pub caller_inflight: Mutex<std::collections::HashMap<String, u32>>,
     pub draining: AtomicBool,
@@ -65,55 +62,47 @@ impl RelayCut {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn handle(state: &Arc<GatewayState>, peer: &Peer, request: &Request) -> Response {
-    let started = std::time::Instant::now();
-    if state.draining.load(Ordering::Relaxed) {
-        return refusal(&GatewayRefusal::Busy {
-            retry_after_ms: 1000,
-        });
-    }
-    if state.inflight.load(Ordering::Relaxed) >= state.config.max_inflight {
-        return refusal(&GatewayRefusal::Busy {
-            retry_after_ms: 1000,
-        });
-    }
-    let authed = {
-        let callers = match state.callers.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        match auth::authenticate(&callers, peer, request) {
-            Ok((principal, record)) => Ok((principal, record.map(|record| record.scopes.clone()))),
-            Err(refusal) => Err(refusal),
-        }
-    };
-    let (principal, record_scopes) = match authed {
-        Ok(pair) => pair,
-        Err(refusal) => {
-            audit(
-                state,
-                "unauthenticated",
-                "",
-                None,
-                Some(refusal.code()),
-                started,
-            );
-            return refusal_response(&refusal);
-        }
-    };
-    serve_authed(state, &principal, record_scopes.as_ref(), request, started)
+/// One call counted in flight, overall and for its caller, until dropped.
+pub(crate) struct CallHold {
+    state: Arc<GatewayState>,
+    principal: Principal,
 }
 
-struct ServeHold<'a> {
-    state: &'a GatewayState,
-    principal: &'a Principal,
+impl CallHold {
+    /// Admits a call unless the gateway drains or a cap is reached.
+    pub(crate) fn acquire(
+        state: &Arc<GatewayState>,
+        principal: &Principal,
+    ) -> Result<Self, GatewayRefusal> {
+        let busy = |retry_after_ms| GatewayRefusal::Busy { retry_after_ms };
+        if state.draining.load(Ordering::Relaxed) {
+            return Err(busy(1000));
+        }
+        let max = state.config.max_inflight;
+        if state
+            .inflight
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < max).then_some(current + 1)
+            })
+            .is_err()
+        {
+            return Err(busy(1000));
+        }
+        if !admit_caller(state, principal) {
+            state.inflight.fetch_sub(1, Ordering::AcqRel);
+            return Err(busy(500));
+        }
+        Ok(Self {
+            state: Arc::clone(state),
+            principal: principal.clone(),
+        })
+    }
 }
 
-impl Drop for ServeHold<'_> {
+impl Drop for CallHold {
     fn drop(&mut self) {
         self.state.inflight.fetch_sub(1, Ordering::AcqRel);
-        release_caller(self.state, self.principal);
+        release_caller(&self.state, &self.principal);
     }
 }
 
@@ -125,34 +114,14 @@ pub(crate) fn serve_authed(
     request: &Request,
     started: std::time::Instant,
 ) -> Response {
-    if state.draining.load(Ordering::Relaxed) {
-        return refusal(&GatewayRefusal::Busy {
-            retry_after_ms: 1000,
-        });
-    }
-    let max = state.config.max_inflight;
-    if state
-        .inflight
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            (current < max).then_some(current + 1)
-        })
-        .is_err()
-    {
-        return refusal(&GatewayRefusal::Busy {
-            retry_after_ms: 1000,
-        });
-    }
-    if !admit_caller(state, principal) {
-        state.inflight.fetch_sub(1, Ordering::AcqRel);
-        return refusal(&GatewayRefusal::Busy {
-            retry_after_ms: 500,
-        });
-    }
-    let _hold = ServeHold { state, principal };
+    let _hold = match CallHold::acquire(state, principal) {
+        Ok(hold) => hold,
+        Err(busy) => return refusal_response(&busy),
+    };
     dispatch(state, principal, scopes, request, started)
 }
 
-pub(crate) fn admit_caller(state: &GatewayState, principal: &Principal) -> bool {
+fn admit_caller(state: &GatewayState, principal: &Principal) -> bool {
     let Principal::Caller(id) = principal else {
         return true;
     };
@@ -168,7 +137,7 @@ pub(crate) fn admit_caller(state: &GatewayState, principal: &Principal) -> bool 
     true
 }
 
-pub(crate) fn release_caller(state: &GatewayState, principal: &Principal) {
+fn release_caller(state: &GatewayState, principal: &Principal) {
     let Principal::Caller(id) = principal else {
         return;
     };
@@ -206,7 +175,7 @@ fn dispatch(
             Some(blocked.code()),
             started,
         );
-        return refusal(&blocked);
+        return refusal_response(&blocked);
     }
     if request.method == "GET" && request.path == plakous::gateway::protocol::VERSIONS_PATH {
         let body = VersionsReply {
@@ -224,25 +193,24 @@ fn dispatch(
         return json_ok(&body);
     }
     let Some((version, endpoint)) = Endpoint::parse(&request.path) else {
-        return refusal(&GatewayRefusal::EnvelopeInvalid {});
+        return refusal_response(&GatewayRefusal::EnvelopeInvalid {});
     };
     if !SUPPORTED_VERSIONS.contains(&version) {
-        return refusal(&GatewayRefusal::VersionUnsupported {
+        return refusal_response(&GatewayRefusal::VersionUnsupported {
             supported: SUPPORTED_VERSIONS.to_vec(),
         });
     }
     if request.method != "POST" {
-        return refusal(&GatewayRefusal::EnvelopeInvalid {});
+        return refusal_response(&GatewayRefusal::EnvelopeInvalid {});
     }
     if !local_admin_call && flag_block(state, principal, None) {
-        return refusal(&blocked_refusal(state, principal, None));
+        return refusal_response(&blocked_refusal(state, principal, None));
     }
     match endpoint {
         Endpoint::Admin => admin(state, principal, scopes, request, started),
         Endpoint::Facts => facts(state, principal, scopes, request, started),
         Endpoint::Refresh => refresh(state, principal, scopes, request, started),
-        Endpoint::Relay => relay(state, principal, scopes, request, started),
-        _ => refusal(&GatewayRefusal::EnvelopeInvalid {}),
+        _ => refusal_response(&GatewayRefusal::EnvelopeInvalid {}),
     }
 }
 
@@ -263,7 +231,7 @@ fn admin(
     let attempt_meta = match &call {
         AdminRequest::LoginComplete { attempt, .. }
         | AdminRequest::LoginPoll { attempt }
-        | AdminRequest::LoginCancel { attempt } => lock_bridge(state).attempt_info(attempt),
+        | AdminRequest::LoginCancel { attempt } => state.accounts.attempt_info(attempt),
         _ => None,
     };
     let account =
@@ -360,7 +328,7 @@ fn admin(
         other => filter_admin_response(
             principal,
             scopes,
-            bridge_call(state, principal, scopes, other),
+            state.accounts.call(principal, scopes, other),
         ),
     };
     let error = match &response {
@@ -417,7 +385,7 @@ fn facts(
         Err(error) => return call_error(error),
     };
     if accounts.len() > call::MAX_FACTS_ACCOUNTS {
-        return refusal(&GatewayRefusal::LimitExceeded {});
+        return refusal_response(&GatewayRefusal::LimitExceeded {});
     }
     if let Some(refusal) = accounts_scope(principal, scopes, Capability::Relay, &accounts) {
         return refusal_response(&refusal);
@@ -427,11 +395,7 @@ fn facts(
             return refusal_response(&blocked_refusal(state, principal, Some(account)));
         }
     }
-    let facts = {
-        let mut bridge = lock_bridge(state);
-        bridge.facts(&accounts)
-    };
-    match facts {
+    match state.accounts.facts(&accounts) {
         Ok(facts) => {
             audit(state, &principal.audit_name(), "facts", None, None, started);
             json_ok(&FactsReply { facts })
@@ -472,11 +436,7 @@ fn refresh(
     if flag_block(state, principal, Some(&call.account)) {
         return refusal_response(&blocked_refusal(state, principal, Some(&call.account)));
     }
-    let outcome = {
-        let mut bridge = lock_bridge(state);
-        bridge.refresh(&call)
-    };
-    match outcome {
+    match state.accounts.refresh(&call) {
         Ok(facts) => {
             audit(
                 state,
@@ -500,42 +460,6 @@ fn refresh(
             refusal_response(&refusal)
         }
     }
-}
-
-fn relay(
-    state: &GatewayState,
-    principal: &Principal,
-    scopes: Option<&ScopeSet>,
-    request: &Request,
-    started: std::time::Instant,
-) -> Response {
-    // The listener's relay server core dials. This buffered path cannot stream
-    // frames, so it still refuses after the policy checks and dials nothing.
-    let decoded = plakous::gateway::protocol::envelope::decode_request(&request.body);
-    let Ok((envelope, _body)) = decoded else {
-        return refusal(&GatewayRefusal::EnvelopeInvalid {});
-    };
-    if let Some(refusal) = accounts_scope(
-        principal,
-        scopes,
-        Capability::Relay,
-        std::slice::from_ref(&envelope.account),
-    ) {
-        return refusal_response(&refusal);
-    }
-    if flag_block(state, principal, Some(&envelope.account)) {
-        return refusal_response(&blocked_refusal(state, principal, Some(&envelope.account)));
-    }
-    let refusal = GatewayRefusal::Internal {};
-    audit(
-        state,
-        &principal.audit_name(),
-        "relay",
-        Some(&envelope.account),
-        Some(refusal.code()),
-        started,
-    );
-    refusal_response(&refusal)
 }
 
 fn admin_scope(
@@ -820,16 +744,6 @@ fn enable(state: &GatewayState, target: &DisableTarget) -> AdminResponse {
     }
 }
 
-fn bridge_call(
-    state: &GatewayState,
-    principal: &Principal,
-    scopes: Option<&ScopeSet>,
-    request: AdminRequest,
-) -> AdminResponse {
-    let mut bridge = lock_bridge(state);
-    bridge.call(principal, scopes, request)
-}
-
 fn lock_callers(state: &GatewayState) -> std::sync::MutexGuard<'_, Callers> {
     match state.callers.lock() {
         Ok(guard) => guard,
@@ -839,13 +753,6 @@ fn lock_callers(state: &GatewayState) -> std::sync::MutexGuard<'_, Callers> {
 
 fn lock_flags(state: &GatewayState) -> std::sync::MutexGuard<'_, Flags> {
     match state.flags.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-fn lock_bridge(state: &GatewayState) -> std::sync::MutexGuard<'_, Box<dyn AccountBridge>> {
-    match state.bridge.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
@@ -864,13 +771,11 @@ fn refused_admin(refusal: AdminRefusal) -> AdminResponse {
 
 fn call_error(error: CallError) -> Response {
     match error {
-        CallError::TooLarge => refusal(&GatewayRefusal::LimitExceeded {}),
-        CallError::Json | CallError::Encode => refusal(&GatewayRefusal::EnvelopeInvalid {}),
+        CallError::TooLarge => refusal_response(&GatewayRefusal::LimitExceeded {}),
+        CallError::Json | CallError::Encode => {
+            refusal_response(&GatewayRefusal::EnvelopeInvalid {})
+        }
     }
-}
-
-fn refusal(refusal: &GatewayRefusal) -> Response {
-    refusal_response(refusal)
 }
 
 pub(crate) fn refusal_response(refusal: &GatewayRefusal) -> Response {
@@ -886,7 +791,7 @@ pub(crate) fn refusal_response(refusal: &GatewayRefusal) -> Response {
 fn json_ok(value: &impl serde::Serialize) -> Response {
     match call::encode(value) {
         Ok(bytes) => Response::json(200, bytes),
-        Err(_) => refusal(&GatewayRefusal::Internal {}),
+        Err(_) => refusal_response(&GatewayRefusal::Internal {}),
     }
 }
 
@@ -913,53 +818,25 @@ pub(crate) fn gate_relay(
     Ok(())
 }
 
-pub(crate) fn gate_admin_allowance(
+/// The admin `request` on `account` the service answers itself: the kill
+/// switch, then the verb's scope, then the account's flag.
+pub(crate) fn gate_admin(
     state: &GatewayState,
     principal: &Principal,
     scopes: Option<&ScopeSet>,
+    request: &AdminRequest,
     account: &GatewayAccount,
 ) -> Result<(), GatewayRefusal> {
     if let Some(refusal) = killed(state, principal) {
         return Err(refusal);
     }
-    let request = AdminRequest::Allowance {
-        account: account.clone(),
-    };
-    if let Some(refusal) = admin_scope(principal, scopes, &request) {
+    if let Some(refusal) = admin_scope(principal, scopes, request) {
         return Err(refusal);
     }
     if flag_block(state, principal, Some(account)) {
         return Err(blocked_refusal(state, principal, Some(account)));
     }
     Ok(())
-}
-
-pub(crate) fn gate_admin_refresh(
-    state: &GatewayState,
-    principal: &Principal,
-    scopes: Option<&ScopeSet>,
-    account: &GatewayAccount,
-) -> Result<(), GatewayRefusal> {
-    if let Some(refusal) = killed(state, principal) {
-        return Err(refusal);
-    }
-    let request = AdminRequest::Refresh {
-        account: account.clone(),
-    };
-    if let Some(refusal) = admin_scope(principal, scopes, &request) {
-        return Err(refusal);
-    }
-    if flag_block(state, principal, Some(account)) {
-        return Err(blocked_refusal(state, principal, Some(account)));
-    }
-    Ok(())
-}
-
-pub(crate) fn bridge_facts(
-    state: &GatewayState,
-    accounts: &[GatewayAccount],
-) -> Result<Vec<plakous::gateway::protocol::facts::AccountFacts>, GatewayRefusal> {
-    lock_bridge(state).facts(accounts)
 }
 
 pub(crate) fn audit(

@@ -1,7 +1,4 @@
-//! A gateway served over its real Unix listener, for unit tests here and in
-//! the crates that build on this one.
-
-#![allow(clippy::unwrap_used, reason = "isolated offline gateway fixture")]
+//! A gateway served over its real Unix listener.
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -12,7 +9,7 @@ use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
 
 use plakd_accounts::home::{AccountHome, SecretHome as _};
 
-use super::{GatewayAddress, ServerConfig};
+use crate::{GatewayAddress, ServerConfig};
 
 /// One served gateway; dropping it drains the service.
 pub struct GatewayFixture {
@@ -26,14 +23,14 @@ impl GatewayFixture {
     /// # Panics
     /// The fixture cannot start; it is a test fixture.
     pub fn start(paths: &AccountHome, state: &Path) -> Self {
-        Self::start_with(paths, state, super::Composition::default())
+        Self::start_with(paths, state, crate::Composition::default())
     }
 
     /// Serves `paths`' gateway composed as `composition` describes.
     ///
     /// # Panics
     /// The fixture cannot start; it is a test fixture.
-    pub fn start_with(paths: &AccountHome, state: &Path, composition: super::Composition) -> Self {
+    pub fn start_with(paths: &AccountHome, state: &Path, composition: crate::Composition) -> Self {
         Self::start_configured(paths, state, composition, "")
     }
 
@@ -45,7 +42,7 @@ impl GatewayFixture {
     pub fn start_configured(
         paths: &AccountHome,
         state: &Path,
-        composition: super::Composition,
+        composition: crate::Composition,
         tables: &str,
     ) -> Self {
         paths.ensure_layout().unwrap();
@@ -71,19 +68,7 @@ impl GatewayFixture {
         .unwrap();
         let paths = paths.clone();
         let served = std::thread::spawn(move || {
-            let accounts =
-                super::accounts::NativeAccounts::open(config.state_root.clone(), paths.clone())?
-                    .with_before_refresh(composition.before_refresh);
-            let instance = plakous::gateway::server::new_instance().unwrap();
-            let bridge = super::ops::OpsBridge::new(accounts, instance)
-                .with_openai_compat(config.openai_compat.is_some())
-                .with_mcp(config.mcp.keys().cloned());
-            let gateway = super::service::Gateway::open_with(
-                &paths,
-                config,
-                Box::new(bridge),
-                composition.custody,
-            )?;
+            let gateway = crate::service::Gateway::open_with(&paths, config, composition)?;
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -115,7 +100,7 @@ impl GatewayFixture {
 
 impl Drop for GatewayFixture {
     fn drop(&mut self) {
-        let response = super::client::admin(&self.address(), None, &AdminRequest::Drain {});
+        let response = crate::client::admin(&self.address(), None, &AdminRequest::Drain {});
         if matches!(response, Ok(AdminResponse::Draining {}))
             && let Some(served) = self.served.take()
         {

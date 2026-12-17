@@ -1,8 +1,8 @@
 //! The plakd credential gateway: listeners, caller keys, the kill switch,
 //! audit and the admin bridge. The listener relays API-key accounts and the
-//! subscription logins through the shared server core; [`accounts`] is the
-//! store-holding account worker behind the admin verbs, [`cli`] runs the
-//! service verbs and [`admin`] sends the account verbs.
+//! subscription logins through the shared server core; an account worker
+//! holds the store behind the admin verbs, [`cli`] runs the service verbs
+//! and [`admin`] sends the account verbs.
 //!
 //! Both `plakd gateway` and the standalone `plak-gateway` build on this
 //! crate. It links the provider and subscription crates the custody needs,
@@ -29,13 +29,12 @@
 )]
 
 mod account_limit;
-pub mod accounts;
+mod accounts;
 pub mod address;
 pub mod admin;
 mod allowance;
 mod audit;
 mod auth;
-mod bridge;
 mod callers;
 pub mod cli;
 pub mod client;
@@ -47,12 +46,13 @@ pub mod holder;
 mod http;
 pub mod io_file;
 mod link;
-mod ops;
 mod product;
 pub mod secret_line;
 pub mod server_config;
 mod service;
+#[cfg(feature = "test-support")]
 mod test_hooks;
+mod worker;
 
 pub use address::GatewayAddress;
 pub use failure::{Failure, FailureKind, Result};
@@ -97,20 +97,7 @@ pub fn serve(home: &AccountHome, composition: Composition) -> std::result::Resul
     install_client_identity()?;
     let config = ServerConfig::load(home)?;
     ServerConfig::require_host_state_root(&config.state_root)?;
-    // The service is the store's custodian: it never relays to a gateway,
-    // even when the shared home's config.toml names this one.
-    let accounts = accounts::NativeAccounts::open(config.state_root.clone(), home.clone())?
-        .with_before_refresh(composition.before_refresh);
-    let bridge = ops::OpsBridge::new(accounts, fresh_instance()?)
-        .with_openai_compat(config.openai_compat.is_some())
-        .with_mcp(config.mcp.keys().cloned());
-    let gateway = service::Gateway::open_with(home, config, Box::new(bridge), composition.custody)?;
-    gateway.serve_foreground()
-}
-
-fn fresh_instance() -> std::result::Result<plakous::gateway::protocol::UuidText, String> {
-    plakous::gateway::protocol::UuidText::new(uuid::Uuid::new_v4().to_string())
-        .map_err(|error| error.to_string())
+    service::Gateway::open_with(home, config, composition)?.serve_foreground()
 }
 
 /// Writes a fresh `gateway.toml`, listening on `tcp` too when given.
@@ -421,7 +408,5 @@ pub fn read_key_file(path: &std::path::Path) -> Result<zeroize::Zeroizing<String
     Ok(zeroize::Zeroizing::new(key.to_owned()))
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_service;
 #[cfg(test)]
 mod tests;

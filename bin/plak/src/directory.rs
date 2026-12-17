@@ -182,9 +182,7 @@ pub async fn delete(
 }
 
 pub async fn rm(out: &Out, host: Option<&str>, args: RmArgs) -> Result<Exit, Failure> {
-    let host = crate::host(host)?;
-    let mut connection = crate::connect(&host).await?;
-    let row = crate::turn::resolve(&mut connection, &args.target).await?;
+    let (mut connection, row) = crate::session(host, &args.target).await?;
     delete(
         &mut connection,
         &row.session,

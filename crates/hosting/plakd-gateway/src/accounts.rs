@@ -1,17 +1,35 @@
-//! The account worker's store: the home's subscription logins under the
-//! gateway's state root, and its API-key files. Every call blocks on one
-//! executor; the worker thread owns it.
+//! The account verbs behind the admin endpoint: the home's subscription
+//! logins under the gateway's state root, its API-key files, and the logins
+//! in flight. Caller keys, flags and drain never come through here. The
+//! account worker thread owns this and its executor; every call blocks on
+//! that executor. A device-code login's provider wait runs there, and each
+//! poll only observes it.
 
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 use plakd_accounts::home::{AccountHome, SecretShelf};
-use plakd_accounts::{AccountRef, Vertical};
+use plakd_accounts::{AccountRef, ServiceKey, Vertical};
 use plakous::application::ApplicationExecutor;
-use plakous::model::SubscriptionUsageRead;
+use plakous::gateway::protocol::admin::{
+    AccountStatusRow, AdminRefusal, AdminRequest, AdminResponse, LoginMethod, LoginPhase,
+    LogoutMode,
+};
+use plakous::gateway::protocol::facts::{
+    AccountFacts, CredentialFacts, CredentialStatus, KeyFacts, KeySource, RefreshMode,
+    RefreshRequest, WireIdentity,
+};
+use plakous::gateway::protocol::refusal::GatewayRefusal;
+use plakous::gateway::protocol::scope::{Capability, ScopeSet};
+use plakous::gateway::protocol::{BoundedText, GatewayAccount, SecretText, UuidText};
 use plakous::subscriptions::{
-    CompatibilityStatus, NativeAuthStatus, NativeLoginMode, NativeProvider,
+    CompatibilityStatus, NativeAuthStatus, NativeLoginCompletion, NativeLoginMode, NativeProvider,
     NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin,
 };
+use tokio::sync::oneshot;
+
+use crate::auth::Principal;
+use crate::server_config::ServerConfig;
 
 /// The routes the account roster lists, in registry order. A configured
 /// compatible endpoint is the host's, not an account here.
@@ -25,78 +43,29 @@ const ROSTER: [Vertical; 7] = [
     Vertical::OpenRouter,
 ];
 
-/// Why an account call failed.
-#[derive(Debug, Eq, PartialEq)]
-pub enum AccountError {
+const MAX_PENDING_LOGINS: usize = 3;
+const LOGIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Why a store call failed.
+#[derive(Debug)]
+enum AccountError {
     /// The account is not a subscription login.
     NotSubscription,
     /// The executor could not run the call; its effect is unknown.
     Execution,
     /// The store's answer.
     Subscription(NativeSubscriptionError),
-    /// The home's API-key store refused.
-    KeyStore(String),
-}
-
-impl std::fmt::Display for AccountError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotSubscription => formatter.write_str("not a subscription account"),
-            Self::Execution => formatter.write_str("application execution failed"),
-            Self::Subscription(error) => write!(formatter, "{error}"),
-            Self::KeyStore(message) => formatter.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for AccountError {}
-
-/// Why a login could not be prepared.
-#[derive(Debug, Eq, PartialEq)]
-pub enum LoginPrepError {
-    /// The caller consented to another notice revision.
-    NoticeMismatch,
-    /// The compiled compatibility profile is inactive or unsupported.
-    Inactive,
-    /// A newer build wrote the slot and the caller did not consent to
-    /// replacing it.
-    NewerBuild,
-    /// The store refused.
-    Account(AccountError),
-}
-
-impl From<AccountError> for LoginPrepError {
-    fn from(error: AccountError) -> Self {
-        Self::Account(error)
-    }
-}
-
-/// Why a logout did not settle.
-#[derive(Debug, Eq, PartialEq)]
-pub enum LogoutError {
-    /// Nothing was changed.
-    Refused(AccountError),
-    /// A provider or store call ran and its outcome is unknown.
-    OutcomeUnknown,
+    /// The home's API-key shelves could not be listed.
+    KeyStore,
 }
 
 /// One offline read of a stored subscription login.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OfflineStatus {
-    pub compatibility: CompatibilityStatus,
+#[derive(Clone, Copy)]
+struct OfflineStatus {
+    compatibility: CompatibilityStatus,
     /// `None` for a record this build refuses as another profile's.
-    pub credential: Option<NativeAuthStatus>,
-}
-
-impl OfflineStatus {
-    /// Whether the slot holds a login: anything but signed out or revoked.
-    #[must_use]
-    pub const fn signed_in(self) -> bool {
-        !matches!(
-            self.credential,
-            Some(NativeAuthStatus::SignedOut | NativeAuthStatus::Revoked)
-        )
-    }
+    credential: Option<NativeAuthStatus>,
 }
 
 /// What a logout finds stored.
@@ -106,22 +75,167 @@ enum Stored {
     Unusable,
 }
 
-/// The subscription logins and API keys this gateway holds.
-pub struct NativeAccounts {
+/// One login in flight, bound to the caller and account that started it.
+struct Attempt {
+    id: UuidText,
+    owner: Principal,
+    account: GatewayAccount,
+    started: Instant,
+    last_poll: Option<Instant>,
+    method: LoginMethod,
+    pending: Option<PendingNativeLogin>,
+    device: Option<DeviceLogin>,
+}
+
+struct DeviceLogin {
+    result: oneshot::Receiver<Result<NativeAuthStatus, NativeSubscriptionError>>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for DeviceLogin {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl DeviceLogin {
+    fn outcome(&mut self, attempt: &UuidText) -> Option<AdminResponse> {
+        Some(match self.result.try_recv() {
+            Ok(Ok(_)) => progress(attempt.clone(), LoginPhase::Succeeded),
+            Ok(Err(NativeSubscriptionError::AccountReplacementRefused)) => {
+                refused(AdminRefusal::LocalAdminRequired {})
+            }
+            Ok(Err(_)) => refused(AdminRefusal::ProviderRejected {}),
+            Err(oneshot::error::TryRecvError::Closed) => refused(AdminRefusal::OutcomeUnknown {}),
+            Err(oneshot::error::TryRecvError::Empty) => return None,
+        })
+    }
+}
+
+/// The logins in flight, at most [`MAX_PENDING_LOGINS`] and one per account,
+/// each for [`LOGIN_LIFETIME`].
+#[derive(Default)]
+struct AttemptBook {
+    entries: Vec<Attempt>,
+}
+
+impl AttemptBook {
+    fn expire(&mut self) {
+        self.entries
+            .retain(|attempt| attempt.started.elapsed() < LOGIN_LIFETIME);
+    }
+
+    fn check_start(&mut self, account: &GatewayAccount) -> Result<(), AdminRefusal> {
+        self.expire();
+        if self.entries.len() >= MAX_PENDING_LOGINS
+            || self
+                .entries
+                .iter()
+                .any(|attempt| &attempt.account == account)
+        {
+            return Err(AdminRefusal::AttemptLimit {});
+        }
+        Ok(())
+    }
+
+    fn begin(
+        &mut self,
+        owner: Principal,
+        account: GatewayAccount,
+        method: LoginMethod,
+        pending: Option<PendingNativeLogin>,
+        device: Option<DeviceLogin>,
+    ) -> Result<UuidText, AdminRefusal> {
+        self.check_start(&account)?;
+        let Ok(id) = UuidText::new(uuid::Uuid::new_v4().to_string()) else {
+            return Err(AdminRefusal::Unavailable {});
+        };
+        self.entries.push(Attempt {
+            id: id.clone(),
+            owner,
+            account,
+            started: Instant::now(),
+            last_poll: None,
+            method,
+            pending,
+            device,
+        });
+        Ok(id)
+    }
+
+    fn info(&mut self, id: &UuidText) -> Option<(Principal, GatewayAccount)> {
+        self.expire();
+        self.entries
+            .iter()
+            .find(|attempt| attempt.id == *id)
+            .map(|attempt| (attempt.owner.clone(), attempt.account.clone()))
+    }
+
+    fn get_mut_for(
+        &mut self,
+        owner: &Principal,
+        id: &UuidText,
+    ) -> Result<&mut Attempt, AdminRefusal> {
+        self.expire();
+        self.entries
+            .iter_mut()
+            .find(|attempt| attempt.id == *id && attempt.owner == *owner)
+            .ok_or(AdminRefusal::AttemptUnknown {})
+    }
+
+    fn take_for(&mut self, owner: &Principal, id: &UuidText) -> Result<Attempt, AdminRefusal> {
+        self.expire();
+        let index = self
+            .entries
+            .iter()
+            .position(|attempt| attempt.id == *id && attempt.owner == *owner)
+            .ok_or(AdminRefusal::AttemptUnknown {})?;
+        Ok(self.entries.remove(index))
+    }
+
+    fn poll_allowed_for(&mut self, owner: &Principal, id: &UuidText) -> Result<(), AdminRefusal> {
+        let attempt = self.get_mut_for(owner, id)?;
+        if attempt
+            .last_poll
+            .is_some_and(|last| last.elapsed() < POLL_INTERVAL)
+        {
+            return Err(AdminRefusal::AttemptLimit {});
+        }
+        attempt.last_poll = Some(Instant::now());
+        Ok(())
+    }
+}
+
+/// The subscription logins, API keys and logins in flight this gateway holds.
+pub(crate) struct GatewayAccounts {
     executor: ApplicationExecutor,
     subscriptions: NativeSubscriptions,
+    /// The slot a login being prepared selected.
     login: Option<(AccountRef, NativeSubscriptions)>,
     home: AccountHome,
     before_refresh: Option<Box<dyn FnMut() + Send>>,
+    attempts: AttemptBook,
+    instance: UuidText,
+    /// Whether `gateway.toml` names a compatible Chat endpoint.
+    openai_compat: bool,
+    /// The MCP bearer accounts `gateway.toml` configures.
+    mcp: Vec<String>,
 }
 
-impl NativeAccounts {
-    /// The logins under `state_root` and the keys in `home`.
+impl GatewayAccounts {
+    /// The logins under `config`'s state root and the keys in `home`, with
+    /// the compatible endpoint and MCP accounts `config` names. `before_refresh`
+    /// runs before each credential refresh.
     ///
     /// # Errors
     /// The state root is unsafe or the executor cannot start.
-    pub fn open(state_root: std::path::PathBuf, home: AccountHome) -> Result<Self, String> {
-        let paths = crate::custody::subscription_paths(state_root)
+    pub(crate) fn open(
+        config: &ServerConfig,
+        home: AccountHome,
+        instance: UuidText,
+        before_refresh: Option<Box<dyn FnMut() + Send>>,
+    ) -> Result<Self, String> {
+        let paths = crate::custody::subscription_paths(config.state_root.clone())
             .map_err(|error| format!("subscription store: {error}"))?;
         let executor = ApplicationExecutor::new()
             .map_err(|_| "application executor construction failed".to_owned())?;
@@ -130,23 +244,577 @@ impl NativeAccounts {
             subscriptions: NativeSubscriptions::new(paths),
             login: None,
             home,
-            before_refresh: None,
+            before_refresh,
+            attempts: AttemptBook::default(),
+            instance,
+            openai_compat: config.openai_compat.is_some(),
+            mcp: config.mcp.keys().cloned().collect(),
         })
     }
 
-    /// Runs `hook` before each credential refresh.
-    #[must_use]
-    pub fn with_before_refresh(mut self, hook: Option<Box<dyn FnMut() + Send>>) -> Self {
-        self.before_refresh = hook;
-        self
+    /// Runs one admin account verb. Caller keys, flags and drain are the
+    /// gateway's own and refused here.
+    pub(crate) fn call(
+        &mut self,
+        caller: &Principal,
+        scopes: Option<&ScopeSet>,
+        request: AdminRequest,
+    ) -> AdminResponse {
+        match request {
+            AdminRequest::List {} => self
+                .authorized_accounts(caller, scopes)
+                .map_or_else(refused, |accounts| AdminResponse::Accounts { accounts }),
+            AdminRequest::Status { accounts } => self
+                .status(caller, scopes, accounts)
+                .map_or_else(refused, |rows| AdminResponse::Status { rows }),
+            AdminRequest::KeySet { account, secret } => self.key_set(&account, secret.expose()),
+            AdminRequest::KeyClear { account } => self.key_clear(&account),
+            AdminRequest::Logout { account, mode } => self.logout(&account, mode),
+            AdminRequest::Refresh { account } => self.refresh_account(&account),
+            AdminRequest::Remove { account } => self.remove(&account),
+            AdminRequest::LoginStart {
+                account,
+                notice_revision,
+                replace_newer,
+            } => self.login_start(caller, account, notice_revision.as_str(), replace_newer),
+            AdminRequest::LoginComplete { attempt, pasted } => {
+                self.login_complete(caller, &attempt, pasted.expose())
+            }
+            AdminRequest::LoginPoll { attempt } => self.login_poll(caller, &attempt),
+            AdminRequest::LoginCancel { attempt } => self.login_cancel(caller, &attempt),
+            AdminRequest::Allowance { account } => self.allowance(&account),
+            AdminRequest::Disable { .. }
+            | AdminRequest::Enable { .. }
+            | AdminRequest::CallerAdd { .. }
+            | AdminRequest::CallerList {}
+            | AdminRequest::CallerRotate { .. }
+            | AdminRequest::CallerRemove { .. }
+            | AdminRequest::Drain {} => refused(AdminRefusal::Unavailable {}),
+        }
     }
 
-    pub(crate) const fn executor(&self) -> &ApplicationExecutor {
-        &self.executor
+    /// Who started login `attempt`, and for which account.
+    pub(crate) fn attempt_info(
+        &mut self,
+        attempt: &UuidText,
+    ) -> Option<(Principal, GatewayAccount)> {
+        self.attempts.info(attempt)
     }
 
-    pub(crate) const fn home(&self) -> &AccountHome {
-        &self.home
+    pub(crate) fn facts(
+        &mut self,
+        accounts: &[GatewayAccount],
+    ) -> Result<Vec<AccountFacts>, GatewayRefusal> {
+        accounts
+            .iter()
+            .map(|account| self.facts_for(account))
+            .collect()
+    }
+
+    pub(crate) fn refresh(
+        &mut self,
+        request: &RefreshRequest,
+    ) -> Result<AccountFacts, GatewayRefusal> {
+        let account =
+            account_ref(&request.account).map_err(|_| GatewayRefusal::AccountUnknown {})?;
+        let due = match &request.mode {
+            RefreshMode::IfDue { .. } => self.access_token_expired(&account).unwrap_or(true),
+            RefreshMode::AfterRejection { .. } => true,
+        };
+        if due {
+            self.refresh_now(&account)
+                .map_err(|_| GatewayRefusal::Internal {})?;
+        }
+        self.facts_for(&request.account)
+    }
+
+    fn facts_for(&mut self, account: &GatewayAccount) -> Result<AccountFacts, GatewayRefusal> {
+        let parsed = if is_service_key(account) {
+            None
+        } else {
+            Some(account_ref(account).map_err(|_| GatewayRefusal::AccountUnknown {})?)
+        };
+        // An API-key account has no login state: it is ready exactly when a
+        // key resolves.
+        let (status, key) =
+            if let Some(parsed) = parsed.filter(|parsed| !parsed.vertical().is_api()) {
+                let status = self
+                    .offline_status(&parsed)
+                    .map_err(|_| GatewayRefusal::Internal {})?;
+                (credential_status(status.credential), None)
+            } else {
+                let key = key_facts(account.as_str(), &self.home)?;
+                let compat = account.as_str() == crate::custody::OPENAI_COMPAT;
+                let status = match key.source {
+                    // A compatible endpoint is the operator's own: it is
+                    // usable only once configured, and its key is optional.
+                    _ if compat && !self.openai_compat => CredentialStatus::SignedOut,
+                    KeySource::Missing if compat => CredentialStatus::Ready,
+                    KeySource::Environment | KeySource::File => CredentialStatus::Ready,
+                    KeySource::Missing => CredentialStatus::SignedOut,
+                };
+                (status, Some(key))
+            };
+        Ok(AccountFacts {
+            account: account.clone(),
+            instance: self.instance.clone(),
+            observed_at_unix_ms: crate::callers::now_ms(),
+            credential: CredentialFacts {
+                status,
+                generation: None,
+                access_expires_at_unix_ms: None,
+                selection_epoch_digest: None,
+            },
+            identity: None,
+            wire_identity: WireIdentity::default(),
+            profile: None,
+            key,
+        })
+    }
+
+    /// The model routes' accounts, then each service key's one account.
+    fn accounts(&self) -> Result<Vec<GatewayAccount>, AdminRefusal> {
+        self.model_accounts()
+            .map_err(|_| AdminRefusal::Unavailable {})?
+            .into_iter()
+            .map(|account| account.to_string())
+            .chain(
+                self.openai_compat
+                    .then(|| crate::custody::OPENAI_COMPAT.to_owned()),
+            )
+            .chain(ServiceKey::ALL.map(|key| key.as_str().to_owned()))
+            .chain(self.mcp.iter().cloned())
+            .map(|account| GatewayAccount::new(account).map_err(|_| AdminRefusal::Unavailable {}))
+            .collect()
+    }
+
+    /// Every default account and every named account the store or the
+    /// home's API-key shelves hold.
+    fn model_accounts(&self) -> Result<Vec<AccountRef>, AccountError> {
+        let mut accounts = Vec::new();
+        for vertical in ROSTER {
+            if vertical.require().is_err() {
+                continue;
+            }
+            accounts.push(AccountRef::default_for(vertical));
+            let names = match subscription_provider(vertical) {
+                Some(provider) => self
+                    .block_on(self.subscriptions.named_accounts(provider))?
+                    .map_err(AccountError::Subscription)?,
+                None => plakd_accounts::secrets::list_shelf_secrets(
+                    &self.home,
+                    SecretShelf::Api(vertical),
+                )
+                .map_err(|_| AccountError::KeyStore)?,
+            };
+            for name in names {
+                if let Ok(account) = format!("{}/{name}", vertical.as_str()).parse() {
+                    accounts.push(account);
+                }
+            }
+        }
+        Ok(accounts)
+    }
+
+    fn authorized_accounts(
+        &self,
+        caller: &Principal,
+        scopes: Option<&ScopeSet>,
+    ) -> Result<Vec<GatewayAccount>, AdminRefusal> {
+        let all = self.accounts()?;
+        if caller.is_local_admin() {
+            return Ok(all);
+        }
+        let Some(scopes) = scopes else {
+            return Ok(Vec::new());
+        };
+        Ok(all
+            .into_iter()
+            .filter(|account| scopes.allows(Capability::Relay, account))
+            .collect())
+    }
+
+    fn status(
+        &mut self,
+        caller: &Principal,
+        scopes: Option<&ScopeSet>,
+        accounts: Vec<GatewayAccount>,
+    ) -> Result<Vec<AccountStatusRow>, AdminRefusal> {
+        let selected = if accounts.is_empty() {
+            self.authorized_accounts(caller, scopes)?
+        } else {
+            accounts
+        };
+        self.facts(&selected)
+            .map_err(|refusal| match refusal {
+                GatewayRefusal::AccountUnknown {} => AdminRefusal::WrongAccountClass {},
+                _ => AdminRefusal::Unavailable {},
+            })
+            .map(|facts| {
+                facts
+                    .into_iter()
+                    .map(|facts| AccountStatusRow {
+                        facts,
+                        last_refresh: None,
+                    })
+                    .collect()
+            })
+    }
+
+    fn key_set(&self, account: &GatewayAccount, secret: &str) -> AdminResponse {
+        if let Err(refusal) = key_account(account) {
+            return refused(refusal);
+        }
+        match plakd_accounts::secrets::set_api_key(
+            &self.home,
+            account.as_str(),
+            zeroize::Zeroizing::new(secret.to_owned()),
+        ) {
+            Ok(()) => changed(account.clone(), None),
+            Err(_) => refused(AdminRefusal::ProviderRejected {}),
+        }
+    }
+
+    fn key_clear(&self, account: &GatewayAccount) -> AdminResponse {
+        if let Err(refusal) = key_account(account) {
+            return refused(refusal);
+        }
+        match plakd_accounts::secrets::clear_api_key(&self.home, account.as_str()) {
+            Ok(_) => changed(account.clone(), None),
+            Err(_) => refused(AdminRefusal::Unavailable {}),
+        }
+    }
+
+    /// Logs out: revokes at the provider unless local only or the stored
+    /// record cannot be revoked, then retires it locally. Answers whether
+    /// the remote grant may remain, `None` when nothing was stored.
+    fn logout(&self, account: &GatewayAccount, mode: LogoutMode) -> AdminResponse {
+        let parsed = match account_ref(account) {
+            Ok(parsed) if !parsed.vertical().is_api() => parsed,
+            _ => return refused(AdminRefusal::WrongAccountClass {}),
+        };
+        self.logout_login(&parsed, mode == LogoutMode::Local)
+            .map_or_else(refused, |remain| changed(account.clone(), remain))
+    }
+
+    fn logout_login(
+        &self,
+        account: &AccountRef,
+        local_only: bool,
+    ) -> Result<Option<bool>, AdminRefusal> {
+        let stored = self
+            .stored(account)
+            .map_err(|_| AdminRefusal::Unavailable {})?;
+        match stored {
+            Stored::Absent => {
+                self.retire(account)?;
+                Ok(None)
+            }
+            Stored::Unusable | Stored::Usable(_) if local_only => {
+                self.retire(account)?;
+                Ok(Some(true))
+            }
+            Stored::Unusable => {
+                self.retire(account)?;
+                Ok(Some(true))
+            }
+            Stored::Usable(CompatibilityStatus::Current) => {
+                match self.call_store(account, |subscriptions, provider| async move {
+                    subscriptions.revoke(provider).await
+                }) {
+                    Ok(NativeAuthStatus::Revoked | NativeAuthStatus::SignedOut) => Ok(Some(false)),
+                    Ok(_) => Err(AdminRefusal::OutcomeUnknown {}),
+                    Err(AccountError::Subscription(
+                        NativeSubscriptionError::CredentialProfileChanged
+                        | NativeSubscriptionError::CredentialWrittenByNewerBuild,
+                    )) => {
+                        self.retire(account)?;
+                        Ok(Some(true))
+                    }
+                    Err(error) => Err(effect(&error)),
+                }
+            }
+            Stored::Usable(_) => Err(AdminRefusal::Unavailable {}),
+        }
+    }
+
+    fn retire(&self, account: &AccountRef) -> Result<(), AdminRefusal> {
+        let status = self
+            .call_store(account, |subscriptions, provider| async move {
+                subscriptions.logout_local(provider).await
+            })
+            .map_err(|error| effect(&error))?;
+        if matches!(
+            status,
+            NativeAuthStatus::Revoked | NativeAuthStatus::SignedOut
+        ) {
+            Ok(())
+        } else {
+            Err(AdminRefusal::OutcomeUnknown {})
+        }
+    }
+
+    fn refresh_account(&mut self, account: &GatewayAccount) -> AdminResponse {
+        let Ok(parsed) = account_ref(account) else {
+            return refused(AdminRefusal::WrongAccountClass {});
+        };
+        if self.refresh_now(&parsed).is_err() {
+            return refused(AdminRefusal::Unavailable {});
+        }
+        match self.facts_for(account) {
+            Ok(facts) => AdminResponse::Refreshed {
+                facts: Box::new(facts),
+            },
+            Err(_) => refused(AdminRefusal::Unavailable {}),
+        }
+    }
+
+    /// Removes a named, signed-out account: its key file for an API-key
+    /// account, its store slot for a subscription. A default account is never
+    /// removed.
+    fn remove(&self, account: &GatewayAccount) -> AdminResponse {
+        if is_service_key(account) {
+            return refused(AdminRefusal::DefaultNotRemovable {});
+        }
+        let Ok(parsed) = account_ref(account) else {
+            return refused(AdminRefusal::WrongAccountClass {});
+        };
+        if !parsed.is_named() {
+            return refused(AdminRefusal::DefaultNotRemovable {});
+        }
+        let removed = if parsed.vertical().is_api() {
+            plakd_accounts::secrets::clear_api_key(&self.home, parsed.as_str())
+                .map(|_| ())
+                .map_err(|_| AdminRefusal::Unavailable {})
+        } else {
+            self.call_store(&parsed, |subscriptions, provider| async move {
+                subscriptions.remove_signed_out_account(provider).await
+            })
+            .map_err(|error| match error {
+                AccountError::Subscription(NativeSubscriptionError::AccountSignedIn) => {
+                    AdminRefusal::AccountSignedIn {}
+                }
+                _ => AdminRefusal::Unavailable {},
+            })
+        };
+        removed.map_or_else(refused, |()| changed(account.clone(), None))
+    }
+
+    fn login_start(
+        &mut self,
+        caller: &Principal,
+        account: GatewayAccount,
+        notice_revision: &str,
+        replace_newer: bool,
+    ) -> AdminResponse {
+        let Ok(parsed) = account_ref(&account) else {
+            return refused(AdminRefusal::WrongAccountClass {});
+        };
+        if let Err(refusal) = self.attempts.check_start(&account) {
+            return refused(refusal);
+        }
+        // Captured before the login can retire an unusable record: a remote
+        // admin may only re-login the account this slot held (spec 04 §2.11).
+        let keep_account = !caller.is_local_admin() && self.signed_in(&parsed);
+        let prepared = self.prepare_login(&parsed, notice_revision, replace_newer);
+        let pending = prepared.and_then(|()| {
+            self.call_store(&parsed, |subscriptions, provider| async move {
+                subscriptions
+                    .begin_login(provider, NativeLoginMode::Remote)
+                    .await
+            })
+            .map_err(|_| AdminRefusal::ProviderRejected {})
+        });
+        // Forget the slot the login prepared.
+        self.login = None;
+        let mut pending = match pending {
+            Ok(pending) => pending,
+            Err(refusal) => return refused(refusal),
+        };
+        if keep_account {
+            pending.keep_signed_in_account();
+        }
+        let instructions = pending.instructions();
+        let method = match instructions.completion() {
+            NativeLoginCompletion::DeviceCode => LoginMethod::DeviceCode,
+            NativeLoginCompletion::AuthorizationCodeOrRedirectUrl => LoginMethod::Paste,
+            NativeLoginCompletion::Automatic => {
+                return refused(AdminRefusal::DeviceLoginUnavailable {});
+            }
+        };
+        let Ok(authorize_url) = SecretText::new(zeroize::Zeroizing::new(
+            instructions.verification_uri().to_owned(),
+        )) else {
+            return refused(AdminRefusal::Unavailable {});
+        };
+        let device_code = instructions.device_code();
+        let user_code = device_code.and_then(|code| {
+            SecretText::new(zeroize::Zeroizing::new(code.user_code().to_owned())).ok()
+        });
+        let expires_in_ms = device_code.map_or(15 * 60 * 1000, |code| {
+            u64::try_from(code.expires_in().as_millis()).unwrap_or(0)
+        });
+        let (pending, device) = if method == LoginMethod::DeviceCode {
+            let (tx, result) = oneshot::channel();
+            let Ok(task) = self.executor.block_on(async move {
+                let task = tokio::spawn(async move {
+                    let _ = tx.send(pending.complete().await);
+                });
+                task.abort_handle()
+            }) else {
+                return refused(AdminRefusal::Unavailable {});
+            };
+            (None, Some(DeviceLogin { result, task }))
+        } else {
+            (Some(pending), None)
+        };
+        match self
+            .attempts
+            .begin(caller.clone(), account, method, pending, device)
+        {
+            Ok(attempt) => AdminResponse::Challenge {
+                attempt,
+                method,
+                authorize_url,
+                user_code,
+                expires_in_ms,
+                warning: None,
+            },
+            Err(refusal) => refused(refusal),
+        }
+    }
+
+    /// Prepares a login after the caller's exact consent: selects (creating
+    /// when named) the slot, checks the profile and replaces a newer build's
+    /// record only when asked.
+    fn prepare_login(
+        &mut self,
+        account: &AccountRef,
+        notice_revision: &str,
+        replace_newer: bool,
+    ) -> Result<(), AdminRefusal> {
+        let rejected = |_| AdminRefusal::ProviderRejected {};
+        let provider =
+            subscription_provider(account.vertical()).ok_or(AdminRefusal::ProviderRejected {})?;
+        let notice =
+            NativeSubscriptions::notice(provider).map_err(|_| AdminRefusal::ProviderRejected {})?;
+        if notice.notice_revision() != notice_revision {
+            return Err(AdminRefusal::NoticeMismatch {});
+        }
+        let selected = self
+            .call_store(account, |subscriptions, provider| async move {
+                subscriptions.create_account_for_login(provider).await
+            })
+            .map_err(rejected)?;
+        self.login = Some((account.clone(), selected));
+        let status = self.offline_status(account).map_err(rejected)?;
+        if !matches!(
+            status.compatibility,
+            CompatibilityStatus::Required | CompatibilityStatus::Current
+        ) {
+            return Err(AdminRefusal::Unavailable {});
+        }
+        if status.credential == Some(NativeAuthStatus::WrittenByNewerBuild) {
+            if !replace_newer {
+                return Err(AdminRefusal::WrittenByNewerBuild {});
+            }
+            self.call_store(account, |subscriptions, provider| async move {
+                subscriptions.replace_newer_build_state(provider).await
+            })
+            .map_err(rejected)?;
+        }
+        let revision = notice_revision.to_owned();
+        self.call_store(account, |subscriptions, provider| async move {
+            subscriptions.acknowledge_exact(provider, &revision).await
+        })
+        .map_err(rejected)
+    }
+
+    fn login_complete(
+        &mut self,
+        caller: &Principal,
+        attempt: &UuidText,
+        pasted: &str,
+    ) -> AdminResponse {
+        let Ok(found) = self.attempts.get_mut_for(caller, attempt) else {
+            return refused(AdminRefusal::AttemptUnknown {});
+        };
+        if found.method != LoginMethod::Paste {
+            return refused(AdminRefusal::PasteInvalid {});
+        }
+        let Some(pending) = &found.pending else {
+            return refused(AdminRefusal::AttemptUnknown {});
+        };
+        if pending.validate_remote_input(pasted).is_err() {
+            return refused(AdminRefusal::PasteInvalid {});
+        }
+        let Ok(Attempt {
+            id,
+            pending: Some(pending),
+            ..
+        }) = self.attempts.take_for(caller, attempt)
+        else {
+            return refused(AdminRefusal::AttemptUnknown {});
+        };
+        match self.block_on(pending.complete_remote(pasted)) {
+            Ok(Ok(_)) => progress(id, LoginPhase::Succeeded),
+            Ok(Err(NativeSubscriptionError::AccountReplacementRefused)) => {
+                refused(AdminRefusal::LocalAdminRequired {})
+            }
+            Ok(Err(_)) | Err(_) => refused(AdminRefusal::ProviderRejected {}),
+        }
+    }
+
+    fn login_poll(&mut self, caller: &Principal, attempt: &UuidText) -> AdminResponse {
+        if let Err(refusal) = self.attempts.poll_allowed_for(caller, attempt) {
+            return refused(refusal);
+        }
+        let Ok(found) = self.attempts.get_mut_for(caller, attempt) else {
+            return refused(AdminRefusal::AttemptUnknown {});
+        };
+        if let Some(outcome) = found
+            .device
+            .as_mut()
+            .and_then(|device| device.outcome(attempt))
+        {
+            let _ = self.attempts.take_for(caller, attempt);
+            return outcome;
+        }
+        progress(found.id.clone(), LoginPhase::AwaitingInput)
+    }
+
+    fn login_cancel(&mut self, caller: &Principal, attempt: &UuidText) -> AdminResponse {
+        let Ok(mut found) = self.attempts.take_for(caller, attempt) else {
+            return refused(AdminRefusal::AttemptUnknown {});
+        };
+        if let Some(outcome) = found
+            .device
+            .as_mut()
+            .and_then(|device| device.outcome(attempt))
+        {
+            return outcome;
+        }
+        progress(found.id, LoginPhase::Cancelled)
+    }
+
+    fn allowance(&self, account: &GatewayAccount) -> AdminResponse {
+        if is_service_key(account) {
+            return crate::allowance::not_observed(account);
+        }
+        let Ok(parsed) = account_ref(account) else {
+            return refused(AdminRefusal::WrongAccountClass {});
+        };
+        if parsed.vertical().is_api() {
+            return crate::allowance::not_observed(account);
+        }
+        let Ok((provider, subscriptions)) = self.selected(&parsed) else {
+            return refused(AdminRefusal::Unavailable {});
+        };
+        self.block_on(async move { subscriptions.subscription_usage(provider).await })
+            .map_or_else(
+                |_| refused(AdminRefusal::Unavailable {}),
+                |observation| crate::allowance::subscription(account, observation),
+            )
     }
 
     fn block_on<F: Future>(&self, future: F) -> Result<F::Output, AccountError> {
@@ -159,7 +827,8 @@ impl NativeAccounts {
         &self,
         account: &AccountRef,
     ) -> Result<(NativeProvider, NativeSubscriptions), AccountError> {
-        let provider = native_provider(account)?;
+        let provider =
+            subscription_provider(account.vertical()).ok_or(AccountError::NotSubscription)?;
         if let Some((selected, subscriptions)) = &self.login
             && selected == account
         {
@@ -176,7 +845,7 @@ impl NativeAccounts {
     }
 
     /// Runs one store call for `account`.
-    fn call<T, F>(
+    fn call_store<T, F>(
         &self,
         account: &AccountRef,
         call: impl FnOnce(NativeSubscriptions, NativeProvider) -> F,
@@ -189,42 +858,8 @@ impl NativeAccounts {
             .map_err(AccountError::Subscription)
     }
 
-    /// Every default account and every named account the store or the
-    /// home's API-key shelves hold.
-    ///
-    /// # Errors
-    /// The store or a shelf cannot be listed.
-    pub fn accounts(&self) -> Result<Vec<AccountRef>, AccountError> {
-        let mut accounts = Vec::new();
-        for vertical in ROSTER {
-            if vertical.require().is_err() {
-                continue;
-            }
-            accounts.push(AccountRef::default_for(vertical));
-            let names = match subscription_provider(vertical) {
-                Some(provider) => self
-                    .block_on(self.subscriptions.named_accounts(provider))?
-                    .map_err(AccountError::Subscription)?,
-                None => plakd_accounts::secrets::list_shelf_secrets(
-                    &self.home,
-                    SecretShelf::Api(vertical),
-                )
-                .map_err(AccountError::KeyStore)?,
-            };
-            for name in names {
-                if let Ok(account) = format!("{}/{name}", vertical.as_str()).parse() {
-                    accounts.push(account);
-                }
-            }
-        }
-        Ok(accounts)
-    }
-
     /// The stored login's state without touching the provider.
-    ///
-    /// # Errors
-    /// The store cannot be read, or a named account does not exist.
-    pub fn offline_status(&self, account: &AccountRef) -> Result<OfflineStatus, AccountError> {
+    fn offline_status(&self, account: &AccountRef) -> Result<OfflineStatus, AccountError> {
         let (provider, subscriptions) = self.selected(account)?;
         self.block_on(async move {
             if account.is_named() && !subscriptions.account_exists(provider).await? {
@@ -254,6 +889,17 @@ impl NativeAccounts {
         .map_err(AccountError::Subscription)
     }
 
+    /// Whether the slot holds a login: anything but signed out or revoked.
+    /// A record this build cannot read counts as signed in.
+    fn signed_in(&self, account: &AccountRef) -> bool {
+        self.offline_status(account).map_or(true, |status| {
+            !matches!(
+                status.credential,
+                Some(NativeAuthStatus::SignedOut | NativeAuthStatus::Revoked)
+            )
+        })
+    }
+
     fn stored(&self, account: &AccountRef) -> Result<Stored, AccountError> {
         let status = match self.offline_status(account) {
             Ok(status) => status,
@@ -275,241 +921,70 @@ impl NativeAccounts {
         })
     }
 
-    /// Whether the access token has expired.
-    ///
-    /// # Errors
-    /// The store cannot be read.
-    pub fn access_token_expired(&self, account: &AccountRef) -> Result<bool, AccountError> {
-        self.call(account, |subscriptions, provider| async move {
+    fn access_token_expired(&self, account: &AccountRef) -> Result<bool, AccountError> {
+        self.call_store(account, |subscriptions, provider| async move {
             subscriptions.access_token_expired(provider).await
         })
     }
 
-    /// Refreshes the credential now.
-    ///
-    /// # Errors
-    /// The refresh failed or its outcome is unknown.
-    pub fn refresh_now(&mut self, account: &AccountRef) -> Result<NativeAuthStatus, AccountError> {
+    fn refresh_now(&mut self, account: &AccountRef) -> Result<NativeAuthStatus, AccountError> {
         if let Some(hook) = self.before_refresh.as_mut() {
             hook();
         }
-        self.call(account, |subscriptions, provider| async move {
+        self.call_store(account, |subscriptions, provider| async move {
             subscriptions
                 .refresh_now(provider)
                 .await
                 .map(plakous::subscriptions::ForcedRefresh::status)
         })
     }
-
-    /// The provider's allowance read for the login.
-    ///
-    /// # Errors
-    /// The account is not a subscription login, or the executor failed.
-    pub fn subscription_usage(
-        &self,
-        account: &AccountRef,
-    ) -> Result<SubscriptionUsageRead, AccountError> {
-        let (provider, subscriptions) = self.selected(account)?;
-        self.block_on(async move { subscriptions.subscription_usage(provider).await })
-    }
-
-    /// Removes a named, signed-out account: its key file for an API-key
-    /// account, its store slot for a subscription.
-    ///
-    /// # Errors
-    /// The account is a default account, still signed in, or the store
-    /// refused.
-    pub fn remove(&self, account: &AccountRef) -> Result<(), RemoveError> {
-        if !account.is_named() {
-            return Err(RemoveError::DefaultAccount);
-        }
-        if account.vertical().is_api() {
-            return plakd_accounts::secrets::clear_api_key(&self.home, account.as_str())
-                .map(|_| ())
-                .map_err(|error| RemoveError::Account(AccountError::KeyStore(error.to_string())));
-        }
-        self.call(account, |subscriptions, provider| async move {
-            subscriptions.remove_signed_out_account(provider).await
-        })
-        .map_err(|error| match error {
-            AccountError::Subscription(NativeSubscriptionError::AccountSignedIn) => {
-                RemoveError::SignedIn
-            }
-            error => RemoveError::Account(error),
-        })
-    }
-
-    /// Prepares a login after the caller's exact consent: selects (creating
-    /// when named) the slot, checks the profile and replaces a newer build's
-    /// record only when asked. End the attempt with [`Self::end_login_attempt`].
-    ///
-    /// # Errors
-    /// A consent is missing or the store refused.
-    pub fn prepare_login(
-        &mut self,
-        account: &AccountRef,
-        notice_revision: &str,
-        replace_newer: bool,
-    ) -> Result<(), LoginPrepError> {
-        let provider = native_provider(account)?;
-        let notice = NativeSubscriptions::notice(provider).map_err(AccountError::Subscription)?;
-        if notice.notice_revision() != notice_revision {
-            return Err(LoginPrepError::NoticeMismatch);
-        }
-        let selected = self.call(account, |subscriptions, provider| async move {
-            subscriptions.create_account_for_login(provider).await
-        })?;
-        self.login = Some((account.clone(), selected));
-        let status = self.offline_status(account)?;
-        if !matches!(
-            status.compatibility,
-            CompatibilityStatus::Required | CompatibilityStatus::Current
-        ) {
-            return Err(LoginPrepError::Inactive);
-        }
-        if status.credential == Some(NativeAuthStatus::WrittenByNewerBuild) {
-            if !replace_newer {
-                return Err(LoginPrepError::NewerBuild);
-            }
-            self.call(account, |subscriptions, provider| async move {
-                subscriptions.replace_newer_build_state(provider).await
-            })?;
-        }
-        let revision = notice_revision.to_owned();
-        self.call(account, |subscriptions, provider| async move {
-            subscriptions.acknowledge_exact(provider, &revision).await
-        })?;
-        Ok(())
-    }
-
-    /// Starts the provider login prepared for `account`.
-    ///
-    /// # Errors
-    /// The provider or store refused.
-    pub fn begin_login(
-        &self,
-        account: &AccountRef,
-        mode: NativeLoginMode,
-    ) -> Result<PendingNativeLogin, AccountError> {
-        self.call(account, |subscriptions, provider| async move {
-            subscriptions.begin_login(provider, mode).await
-        })
-    }
-
-    /// Forgets the slot a login prepared.
-    pub fn end_login_attempt(&mut self, account: &AccountRef) {
-        if self
-            .login
-            .as_ref()
-            .is_some_and(|(selected, _)| selected == account)
-        {
-            self.login = None;
-        }
-    }
-
-    /// Completes a pasted login.
-    ///
-    /// # Errors
-    /// The provider or store refused, or the executor failed.
-    pub fn finish_pasted(
-        &self,
-        pending: PendingNativeLogin,
-        pasted: &str,
-    ) -> Result<NativeAuthStatus, AccountError> {
-        self.block_on(pending.complete_remote(pasted))?
-            .map_err(AccountError::Subscription)
-    }
-
-    /// Logs out: revokes at the provider unless `local_only` or the stored
-    /// record cannot be revoked, then retires it locally. Returns whether the
-    /// remote grant may remain, `None` when nothing was stored.
-    ///
-    /// # Errors
-    /// Nothing changed, or the outcome is unknown.
-    pub fn logout(
-        &self,
-        account: &AccountRef,
-        local_only: bool,
-    ) -> Result<Option<bool>, LogoutError> {
-        let stored = self.stored(account).map_err(LogoutError::Refused)?;
-        match stored {
-            Stored::Absent => {
-                self.retire(account)?;
-                Ok(None)
-            }
-            Stored::Unusable | Stored::Usable(_) if local_only => {
-                self.retire(account)?;
-                Ok(Some(true))
-            }
-            Stored::Unusable => {
-                self.retire(account)?;
-                Ok(Some(true))
-            }
-            Stored::Usable(CompatibilityStatus::Current) => {
-                match self.call(account, |subscriptions, provider| async move {
-                    subscriptions.revoke(provider).await
-                }) {
-                    Ok(NativeAuthStatus::Revoked | NativeAuthStatus::SignedOut) => Ok(Some(false)),
-                    Ok(_) => Err(LogoutError::OutcomeUnknown),
-                    Err(AccountError::Subscription(
-                        NativeSubscriptionError::CredentialProfileChanged
-                        | NativeSubscriptionError::CredentialWrittenByNewerBuild,
-                    )) => {
-                        self.retire(account)?;
-                        Ok(Some(true))
-                    }
-                    Err(error) => Err(effect(error)),
-                }
-            }
-            Stored::Usable(_) => Err(LogoutError::Refused(AccountError::Subscription(
-                NativeSubscriptionError::AcceptanceRequired,
-            ))),
-        }
-    }
-
-    fn retire(&self, account: &AccountRef) -> Result<(), LogoutError> {
-        let status = self
-            .call(account, |subscriptions, provider| async move {
-                subscriptions.logout_local(provider).await
-            })
-            .map_err(effect)?;
-        if matches!(
-            status,
-            NativeAuthStatus::Revoked | NativeAuthStatus::SignedOut
-        ) {
-            Ok(())
-        } else {
-            Err(LogoutError::OutcomeUnknown)
-        }
-    }
 }
 
-/// Why an account was not removed.
-#[derive(Debug, Eq, PartialEq)]
-pub enum RemoveError {
-    /// A default account is never removed.
-    DefaultAccount,
-    /// The account still holds a login.
-    SignedIn,
-    /// The store refused.
-    Account(AccountError),
+fn account_ref(account: &GatewayAccount) -> Result<AccountRef, AdminRefusal> {
+    account
+        .as_str()
+        .parse()
+        .map_err(|_| AdminRefusal::WrongAccountClass {})
+}
+
+/// Whether `account` is a service's one key account: a [`ServiceKey`] or an
+/// MCP server's bearer, with no login and no named accounts.
+fn is_service_key(account: &GatewayAccount) -> bool {
+    ServiceKey::parse(account.as_str()).is_some()
+        || plakd_accounts::secrets::is_mcp_key_account(account.as_str())
+}
+
+/// Refuses a key verb for an account whose key an environment variable
+/// overrides, or that holds no API key.
+fn key_account(account: &GatewayAccount) -> Result<(), AdminRefusal> {
+    if let Some(variable) = plakd_accounts::secrets::overriding_env_var(account.as_str()) {
+        return Err(match BoundedText::new(variable.to_owned()) {
+            Ok(variable) => AdminRefusal::EnvironmentOverride { variable },
+            Err(_) => AdminRefusal::Unavailable {},
+        });
+    }
+    if !plakd_accounts::secrets::is_api_key_account(account.as_str()) {
+        return Err(AdminRefusal::WrongAccountClass {});
+    }
+    Ok(())
 }
 
 /// An effectful call's failure: a refusal the store made before any change,
 /// or an unknown outcome.
-fn effect(error: AccountError) -> LogoutError {
+const fn effect(error: &AccountError) -> AdminRefusal {
     match error {
         AccountError::NotSubscription
         | AccountError::Subscription(
             NativeSubscriptionError::AccountBusy
             | NativeSubscriptionError::AccountSignedIn
             | NativeSubscriptionError::CredentialUnavailable,
-        ) => LogoutError::Refused(error),
-        _ => LogoutError::OutcomeUnknown,
+        ) => AdminRefusal::Unavailable {},
+        _ => AdminRefusal::OutcomeUnknown {},
     }
 }
 
-const fn subscription_provider(vertical: Vertical) -> Option<NativeProvider> {
+/// The subscription provider `vertical` logs in to, if any.
+pub(crate) const fn subscription_provider(vertical: Vertical) -> Option<NativeProvider> {
     match vertical {
         Vertical::Claude => Some(NativeProvider::Claude),
         Vertical::Codex => Some(NativeProvider::Codex),
@@ -518,6 +993,204 @@ const fn subscription_provider(vertical: Vertical) -> Option<NativeProvider> {
     }
 }
 
-pub(crate) fn native_provider(account: &AccountRef) -> Result<NativeProvider, AccountError> {
-    subscription_provider(account.vertical()).ok_or(AccountError::NotSubscription)
+/// `None` is a record this build refuses as another profile's.
+const fn credential_status(state: Option<NativeAuthStatus>) -> CredentialStatus {
+    match state {
+        None => CredentialStatus::ProfileChanged,
+        Some(NativeAuthStatus::SignedOut) => CredentialStatus::SignedOut,
+        Some(NativeAuthStatus::Ready) => CredentialStatus::Ready,
+        Some(NativeAuthStatus::RefreshRequired) => CredentialStatus::RefreshRequired,
+        Some(NativeAuthStatus::Refreshing) => CredentialStatus::Refreshing,
+        Some(NativeAuthStatus::Quarantined) => CredentialStatus::Quarantined,
+        Some(NativeAuthStatus::WrittenByNewerBuild) => CredentialStatus::WrittenByNewerBuild,
+        Some(NativeAuthStatus::Revoked) => CredentialStatus::Revoked,
+        Some(_) => CredentialStatus::LoginRequired,
+    }
+}
+
+fn key_facts(account: &str, home: &AccountHome) -> Result<KeyFacts, GatewayRefusal> {
+    use plakd_accounts::secrets::{self, KeySource as HomeKeySource};
+    let status = secrets::key_status(home, account).map_err(|_| GatewayRefusal::Internal {})?;
+    let source = match status.source {
+        HomeKeySource::Env => KeySource::Environment,
+        HomeKeySource::File => KeySource::File,
+        HomeKeySource::Missing => KeySource::Missing,
+    };
+    Ok(KeyFacts {
+        source,
+        fingerprint: status
+            .fingerprint
+            .and_then(|text| BoundedText::new(text).ok()),
+        env_var: status
+            .env_var
+            .and_then(|text| BoundedText::new(text.to_owned()).ok()),
+    })
+}
+
+fn changed(account: GatewayAccount, remote_grant_may_remain: Option<bool>) -> AdminResponse {
+    AdminResponse::Changed {
+        account,
+        remote_grant_may_remain,
+    }
+}
+
+fn refused(refusal: AdminRefusal) -> AdminResponse {
+    AdminResponse::Refused { refusal }
+}
+
+fn progress(attempt: UuidText, phase: LoginPhase) -> AdminResponse {
+    AdminResponse::Progress {
+        attempt,
+        phase,
+        warning: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl GatewayAccounts {
+        /// Starts a paste login `owner` holds for `account`, with no
+        /// provider exchange behind it.
+        pub(crate) fn seed_login(&mut self, owner: Principal, account: GatewayAccount) -> UuidText {
+            self.attempts
+                .begin(owner, account, LoginMethod::Paste, None, None)
+                .unwrap()
+        }
+    }
+
+    fn account(text: &str) -> GatewayAccount {
+        GatewayAccount::new(text.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn cancelling_a_settled_device_login_returns_its_result() {
+        let (_dir, home) = crate::tests::home();
+        let mut accounts = crate::tests::open_accounts(&home);
+        let (send, result) = oneshot::channel();
+        let task = accounts
+            .executor
+            .block_on(async { tokio::spawn(std::future::pending::<()>()).abort_handle() })
+            .unwrap();
+        let attempt = accounts
+            .attempts
+            .begin(
+                Principal::LocalAdmin,
+                account("codex"),
+                LoginMethod::DeviceCode,
+                None,
+                Some(DeviceLogin { result, task }),
+            )
+            .unwrap();
+        send.send(Ok(NativeAuthStatus::Ready)).unwrap();
+        assert_eq!(
+            accounts.login_cancel(&Principal::LocalAdmin, &attempt),
+            progress(attempt, LoginPhase::Succeeded)
+        );
+    }
+
+    /// An empty slot has no account to keep: a remote login into it is not
+    /// held to one.
+    #[test]
+    fn an_empty_slot_is_not_signed_in() {
+        let (_dir, home) = crate::tests::home();
+        let accounts = crate::tests::open_accounts(&home);
+        assert!(!accounts.signed_in(&"claude".parse().unwrap()));
+    }
+
+    /// A default account is never removed, and a removal reaches the admin
+    /// caller as its typed refusal rather than a matched message.
+    #[test]
+    fn removing_a_default_account_is_refused_as_such() {
+        let (_dir, home) = crate::tests::home();
+        let accounts = crate::tests::open_accounts(&home);
+        for name in ["claude", "openai", "amp"] {
+            assert_eq!(
+                accounts.remove(&account(name)),
+                refused(AdminRefusal::DefaultNotRemovable {})
+            );
+        }
+    }
+
+    /// A login started with another notice revision is refused before any
+    /// store or provider call, and an owner's paste login is polled then
+    /// cancelled.
+    #[test]
+    fn a_stale_notice_is_refused_and_an_attempt_answers_only_its_owner() {
+        let (_dir, home) = crate::tests::home();
+        let mut accounts = crate::tests::open_accounts(&home);
+        let owner = Principal::LocalAdmin;
+        assert_eq!(
+            accounts.login_start(&owner, account("claude"), "stale", false),
+            refused(AdminRefusal::NoticeMismatch {})
+        );
+        let attempt = accounts.seed_login(owner.clone(), account("claude"));
+        let other = Principal::Caller(
+            plakous::gateway::protocol::scope::CallerId::new("other".to_owned()).unwrap(),
+        );
+        assert_eq!(
+            accounts.login_poll(&other, &attempt),
+            refused(AdminRefusal::AttemptUnknown {})
+        );
+        assert_eq!(
+            accounts.login_poll(&owner, &attempt),
+            progress(attempt.clone(), LoginPhase::AwaitingInput)
+        );
+        assert_eq!(
+            accounts.login_start(&owner, account("claude"), "stale", false),
+            refused(AdminRefusal::AttemptLimit {})
+        );
+        assert_eq!(
+            accounts.login_cancel(&owner, &attempt),
+            progress(attempt.clone(), LoginPhase::Cancelled)
+        );
+        assert_eq!(
+            accounts.login_cancel(&owner, &attempt),
+            refused(AdminRefusal::AttemptUnknown {})
+        );
+    }
+
+    /// The Amp token is one more listed account, signed out until a key is
+    /// set and ready after, with the model routes' accounts unchanged.
+    #[test]
+    fn the_amp_token_is_listed_after_the_model_routes() {
+        let (_dir, home) = crate::tests::home();
+        let mut accounts = crate::tests::open_accounts(&home);
+        let amp = account("amp");
+        let listed = accounts.accounts().unwrap();
+        let models = accounts.model_accounts().unwrap();
+        assert_eq!(listed.len(), models.len() + 1);
+        assert!(
+            models
+                .iter()
+                .zip(&listed)
+                .all(|(model, listed)| listed.as_str() == model.to_string())
+        );
+        assert_eq!(listed.last(), Some(&amp));
+        assert_eq!(
+            accounts.facts_for(&amp).unwrap().credential.status,
+            CredentialStatus::SignedOut
+        );
+        assert_eq!(
+            accounts
+                .facts_for(&account("openai"))
+                .unwrap()
+                .credential
+                .status,
+            CredentialStatus::SignedOut
+        );
+        assert_eq!(
+            accounts.key_set(&amp, "sgamp_user_synthetic"),
+            changed(amp.clone(), None)
+        );
+        let facts = accounts.facts_for(&amp).unwrap();
+        assert_eq!(facts.credential.status, CredentialStatus::Ready);
+        assert!(facts.key.is_some());
+        assert_eq!(accounts.key_clear(&amp), changed(amp.clone(), None));
+        assert!(matches!(
+            accounts.key_set(&account("amp/work"), "x"),
+            AdminResponse::Refused { .. }
+        ));
+    }
 }
