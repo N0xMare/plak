@@ -276,6 +276,18 @@ async fn a_restore_after_an_awaited_job_read_keeps_a_live_job_on_the_runner() ->
             4096,
         )
         .await?;
+    // The job printed before the earlier process went away. A poll does not
+    // wait, so the reopened owner's poll must return exactly this; the wait
+    // reads the runner's own session, never the restored path under test.
+    let mut printed = runner.sessions.session_changes(job)?;
+    while runner
+        .sessions
+        .poll_from(job, JoinedProcessOutputCursor::new(0), 64, 8)?
+        .records()
+        .is_empty()
+    {
+        printed.changed().await?;
+    }
     earlier.promote_async(job).await?;
     let rows = earlier.jobs();
     assert_eq!(rows.len(), 1);
