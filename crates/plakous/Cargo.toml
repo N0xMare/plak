@@ -99,7 +99,7 @@ openrouter = ["plakous-providers/openrouter", "dep:futures-util"]
 # targets bundled SQLite, file-backed or `:memory:`; on wasm32 a backend needs
 # `sessions-wasm-sql`.
 store = [
-    "dep:nix", "dep:sysctl", "rustix/process", "rustix/system",
+    "dep:nix", "rustix/process", "rustix/system",
     "dep:libsqlite3-sys", "dep:rusqlite", "dep:tracing",
 ]
 # Former name of the native SQLite store, which `store` now includes.
@@ -152,9 +152,6 @@ rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["time", "process"], optional = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-sysctl = { version = "=0.7.1", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 plakous-providers = { workspace = true, features = ["hosted-retrieval"] }
