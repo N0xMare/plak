@@ -41,6 +41,10 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:p
 # Settled and parked lines release their activation and survive eviction.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:hibernation"
+# A line whose admission fails after advancing its generation, from its
+# constructor and from a call after a release, admits again and serves.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:failed_admission"
 # MCP over a service binding and Code Mode cells suspended to SQLite; the
 # retired `code_mode` switch offers a new line nothing.
 rm -rf "$line/durable" && mkdir "$line/durable"
@@ -99,6 +103,10 @@ keys=$(workerd test "$runner/keys.capnp" "config:keys:keys" 2>&1 | sed -n 's/^RU
 "${PLAK_WASM_NODE:-node}" "$runner/runner-config.mjs" "$runner/vcs.capnp" "$keys"
 "${PLAK_WASM_NODE:-node}" "$runner/runner-config.mjs" "$runner/delete.capnp" "$keys"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:runner"
+# A runner call's record is committed before the runner sees its request:
+# the runner resets the line on receipt and the successor holds the record.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:durable_send"
 # image_gen's 3 MB PNG written through the real relay, also across a reset after it was sent.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:images"

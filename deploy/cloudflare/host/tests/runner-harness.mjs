@@ -447,6 +447,12 @@ export class FakeRunner extends DurableObject {
         state.journal.set(key, { digest, payload, state: "answered", instance, requestId: id, requests: 1, acked: false,
             verb: operation.verb });
         if (state.mode.delete("drop_after_accept")) return this.#drop(conn);
+        if (state.resetOnAccept !== undefined && klass.class === "effect_call") {
+            const line = state.resetOnAccept;
+            state.resetOnAccept = undefined;
+            return void this.#resetLine(conn, line, { call: klass.call_id, attempt: klass.attempt_id,
+                verb: operation.verb }, key);
+        }
         // `slow_stop` answers the next stop after a real runner's kill grace.
         if (STOPS.has(operation.verb) && state.mode.delete("slow_stop")) {
             setTimeout(() => this.#send(conn, { kind: "result", request_id: id, payload }), 3_000);
@@ -611,6 +617,29 @@ export class FakeRunner extends DurableObject {
         this.#state.mode.add(mode);
     }
 
+    /**
+     * The next effect call runs and is retained, then, unanswered, resets
+     * the Line object `line` that sent it, as a host crash right after the
+     * request left it. The successor's record of the call is reported.
+     */
+    resetOnAccept(line) {
+        this.#state.resetOnAccept = line;
+    }
+
+    async #resetLine(conn, line, call, key) {
+        const reset = { call, key };
+        (this.#state.resets ??= []).push(reset);
+        try {
+            await this.env.LINE.getByName(line).testEvict();
+        } catch { /* The reset breaks this call. */ }
+        try {
+            reset.kept = await this.env.LINE.getByName(line).testRunnerEffect(call);
+        } catch (error) {
+            reset.error = String(error);
+        }
+        this.#drop(conn);
+    }
+
     report() {
         const state = this.#state;
         return { reads: state.reads, executions: state.executions, binds: state.binds, transfers: state.transfers,
@@ -618,7 +647,7 @@ export class FakeRunner extends DurableObject {
             lines: this.lines(),
             dropped: state.dropped ?? 0,
             directories: state.directories, sources: state.sources, fenced: state.fenced, controls: state.controls,
-            acks: state.acks, terminals: state.terminals,
+            acks: state.acks, terminals: state.terminals, resets: state.resets ?? [],
             // A large file is reported by its size; `file` reads it.
             files: Object.fromEntries([...state.files].map(([path, bytes]) => [path,
                 bytes.length > 65_536 ? bytes.length + " bytes" : decoder.decode(bytes)])),
@@ -1049,6 +1078,50 @@ export const runner = {
         check(state.runner.calls.every(call => call.answered || call.call === undefined), "journal settled", state.runner);
         console.log("runner link passed: " + JSON.stringify({ executions: report.executions.length,
             binds: report.binds.length, transfers: report.transfers.length, closed: report.closed }));
+    },
+};
+
+// A runner call's record is committed before its request leaves the Line:
+// the fake runner, on receiving the request, resets the Line that sent it
+// and reads the call's record in the successor instead of answering. The
+// record is there, unanswered, so the successor looks the call up and never
+// runs it again. Under workerd the reset is in-process: this proves the ordering
+// against an object reset, not against a process crash or power loss.
+export const durable_send = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const operation = "tree:t1:durable:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        const tree = env.TREE.getByName("tree:t1");
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const stub = () => env.LINE.getByName(key);
+        const state = async () => {
+            try { return (await stub().testState()).state; } catch { return {}; }
+        };
+        const executions = async command => (await fake.report()).executions.filter(run => run === command).length;
+
+        await fake.start();
+        check(applied(await tree.send(key, "create", {}, create(id, operation)))?.line === id, "create");
+        await waitFor("created", async () => (await state()).created);
+
+        await fake.resetOnAccept(key);
+        const command = "durable-cmd";
+        check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, bash("echo durable"))))
+            === "accepted", command);
+        await waitFor("terminal " + command, async () => terminals(await tree.facts(), command).length > 0, 60_000);
+        await waitFor("settled " + command, async () => (await state()).turn === null);
+
+        const report = await fake.report();
+        const [reset] = report.resets;
+        check(report.resets.length === 1 && reset.call.verb === "process.start", "the call reset its line", report.resets);
+        check(reset.kept !== null && reset.kept !== undefined && reset.error === undefined,
+            "the line's record of the call was committed before the runner saw it", reset);
+        check(reset.kept.runner === "fake-runner-instance" && reset.kept.answered === 0,
+            "the record names this runner and has no answer yet", reset);
+        check(await executions("echo durable") === 1, "the call ran once across the reset", report.executions);
+        check(terminals(await tree.facts(), command).length === 1, "one terminal for " + command);
+        console.log("runner durable send passed: " + JSON.stringify(reset));
     },
 };
 

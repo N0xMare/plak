@@ -9,10 +9,76 @@ import wasm from "./plakd_cloudflare_bg.wasm";
 import { Line, lineHooks } from "./worker.mjs";
 import { SharedCatalogs } from "./src/home.mjs";
 
+// Lines whose next constructed object fails its admission once, by name.
+const failingAdmissions = new Set();
+
+/**
+ * Fails, once, the first SQL statement on `storage` after a transaction
+ * changed the object's admitted generation: the admission throws midway,
+ * past its generation advance and before its session store opens, as a
+ * storage fault during startup leaves it. Returns the committed generation
+ * it starts from, null before the first admission.
+ */
+function failAdmission(storage) {
+    const { sql } = storage;
+    const exec = sql.exec;
+    const transactionSync = storage.transactionSync;
+    // The generation is a big-endian u64 blob.
+    const generation = () => {
+        try {
+            const { hex } = exec.call(sql, "SELECT hex(generation) AS hex FROM cloud_admission").one();
+            return BigInt("0x" + hex);
+        } catch {
+            return null;
+        }
+    };
+    const before = generation();
+    let advanced = false;
+    storage.transactionSync = (...args) => {
+        const result = transactionSync.apply(storage, args);
+        advanced ||= generation() !== before;
+        return result;
+    };
+    sql.exec = (...args) => {
+        if (!advanced) return exec.apply(sql, args);
+        delete sql.exec;
+        delete storage.transactionSync;
+        throw new Error("line test admission fault");
+    };
+    return before;
+}
+
 // The harness-only Line: resets at armed cuts and exposes committed state.
 export class TestLine extends Line {
     #cuts = new Set();
     #warmMs;
+
+    constructor(ctx, env) {
+        // Armed before the base constructor starts this object's admission.
+        if (failingAdmissions.delete(ctx.id.name)) failAdmission(ctx.storage);
+        super(ctx, env);
+    }
+
+    /**
+     * Fails this object's next admission once and returns the committed
+     * generation it starts from; null, arming nothing, while the object
+     * holds an activation.
+     */
+    testFailAdmission() {
+        if (this[lineHooks.held]() !== undefined) return null;
+        return failAdmission(this.ctx.storage);
+    }
+
+    /** One runner call's journal row in this object's SQLite, read past the Wasm, or null. */
+    testRunnerEffect({ call, attempt, verb }) {
+        try {
+            return this.ctx.storage.sql.exec(`SELECT runner, answer IS NOT NULL AS answered, consumed, acked
+                FROM line_runner_effect WHERE call=? AND attempt=? AND verb=?`, call, attempt, verb)
+                .toArray()[0] ?? null;
+        } catch {
+            return null;
+        }
+    }
 
     testCut(name) {
         this.#cuts.add(name);
@@ -886,6 +952,74 @@ export const hibernation = {
         check(all.length === 3, "one terminal per admitted turn", all.length);
         console.log("line hibernation passed: " + JSON.stringify({ dispatches: final.dispatches, configured: setup,
             generation: String(generation((await stub().testState()).hostInstance)) }));
+    },
+};
+
+// An admission that throws after advancing its generation leaves no object
+// behind that later calls reach: the next call admits again from committed
+// state and serves. Both admissions are covered: a new object's,
+// from the constructor, and a released activation's, from a call on the
+// same object.
+export const failed_admission = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const operation = "tree:t1:failed-admission:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        const tree = env.TREE.getByName(TREE);
+        const stub = () => env.LINE.getByName(key);
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const state = async () => (await stub().testState()).state;
+        const evict = async () => {
+            try { await stub().testEvict(); } catch { /* The eviction breaks this call. */ }
+        };
+        // Without `settle`, nothing calls the line after its terminal: a read
+        // admits an activation without a session, which is never released.
+        const turn = async (command, settle = true) => {
+            check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, command)))
+                === "accepted", command);
+            const terminal = await waitFor("terminal " + command,
+                async () => terminals(await tree.facts(), command)[0], 30_000);
+            check(JSON.stringify(terminal.outcome).includes("complet"), command + " completed", terminal);
+            if (settle) await waitFor("settled " + command, async () => (await state()).turn === null);
+        };
+        // The call that runs the armed admission fails, and the next call
+        // admits a newer generation from committed state.
+        const failsThenAdmits = async (path, generation) => {
+            const failure = await stub().admission().then(admission => ({ admission }), error => ({ error }));
+            check(failure.error !== undefined, path + ": the failed admission fails its call", failure);
+            const admission = await stub().admission().catch(error => ({ kind: "failed", error: String(error) }));
+            check(admission.kind === "admitted" && admission.generation > generation,
+                path + ": the next call admits a newer generation",
+                { admission: { ...admission, generation: String(admission.generation ?? "") },
+                    before: String(generation) });
+            return { error: String(failure.error), generations: String(admission.generation - generation) };
+        };
+
+        check(applied(await tree.send(key, "create", {}, create(id, operation)))?.line === id, "create");
+        await waitFor("created", async () => (await state()).created);
+        await turn("cmd-before");
+
+        // A new object, as after an eviction: its constructor's admission fails.
+        const evicted = (await stub().admission()).generation;
+        await evict();
+        failingAdmissions.add(key);
+        const constructed = await failsThenAdmits("constructor", evicted);
+        await turn("cmd-after-constructor", false);
+
+        // The same object, its activation released once the turn settled:
+        // the call's admission fails.
+        const released = await waitFor("released and armed", async () => await stub().testFailAdmission());
+        const call = await failsThenAdmits("call", released);
+        await turn("cmd-after-call");
+
+        const final = await counts();
+        check(final.dispatches === 3 && final.prompts.at(-1) === "cmd-after-call",
+            "one dispatch per turn across the failed admissions", final);
+        const all = factsOf(await tree.facts()).filter(fact => fact.turn_terminal);
+        check(all.length === 3, "one terminal per admitted turn", all.length);
+        console.log("line failed admission passed: " + JSON.stringify({ constructed, call }));
     },
 };
 
