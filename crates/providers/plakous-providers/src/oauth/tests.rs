@@ -1,0 +1,625 @@
+use super::*;
+use crate::auth::custody::{
+    CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, IdentityDigest, RefreshRequest,
+};
+use crate::auth::{
+    CredentialGeneration, CredentialRecord, CredentialSlotId, CredentialStatus,
+    PrivateCredentialStore, SubscriptionIntegrationProfileId,
+};
+use crate::test_http::{TestEndpoint, read_request, test_endpoint};
+use crate::transport::{Client, Origin};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc};
+use tempfile::TempDir;
+use tokio::io::AsyncWriteExt as _;
+
+const KINDS: [&str; 3] = ["codex", "grok", "claude"];
+const ROTATED: &str = r#"{"access_token":"second","refresh_token":"rotated","expires_in":3600,"scope":"user:inference"}"#;
+
+// Frozen native_auth payloads, with synthetic values. Keep field order and
+// scope order independent of the provider tables under test.
+fn fixture(kind: &str) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        "codex" => (
+            "openai.codex.compat.2026-07-31.r1",
+            "account",
+            concat!(
+                r#"{"access_token":"first","refresh_token":"initial","id_token":"synthetic","subject":"subject","account_id":"account","#,
+                r#""scopes":["api.connectors.invoke","api.connectors.read","email","offline_access","openid","profile"],"#,
+                r#""access_expires_at":1,"selection_epoch":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#
+            ),
+        ),
+        "grok" => (
+            "xai.grok.compat.2026-07-31.r1",
+            "subject",
+            concat!(
+                r#"{"version":3,"issuer":"https://auth.x.ai","client_id":"b1a00492-073a-47ea-816f-4c329264a828","subject":"subject","#,
+                r#""scope":"openid profile email offline_access grok-cli:access api:access","access_token":"first","refresh_token":"initial","#,
+                r#""expires_at":1,"selection_epoch":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}"#
+            ),
+        ),
+        "claude" => (
+            "anthropic.claude.oauth.compat.2026-09-22.r2",
+            "grant-original",
+            concat!(
+                r#"{"account_uuid":"abcde123-1234-4321-9532-abcdef123456","version":3,"client_id":"9d1c250a-e61b-44d9-88ed-5944d1962f5e","#,
+                r#""scope":"user:profile user:inference","access_token":"first","refresh_token":"initial","expires_at":1,"grant_binding":"grant-original"}"#
+            ),
+        ),
+        _ => unreachable!(),
+    }
+}
+
+fn store(dir: &Path, kind: &str) -> PrivateCredentialStore {
+    PrivateCredentialStore::open_slot(
+        dir.join("credential.json"),
+        SubscriptionIntegrationProfileId::new(fixture(kind).0).unwrap(),
+        CredentialSlotId::new("primary").unwrap(),
+    )
+    .unwrap()
+}
+
+fn seed(kind: &str) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let store = store(dir.path(), kind);
+    let (_, account, payload) = fixture(kind);
+    let record = CredentialRecord::new(
+        store.profile_id().clone(),
+        AccountBinding::new(account).unwrap(),
+        CredentialGeneration::new(7).unwrap(),
+        CredentialStatus::Ready,
+        SecretBytes::new(payload.as_bytes().to_vec()),
+    )
+    .unwrap();
+    store.initialize_selected(&record).unwrap();
+    dir
+}
+
+fn open(dir: &Path, kind: &str, client: Client, origin: Origin) -> (OAuthCore, CustodySlot) {
+    let slot = CustodySlot::new(kind).unwrap();
+    let mut core = OAuthCore::new(slot.clone(), store(dir, kind), client).unwrap();
+    core.http.origin = Some(origin);
+    (core, slot)
+}
+
+async fn local(dir: &Path, kind: &str) -> (OAuthCore, CustodySlot, TestEndpoint) {
+    let endpoint = test_endpoint().await.unwrap();
+    let (core, slot) = open(
+        dir,
+        kind,
+        endpoint.client.clone(),
+        Origin::parse(&endpoint.origin).unwrap(),
+    );
+    (core, slot, endpoint)
+}
+
+async fn serve(endpoint: &TestEndpoint, path: &str, body: &str) {
+    let (socket, _) = endpoint.listener.accept().await.unwrap();
+    let mut tls = endpoint.acceptor.accept(socket).await.unwrap();
+    let request = read_request(&mut tls).await.unwrap();
+    assert!(request.starts_with(path.as_bytes()));
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tls.write_all(response.as_bytes()).await.unwrap();
+    tls.shutdown().await.unwrap();
+}
+
+async fn rotate(endpoint: &TestEndpoint, kind: &str) {
+    let path = match kind {
+        "codex" => "POST /oauth/token ",
+        "grok" => "POST /oauth2/token ",
+        _ => "POST /v1/oauth/token ",
+    };
+    serve(endpoint, path, ROTATED).await;
+    if kind == "codex" {
+        serve(
+            endpoint,
+            "GET /api/accounts/oauth/userinfo ",
+            r#"{"sub":"subject"}"#,
+        )
+        .await;
+    }
+}
+
+#[cfg(all(
+    feature = "openai-native-auth",
+    feature = "xai-native-auth",
+    feature = "anthropic-native-auth"
+))]
+async fn check_native(dir: &Path, kind: &str) {
+    let path = dir.join("credential.json");
+    let slot = CredentialSlotId::new("primary").unwrap();
+    let state = match kind {
+        "codex" => crate::openai::CodexSubscriptionLocalAdmin::open(path, slot)
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap(),
+        "grok" => crate::xai::XaiOfflineSelectedSlot::open_explicit(path, slot)
+            .unwrap()
+            .status()
+            .unwrap(),
+        _ => crate::anthropic::ClaudeOfflineSelectedSlot::open_explicit(path, slot)
+            .unwrap()
+            .status()
+            .unwrap(),
+    };
+    assert_eq!(state, crate::auth::OfflineCredentialLifecycle::Ready);
+}
+
+#[tokio::test]
+async fn native_credential_json_reopens_without_login_or_rewrite() {
+    for kind in KINDS {
+        let dir = seed(kind);
+        let path = dir.path().join("credential.json");
+        let before = fs::read(&path).unwrap();
+        #[cfg(all(
+            feature = "openai-native-auth",
+            feature = "xai-native-auth",
+            feature = "anthropic-native-auth"
+        ))]
+        check_native(dir.path(), kind).await;
+        let (core, slot, _) = local(dir.path(), kind).await;
+        let table = core.provider();
+        let payload = fixture(kind).2.as_bytes();
+        let (tokens, identity) = table.decode_payload(payload).unwrap();
+        assert!(table.encode_payload(&tokens, &identity).expose_secret() == payload);
+        let custodian = OAuthCustodian::new(Arc::new(core));
+        let facts = custodian.facts(&slot).await.unwrap();
+        assert_eq!(facts.status, CustodyStatus::Ready);
+        let fence = facts.expected_fence().unwrap();
+        assert_eq!(fence.generation.get(), 7);
+        let mut fields = custodian.fields(&slot, &fence).await.unwrap();
+        assert!(fields.take_hold().is_some());
+        assert!(fields.take("authorization").unwrap().into_header_bytes() == b"Bearer first");
+        match kind {
+            "codex" => assert!(
+                fields
+                    .take("chatgpt-account-id")
+                    .unwrap()
+                    .into_header_bytes()
+                    == b"account"
+            ),
+            "grok" => assert!(fields.take("x-userid").unwrap().into_header_bytes() == b"subject"),
+            _ => assert!(facts.wire_identity.contains_key("claude_account_uuid")),
+        }
+        assert!(fields.is_empty());
+        assert!(fs::read(path).unwrap() == before);
+    }
+}
+
+#[tokio::test]
+async fn refresh_once_and_revoke_only_the_exact_generation() {
+    for kind in KINDS {
+        let dir = seed(kind);
+        let (core, slot, endpoint) = local(dir.path(), kind).await;
+        let before = core.facts(&slot).await.unwrap();
+        let rejected = before.expected_fence().unwrap();
+        let wrong = RefreshRequest::AfterRejection {
+            rejected,
+            selection_epoch_digest: Some(IdentityDigest::from_bytes([0; 32])),
+        };
+        assert_eq!(
+            core.refresh(&slot, wrong).await.unwrap().expected_fence(),
+            Some(rejected)
+        );
+        let request = RefreshRequest::AfterRejection {
+            rejected,
+            selection_epoch_digest: before.selection_epoch_digest,
+        };
+        let (one, two, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                core.refresh(&slot, request),
+                core.refresh(&slot, RefreshRequest::IfDue { expected: rejected }),
+                rotate(&endpoint, kind)
+            )
+        })
+        .await
+        .unwrap();
+        let after = one.unwrap();
+        let current = after.expected_fence().unwrap();
+        assert_eq!(current.generation.get(), 9);
+        assert_eq!(current.account_binding, rejected.account_binding);
+        assert_eq!(two.unwrap().expected_fence(), Some(current));
+        assert_eq!(after.selection_epoch_digest, before.selection_epoch_digest);
+        assert_eq!(
+            core.refresh(&slot, request).await.unwrap().expected_fence(),
+            Some(current)
+        );
+        assert!(matches!(
+            core.fields(&slot, &rejected).await,
+            Err(CustodyError::FenceMoved { .. })
+        ));
+        assert!(matches!(
+            core.revoke(&slot, &rejected).await,
+            Err(CustodyError::FenceMoved { .. })
+        ));
+        let (revoked, ()) = tokio::join!(core.revoke(&slot, &current), async {
+            match kind {
+                "codex" => serve(&endpoint, "POST /oauth/revoke ", "{}").await,
+                "grok" => serve(&endpoint, "POST /oauth2/revoke ", "{}").await,
+                _ => (),
+            }
+        });
+        assert_eq!(revoked.unwrap().status, CustodyStatus::Revoked);
+        assert!(core.fields(&slot, &current).await.is_err());
+    }
+}
+
+// Once a child reaches this barrier the parent kills it without unwinding
+// (in particular, without dropping its live claim or closing an HTTP body).
+async fn barrier(dir: &Path) {
+    fs::write(dir.join("boundary"), []).unwrap();
+    tokio::time::sleep(Duration::from_secs(15)).await;
+}
+
+#[tokio::test]
+async fn ladder_child() {
+    let Ok(path) = std::env::var("PLAK_OAUTH_TEST_DIR") else {
+        return;
+    };
+    let kind = std::env::var("PLAK_OAUTH_TEST_KIND").unwrap();
+    let dir = Path::new(&path);
+    let (core, slot, endpoint) = local(dir, &kind).await;
+    let refresh = core.refresh(&slot, RefreshRequest::Operator);
+    match std::env::var("PLAK_OAUTH_TEST_CUT").unwrap().as_str() {
+        "claimed" => {
+            let store = store(dir, &kind);
+            let _claim = store
+                .begin_refresh(&store.load().unwrap().unwrap())
+                .unwrap();
+            barrier(dir).await;
+        }
+        "sent" => {
+            let peer = async {
+                let (socket, _) = endpoint.listener.accept().await.unwrap();
+                let mut tls = endpoint.acceptor.accept(socket).await.unwrap();
+                assert!(read_request(&mut tls).await.unwrap().starts_with(b"POST "));
+                barrier(dir).await;
+            };
+            let _ = tokio::join!(refresh, peer);
+        }
+        "restored" => {
+            drop(endpoint);
+            assert!(refresh.await.is_err());
+            barrier(dir).await;
+        }
+        "committed" => {
+            let (facts, ()) = tokio::join!(refresh, rotate(&endpoint, &kind));
+            assert_eq!(facts.unwrap().status, CustodyStatus::Ready);
+            barrier(dir).await;
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn killed_refresh_never_replays_the_observed_generation() {
+    for kind in KINDS {
+        for cut in ["claimed", "sent", "restored", "committed"] {
+            let dir = seed(kind);
+            let (old, slot, _) = local(dir.path(), kind).await;
+            let before = old.facts(&slot).await.unwrap();
+            let rejected = before.expected_fence().unwrap();
+            drop(old);
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "oauth::tests::ladder_child"])
+                .env("PLAK_OAUTH_TEST_DIR", dir.path())
+                .env("PLAK_OAUTH_TEST_KIND", kind)
+                .env("PLAK_OAUTH_TEST_CUT", cut)
+                .spawn()
+                .unwrap();
+            let barrier = dir.path().join("boundary");
+            let wait = tokio::time::timeout(Duration::from_secs(10), async {
+                while !barrier.exists() {
+                    assert!(child.try_wait().unwrap().is_none(), "{kind} {cut}");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            child.kill().unwrap();
+            assert!(!child.wait().unwrap().success());
+            wait.unwrap();
+            let (core, slot, endpoint) = local(dir.path(), kind).await;
+            let request = RefreshRequest::AfterRejection {
+                rejected,
+                selection_epoch_digest: before.selection_epoch_digest,
+            };
+            let facts = tokio::time::timeout(Duration::from_secs(2), core.refresh(&slot, request))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(core.fields(&slot, &rejected).await.is_err());
+            if matches!(cut, "claimed" | "sent") {
+                assert_eq!(facts.status, CustodyStatus::Quarantined);
+                assert_eq!(facts.generation.unwrap().get(), 8);
+                assert_eq!(
+                    store(dir.path(), kind).status().unwrap(),
+                    Some(CredentialStatus::RefreshOutcomeUnknown)
+                );
+            } else {
+                assert_eq!(facts.status, CustodyStatus::Ready);
+                assert_eq!(facts.generation.unwrap().get(), 9);
+                let lease = store(dir.path(), kind).try_current_ready().unwrap();
+                let bytes = lease.payload().expose_secret();
+                if cut == "restored" {
+                    assert!(bytes == fixture(kind).2.as_bytes());
+                } else {
+                    let (tokens, _) = core.provider().decode_payload(bytes).unwrap();
+                    assert_eq!(tokens.refresh(), "rotated");
+                    assert_eq!(tokens.access_token.expose_secret(), "second");
+                }
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), endpoint.listener.accept())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn paste_correlates_every_present_state_and_rejects_malformed_escapes() {
+    use pkce::parse_claude_oauth_authorization_input as parse;
+    for input in [
+        "abcdefghijklmnop",
+        "abcdefghijklmnop#match",
+        "code=abcdefghijklmnop&state=m%61tch",
+    ] {
+        assert_eq!(
+            parse(input, "match").unwrap().expose_secret(),
+            "abcdefghijklmnop"
+        );
+    }
+    for input in [
+        "abcdefghijklmnop#other",
+        "code=a&state=other",
+        "code=a&state=match&state=match",
+        "code=a&code=b",
+        "code=%zz",
+        "code=%0a",
+        "https://example.invalid/?code=a&state=match",
+    ] {
+        assert!(parse(input, "match").is_none());
+    }
+}
+
+#[tokio::test]
+async fn claude_legacy_uuid_is_resolved_once_under_the_same_grant() {
+    let dir = seed("claude");
+    let store = store(dir.path(), "claude");
+    let mut legacy: serde_json::Value = serde_json::from_str(fixture("claude").2).unwrap();
+    legacy.as_object_mut().unwrap().remove("account_uuid");
+    legacy["expires_at"] = serde_json::json!(4_000_000_000_u64);
+    let original = store.load().unwrap().unwrap();
+    let record = CredentialRecord::new(
+        store.profile_id().clone(),
+        original.account_binding().clone(),
+        original.generation().next().unwrap(),
+        CredentialStatus::Ready,
+        encode(&legacy),
+    )
+    .unwrap();
+    store.replace(original.generation(), &record).unwrap();
+    let (core, slot, endpoint) = local(dir.path(), "claude").await;
+    let (facts, ()) = tokio::join!(
+        core.facts(&slot),
+        serve(
+            &endpoint,
+            "GET /api/oauth/profile ",
+            r#"{"account":{"uuid":"abcde123-1234-4321-9532-abcdef123456"}}"#
+        )
+    );
+    let expected = facts.unwrap().expected_fence().unwrap();
+    assert_eq!(expected.generation.get(), 9);
+    drop(endpoint);
+    assert_eq!(
+        core.facts(&slot).await.unwrap().expected_fence(),
+        Some(expected)
+    );
+    assert_eq!(
+        store.load().unwrap().unwrap().account_binding(),
+        original.account_binding()
+    );
+}
+
+#[tokio::test]
+async fn catalog_receipt_renews_only_for_the_same_row_and_selection() {
+    use catalog::Catalog;
+    for (kind, model, body, projected) in [
+        (
+            "grok",
+            "grok-4.6",
+            r#"{"data":[{"id":"grok-4.6","contextWindow":100001}]}"#,
+            100_001,
+        ),
+        (
+            "codex",
+            "example",
+            r#"{"models":[{"slug":"example","visibility":"list","shell_type":"local","supported_reasoning_levels":[{"effort":"high"}],"context_window":100001,"priority":1}]}"#,
+            95_000,
+        ),
+    ] {
+        let dir = seed(kind);
+        let (core, slot, _) = local(dir.path(), kind).await;
+        let mut facts = core.facts(&slot).await.unwrap();
+        let catalog = Catalog::decode(body.as_bytes(), &facts, 100).unwrap();
+        let receipt = catalog.admit(model, 100).unwrap();
+        assert_eq!(receipt.row().window.projected, projected);
+        assert!(receipt.current(&facts, 21_699));
+        assert!(!receipt.current(&facts, 21_700));
+        facts.generation = Some(CredentialGeneration::new(9).unwrap());
+        assert!(!receipt.current(&facts, 101));
+        let next = Catalog::decode(body.as_bytes(), &facts, 101).unwrap();
+        assert!(receipt.renew(&next, 101).unwrap().current(&facts, 101));
+        let changed =
+            Catalog::decode(body.replace("100001", "90000").as_bytes(), &facts, 101).unwrap();
+        assert!(receipt.renew(&changed, 101).is_err());
+        facts.selection_epoch_digest = Some(IdentityDigest::from_bytes([1; 32]));
+        let other = Catalog::decode(body.as_bytes(), &facts, 101).unwrap();
+        assert!(receipt.renew(&other, 101).is_err());
+    }
+}
+
+#[tokio::test]
+async fn concurrent_verifiers_share_one_jwks_fetch_and_check_nonce_audience_and_time() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
+    use ring::{
+        rand::SystemRandom,
+        signature::{ECDSA_P256_SHA256_FIXED_SIGNING as algorithm, EcdsaKeyPair, KeyPair as _},
+    };
+    let rng = SystemRandom::new();
+    let private = EcdsaKeyPair::generate_pkcs8(&algorithm, &rng).unwrap();
+    let key = EcdsaKeyPair::from_pkcs8(&algorithm, private.as_ref(), &rng).unwrap();
+    let point = key.public_key().as_ref();
+    let jwks = serde_json::json!({"keys":[{"kid":"test","alg":"ES256","use":"sig","kty":"EC","crv":"P-256","x":b64.encode(&point[1..33]),"y":b64.encode(&point[33..])}]}).to_string();
+    let header = b64.encode(br#"{"alg":"ES256","kid":"test","typ":"JWT"}"#);
+    let provider = provider("grok").unwrap();
+    let audience = provider.endpoints().client_id;
+    let claims = serde_json::json!({"iss":"https://auth.x.ai","aud":audience,"sub":"subject","iat":1000,"exp":1800,"nonce":"expected"});
+    let input = format!("{header}.{}", b64.encode(claims.to_string()));
+    let signature = key.sign(&rng, input.as_bytes()).unwrap();
+    let mut tokens = provider
+        .decode_payload(fixture("grok").2.as_bytes())
+        .unwrap()
+        .0;
+    tokens.received_at = 1100;
+    tokens.id_token = Some(format!("{input}.{}", b64.encode(signature.as_ref())).into());
+    let dir = seed("grok");
+    let (core, _, endpoint) = local(dir.path(), "grok").await;
+    let keys = jwt::Keys::new(provider);
+    let (a, b, ()) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(
+            Box::pin(keys.resolve(&core.http, &tokens, Some("expected"))),
+            Box::pin(keys.resolve(&core.http, &tokens, Some("other"))),
+            serve(&endpoint, "GET /.well-known/jwks.json ", &jwks)
+        )
+    })
+    .await
+    .unwrap();
+    let verifier = a.unwrap();
+    assert_eq!(
+        provider.identity(&tokens, &verifier).unwrap().account,
+        "subject"
+    );
+    assert!(provider.identity(&tokens, &b.unwrap()).is_err());
+    let token = tokens.id_token.as_ref().unwrap();
+    assert!(verifier.verify(token, "wrong", 1100).is_err());
+    assert!(verifier.verify(token, audience, 1861).is_err());
+    let altered = format!("{input}.{}", b64.encode([0; 64])).into();
+    assert!(verifier.verify(&altered, audience, 1100).is_err());
+}
+
+#[tokio::test]
+async fn loopback_ignores_unrelated_state_before_a_correlated_refusal() {
+    use tokio::io::AsyncReadExt as _;
+    let dir = seed("codex");
+    let (core, slot, _) = local(dir.path(), "codex").await;
+    let browser = core.begin_login().await.unwrap().loopback().await.unwrap();
+    let url = url::Url::parse(browser.authorization_url().expose_secret()).unwrap();
+    let pairs: BTreeMap<_, _> = url.query_pairs().collect();
+    assert_eq!(pairs["code_challenge_method"], "S256");
+    let redirect = url::Url::parse(&pairs["redirect_uri"]).unwrap();
+    let port = redirect.port().unwrap();
+    assert!(!codex::PORTS.contains(&port));
+    let callbacks = async {
+        for state in ["unrelated", pairs["state"].as_ref()] {
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let request = format!(
+                "GET /auth/callback?state={state}&error=access_denied HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut page = String::new();
+            stream.read_to_string(&mut page).await.unwrap();
+            assert!(page.contains("Login rejected"));
+        }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            Box::pin(browser.complete(crate::auth::LoginReplacement::AnyAccount)),
+            callbacks
+        )
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(CustodyError::Unavailable)));
+    assert_eq!(
+        core.facts(&slot).await.unwrap().generation.unwrap().get(),
+        7
+    );
+}
+
+#[tokio::test]
+async fn device_approval_must_prove_its_pkce_challenge() {
+    let dir = seed("codex");
+    let (core, _, endpoint) = local(dir.path(), "codex").await;
+    for valid in [true, false] {
+        let login = core.begin_login().await.unwrap();
+        let (device, ()) = tokio::join!(
+            login.device(),
+            serve(
+                &endpoint,
+                "POST /api/accounts/deviceauth/usercode ",
+                r#"{"device_auth_id":"synthetic","user_code":"ABCD-1234","interval":"3"}"#
+            )
+        );
+        let device = device.unwrap();
+        assert_eq!(device.user_code(), "ABCD-1234");
+        let verifier = crate::auth::PkceVerifier::generate().unwrap();
+        let challenge = verifier.challenge();
+        let approval = serde_json::json!({
+            "authorization_code": "approved",
+            "code_verifier":verifier.expose_secret(),
+            "code_challenge": if valid {challenge.as_str()} else {"unrelated"}
+        })
+        .to_string();
+        let (result, ()) = tokio::join!(
+            device.poll(),
+            serve(&endpoint, "POST /api/accounts/deviceauth/token ", &approval)
+        );
+        if valid {
+            let (_, authorization) = result.unwrap();
+            assert_eq!(
+                authorization.redirect,
+                "https://auth.openai.com/deviceauth/callback"
+            );
+        } else {
+            assert!(matches!(result, Err(OAuthError::Identity)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn successful_http_with_invalid_grant_stays_quarantined() {
+    for (kind, path, body) in [
+        ("codex", "POST /oauth/token ", "{}"),
+        (
+            "grok",
+            "POST /oauth2/token ",
+            r#"{"access_token":"second","expires_in":1}"#,
+        ),
+        (
+            "claude",
+            "POST /v1/oauth/token ",
+            r#"{"access_token":"second","expires_in":3600}"#,
+        ),
+    ] {
+        let dir = seed(kind);
+        let (core, slot, endpoint) = local(dir.path(), kind).await;
+        let (result, ()) = tokio::join!(
+            core.refresh(&slot, RefreshRequest::Operator),
+            serve(&endpoint, path, body)
+        );
+        assert!(result.is_err());
+        let facts = core.facts(&slot).await.unwrap();
+        assert_eq!(facts.status, CustodyStatus::Quarantined);
+        assert_eq!(facts.generation.unwrap().get(), 8);
+        assert!(facts.expected_fence().is_none());
+    }
+}

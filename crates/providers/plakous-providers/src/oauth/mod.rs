@@ -8,18 +8,36 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
-use crate::auth::custody::{
-    AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,
-    ExpectedFence, RefreshRequest,
-};
-use crate::auth::{SecretBytes, SecretString};
+use crate::auth::custody::{CredentialField, CredentialFields};
+use crate::auth::{AccountBinding, SecretBytes, SecretString};
+use serde::{Deserialize, Serialize};
+
+pub mod catalog;
+pub mod claude;
+pub mod codex;
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+pub mod device;
+pub mod grok;
+#[cfg(all(feature = "auth-jwt", not(target_arch = "wasm32")))]
+pub mod jwt;
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+pub mod loopback;
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+pub mod pkce;
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+pub mod usage;
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+pub use native::{Login, OAuthCore, OAuthCustodian};
 
 /// The exact URLs and client facts of one login.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OAuthEndpoints {
+    /// Exact profile of the private slot.
+    pub profile: &'static str,
+    /// Cross-check the signed subject here at login.
+    pub userinfo: Option<&'static str>,
     /// The browser authorize URL.
     pub authorize: &'static str,
     /// The token URL for code exchange and refresh.
@@ -56,7 +74,6 @@ pub enum LoginMode {
 }
 
 /// What a token request trades in.
-#[derive(Debug)]
 pub enum Grant<'a> {
     /// An authorization code with its PKCE verifier.
     AuthorizationCode {
@@ -73,11 +90,6 @@ pub enum Grant<'a> {
     Refresh {
         /// The refresh token.
         refresh_token: &'a SecretString,
-    },
-    /// A device code.
-    DeviceCode {
-        /// The device code.
-        device_code: &'a SecretString,
     },
 }
 
@@ -101,6 +113,10 @@ pub struct TokenRequest {
 
 /// A token response, parsed.
 pub struct TokenSet {
+    /// Time of receipt, for signed identity checks. Never persisted.
+    pub received_at: u64,
+    /// Claude's authenticated UUID, independent of its grant lineage.
+    pub account_uuid: Option<String>,
     /// The access token.
     pub access_token: SecretString,
     /// The refresh token, when issued or rotated.
@@ -120,7 +136,7 @@ impl fmt::Debug for TokenSet {
             .field("refresh_token", &self.refresh_token.is_some())
             .field("id_token", &self.id_token.is_some())
             .field("access_expires_at_unix", &self.access_expires_at_unix)
-            .field("scopes", &self.scopes)
+            .field("scope_count", &self.scopes.len())
             .finish_non_exhaustive()
     }
 }
@@ -130,8 +146,7 @@ impl fmt::Debug for TokenSet {
 pub struct AccountIdentity {
     /// The provider's subject or account id that binds the credential.
     pub account: String,
-    /// Raw non-secret identity values requests carry, under provider-owned
-    /// keys; they become [`AccountFacts::wire_identity`].
+    /// Non-secret provider facts. Only wire values are exported to custody.
     pub wire_identity: BTreeMap<String, String>,
 }
 
@@ -166,6 +181,15 @@ pub trait IdTokenVerifier: Send + Sync {
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum OAuthError {
+    /// The operation did not finish within its budget.
+    #[error("OAuth exchange timed out")]
+    Expired,
+    /// The pinned exchange failed.
+    #[error("OAuth exchange failed")]
+    Transport,
+    /// A newer payload must never be replaced implicitly.
+    #[error("login written by a newer build")]
+    Newer,
     /// The provider's response did not have the expected shape.
     #[error("the OAuth response is malformed")]
     Malformed,
@@ -240,103 +264,981 @@ pub trait OAuthProvider: Send + Sync + 'static {
     fn decode_payload(&self, payload: &[u8]) -> Result<(TokenSet, AccountIdentity), OAuthError>;
 }
 
-/// The shared custody of every subscription login: facts, fields at an
-/// exact fence, the claimed single-writer refresh ladder and revoke.
-///
-/// Until the ladder lands it refuses every slot as unavailable, so nothing
-/// can send with a credential it did not fence.
-pub struct OAuthCore {
-    provider: &'static dyn OAuthProvider,
-}
-
-impl fmt::Debug for OAuthCore {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("OAuthCore")
-            .field("kind", &self.provider.kind())
-            .finish_non_exhaustive()
+/// Resolve a subscription kind without any fallback across accounts.
+#[must_use]
+pub fn provider(kind: &str) -> Option<&'static dyn OAuthProvider> {
+    match kind {
+        "claude" => Some(&claude::Claude),
+        "codex" => Some(&codex::Codex),
+        "grok" => Some(&grok::Grok),
+        _ => None,
     }
 }
 
-impl OAuthCore {
-    /// The core for `provider`'s logins.
-    #[must_use]
-    pub fn new(provider: &'static dyn OAuthProvider) -> Self {
-        Self { provider }
+fn fields(tokens: &TokenSet, account: Option<(&'static str, &str)>) -> CredentialFields {
+    let mut fields = CredentialFields::new();
+    fields.push(
+        "authorization",
+        CredentialField::bearer(tokens.access_token.expose_secret().as_bytes()),
+    );
+    if let Some((name, value)) = account {
+        fields.push(name, CredentialField::exact(value.as_bytes().to_vec()));
+    }
+    fields
+}
+
+fn encode(value: &impl Serialize) -> SecretBytes {
+    SecretBytes::new(
+        serde_json::to_vec(value).unwrap_or_else(|_| unreachable!("plain JSON fields")),
+    )
+}
+
+impl TokenRequest {
+    fn json(value: &impl Serialize) -> Self {
+        Self {
+            encoding: TokenEncoding::Json,
+            body: encode(value),
+        }
     }
 
-    /// The login this core serves.
-    #[must_use]
-    pub fn provider(&self) -> &'static dyn OAuthProvider {
-        self.provider
-    }
-
-    /// Current facts for `slot`.
-    pub fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
-        let _ = slot;
-        Box::pin(async { Err(CustodyError::Unavailable) })
-    }
-
-    /// One claimed refresh for `slot`, or current facts when `request`'s
-    /// condition does not hold.
-    pub fn refresh<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        request: RefreshRequest,
-    ) -> CustodyFuture<'a, AccountFacts> {
-        let _ = (slot, request);
-        Box::pin(async { Err(CustodyError::Unavailable) })
-    }
-
-    /// The fields of one request prepared against `expected`.
-    pub fn fields<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        expected: &'a ExpectedFence,
-    ) -> CustodyFuture<'a, CredentialFields> {
-        let _ = (slot, expected);
-        Box::pin(async { Err(CustodyError::Unavailable) })
+    fn form(pairs: &[(&str, &str)]) -> Self {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs.iter().copied())
+            .finish();
+        Self {
+            encoding: TokenEncoding::Form,
+            body: SecretBytes::new(body.into_bytes()),
+        }
     }
 }
 
-/// One [`CredentialCustodian`] for all three subscription logins.
-#[derive(Debug)]
-pub struct OAuthCustodian {
-    core: Arc<OAuthCore>,
+#[derive(Deserialize)]
+struct Version {
+    version: Option<u64>,
 }
 
-impl OAuthCustodian {
-    /// The custodian over `core`.
-    #[must_use]
-    pub const fn new(core: Arc<OAuthCore>) -> Self {
-        Self { core }
+fn stored<T: serde::de::DeserializeOwned>(bytes: &[u8], version: u64) -> Result<T, OAuthError> {
+    if bytes.len() > crate::auth::MAX_CREDENTIAL_PAYLOAD_BYTES {
+        return Err(OAuthError::Payload);
     }
+    let probe: Version = serde_json::from_slice(bytes).map_err(|_| OAuthError::Payload)?;
+    if probe.version.is_some_and(|v| v > version) {
+        return Err(OAuthError::Newer);
+    }
+    serde_json::from_slice(bytes).map_err(|_| OAuthError::Payload)
+}
 
-    /// The login this custodian serves.
-    #[must_use]
-    pub fn provider(&self) -> &'static dyn OAuthProvider {
-        self.core.provider()
+#[derive(Deserialize)]
+#[serde(from = "String")]
+struct Secret(SecretString);
+
+impl From<String> for Secret {
+    fn from(value: String) -> Self {
+        Self(value.into())
     }
 }
 
-impl CredentialCustodian for OAuthCustodian {
-    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
-        self.core.facts(slot)
-    }
-
-    fn refresh<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        request: RefreshRequest,
-    ) -> CustodyFuture<'a, AccountFacts> {
-        self.core.refresh(slot, request)
-    }
-
-    fn fields<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        expected: &'a ExpectedFence,
-    ) -> CustodyFuture<'a, CredentialFields> {
-        self.core.fields(slot, expected)
+impl Secret {
+    fn checked(self, max: usize) -> Result<SecretString, OAuthError> {
+        let value = self.0.expose_secret();
+        if value.is_empty() || value.len() > max || value.bytes().any(|b| b.is_ascii_control()) {
+            return Err(OAuthError::Malformed);
+        }
+        Ok(self.0)
     }
 }
+
+#[derive(Deserialize)]
+struct Response {
+    error: Option<String>,
+    access_token: Option<Secret>,
+    refresh_token: Option<Secret>,
+    id_token: Option<Secret>,
+    scope: Option<String>,
+    expires_in: Option<u64>,
+    account: Option<claude::Account>,
+}
+
+fn response(body: &[u8]) -> Result<Response, OAuthError> {
+    if body.len() > 256 * 1024 {
+        return Err(OAuthError::Malformed);
+    }
+    let reply: Response = serde_json::from_slice(body).map_err(|_| OAuthError::Malformed)?;
+    if let Some(code) = reply.error {
+        let code = match code.as_str() {
+            "invalid_grant" | "access_denied" | "invalid_client" | "invalid_scope" => code,
+            _ => "provider_error".to_owned(),
+        };
+        return Err(OAuthError::Refused { code });
+    }
+    Ok(reply)
+}
+
+impl TokenSet {
+    fn refresh(&self) -> &str {
+        self.refresh_token
+            .as_ref()
+            .map_or("", SecretString::expose_secret)
+    }
+
+    fn claims(
+        &self,
+        provider: &dyn OAuthProvider,
+        verifier: &dyn IdTokenVerifier,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, OAuthError> {
+        verifier.verify(
+            self.id_token.as_ref().ok_or(OAuthError::Identity)?,
+            provider.endpoints().client_id,
+            self.received_at,
+        )
+    }
+}
+
+fn selection() -> Result<String, OAuthError> {
+    crate::auth::generate_login_selection_epoch().map_err(|_| OAuthError::Identity)
+}
+
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+#[allow(
+    clippy::unused_async_trait_impl,
+    reason = "the orchestrator accepts asynchronous hooks"
+)]
+mod native {
+    #[cfg(feature = "auth-jwt")]
+    use super::jwt;
+    use super::{
+        AccountBinding, AccountIdentity, CredentialFields, Duration, Grant, IdTokenVerifier,
+        OAuthError, OAuthProvider, SecretString, Serialize, TokenRequest, TokenSet, codex, fmt,
+        pkce, provider, usage,
+    };
+    use crate::auth::custody::{
+        AccountFacts, CredentialCustodian, CredentialHold, CustodyError, CustodyFuture,
+        CustodySlot, CustodyStatus, ExpectedFence, IdentityDigest, RefreshRequest,
+    };
+    use crate::auth::oauth_orchestrator::{self as claimed, BuildRequestFailure, ExchangeDialect};
+    use crate::auth::{
+        ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialGeneration,
+        CredentialRecord, CredentialStatus, LoginReplacement, PrivateCredentialStore,
+        PrivateStoreError, RefreshClaim,
+    };
+    use crate::transport::{Client, ExchangeControl, Request};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    /// One [`CredentialCustodian`] for all three subscription logins.
+    #[derive(Debug)]
+    pub struct OAuthCustodian {
+        core: Arc<OAuthCore>,
+    }
+
+    impl OAuthCustodian {
+        /// The custodian over `core`.
+        #[must_use]
+        pub const fn new(core: Arc<OAuthCore>) -> Self {
+            Self { core }
+        }
+
+        /// The login this custodian serves.
+        #[must_use]
+        pub fn provider(&self) -> &'static dyn OAuthProvider {
+            self.core.provider()
+        }
+    }
+
+    impl CredentialCustodian for OAuthCustodian {
+        fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
+            self.core.facts(slot)
+        }
+
+        fn refresh<'a>(
+            &'a self,
+            slot: &'a CustodySlot,
+            request: RefreshRequest,
+        ) -> CustodyFuture<'a, AccountFacts> {
+            self.core.refresh(slot, request)
+        }
+
+        fn fields<'a>(
+            &'a self,
+            slot: &'a CustodySlot,
+            expected: &'a ExpectedFence,
+        ) -> CustodyFuture<'a, CredentialFields> {
+            self.core.fields(slot, expected)
+        }
+    }
+
+    use crate::auth::subscription_limit::{
+        SubscriptionRequestClass, SubscriptionRequestGate, SubscriptionRequestPermit,
+    };
+    use plakous_model::{Digest, DigestDomain};
+    use tokio::sync::Mutex;
+
+    /// A local core owns exactly one selected private store. Even another name
+    /// of the same kind cannot borrow its credentials.
+    pub struct OAuthCore {
+        provider: &'static dyn OAuthProvider,
+        slot: CustodySlot,
+        store: PrivateCredentialStore,
+        pub(super) http: usage::Http,
+        flight: Mutex<()>,
+        device_id: Option<String>,
+        scope: Option<String>,
+        gate: Option<Arc<dyn SubscriptionRequestGate>>,
+        #[cfg(feature = "auth-jwt")]
+        keys: jwt::Keys,
+    }
+    impl fmt::Debug for OAuthCore {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("OAuthCore")
+                .field("slot", &self.slot)
+                .finish_non_exhaustive()
+        }
+    }
+    fn now() -> Result<u64, CustodyError> {
+        crate::auth::native_auth::unix_seconds().ok_or(CustodyError::Internal)
+    }
+    fn digest(parts: &[&[u8]]) -> Digest {
+        Digest::sha256(DigestDomain::ModelBinding, 1, parts)
+            .unwrap_or_else(|_| unreachable!("static version"))
+    }
+
+    impl OAuthCore {
+        /// Bind an admitted slot to its reviewed profile and HTTP/1 client.
+        pub fn new(
+            slot: CustodySlot,
+            store: PrivateCredentialStore,
+            client: Client,
+        ) -> Result<Self, CustodyError> {
+            let provider = provider(slot.kind()).ok_or(CustodyError::UnknownAccount)?;
+            if store.profile_id().as_str() != provider.endpoints().profile {
+                return Err(CustodyError::UnknownAccount);
+            }
+            #[cfg(not(feature = "auth-jwt"))]
+            if provider.endpoints().jwks.is_some() {
+                return Err(CustodyError::Disabled);
+            }
+            Ok(Self {
+                provider,
+                slot,
+                store,
+                http: usage::Http::new(client, provider),
+                flight: Mutex::new(()),
+                device_id: None,
+                scope: None,
+                gate: None,
+                #[cfg(feature = "auth-jwt")]
+                keys: jwt::Keys::new(provider),
+            })
+        }
+        pub fn with_device_id(mut self, id: String) -> Result<Self, CustodyError> {
+            if self.slot.kind() != "claude"
+                || id.len() != 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(CustodyError::UnknownAccount);
+            }
+            self.device_id = Some(id);
+            Ok(self)
+        }
+        #[must_use]
+        pub fn with_source_scope(mut self, scope: String) -> Self {
+            self.scope = Some(scope);
+            self
+        }
+        #[must_use]
+        pub fn with_gate(mut self, gate: Arc<dyn SubscriptionRequestGate>) -> Self {
+            self.gate = Some(gate);
+            self
+        }
+        #[must_use]
+        pub fn provider(&self) -> &'static dyn OAuthProvider {
+            self.provider
+        }
+
+        fn project(
+            &self,
+            facts: &mut AccountFacts,
+            id: AccountIdentity,
+            tokens: &TokenSet,
+        ) -> Result<(), CustodyError> {
+            let profile = self.store.profile_id().as_str().as_bytes();
+            let slot = self.store.slot_id().as_str().as_bytes();
+            let account = id.account.as_bytes();
+            let (binding, authority, selection) = match self.slot.kind() {
+                "codex" => {
+                    let binding = digest(&[b"plak-native-codex-account", profile, account]);
+                    let authority = digest(&[b"plak-native-codex-authority-v2", profile, slot]);
+                    let epoch = Digest::sha256(
+                        DigestDomain::ModelBinding,
+                        2,
+                        &[
+                            b"plak-native-codex-credential-selection-epoch-v2",
+                            profile,
+                            &binding.identity_bytes(),
+                            &authority.identity_bytes(),
+                            id.wire_identity["selection_epoch"].as_bytes(),
+                        ],
+                    )
+                    .map_err(|_| CustodyError::Internal)?;
+                    (
+                        binding,
+                        authority,
+                        IdentityDigest::from_bytes(*epoch.bytes()),
+                    )
+                }
+                "grok" => {
+                    use sha2::{Digest as _, Sha256};
+                    let mut hash = Sha256::new();
+                    hash.update(profile);
+                    hash.update(b"\0xai-route-credential-authority-v3\0");
+                    hash.update(slot);
+                    if let Some(scope) = &self.scope {
+                        hash.update(b"\0plak.account-scope.v1\0");
+                        hash.update(scope);
+                    }
+                    let hex = IdentityDigest::from_bytes(hash.finalize().into()).to_hex();
+                    let authority = format!("plak-native-xai-route:{hex}");
+                    let bind = |label: &[u8], value: &[u8]| {
+                        digest(&[
+                            label,
+                            b"xai.grok_subscription",
+                            b"https://cli-chat-proxy.grok.com",
+                            value,
+                        ])
+                    };
+                    let epoch = IdentityDigest::derive(
+                        b"plak.custody.grok-selection.v1",
+                        &[
+                            authority.as_bytes(),
+                            id.wire_identity["grok_selection_epoch"].as_bytes(),
+                        ],
+                    );
+                    let source = bind(
+                        b"plakous-xai-credential-authority-binding-v1",
+                        authority.as_bytes(),
+                    );
+                    facts.wire_identity = id.wire_identity;
+                    facts
+                        .wire_identity
+                        .insert("grok_authority_id".into(), authority);
+                    (
+                        bind(b"plakous-xai-account-binding-v1", account),
+                        source,
+                        epoch,
+                    )
+                }
+                _ => {
+                    let uuid = tokens
+                        .account_uuid
+                        .as_deref()
+                        .ok_or(CustodyError::Unavailable)?
+                        .as_bytes();
+                    let mut source = digest(&[b"claude-oauth-provider-account-credential", uuid]);
+                    if let Some(scope) = &self.scope {
+                        source =
+                            digest(&[source.bytes(), b"plak.account-scope.v1", scope.as_bytes()]);
+                    }
+                    facts.wire_identity = id.wire_identity;
+                    if let Some(device) = &self.device_id {
+                        facts
+                            .wire_identity
+                            .insert("claude_device_id".into(), device.clone());
+                    }
+                    (
+                        digest(&[b"claude-oauth-provider-account", uuid]),
+                        source,
+                        IdentityDigest::derive(b"plak.custody.claude-grant.v1", &[account]),
+                    )
+                }
+            };
+            facts.account_binding = Some(IdentityDigest::from_bytes(*binding.bytes()));
+            facts.credential_authority = Some(IdentityDigest::from_bytes(*authority.bytes()));
+            facts.selection_epoch_digest = Some(selection);
+            facts.access_expires_at_unix_ms =
+                Some(tokens.access_expires_at_unix.saturating_mul(1000));
+            Ok(())
+        }
+        async fn snapshot(
+            &self,
+            slot: &CustodySlot,
+        ) -> Result<(AccountFacts, Option<CredentialFence>), CustodyError> {
+            if slot != &self.slot {
+                return Err(CustodyError::UnknownAccount);
+            }
+            let mut facts = AccountFacts::signed_out(slot.clone());
+            let read = self
+                .store
+                .on_disk(|store| {
+                    let state = store.offline_lifecycle()?;
+                    let fence = store.load()?;
+                    let lease = match &fence {
+                        Some(f) if f.status() == CredentialStatus::Ready => {
+                            Some(store.acquire_ready(f)?)
+                        }
+                        _ => None,
+                    };
+                    Ok((state, fence, lease))
+                })
+                .await;
+            let (state, fence, lease) = match read {
+                Err(PrivateStoreError::WrittenByNewerBuild) => {
+                    facts.status = CustodyStatus::WrittenByNewerBuild;
+                    return Ok((facts, None));
+                }
+                other => other?,
+            };
+            let Some(mut fence) = fence else {
+                return Ok((facts, None));
+            };
+            facts.status = CustodyStatus::from_lifecycle(state);
+            facts.generation = Some(fence.generation());
+            if let Some(lease) = lease {
+                match self
+                    .provider
+                    .decode_payload(lease.payload().expose_secret())
+                {
+                    Ok((mut tokens, mut id)) if id.account == fence.account_binding().as_str() => {
+                        // Older Claude grants have a lineage but no authenticated UUID.
+                        // Keep the lease through the profile read, then CAS the upgrade.
+                        if slot.kind() == "claude" && tokens.account_uuid.is_none() {
+                            if tokens.access_expires_at_unix <= now()? {
+                                facts.status = CustodyStatus::RefreshRequired;
+                                return Ok((facts, Some(fence)));
+                            }
+                            let uuid = self
+                                .http
+                                .claude_uuid(&tokens)
+                                .await
+                                .map_err(|_| CustodyError::Unavailable)?;
+                            id.wire_identity
+                                .insert("claude_account_uuid".into(), uuid.clone());
+                            tokens.account_uuid = Some(uuid);
+                            drop(lease);
+                            let next =
+                                fence.generation().next().map_err(|_| CustodyError::Store)?;
+                            let record = self.record(next, &tokens, &id)?;
+                            let policy = LoginReplacement::SameAccount;
+                            fence = self
+                                .store
+                                .on_disk(move |s| s.save_login(Some(&fence), record, policy))
+                                .await?;
+                            facts.generation = Some(next);
+                        }
+                        self.project(&mut facts, id, &tokens)?;
+                    }
+                    Ok(_) => return Err(CustodyError::AccountChanged),
+                    Err(OAuthError::Newer) => facts.status = CustodyStatus::WrittenByNewerBuild,
+                    Err(_) => facts.status = CustodyStatus::LoginRequired,
+                }
+            }
+            Ok((facts, Some(fence)))
+        }
+        pub fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
+            Box::pin(async move { Ok(self.snapshot(slot).await?.0) })
+        }
+        pub fn fields<'a>(
+            &'a self,
+            slot: &'a CustodySlot,
+            expected: &'a ExpectedFence,
+        ) -> CustodyFuture<'a, CredentialFields> {
+            Box::pin(async move {
+                let (facts, fence) = self.snapshot(slot).await?;
+                facts.check_fence(expected)?;
+                let fence = fence.ok_or(CustodyError::Store)?;
+                let lease = self.store.on_disk(move |s| s.acquire_ready(&fence)).await?;
+                let (tokens, id) = self
+                    .provider
+                    .decode_payload(lease.payload().expose_secret())
+                    .map_err(|_| CustodyError::Store)?;
+                if id.account != lease.fence().account_binding().as_str() {
+                    return Err(CustodyError::AccountChanged);
+                }
+                Ok(self
+                    .provider
+                    .fields(&tokens, &id)
+                    .holding(CredentialHold::new(lease)))
+            })
+        }
+        pub fn refresh<'a>(
+            &'a self,
+            slot: &'a CustodySlot,
+            request: RefreshRequest,
+        ) -> CustodyFuture<'a, AccountFacts> {
+            Box::pin(async move {
+                let _flight = if let Ok(guard) = self.flight.try_lock() {
+                    guard
+                } else {
+                    let guard = self.flight.lock().await;
+                    if request == RefreshRequest::Operator {
+                        return self.facts(slot).await;
+                    }
+                    guard
+                };
+                let (before, fence) = self.snapshot(slot).await?;
+                let Some(fence) = fence else {
+                    return Ok(before);
+                };
+                let eligible = match request {
+                    RefreshRequest::IfDue { expected } => {
+                        let due = now()?.saturating_add(self.provider.refresh_lead().as_secs());
+                        before.expected_fence() == Some(expected)
+                            && before
+                                .access_expires_at_unix_ms
+                                .is_some_and(|expiry| expiry / 1000 <= due)
+                    }
+                    RefreshRequest::AfterRejection {
+                        rejected,
+                        selection_epoch_digest,
+                    } => {
+                        before.expected_fence() == Some(rejected)
+                            && selection_epoch_digest
+                                .is_none_or(|s| Some(s) == before.selection_epoch_digest)
+                    }
+                    RefreshRequest::Operator => {
+                        before.status == CustodyStatus::Ready
+                            || before.status == CustodyStatus::RefreshRequired
+                            || (before.status == CustodyStatus::Quarantined
+                                && self.provider.unknown_is_reclaimable())
+                    }
+                };
+                if !eligible {
+                    return Ok(before);
+                }
+                let mut hooks = Refresh {
+                    core: self,
+                    fence: Some(fence),
+                    permit: None,
+                };
+                claimed::run_claimed_refresh(&self.store, &self.http.client, &mut hooks).await?;
+                self.facts(slot).await
+            })
+        }
+
+        /// Revoke exactly the observed grant. Claude only has local logout.
+        pub async fn revoke(
+            &self,
+            slot: &CustodySlot,
+            expected: &ExpectedFence,
+        ) -> Result<AccountFacts, CustodyError> {
+            let _flight = self.flight.lock().await;
+            let (facts, fence) = self.snapshot(slot).await?;
+            facts.check_fence(expected)?;
+            let fence = fence.ok_or(CustodyError::Store)?;
+            if let Some(url) = self.provider.endpoints().revoke {
+                let mut hooks = Revoke {
+                    core: self,
+                    fence: Some(fence),
+                    url,
+                };
+                claimed::run_claimed_revoke(&self.store, &self.http.client, &mut hooks).await?;
+            } else {
+                self.store
+                    .on_disk(move |s| s.logout(fence.generation()))
+                    .await?;
+            }
+            self.facts(slot).await
+        }
+
+        fn record(
+            &self,
+            generation: CredentialGeneration,
+            tokens: &TokenSet,
+            id: &AccountIdentity,
+        ) -> Result<CredentialRecord, CustodyError> {
+            let account =
+                AccountBinding::new(&id.account).map_err(|_| CustodyError::AccountChanged)?;
+            CredentialRecord::new(
+                self.store.profile_id().clone(),
+                account,
+                generation,
+                CredentialStatus::Ready,
+                self.provider.encode_payload(tokens, id),
+            )
+            .map_err(|_| CustodyError::Store)
+        }
+
+        fn open_claim(
+            &self,
+            claim: &RefreshClaim,
+        ) -> Result<(TokenSet, AccountIdentity), BuildRequestFailure<CustodyError>> {
+            let (tokens, id) = self
+                .provider
+                .decode_payload(claim.payload().expose_secret())
+                .map_err(|_| BuildRequestFailure::Restore(CustodyError::Store))?;
+            if id.account != claim.fence().account_binding().as_str() {
+                return Err(BuildRequestFailure::LeaveQuarantined(
+                    CustodyError::AccountChanged,
+                ));
+            }
+            Ok((tokens, id))
+        }
+
+        async fn identity(
+            &self,
+            tokens: &TokenSet,
+            nonce: Option<&str>,
+        ) -> Result<AccountIdentity, OAuthError> {
+            if self.provider.kind() == "claude" {
+                return self.provider.identity(tokens, &NoKeys);
+            }
+            #[cfg(feature = "auth-jwt")]
+            {
+                let verifier = self.keys.resolve(&self.http, tokens, nonce).await?;
+                self.provider.identity(tokens, &verifier)
+            }
+            #[cfg(not(feature = "auth-jwt"))]
+            {
+                let _ = nonce;
+                Err(OAuthError::UnsupportedMode)
+            }
+        }
+
+        async fn rotate(
+            &self,
+            body: &[u8],
+            old: TokenSet,
+            id: AccountIdentity,
+        ) -> Result<(TokenSet, AccountIdentity), OAuthError> {
+            let now = crate::auth::native_auth::unix_seconds().ok_or(OAuthError::Expired)?;
+            let (mut tokens, check_subject) = if self.provider.kind() == "codex" {
+                codex::parse(body, now, Some(&old))?
+            } else {
+                (self.provider.parse_token(body, now)?, false)
+            };
+            if tokens.id_token.is_some() {
+                let verified = self.identity(&tokens, None).await?;
+                if id.account != verified.account
+                    || id.wire_identity.get("subject") != verified.wire_identity.get("subject")
+                {
+                    return Err(OAuthError::Identity);
+                }
+            }
+            if check_subject {
+                self.http.check_subject(&tokens, &id).await?;
+            }
+            if let (Some(a), Some(b)) = (&tokens.account_uuid, &old.account_uuid)
+                && a != b
+            {
+                return Err(OAuthError::Identity);
+            }
+            tokens.account_uuid = tokens.account_uuid.or(old.account_uuid);
+            tokens.refresh_token = tokens.refresh_token.or(old.refresh_token);
+            tokens.id_token = tokens.id_token.or(old.id_token);
+            Ok((tokens, id))
+        }
+
+        /// Start an interactive login with the exact baseline the commit must replace.
+        pub async fn begin_login(&self) -> Result<Login<'_>, CustodyError> {
+            let provider = self.provider;
+            let baseline = self
+                .store
+                .on_disk(move |store| {
+                    let baseline = store.load()?;
+                    if store.inspect_payload(|p| {
+                        matches!(
+                            provider.decode_payload(p.expose_secret()),
+                            Err(OAuthError::Newer)
+                        )
+                    })? == Some(true)
+                    {
+                        return Err(PrivateStoreError::WrittenByNewerBuild);
+                    }
+                    Ok(baseline)
+                })
+                .await?;
+            if self.slot.kind() == "grok" {
+                self.http
+                    .discovery()
+                    .await
+                    .map_err(|_| CustodyError::Unavailable)?;
+            }
+            Ok(Login {
+                core: self,
+                baseline,
+            })
+        }
+    }
+
+    struct NoKeys;
+    impl IdTokenVerifier for NoKeys {
+        fn verify(
+            &self,
+            _: &SecretString,
+            _: &str,
+            _: u64,
+        ) -> Result<serde_json::Map<String, serde_json::Value>, OAuthError> {
+            Err(OAuthError::Identity)
+        }
+    }
+
+    pub struct Login<'a> {
+        pub(super) core: &'a OAuthCore,
+        baseline: Option<CredentialFence>,
+    }
+    impl Login<'_> {
+        pub async fn complete(
+            self,
+            authorization: pkce::Authorization,
+            policy: LoginReplacement,
+        ) -> Result<AccountFacts, CustodyError> {
+            let core = self.core;
+            if core.provider.kind() != authorization.kind {
+                return Err(CustodyError::UnknownAccount);
+            }
+            let exchange = async {
+                let body = core.provider.token_request(authorization.grant());
+                let reply = core
+                    .http
+                    .post(core.provider.endpoints().token, body)
+                    .await?;
+                let mut tokens = core.provider.parse_token(
+                    reply.json()?,
+                    crate::auth::native_auth::unix_seconds().ok_or(OAuthError::Expired)?,
+                )?;
+                if tokens.refresh_token.is_none() {
+                    return Err(OAuthError::Malformed);
+                }
+                if core.slot.kind() == "claude" && tokens.account_uuid.is_none() {
+                    tokens.account_uuid = Some(core.http.claude_uuid(&tokens).await?);
+                }
+                let nonce = authorization
+                    .nonce
+                    .as_ref()
+                    .map(SecretString::expose_secret);
+                let id = core.identity(&tokens, nonce).await?;
+                if core.provider.endpoints().userinfo.is_some() {
+                    core.http.check_subject(&tokens, &id).await?;
+                }
+                Ok((tokens, id))
+            };
+            let (tokens, id) = claimed::until_deadline(
+                authorization.deadline,
+                || OAuthError::Expired,
+                Box::pin(exchange),
+            )
+            .await
+            .map_err(|_| CustodyError::Unavailable)?;
+            let generation = self
+                .baseline
+                .as_ref()
+                .map_or_else(|| CredentialGeneration::new(1), |f| f.generation().next())
+                .map_err(|_| CustodyError::Store)?;
+            let record = core.record(generation, &tokens, &id)?;
+            core.store
+                .on_disk(move |s| s.save_login(self.baseline.as_ref(), record, policy))
+                .await?;
+            core.facts(&core.slot).await
+        }
+    }
+
+    // Consume the selected fence once. If a competing writer wins the CAS, the
+    // orchestrator must not silently retarget this operation at its successor.
+    struct Refresh<'a> {
+        core: &'a OAuthCore,
+        fence: Option<CredentialFence>,
+        permit: Option<Box<dyn SubscriptionRequestPermit>>,
+    }
+    impl claimed::ClaimedRefreshHooks for Refresh<'_> {
+        async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, CustodyError> {
+            if self.fence.is_some() {
+                self.permit = self
+                    .core
+                    .gate
+                    .as_ref()
+                    .map(|g| g.acquire(SubscriptionRequestClass::AuthRefresh))
+                    .transpose()
+                    .map_err(|_| CustodyError::Disabled)?;
+            }
+            Ok(self.fence.take())
+        }
+        fn reclaim_unknown_refresh(&self) -> bool {
+            self.core.provider.unknown_is_reclaimable()
+        }
+    }
+    impl ExchangeDialect for Refresh<'_> {
+        type Error = CustodyError;
+        type Prepared = (TokenSet, AccountIdentity);
+        type Validated = CredentialRecord;
+        async fn check_profile(&mut self) -> Result<(), CustodyError> {
+            Ok(())
+        }
+        fn build(
+            &mut self,
+            claim: &RefreshClaim,
+        ) -> Result<(Self::Prepared, Request), BuildRequestFailure<CustodyError>> {
+            let old = self.core.open_claim(claim)?;
+            let refresh_token = old
+                .0
+                .refresh_token
+                .as_ref()
+                .ok_or(BuildRequestFailure::Restore(CustodyError::Store))?;
+            let provider = self.core.provider;
+            let body = provider.token_request(Grant::Refresh { refresh_token });
+            let request = self
+                .core
+                .http
+                .request(provider.endpoints().token, Some(body), None)
+                .map_err(|_| BuildRequestFailure::Restore(CustodyError::Internal))?;
+            Ok((old, request))
+        }
+        async fn authorize_dispatch(&mut self) -> Result<(), CustodyError> {
+            if let Some(permit) = &mut self.permit {
+                permit
+                    .authorize_dispatch()
+                    .map_err(|_| CustodyError::Disabled)?;
+            }
+            Ok(())
+        }
+        fn exchange_control(&mut self) -> ExchangeControl {
+            ExchangeControl::new(Instant::now() + Duration::from_secs(30))
+        }
+        async fn validate(
+            &mut self,
+            (tokens, id): Self::Prepared,
+            response: &mut ClaimedHttpResponse,
+        ) -> Result<CredentialRecord, CustodyError> {
+            if !response.status().is_success()
+                || (self.core.slot.kind() == "codex" && !usage::is_json(response.headers()))
+            {
+                return Err(CustodyError::Unavailable);
+            }
+            let body = claimed::pull_claimed_body(response, 256 * 1024)
+                .await
+                .map_err(|_| CustodyError::Unavailable)?;
+            let (tokens, id) = self
+                .core
+                .rotate(&body, tokens, id)
+                .await
+                .map_err(|_| CustodyError::Unavailable)?;
+            let next = response
+                .refresh_fence()
+                .generation()
+                .next()
+                .map_err(|_| CustodyError::Store)?;
+            self.core.record(next, &tokens, &id)
+        }
+        async fn map_claimed_http_error(
+            &mut self,
+            _: &PrivateCredentialStore,
+            error: ClaimedHttpError,
+        ) -> CustodyError {
+            if let Some(permit) = &mut self.permit
+                && error.transport_failure().is_some_and(|failure| {
+                    failure.transmission() == crate::transport::TransmissionFact::NotStarted
+                })
+                && permit.refund_not_started().is_err()
+            {
+                return CustodyError::Internal;
+            }
+            claimed_error(&error)
+        }
+        fn map_store_error(&mut self, error: PrivateStoreError) -> CustodyError {
+            error.into()
+        }
+    }
+    fn claimed_error(error: &ClaimedHttpError) -> CustodyError {
+        if error.disposition() == crate::auth::ClaimedHttpDisposition::StoreFailure {
+            CustodyError::Store
+        } else {
+            CustodyError::Unavailable
+        }
+    }
+    struct Revoke<'a> {
+        core: &'a OAuthCore,
+        fence: Option<CredentialFence>,
+        url: &'static str,
+    }
+    impl claimed::ClaimedRevokeHooks for Revoke<'_> {
+        type Output = ();
+        async fn fence_to_revoke(&mut self) -> Result<CredentialFence, CustodyError> {
+            self.fence.take().ok_or(CustodyError::AccountChanged)
+        }
+        fn output_from_revoked(&mut self, _: CredentialGeneration) -> Result<(), CustodyError> {
+            Ok(())
+        }
+    }
+    impl ExchangeDialect for Revoke<'_> {
+        type Error = CustodyError;
+        type Prepared = ();
+        type Validated = ();
+        async fn check_profile(&mut self) -> Result<(), CustodyError> {
+            Ok(())
+        }
+        fn build(
+            &mut self,
+            claim: &RefreshClaim,
+        ) -> Result<((), Request), BuildRequestFailure<CustodyError>> {
+            #[derive(Serialize)]
+            struct Body<'a> {
+                token: &'a str,
+                token_type_hint: &'a str,
+                client_id: &'a str,
+            }
+            let (tokens, _) = self.core.open_claim(claim)?;
+            let token = tokens.refresh();
+            let client_id = self.core.provider.endpoints().client_id;
+            let body = if self.core.slot.kind() == "codex" {
+                TokenRequest::json(&Body {
+                    token,
+                    token_type_hint: "refresh_token",
+                    client_id,
+                })
+            } else {
+                TokenRequest::form(&[
+                    ("token", token),
+                    ("token_type_hint", "refresh_token"),
+                    ("client_id", client_id),
+                ])
+            };
+            self.core
+                .http
+                .request(self.url, Some(body), None)
+                .map(|request| ((), request))
+                .map_err(|_| BuildRequestFailure::Restore(CustodyError::Internal))
+        }
+        fn exchange_control(&mut self) -> ExchangeControl {
+            ExchangeControl::new(Instant::now() + Duration::from_secs(30))
+        }
+        async fn validate(
+            &mut self,
+            (): (),
+            response: &mut ClaimedHttpResponse,
+        ) -> Result<(), CustodyError> {
+            let body = claimed::pull_claimed_body(response, 256 * 1024)
+                .await
+                .map_err(|_| CustodyError::Unavailable)?;
+            if self.core.slot.kind() == "grok" {
+                if !response.status().is_success()
+                    || !usage::is_json(response.headers())
+                    || !serde_json::from_slice::<serde_json::Value>(&body)
+                        .is_ok_and(|v| v == serde_json::json!({}))
+                {
+                    return Err(CustodyError::Unavailable);
+                }
+            } else if !matches!(response.status().as_u16(), 200 | 204) {
+                return Err(CustodyError::Unavailable);
+            }
+            Ok(())
+        }
+        async fn map_claimed_http_error(
+            &mut self,
+            _: &PrivateCredentialStore,
+            error: ClaimedHttpError,
+        ) -> CustodyError {
+            claimed_error(&error)
+        }
+        fn map_store_error(&mut self, error: PrivateStoreError) -> CustodyError {
+            error.into()
+        }
+    }
+}
+
+#[cfg(all(test, feature = "auth-jwt", not(target_arch = "wasm32")))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "offline OAuth fixture assertions"
+)]
+mod tests;
