@@ -1707,9 +1707,7 @@ fn a_binary_conflict_leaves_the_copy_and_reports_its_paths() {
         let child = fixture.fork(&tree, "one");
         settle_stages(&tree, &host).await;
         let (path, _) = copy(&tree, &child);
-        // A new size: a same-size write in the mint's timestamp tick can
-        // look unchanged to the snapshot.
-        std::fs::write(path.join("BIN.dat"), [0, 3, 3]).unwrap();
+        std::fs::write(path.join("BIN.dat"), [0, 3]).unwrap();
         run_child(&fixture, &tree, &child, 1, "seed\n", 100);
         settle_stages(&tree, &host).await;
         let before = base(&tree, &child);
@@ -1723,7 +1721,7 @@ fn a_binary_conflict_leaves_the_copy_and_reports_its_paths() {
         assert_eq!(refresh["status"], "conflict", "{receipt}");
         assert_eq!(refresh["paths"][0]["path"], "BIN.dat", "{receipt}");
         assert_eq!(refresh["paths"][0]["kind"], "binary", "{receipt}");
-        assert_eq!(std::fs::read(path.join("BIN.dat")).unwrap(), [0, 3, 3]);
+        assert_eq!(std::fs::read(path.join("BIN.dat")).unwrap(), [0, 3]);
         assert_eq!(base(&tree, &child), before);
         assert_eq!(conflict_paths(&tree, &child), Vec::<String>::new());
         let start = followup_start(&tree, &child);

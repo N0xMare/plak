@@ -2503,6 +2503,36 @@ fn seed_private_clones_or_copies_into_an_independent_owner_only_file() {
     }
 }
 
+/// A same-size rewrite in the tick the index was written in matches the
+/// entry's stat data, so only the index's own mtime makes Git rehash it.
+/// The times are pinned to make that tick deterministic; ctime cannot be,
+/// so the repository ignores it.
+#[test]
+fn a_snapshot_sees_a_same_size_rewrite_in_the_index_tick() {
+    let repo = git_repo();
+    let seed = repo.path().join("SEED.txt");
+    let tick = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let set_mtime = |path: &Path| {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(tick)
+            .unwrap();
+    };
+    git_in(repo.path(), &["config", "core.trustctime", "false"]);
+    set_mtime(&seed);
+    git_in(repo.path(), &["update-index", "--refresh"]);
+    std::fs::write(&seed, "SEED\n").unwrap();
+    set_mtime(&seed);
+    set_mtime(&repo.path().join(".git/index"));
+    let listed = git_in(repo.path(), &["diff", "--name-only"]);
+    assert_eq!(String::from_utf8_lossy(&listed.stdout), "SEED.txt\n");
+
+    let snapshot = git_snapshot(repo.path(), "racy").unwrap();
+    let blob = format!("{}:SEED.txt", snapshot.content);
+    let stored = git_in(repo.path(), &["cat-file", "blob", &blob]);
+    assert_eq!(String::from_utf8_lossy(&stored.stdout), "SEED\n");
+}
+
 #[test]
 fn seed_private_never_reuses_or_follows_an_existing_destination() {
     let dir = tempdir().unwrap();

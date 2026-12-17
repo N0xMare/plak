@@ -499,13 +499,14 @@ enum Seeded {
     Copied,
 }
 
-/// Creates `dest` as a new owner-only (0600) copy of `source`, sharing its
-/// extents copy-on-write where the filesystem can: `FICLONE` on Linux
-/// (btrfs, XFS, bcachefs) and `fclonefileat` on APFS. Any refusal, such as
-/// ext4, tmpfs or a destination on another device, falls back to a byte
-/// copy. Like [`create_private`], it never follows or reuses an existing
-/// `dest`. Call it with `dest` in a private directory: on APFS the clone
-/// exists with the source's mode until it is narrowed to 0600.
+/// Creates `dest` as a new owner-only (0600) copy of `source` with its
+/// modification time, sharing its extents copy-on-write where the
+/// filesystem can: `FICLONE` on Linux (btrfs, XFS, bcachefs) and
+/// `fclonefileat` on APFS. Any refusal, such as ext4, tmpfs or a
+/// destination on another device, falls back to a byte copy. Like
+/// [`create_private`], it never follows or reuses an existing `dest`. Call
+/// it with `dest` in a private directory: on APFS the clone exists with the
+/// source's mode until it is narrowed to 0600.
 fn seed_private(source: &Path, dest: &Path) -> std::io::Result<Seeded> {
     seed_private_with(source, dest, true)
 }
@@ -514,6 +515,26 @@ fn seed_private(source: &Path, dest: &Path) -> std::io::Result<Seeded> {
 /// a test can cover it on any filesystem.
 fn seed_private_with(source: &Path, dest: &Path, clone: bool) -> std::io::Result<Seeded> {
     let mut source = std::fs::File::open(source)?;
+    let modified = source.metadata()?.modified()?;
+    let seeded = seed_bytes(&mut source, dest, clone)?;
+    // Git rehashes an index entry instead of trusting its stat data when
+    // the file's mtime is no older than the index's own, so the copy keeps
+    // the source's mtime for Git to make the same call on every entry.
+    let kept = rustix::fs::open(
+        dest,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(std::io::Error::from)
+    .and_then(|fd| std::fs::File::from(fd).set_modified(modified));
+    if let Err(error) = kept {
+        let _ = std::fs::remove_file(dest);
+        return Err(error);
+    }
+    Ok(seeded)
+}
+
+fn seed_bytes(source: &mut std::fs::File, dest: &Path, clone: bool) -> std::io::Result<Seeded> {
     #[cfg(target_vendor = "apple")]
     if clone
         && rustix::fs::fclonefileat(
@@ -541,7 +562,7 @@ fn seed_private_with(source: &Path, dest: &Path, clone: bool) -> std::io::Result
         return Ok(Seeded::Cloned);
     }
     let _ = clone;
-    if let Err(error) = std::io::copy(&mut source, &mut file) {
+    if let Err(error) = std::io::copy(source, &mut file) {
         drop(file);
         let _ = std::fs::remove_file(dest);
         return Err(error);
