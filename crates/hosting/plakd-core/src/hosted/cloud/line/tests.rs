@@ -365,6 +365,7 @@ fn wait_results_are_kept_once_by_call() {
         applied(EffectOutcome::Rejected)
     );
     line.create();
+    line.tx(|p| topology_call(p, "call-1", &list_tool(), false, 10));
     assert_eq!(
         line.send("w1", Expectations::default(), wait(true)),
         applied(EffectOutcome::Accepted)
@@ -901,7 +902,13 @@ fn a_parked_topology_wait_completes_with_the_trees_wait_result() {
 #[test]
 fn a_cells_parked_wait_answers_the_trees_refusal_unless_its_result_came() {
     let result = WaitResult::default();
-    for (call, result_first) in [("topology:n", false), ("topology:k", true)] {
+    // The `Pending` receipt may also arrive after the refusal when the batch
+    // response carrying it was lost and the call was redelivered.
+    for (call, result_first, receipt_first) in [
+        ("topology:n", false, true),
+        ("topology:k", true, true),
+        ("topology:r", false, false),
+    ] {
         let mut line = Line::new();
         line.create();
         assert_eq!(
@@ -915,7 +922,9 @@ fn a_cells_parked_wait_answers_the_trees_refusal_unless_its_result_came() {
         );
         let pending = serde_json::to_value(TopologyReply::Pending).unwrap();
         let (frame, receipt) = topology_receipt(&line, call, Settlement::Applied(pending));
-        line.tx(|p| record_topology_receipt(p, &frame, &receipt));
+        if receipt_first {
+            line.tx(|p| record_topology_receipt(p, &frame, &receipt));
+        }
         if result_first {
             line.send(
                 "wait",
@@ -937,6 +946,9 @@ fn a_cells_parked_wait_answers_the_trees_refusal_unless_its_result_came() {
             })
             .unwrap(),
         );
+        if !receipt_first {
+            line.tx(|p| record_topology_receipt(p, &frame, &receipt));
+        }
         let expected = if result_first {
             TopologyReply::Completed {
                 result: serde_json::to_value(&result).unwrap(),
@@ -953,6 +965,122 @@ fn a_cells_parked_wait_answers_the_trees_refusal_unless_its_result_came() {
             "{call}"
         );
     }
+}
+
+/// The calls that still hold a topology receipt, and those holding a wait
+/// result.
+fn receipts(line: &Line) -> (Vec<String>, Vec<String>) {
+    let calls = |table: &str| {
+        line.tx(|p| {
+            let mut calls = Vec::new();
+            p.sql().visit(
+                &format!("SELECT call FROM {table} ORDER BY call"),
+                &[],
+                |row| {
+                    calls.push(row.text(0)?.to_owned());
+                    Ok(())
+                },
+            )?;
+            Ok(calls)
+        })
+    };
+    (calls("line_topology"), calls("line_wait"))
+}
+
+#[test]
+fn consumed_topology_receipts_are_reaped_and_open_ones_kept() {
+    let mut line = open_with_turn("cmd-1");
+    let completed = TopologyReply::Completed {
+        result: serde_json::json!({"agents": []}),
+    };
+    let result = WaitResult::default();
+    // Model calls answered and parked (`m`, `w`); a cell's call answered
+    // but not stored, as a parked cell's (`c`); one it stored (`s`); one the
+    // tree has not answered (`u`); and a cell's parked wait the tree
+    // answered (`p`).
+    for (call, nested) in [
+        ("topology:m", false),
+        ("topology:w", false),
+        ("topology:c", true),
+        ("topology:s", true),
+        ("topology:u", true),
+        ("topology:p", true),
+    ] {
+        assert_eq!(
+            line.tx(|p| topology_call(p, call, &list_tool(), nested, 10)),
+            None
+        );
+    }
+    let answer = |line: &Line, call: &str, reply: &TopologyReply| {
+        let body = serde_json::to_value(reply).unwrap();
+        let (frame, receipt) = topology_receipt(line, call, Settlement::Applied(body));
+        line.tx(|p| record_topology_receipt(p, &frame, &receipt));
+    };
+    for call in ["topology:m", "topology:c", "topology:s"] {
+        answer(&line, call, &completed);
+    }
+    for call in ["topology:w", "topology:p"] {
+        answer(&line, call, &TopologyReply::Pending);
+        line.send(
+            call,
+            Expectations::default(),
+            serde_json::to_value(LineControl::WaitResult {
+                call: call.to_owned(),
+                result: result.clone(),
+            })
+            .unwrap(),
+        );
+    }
+    line.tx(|p| reap_cell_answer(p, "topology:s"));
+    // An unanswered cell call is not reaped by a store notice.
+    line.tx(|p| reap_cell_answer(p, "topology:u"));
+    publish(&line, 2, terminal_fact("cmd-1"));
+    assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
+    assert_eq!(
+        receipts(&line),
+        (
+            vec![
+                "topology:c".to_owned(),
+                "topology:p".to_owned(),
+                "topology:u".to_owned()
+            ],
+            vec!["topology:p".to_owned()]
+        )
+    );
+    // The kept cell calls answer as before in a later turn, and a reaped
+    // call's late wait result keeps nothing.
+    assert_eq!(
+        line.tx(|p| topology_call(p, "topology:c", &list_tool(), true, 11)),
+        Some(completed)
+    );
+    assert_eq!(
+        line.tx(|p| topology_call(p, "topology:p", &list_tool(), true, 11)),
+        Some(TopologyReply::Completed {
+            result: serde_json::to_value(&result).unwrap()
+        })
+    );
+    assert_eq!(
+        line.tx(|p| topology_call(p, "topology:u", &list_tool(), true, 11)),
+        None
+    );
+    line.send(
+        "late",
+        Expectations::default(),
+        serde_json::to_value(LineControl::WaitResult {
+            call: "topology:m".to_owned(),
+            result,
+        })
+        .unwrap(),
+    );
+    assert_eq!(receipts(&line).1, vec!["topology:p".to_owned()]);
+    // A closed line runs no cell again.
+    line.send(
+        "close",
+        Expectations::default(),
+        serde_json::to_value(LineControl::Close).unwrap(),
+    );
+    assert!(line.tx(|p| settle_close(p)));
+    assert_eq!(receipts(&line), (Vec::new(), Vec::new()));
 }
 
 #[test]
@@ -1425,6 +1553,84 @@ fn settled_runner_calls_drop_their_large_payloads_and_recovery_reads_only_untake
     );
 }
 
+/// Every row of every table, as one connection to the store file reads it.
+fn dump(path: &std::path::Path) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+    let connection = Connection::open(path).unwrap();
+    let mut names = connection
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
+        .unwrap();
+    let names: Vec<String> = names
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    names
+        .into_iter()
+        .map(|name| {
+            let mut rows = connection
+                .prepare(&format!("SELECT * FROM \"{name}\" ORDER BY 1"))
+                .unwrap();
+            let width = rows.column_count();
+            let rows = rows
+                .query_map([], |row| (0..width).map(|index| row.get(index)).collect())
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            (name, rows)
+        })
+        .collect()
+}
+
+/// An epoch-41 session store is refused before admission writes: neither a
+/// line admitted before nor a bare legacy store changes.
+#[test]
+fn an_epoch_41_store_is_refused_before_admission_changes_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    for admitted in [true, false] {
+        let path = dir.path().join(format!("line-{admitted}.sqlite"));
+        let db = NativeDatabase::hosted(Connection::open(&path).unwrap());
+        if admitted {
+            let object = db
+                .transaction(|tx| admit(tx, line_object(&line_id()), 0))
+                .unwrap();
+            db.transaction(|tx| {
+                let protocol = object.bind(tx)?;
+                receive(
+                    &protocol,
+                    &Envelope {
+                        proto: LINE_REVISION,
+                        stream: Stream {
+                            src: TREE.to_owned(),
+                            dst: line_object(&line_id()),
+                        },
+                        seq: 1,
+                        msg_id: "create".to_owned(),
+                        expect: Expectations::default(),
+                        body: serde_json::to_value(create(OPERATION)).unwrap(),
+                    },
+                    0,
+                    5,
+                )
+                .map(drop)
+            })
+            .unwrap();
+        }
+        db.transaction(|tx| {
+            tx.run("CREATE TABLE runtime_writer(id INTEGER PRIMARY KEY)", &[])?;
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+        let before = dump(&path);
+        let refused = db.transaction(|tx| admit(tx, line_object(&line_id()), 1_000));
+        assert!(
+            matches!(&refused, Err(Error::Protocol(reason)) if reason.contains("epoch 41")),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(dump(&path), before, "admitted: {admitted}");
+    }
+}
+
 #[test]
 fn a_revision_one_store_migrates_to_the_runner_tables() {
     use crate::hosted::cloud::sql::Bind::U64;
@@ -1442,6 +1648,10 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
         p.sql().run("DROP TABLE line_runner_effect", &[])?;
         p.sql().run("DROP TABLE line_runner_host", &[])?;
         p.sql().run("DROP TABLE line_runner", &[])?;
+        p.sql().run("DROP TABLE line_topology", &[])?;
+        p.sql().run(TOPOLOGY_V1_SCHEMA[0].1, &[])?;
+        p.sql()
+            .run("INSERT INTO line_topology VALUES('topology:old','{}')", &[])?;
         p.sql()
             .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(1)])?;
         Ok(())
@@ -1459,6 +1669,15 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
         line.tx(|p| state(p)).is_some(),
         "line state survives migration"
     );
+    // An earlier receipt names no turn, so it is kept as a cell's would be.
+    let kept = line.tx(|p| {
+        Ok(p.sql().optional(
+            "SELECT reply FROM line_topology WHERE call='topology:old' AND command IS NULL",
+            &[],
+            |row| Ok(row.text(0)?.to_owned()),
+        )?)
+    });
+    assert_eq!(kept.as_deref(), Some("{}"));
 }
 
 #[test]
@@ -1481,6 +1700,8 @@ fn a_revision_five_store_moves_its_shell_calls_into_the_verb_journal() {
         p.sql().run("DROP TABLE line_runner_part", &[])?;
         p.sql().run("DROP TABLE line_runner_effect", &[])?;
         p.sql().run("DROP TABLE line_runner_host", &[])?;
+        p.sql().run("DROP TABLE line_topology", &[])?;
+        p.sql().run(TOPOLOGY_V1_SCHEMA[0].1, &[])?;
         p.sql().run(CALL_SCHEMA[0].1, &[])?;
         p.sql().run(
             "INSERT INTO line_runner_call VALUES('call','attempt',?1,'runner-1',7,?2,NULL,0,0)",

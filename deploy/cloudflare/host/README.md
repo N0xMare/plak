@@ -103,7 +103,7 @@ and checks retained attach, gap repair, and draft replay.
 
 `Line` admits through one storage admission (app `line`) that covers the line
 tables and the object protocol kernel, then takes its session store over.
-Its storage is revision 8 (`LINE_STORE_REVISION`, whose comment lists what
+Its storage is revision 9 (`LINE_STORE_REVISION`, whose comment lists what
 each revision adds); earlier stores migrate in place at admission, and each
 revision is a rollback barrier for builds that read only older ones. Home
 storage is revision 5: revision 2 adds `home_session_override`,

@@ -208,6 +208,16 @@ const fn compaction_label(outcome: &CompactSessionOutcome) -> &'static str {
     }
 }
 
+/// The numbers of the session's jobs that still run.
+fn running_jobs(agent: &Agent) -> Vec<u32> {
+    agent
+        .jobs()
+        .iter()
+        .filter(|job| job.status == plakous::tools::JobStatus::Running)
+        .map(|job| job.number)
+        .collect()
+}
+
 /// The delay before redelivery after `failures` consecutive failures: the
 /// first retry is as fast as before, then each doubles up to the cap.
 fn redelivery_delay_ms(failures: u32) -> i64 {
@@ -308,6 +318,11 @@ pub struct LineActor<H: LineHost> {
     pub(in crate::hosted::cloud::line) running: RefCell<Option<(String, TurnControl)>>,
     driving: Cell<bool>,
     again: Cell<bool>,
+    /// Tasks waiting for the running drive to end.
+    drive_waiters: RefCell<Vec<std::task::Waker>>,
+    /// A user stop found no open session or held owner: the drive opens
+    /// the idle line's session, whose newer owner the stop runs as.
+    open_for_stop: Cell<bool>,
     flushing: Cell<bool>,
     flush_again: Cell<bool>,
     opens: Cell<u32>,
@@ -425,6 +440,8 @@ impl<H: LineHost> LineActor<H> {
             running: RefCell::new(None),
             driving: Cell::new(false),
             again: Cell::new(false),
+            drive_waiters: RefCell::new(Vec::new()),
+            open_for_stop: Cell::new(false),
             flushing: Cell::new(false),
             flush_again: Cell::new(false),
             opens: Cell::new(0),
@@ -618,7 +635,15 @@ impl<H: LineHost> LineActor<H> {
                     self.topology.borrow_mut().push(request);
                     called = true;
                 }
-                TopologyMessage::Stored(call) => self.cell_answers.borrow_mut().push(call),
+                TopologyMessage::Stored(call) => {
+                    // The cell's journal holds the answer now.
+                    if let Err(error) =
+                        self.transaction(|protocol| super::reap_cell_answer(protocol, &call))
+                    {
+                        self.host.report(&format!("line topology: {error}"));
+                    }
+                    self.cell_answers.borrow_mut().push(call);
+                }
                 TopologyMessage::Nested(step) => self.nested_calls.borrow_mut().push(step),
             }
         }
@@ -722,6 +747,26 @@ impl<H: LineHost> LineActor<H> {
         // Opening, compacting and releasing a session also reach the runner.
         self.served(Box::pin(self.drive_steps())).await;
         self.driving.set(false);
+        for waker in self.drive_waiters.take() {
+            waker.wake();
+        }
+    }
+
+    /// Has the drive open the idle line's session and waits until it ran:
+    /// a drive already running opens it in a further step.
+    pub(in crate::hosted::cloud::line) async fn open_session_for_stop(&self) {
+        self.open_for_stop.set(true);
+        self.drive().await;
+        std::future::poll_fn(|cx| {
+            if self.driving.get() {
+                self.drive_waiters.borrow_mut().push(cx.waker().clone());
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        })
+        .await;
+        self.open_for_stop.set(false);
     }
 
     async fn drive_steps(&self) {
@@ -888,6 +933,15 @@ impl<H: LineHost> LineActor<H> {
                 }
             }
             Phase::Closing => self.close().await,
+            // An evicted activation's owner is not this one's to adopt: the
+            // runner refuses it to a successor. A user stop on the idle line
+            // opens its session, which holds a newer owner.
+            Phase::Open if state.created && self.open_for_stop.replace(false) => {
+                match self.ensure_session(&state).await? {
+                    Ensured::Step(step) => Ok(step),
+                    Ensured::Ready(..) => Ok(Step::Idle),
+                }
+            }
             Phase::Open => Ok(Step::Idle),
         }
     }
@@ -1295,9 +1349,17 @@ impl<H: LineHost> LineActor<H> {
     }
 
     async fn run_turn(&self, state: &LineState, agent: &Agent, turn: ActiveTurn) -> Result<Step> {
-        // A published fact already names this command: settle it.
+        // A published fact already names this command: settle it. An earlier
+        // activation may have reset before it stored the watch of the jobs
+        // the turn left running, so the reopened session's jobs are watched.
         if turn.fact.is_some() {
-            return self.settle(&turn.command, turn.turn.as_deref()).await;
+            return self
+                .settle(
+                    &turn.command,
+                    turn.turn.as_deref(),
+                    Some(running_jobs(agent)),
+                )
+                .await;
         }
         // A turn an earlier activation took is timed from here.
         self.time_turn(&turn.command);
@@ -1382,15 +1444,7 @@ impl<H: LineHost> LineActor<H> {
         }
         self.running.borrow_mut().take();
         // Jobs that outlive the turn are watched while the line is idle.
-        let running = agent
-            .jobs()
-            .iter()
-            .filter(|job| job.status == plakous::tools::JobStatus::Running)
-            .map(|job| job.number)
-            .collect();
-        if let Err(error) = self.watch_jobs(running) {
-            self.host.report(&format!("line job watch: {error}"));
-        }
+        let running = running_jobs(agent);
         self.send_live(&state.tree, &turn_text, false);
         self.live_pending.borrow_mut().clear();
         self.publish_feed().await?;
@@ -1401,7 +1455,8 @@ impl<H: LineHost> LineActor<H> {
             return Ok(Step::Reopen);
         }
         self.host.cut(LineCut::BeforeSettle).await;
-        self.settle(&turn.command, Some(&turn_text)).await
+        self.settle(&turn.command, Some(&turn_text), Some(running))
+            .await
     }
 
     /// A start the runtime refused. It settles only when the published feed
@@ -1409,7 +1464,7 @@ impl<H: LineHost> LineActor<H> {
     async fn refused(&self, command: &str, kind: Option<ControlErrorKind>) -> Result<Step> {
         self.publish_feed().await?;
         if self.published_fact(command)? {
-            return self.settle(command, None).await;
+            return self.settle(command, None, None).await;
         }
         match kind.map(start_refusal) {
             Some(StartRefusal::Reopen) => Ok(Step::Reopen),
@@ -1566,7 +1621,14 @@ impl<H: LineHost> LineActor<H> {
             }))
     }
 
-    async fn settle(&self, command: &str, turn: Option<&str>) -> Result<Step> {
+    /// Settles `command`. A turn that ran stores the watch of the jobs it
+    /// left `running` with its settlement; a refused start changes no watch.
+    async fn settle(
+        &self,
+        command: &str,
+        turn: Option<&str>,
+        running: Option<Vec<u32>>,
+    ) -> Result<Step> {
         self.publish_feed().await?;
         // A channel still opening for this turn finishes first, so a turn
         // that ends before its channel opens gives that channel back below.
@@ -1576,10 +1638,13 @@ impl<H: LineHost> LineActor<H> {
         // bounded number of channels, and a held one keeps this object in
         // memory. A turn that starts first renews the lease instead, and a
         // line whose jobs still run keeps renewing at its lease's cadence.
-        let release = self
-            .runner_owner()
-            .map(|_| self.host.now_ms() + IDLE_RELEASE_MS);
+        let now = self.host.now_ms();
+        let release = self.runner_owner().map(|_| now + IDLE_RELEASE_MS);
         self.transaction(|protocol| {
+            // Jobs that outlive the turn are watched while the line is idle.
+            if let Some(running) = running {
+                super::jobs::watch_running(protocol, running, now)?;
+            }
             super::settle_turn(protocol, command, turn)?;
             match release {
                 Some(at) if super::runner::host(protocol)?.watched.is_empty() => {

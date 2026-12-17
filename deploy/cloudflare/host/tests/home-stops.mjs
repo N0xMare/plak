@@ -1,0 +1,78 @@
+// A session-wide process stop asks every Line, whatever the Lines before it
+// answered, and reports a refusal only when every Line refused.
+import * as nodeModule from "node:module";
+
+// Home's module loads without the Workers runtime or the wasm build: only
+// its stop aggregation runs here.
+const STUBS = {
+    "cloudflare:workers": "export class DurableObject {}",
+    "../plakd_cloudflare.js": "const absent = () => { throw new Error('no wasm in this test'); };" +
+        "export { absent as HomeActivation, absent as HomeTreeRequest, absent as SessionImport," +
+        " absent as initSync, absent as list_runner_directories, absent as prove_runner_pairing," +
+        " absent as read_session_workspace, absent as validate_runner_workspace };",
+    "../plakd_cloudflare_bg.wasm": "export default null;",
+    "../binary-id.mjs": "export const binaryId = () => null;",
+};
+const hooks = stubs => ({
+    resolve(specifier, context, next) {
+        if (Object.hasOwn(stubs, specifier)) return { url: "stub:" + specifier, shortCircuit: true };
+        return next(specifier, context);
+    },
+    load(url, context, next) {
+        if (url.startsWith("stub:")) return { format: "module", source: stubs[url.slice(5)], shortCircuit: true };
+        return next(url, context);
+    },
+});
+if (nodeModule.registerHooks) {
+    nodeModule.registerHooks(hooks(STUBS));
+} else {
+    // Older Node runs loader hooks off thread, from their own source.
+    const source = `const hooks = ${hooks.toString()};
+        const { resolve, load } = hooks(${JSON.stringify(STUBS)});
+        export { resolve, load };`;
+    nodeModule.register("data:text/javascript," + encodeURIComponent(source));
+}
+const { stopEachLine } = await import("../src/home.mjs");
+
+function check(condition, message, value) {
+    if (!condition) throw new Error(message + (value === undefined ? "" : ": " + JSON.stringify(value)));
+}
+
+/** Stops `lines`, each answering as `answers` says, and returns the kind and the Lines asked. */
+async function stop(lines, answers) {
+    const asked = [];
+    const kind = await stopEachLine(lines, async line => {
+        asked.push(line);
+        const answer = answers[line];
+        if (answer instanceof Error) throw answer;
+        return { kind: answer };
+    });
+    return { kind, asked };
+}
+
+export async function testHomeStops() {
+    const lines = ["a", "b", "c"];
+    // Line 2 of 3 refuses: the third is still asked, and the stop the
+    // others took is not reported as a refusal.
+    const partial = await stop(lines, { a: "accepted", b: "refused", c: "accepted" });
+    check(partial.kind === "unknown" && partial.asked.join() === "a,b,c", "a refusal on line 2", partial);
+    const first = await stop(lines, { a: "refused", b: "accepted", c: "accepted" });
+    check(first.kind === "unknown" && first.asked.length === 3, "a refusal on line 1", first);
+    // Only definite refusals from every Line are a refusal.
+    const refused = await stop(lines, { a: "refused", b: "refused", c: "refused" });
+    check(refused.kind === "refused" && refused.asked.length === 3, "every Line refused", refused);
+    // A failed RPC may have reached its Line.
+    const lost = await stop(lines, { a: "refused", b: new Error("connection reset"), c: "refused" });
+    check(lost.kind === "unknown" && lost.asked.length === 3, "a lost stop is unknown", lost);
+    const old = await stop(lines, {
+        a: new Error("does not implement stopProcesses"), b: new Error("does not implement"),
+        c: new Error("Does not implement it"),
+    });
+    check(old.kind === "not_served", "no Line serves stops", old);
+    check((await stop(lines, { a: "accepted", b: "accepted", c: "accepted" })).kind === "accepted",
+        "every Line stopped");
+    check((await stop([], {})).kind === "accepted", "no Line to stop");
+}
+
+await testHomeStops();
+console.log("PASS cloudflare-host session-wide process stop (Node)");

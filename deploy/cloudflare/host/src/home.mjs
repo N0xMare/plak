@@ -10,6 +10,27 @@ import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "../g
 import { WireSockets, validMark } from "./wire.mjs";
 
 const DECODER = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * Asks every Line in `targets` to stop its processes through `stop`, one
+ * after another, and answers one wire kind for them all: the kind every
+ * Line gave, `accepted` when there is none, else `unknown`. A refusal never
+ * skips the Lines after it, and a stop some Lines took is never reported
+ * as a refusal. A failed RPC may have reached its Line, so its outcome is
+ * `unknown`, unless the Line does not serve stops yet (`not_served`).
+ */
+export async function stopEachLine(targets, stop) {
+    const kinds = [];
+    for (const line of targets) {
+        try {
+            const reply = await stop(line);
+            kinds.push(reply?.kind === "accepted" || reply?.kind === "refused" ? reply.kind : "unknown");
+        } catch (error) {
+            kinds.push(/does not implement/i.test(String(error?.message ?? error)) ? "not_served" : "unknown");
+        }
+    }
+    return kinds.every(kind => kind === kinds[0]) ? kinds[0] ?? "accepted" : "unknown";
+}
 const SETTINGS_BYTES = 1_000_000;
 const PAIR_BYTES = 4_096;
 const DIRECTORIES_BYTES = 16 * 1024;
@@ -1203,18 +1224,9 @@ export class Home extends DurableObject {
             if (!line || !Object.hasOwn(lines, line)) return { kind: "unknown_node" };
             targets = [line];
         }
-        let accepted = 0;
-        for (const line of targets) {
-            try {
-                const reply = await objectStub(this.env.LINE, "line:" + line).stopProcesses({ id, interrupt });
-                if (reply?.kind !== "accepted") return { kind: reply?.kind === "refused" ? "refused" : "unknown" };
-                accepted++;
-            } catch (error) {
-                if (/does not implement/i.test(String(error?.message ?? error))) return { kind: "not_served" };
-                return { kind: accepted ? "unknown" : "refused" };
-            }
-        }
-        return { kind: "accepted" };
+        const kind = await stopEachLine(targets,
+            line => objectStub(this.env.LINE, "line:" + line).stopProcesses({ id, interrupt }));
+        return { kind };
     }
 
     /** Wire `session_options`: each runner's known presence by name; unknown is left out. */

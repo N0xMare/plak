@@ -64,8 +64,10 @@ pub const LINE_REVISION: u32 = 1;
 /// revision 6 keys the runner journal by verb and freezes the line's runner
 /// facts; revision 7 journals each call's claim evidence and bounds the job
 /// watch; revision 8 keeps an unsettled call's large request or answer in
-/// ordered parts. Earlier stores migrate in place at admission.
-pub const LINE_STORE_REVISION: u64 = 8;
+/// ordered parts; revision 9 names the turn of each model topology call, so
+/// consumed receipts are reaped. Earlier stores migrate in place at
+/// admission.
+pub const LINE_STORE_REVISION: u64 = 9;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
 /// How often an unsettled line wakes to keep its work alive or retry it.
@@ -337,11 +339,6 @@ const SCHEMA: &[(&str, &str)] = &[
         not_before INTEGER NOT NULL)",
     ),
     (
-        "line_topology",
-        "CREATE TABLE line_topology(
-        call TEXT PRIMARY KEY, reply TEXT) WITHOUT ROWID",
-    ),
-    (
         "line_turn",
         "CREATE TABLE line_turn(
         command TEXT PRIMARY KEY, ord INTEGER NOT NULL UNIQUE, text TEXT NOT NULL,
@@ -353,6 +350,23 @@ const SCHEMA: &[(&str, &str)] = &[
         command TEXT PRIMARY KEY, text_sha TEXT NOT NULL) WITHOUT ROWID",
     ),
 ];
+
+/// The topology receipts of revisions 1 to 8, which revision 9 rebuilds.
+const TOPOLOGY_V1_SCHEMA: &[(&str, &str)] = &[(
+    "line_topology",
+    "CREATE TABLE line_topology(
+        call TEXT PRIMARY KEY, reply TEXT) WITHOUT ROWID",
+)];
+
+/// The topology receipts revision 9 keeps. `command` names the turn whose
+/// model call a receipt answers, and is null for a Code Mode cell's nested
+/// call: a model call's receipt is reaped when its turn settles, a cell's
+/// once the cell stored its answer, and every one when the line closes.
+const TOPOLOGY_SCHEMA: &[(&str, &str)] = &[(
+    "line_topology",
+    "CREATE TABLE line_topology(
+        call TEXT PRIMARY KEY, reply TEXT, command TEXT) WITHOUT ROWID",
+)];
 
 /// The runner placement revision 2 adds.
 const PLACEMENT_SCHEMA: &[(&str, &str)] = &[(
@@ -470,6 +484,8 @@ fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, 
     }
     Ok([
         (1..=latest, SCHEMA),
+        (1..=8, TOPOLOGY_V1_SCHEMA),
+        (9..=latest, TOPOLOGY_SCHEMA),
         (2..=latest, PLACEMENT_SCHEMA),
         (2..=5, CALL_SCHEMA),
         (3..=latest, STEER_SCHEMA),
@@ -556,6 +572,18 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
                 tx.run(&format!("DROP TABLE {name}_v6"), &[])?;
             }
         }
+        // Earlier receipts name no turn: each is kept as a cell's would be.
+        SchemaStep::MigrateTo(9) => {
+            tx.run("ALTER TABLE line_topology RENAME TO line_topology_v8", &[])?;
+            for (_, ddl) in TOPOLOGY_SCHEMA {
+                tx.run(ddl, &[])?;
+            }
+            tx.run(
+                "INSERT INTO line_topology SELECT call,reply,NULL FROM line_topology_v8",
+                &[],
+            )?;
+            tx.run("DROP TABLE line_topology_v8", &[])?;
+        }
         SchemaStep::Validate(revision) => {
             for (name, ddl) in tables(revision)? {
                 let matches = tx.optional(
@@ -585,6 +613,7 @@ pub const LINE_APP: &str = "line";
 /// # Errors
 /// Returns an error for a foreign or newer store, or a failed SQL operation.
 pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
+    refuse_legacy_runtime(tx)?;
     let revision = LINE_STORE_REVISION;
     let admission = super::sql::admit_in(tx, LINE_APP, revision, revision, |tx, step| {
         Object::schema(tx, step)?;
@@ -601,6 +630,32 @@ pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
         runner::arm_job_watch(&protocol, now)?;
     }
     Ok(object)
+}
+
+/// Tables only an epoch-41 session store holds, as the facade's store
+/// names them. The session store refuses such a store when it opens.
+const EPOCH_41_TABLES: &str = "'session_sql_proof', 'runtime_writer', 'runtime_objects',
+    'runtime_object_bytes', 'runtime_object_chunks'";
+
+/// Refuses an object whose session store is epoch 41 before admission
+/// changes anything: the store's own refusal comes only after the line was
+/// admitted, its timers rebuilt and its cells swept. Reads only.
+fn refuse_legacy_runtime<S: Sql>(tx: &S) -> Result<()> {
+    let legacy = tx.optional(
+        &format!(
+            "SELECT name FROM sqlite_schema WHERE type='table'
+             AND name IN ({EPOCH_41_TABLES}) LIMIT 1"
+        ),
+        &[],
+        |_| Ok(()),
+    )?;
+    if legacy.is_some() {
+        return Err(Error::Protocol(
+            "this line's session store is epoch 41, which no build reads in place; \
+             export its settled sessions and import them",
+        ));
+    }
+    Ok(())
 }
 
 /// The runner host instance for this activation: `<key>:<generation>`.
@@ -1114,21 +1169,32 @@ fn control_line<S: Sql>(
             }
         }
         // The tree's committed outcome for a parked topology wait. It is
-        // kept by call identity until the parked tool call consumes it.
+        // kept by call identity until the parked tool call consumes it; a
+        // call whose receipt was reaped has nothing waiting for it.
         (LineControl::WaitResult { call, result }, Some(_)) => {
-            if tx.run(
-                "INSERT INTO line_wait VALUES(?1,?2) ON CONFLICT(call) DO UPDATE
+            let recorded = tx
+                .optional(
+                    "SELECT call FROM line_topology WHERE call=?1",
+                    &[Text(call)],
+                    |_| Ok(()),
+                )?
+                .is_some();
+            if recorded
+                && tx.run(
+                    "INSERT INTO line_wait VALUES(?1,?2) ON CONFLICT(call) DO UPDATE
                  SET result=excluded.result WHERE result=excluded.result",
-                &[Text(call), Text(&serde_json::to_string(result)?)],
-            )? == 0
+                    &[Text(call), Text(&serde_json::to_string(result)?)],
+                )? == 0
             {
                 return Ok(REJECTED);
             }
         }
         // The tree retired a cell's parked wait when the turn that sent it
         // ended. The call keeps a result that already arrived; otherwise its
-        // pending reply becomes the refusal, which a parked or replayed call
-        // reads like any recorded reply.
+        // pending or not yet received reply becomes the refusal, which a
+        // parked or replayed call reads like any recorded reply. A `Pending`
+        // receipt that arrives later only fills an unanswered call, so it
+        // cannot reopen the retired wait.
         (
             LineControl::WaitRefused {
                 call,
@@ -1143,8 +1209,8 @@ fn control_line<S: Sql>(
                 message: message.clone(),
             })?;
             tx.run(
-                "UPDATE line_topology SET reply=?2 WHERE call=?1 AND reply=?3
-                 AND NOT EXISTS (SELECT 1 FROM line_wait WHERE call=?1)",
+                "UPDATE line_topology SET reply=?2 WHERE call=?1
+                 AND (reply IS NULL OR reply=?3) AND NOT EXISTS (SELECT 1 FROM line_wait WHERE call=?1)",
                 &[Text(call), Text(&refused), Text(&pending)],
             )?;
         }
@@ -1633,7 +1699,17 @@ pub fn topology_call<S: Sql>(
         },
         Some(None) => Ok(None),
         None => {
-            tx.run("INSERT INTO line_topology VALUES(?1,NULL)", &[Text(call)])?;
+            // A cell's call names no turn: a parked cell may consume its
+            // reply in a later turn.
+            let command = state
+                .turn
+                .as_ref()
+                .filter(|_| !nested)
+                .map(|turn| turn.command.as_str());
+            tx.run(
+                "INSERT INTO line_topology VALUES(?1,NULL,?2)",
+                &[Text(call), command.map_or(Null, Text)],
+            )?;
             let request = TreeRequest::Topology(TopologyCall {
                 call: call.to_owned(),
                 attempt: state.attempt.clone(),
@@ -1644,6 +1720,22 @@ pub fn topology_call<S: Sql>(
             Ok(None)
         }
     }
+}
+
+/// Reaps the receipt of a cell's call once the cell stored its answer: a
+/// restored cell answers from its own journal and never sends it again.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn reap_cell_answer<S: Sql>(protocol: &ObjectTransaction<'_, S>, call: &str) -> Result<()> {
+    let tx = protocol.sql();
+    let answered = "SELECT call FROM line_topology WHERE call=?1 AND command IS NULL
+                    AND reply IS NOT NULL";
+    if tx.optional(answered, &[Text(call)], |_| Ok(()))?.is_some() {
+        tx.run("DELETE FROM line_wait WHERE call=?1", &[Text(call)])?;
+        tx.run("DELETE FROM line_topology WHERE call=?1", &[Text(call)])?;
+    }
+    Ok(())
 }
 
 /// Stores the tree's reply to a topology call when its receipt settles.
@@ -2014,6 +2106,15 @@ pub fn settle_turn<S: Sql>(
     let changed = tx.run(
         "UPDATE line_turn SET settled=1,turn=coalesce(turn,?2) WHERE command=?1 AND settled=0",
         &[Text(command), turn.map_or(Null, Text)],
+    )?;
+    // The settled turn's model calls are never replayed: their receipts go.
+    tx.run(
+        "DELETE FROM line_wait WHERE call IN (SELECT call FROM line_topology WHERE command=?1)",
+        &[Text(command)],
+    )?;
+    tx.run(
+        "DELETE FROM line_topology WHERE command=?1",
+        &[Text(command)],
     )?;
     tx.run(
         "DELETE FROM line_turn WHERE settled=1 AND ord <=
@@ -2592,6 +2693,9 @@ pub fn settle_close<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<bool>
     }
     set_phase(protocol, Phase::Closed)?;
     protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+    // A closed line runs no cell again.
+    protocol.sql().run("DELETE FROM line_wait", &[])?;
+    protocol.sql().run("DELETE FROM line_topology", &[])?;
     Ok(true)
 }
 

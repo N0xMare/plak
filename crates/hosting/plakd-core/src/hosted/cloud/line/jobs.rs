@@ -114,27 +114,34 @@ fn restart_watch<S: Sql>(
     journal::set_host(protocol, record)
 }
 
+/// Watches the jobs still `running` after a settled turn, or stops watching
+/// when none runs, in the caller's transaction. A running job's number is no
+/// longer woken: a runner that restarted numbers its jobs again.
+pub(in crate::hosted::cloud::line) fn watch_running<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    running: Vec<u32>,
+    now: i64,
+) -> Result<()> {
+    let mut record = journal::host(protocol)?;
+    if running.is_empty() && record.watched.is_empty() {
+        return Ok(());
+    }
+    record.woken.retain(|number| !running.contains(number));
+    record.watch_since = if running.is_empty() { 0 } else { now };
+    record.watched = running;
+    restart_watch(protocol, &mut record, now)
+}
+
 // A function path cannot name the transaction's higher-ranked lifetime.
 #[expect(
     clippy::redundant_closure,
     reason = "higher-ranked transaction lifetime"
 )]
 impl<H: LineHost> LineActor<H> {
-    /// After a settled turn: watches the jobs still `running`, or stops
-    /// watching when none runs. A running job's number is no longer woken:
-    /// a runner that restarted numbers its jobs again.
+    /// Watches the jobs still `running`, as [`watch_running`] does.
     pub(in crate::hosted::cloud::line) fn watch_jobs(&self, running: Vec<u32>) -> Result<()> {
         let now = self.host().now_ms();
-        self.transaction(|protocol| {
-            let mut record = journal::host(protocol)?;
-            if running.is_empty() && record.watched.is_empty() {
-                return Ok(());
-            }
-            record.woken.retain(|number| !running.contains(number));
-            record.watch_since = if running.is_empty() { 0 } else { now };
-            record.watched = running;
-            restart_watch(protocol, &mut record, now)
-        })
+        self.transaction(|protocol| watch_running(protocol, running, now))
     }
 
     /// Runs one job watch alarm.
@@ -271,6 +278,11 @@ impl<H: LineHost> LineActor<H> {
         {
             self.host()
                 .report(&format!("line stop processes: interrupt: {error}"));
+        }
+        // A cold line stops as its reopened session's owner, through the
+        // drive, which alone opens the session.
+        if self.session_owner().is_none() && self.runner_owner().is_none() {
+            self.open_session_for_stop().await;
         }
         let owner = self.session_owner().or_else(|| self.accepted_owner());
         let Some(owner) = owner else {

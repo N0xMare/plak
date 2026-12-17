@@ -1020,10 +1020,24 @@ impl<H: LineHost> LineActor<H> {
                 CONTROL_WINDOW_MS,
             )
             .await;
-        if matches!(
+        let renewed = matches!(
             renewed,
             Ok(RunnerFrame::OwnerLeaseRenewed { renewed: true, .. })
-        ) {
+        );
+        // A channel another caller bound meanwhile holds its own lease and
+        // renewal: a late answer on the replaced one touches neither.
+        let held = self
+            .link
+            .borrow()
+            .as_ref()
+            .is_some_and(|(current, _)| Rc::ptr_eq(current, &link));
+        if !held {
+            if !renewed {
+                self.drop_link(&link);
+            }
+            return;
+        }
+        if renewed {
             let at = self.host.now_ms() + renewal_delay(self.lease_ms.get());
             if self
                 .transaction(|protocol| journal::arm_renewal(protocol, at))
@@ -1033,7 +1047,7 @@ impl<H: LineHost> LineActor<H> {
             }
         }
         // A refused or lost renewal ends this holder; new work adopts again.
-        self.clear_link();
+        self.drop_link(&link);
     }
 
     /// Whether this generation holds a runner owner now, for diagnostics.

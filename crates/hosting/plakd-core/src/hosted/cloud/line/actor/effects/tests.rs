@@ -1500,6 +1500,60 @@ fn a_failed_link_is_dropped_only_while_it_is_still_held() {
     });
 }
 
+/// A renewal whose channel was replaced while it waited leaves the
+/// replacement and its renewal timer alone, whether it failed or succeeded.
+#[test]
+fn a_renewal_of_a_replaced_link_leaves_the_replacement() {
+    for answered in [false, true] {
+        local(async {
+            let fixture = Fixture::new();
+            let (actor, _) = fixture.activate();
+            actor.dispatch(&fixture.call(1, "call-1")).await.unwrap();
+            watch_one(&actor);
+            let stale = Rc::clone(&actor.link.borrow().as_ref().unwrap().0);
+            fixture.runner.blackhole.set(!answered);
+            let mut renewal = pin!(actor.renew());
+            // The renewal is sent and waits for its answer.
+            if let Either::Left(_) = select(renewal.as_mut(), pin!(tokio::task::yield_now())).await
+            {
+                panic!("the renewal did not wait");
+            }
+            fixture.runner.blackhole.set(false);
+            if !answered {
+                stale.close();
+            }
+            // Another caller binds a replacement channel meanwhile.
+            *actor.link.borrow_mut() = None;
+            actor.owner.borrow_mut().take();
+            let replacement = actor.runner_link().await.unwrap();
+            let before = renewal_deadline(&actor);
+            actor.host().now.set(actor.host().now_ms() + 5_000);
+            renewal.await;
+            assert!(!replacement.is_closed(), "answered: {answered}");
+            let held = Rc::clone(&actor.link.borrow().as_ref().unwrap().0);
+            assert!(Rc::ptr_eq(&held, &replacement), "answered: {answered}");
+            assert_eq!(renewal_deadline(&actor), before, "answered: {answered}");
+        });
+    }
+}
+
+/// When the owner renewal fires next.
+fn renewal_deadline(actor: &LineActor<Host>) -> Option<i64> {
+    actor
+        .transaction(|protocol| {
+            Ok(protocol.sql().optional(
+                concat!(
+                    "SELECT ",
+                    crate::sql_i64!("deadline"),
+                    " FROM object_protocol_timer WHERE kind='owner_renewal'"
+                ),
+                &[],
+                |row| row.i64(0),
+            )?)
+        })
+        .unwrap()
+}
+
 /// Watches job 1 of `owner(1)`, which the runner accepted.
 fn watch_one(actor: &LineActor<Host>) {
     actor

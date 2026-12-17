@@ -201,7 +201,7 @@ The host closes a socket with code `1008` and one of these reasons:
 
 ## Upgrading the host
 
-Home storage revision 5 and Line storage revision 8 are forward-only: once an
+Home storage revision 5 and Line storage revision 9 are forward-only: once an
 object runs on a Worker that writes them, an older Worker answers
 `retry_later` and refuses to open it. Roll forward. Keep a settings export (`GET /admin/settings`) before
 deploying a schema change.

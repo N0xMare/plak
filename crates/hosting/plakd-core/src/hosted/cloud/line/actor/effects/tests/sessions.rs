@@ -83,10 +83,15 @@ impl SessionLine {
     }
 
     fn activate(&self, build: Build) -> LineActor<Host> {
+        self.activate_cut(build).0
+    }
+
+    /// An activation, and the signal an armed cut sends when it resets it.
+    fn activate_cut(&self, build: Build) -> (LineActor<Host>, oneshot::Receiver<()>) {
         let sessions = SessionBackend::sqlite(self.store.path().join("runtime.sqlite"))
             .and_then(AgentSessions::new)
             .unwrap();
-        self.fixture.activate_with(sessions, Some(build)).0
+        self.fixture.activate_with(sessions, Some(build))
     }
 
     /// The current build: the shell tool over the line's runner link.
@@ -674,6 +679,160 @@ fn a_job_watch_beside_the_drive_leaves_the_live_session_to_it() {
             actor.stop_processes(None, false).await.unwrap(),
             line::jobs::Stopped::Accepted
         );
+    });
+}
+
+/// Starts and promotes a `sleep 30` job of the actor's live session.
+async fn promote_sleeper(line: &SessionLine, actor: &LineActor<Host>, call: &str) -> u32 {
+    let owner = actor
+        .session
+        .borrow()
+        .as_ref()
+        .and_then(OpenedSession::runner_owner)
+        .expect("a live session");
+    let line_link = actor.line_link();
+    let environment = line
+        .fixture
+        .environment(Arc::clone(&line_link) as Arc<dyn RunnerLink>);
+    let sessions = RunnerSessions::from_link(line_link as Arc<dyn RunnerLink>, &environment, owner);
+    let request = JoinedProcessStartRequest::new(
+        JoinedProcessCommand::literal("/bin/sh", ["-c".to_owned(), "sleep 30".to_owned()]).unwrap(),
+        ".",
+        Vec::new(),
+        false,
+        JoinedProcessTerminalMode::Pipes,
+    )
+    .unwrap();
+    let id = served(actor, async {
+        let id = sessions
+            .start(request, owned_context(owner, call))
+            .await
+            .unwrap();
+        sessions.promote(id).await.unwrap();
+        id
+    })
+    .await;
+    plakous::tools::JoinedProcessSessions::job_number(id)
+}
+
+/// The runtime committed a turn's terminal and the line published it, but
+/// the object reset before it stored the watch of the job the turn left
+/// running. The recovering activation settles the published terminal and
+/// watches that job, read from the runner by the reopened session, so its
+/// end still wakes the idle line.
+#[test]
+fn a_recovered_terminal_watches_the_jobs_its_turn_left_running() {
+    local(async {
+        let line = SessionLine::new(json!([
+            {"output": {"text": "hello"}},
+            {"output": {"text": "started"}},
+            {"output": {"text": "noted"}}
+        ]));
+        line.fixture.place();
+        let environment = ExecutionEnvironment::host(
+            ExecutionEnvironmentScope::Run(
+                RunId::from_str("00000000-0000-0000-0000-000000000018").unwrap(),
+            ),
+            &line.fixture.root,
+            ".",
+            ExecutionEnvironmentConfig::default(),
+        )
+        .unwrap();
+        let sessions = plakous::tools::runner::line_sessions(
+            &environment,
+            &plakous::tools::runner::job_capacity(8),
+        )
+        .unwrap();
+        let direct = Arc::new(InProcess {
+            environment,
+            sessions,
+        });
+        let pool = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let actor = line.activate(line.on_runner(&direct, Some(&pool)));
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        line.submit(&actor, "cmd-1", "hello");
+        actor.drive().await;
+        actor.drop_session().await;
+        drop(actor);
+
+        let (actor, reset) = line.activate_cut(line.on_runner(&direct, None));
+        line.submit(&actor, "cmd-2", "start a job");
+        actor.drive().await;
+        let number = promote_sleeper(&line, &actor, "call-20").await;
+        line.submit(&actor, "cmd-3", "note it");
+        actor.host().armed.borrow_mut().insert("before_settle");
+        if let Either::Left(((), _)) = select(pin!(actor.drive()), reset).await {
+            panic!("the turn settled: {:?}", actor.host().reports);
+        }
+        // The reset came before the watch was stored.
+        actor.watch_jobs(Vec::new()).unwrap();
+        actor.drop_session().await;
+        drop(actor);
+
+        let actor = line.activate(line.on_runner(&direct, None));
+        let turn = actor
+            .state()
+            .unwrap()
+            .unwrap()
+            .turn
+            .expect("an unsettled turn");
+        assert!(turn.fact.is_some(), "{turn:?}");
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        let record = actor
+            .transaction(|protocol| journal::host(protocol))
+            .unwrap();
+        assert_eq!(record.watched, [number], "{:?}", actor.host().reports);
+        // Its alarm is armed with the settlement.
+        let now = actor.host().now_ms();
+        actor.host().now.set(now + line::jobs::WATCH_FIRST_MS);
+        assert!(actor.take_alarm().unwrap().job_watch);
+        assert_eq!(
+            actor.stop_processes(None, false).await.unwrap(),
+            line::jobs::Stopped::Accepted
+        );
+        drop(actor);
+        pool.shutdown_background();
+    });
+}
+
+/// An idle line whose activation was evicted while its promoted job ran
+/// reopens its session for the user's stop: the runner refuses the evicted
+/// activation's owner to its successor, even orphaned, and takes the stop
+/// from the reopened session's newer owner.
+#[test]
+fn a_stop_on_an_evicted_idle_line_runs_as_its_reopened_session() {
+    local(async {
+        let line = shell_line(steps(&[])).await;
+        let actor = line.activate(line.current());
+        line.submit(&actor, "cmd-2", "count once");
+        actor.drive().await;
+        let evicted = actor.session_owner().expect("a live session");
+        promote_sleeper(&line, &actor, "call-20").await;
+        actor.drop_session().await;
+        drop(actor);
+
+        let actor = line.activate(line.current());
+        assert!(!actor.holds_session());
+        assert_eq!(
+            actor.stop_processes(None, false).await.unwrap(),
+            line::jobs::Stopped::Accepted,
+            "{:?}",
+            actor.host().reports
+        );
+        let owner = actor.runner_owner().expect("the stop's owner");
+        assert!(owner.is_newer_than(&evicted), "{owner:?}");
+        assert_eq!(actor.session_owner(), Some(owner));
     });
 }
 
