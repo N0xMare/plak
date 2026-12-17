@@ -53,8 +53,8 @@ use plakous_model::{
 use plakous_tools::{
     EffectAuthorizationGrantSource, FrozenToolRegistry, ProgressSink, RegisteredToolId,
     ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId, ToolFuture,
-    ToolInvocation, ToolInvocationRequest, ToolPolicy, ToolPolicyDecision, ToolRegistration,
-    ToolRegistryBuilder, ToolRuntimeError, ToolRuntimeErrorKind,
+    ToolInvocation, ToolInvocationRequest, ToolPolicy, ToolPolicyDecision, ToolPreempt,
+    ToolRegistration, ToolRegistryBuilder, ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -357,15 +357,24 @@ enum Raced {
     Window,
 }
 
-/// Awaits `flight` until it answers, `cancellation` fires or `remaining`
-/// passes, whichever is first; the flight is polled first.
-async fn race(
-    flight: &mut Flight,
-    cancellation: &CancellationToken,
-    remaining: Option<Duration>,
-) -> Raced {
-    let mut cancelled = std::pin::pin!(cancellation.cancelled());
+/// Awaits `flight` until it answers, `context` is cancelled, or `remaining`
+/// passes or a steer or notice ends it early, whichever is first; the
+/// flight is polled first.
+async fn race(flight: &mut Flight, context: &ToolContext, remaining: Option<Duration>) -> Raced {
+    let mut cancelled = std::pin::pin!(context.cancellation().cancelled());
+    let windowed = remaining.is_some();
     let mut timer = remaining.map(timer);
+    let mut preempt = context.preempt().clone();
+    let mut preempted = std::pin::pin!(async move {
+        // A closed watch never preempts.
+        if preempt
+            .wait_for(|preempt| preempts(*preempt))
+            .await
+            .is_err()
+        {
+            std::future::pending::<()>().await;
+        }
+    });
     std::future::poll_fn(|context| {
         if let Poll::Ready(answer) = flight.future.as_mut().poll(context) {
             return Poll::Ready(Raced::Answer(answer));
@@ -376,6 +385,9 @@ async fn race(
         if let Some(timer) = timer.as_mut()
             && timer.as_mut().poll(context).is_ready()
         {
+            return Poll::Ready(Raced::Window);
+        }
+        if windowed && preempted.as_mut().poll(context).is_ready() {
             return Poll::Ready(Raced::Window);
         }
         Poll::Pending
@@ -893,7 +905,7 @@ impl CellSession {
                     answers.push((ordinal, answer));
                     continue;
                 }
-                if self.expired(drive) {
+                if self.expired(drive, context) {
                     return Ok(None);
                 }
                 context.check_cancelled().map_err(cancelled)?;
@@ -921,13 +933,7 @@ impl CellSession {
                         }
                     }
                 };
-                match race(
-                    &mut flight,
-                    context.cancellation(),
-                    self.remaining(drive, context),
-                )
-                .await
-                {
+                match race(&mut flight, context, self.remaining(drive, context)).await {
                     Raced::Answer(answer) => {
                         // A call that returned because its caller was
                         // cancelled has no answer to keep: it stays sent.
@@ -953,7 +959,7 @@ impl CellSession {
                     }
                 }
             }
-            if self.expired(drive) {
+            if self.expired(drive, context) {
                 return Ok(None);
             }
             let settings = self.settings(&drive.record);
@@ -1013,7 +1019,7 @@ impl CellSession {
                     self.options.max_running.as_secs()
                 )));
             }
-            if self.expired(drive) {
+            if self.expired(drive, context) {
                 return Ok(Slices::Expired);
             }
             yield_to_host().await;
@@ -1580,11 +1586,12 @@ impl CellSession {
         })
     }
 
-    fn expired(&self, drive: &Drive) -> bool {
+    /// Whether the window passed or a steer or notice ended it early.
+    fn expired(&self, drive: &Drive, context: &ToolContext) -> bool {
         drive.progressed
-            && drive
-                .deadline
-                .is_some_and(|deadline| self.now() >= deadline)
+            && drive.deadline.is_some_and(|deadline| {
+                self.now() >= deadline || preempts(*context.preempt().borrow())
+            })
     }
 
     /// The wall clock as time since the epoch.
@@ -1592,6 +1599,12 @@ impl CellSession {
         let now = self.clock.now();
         Duration::new(now.seconds(), now.nanoseconds())
     }
+}
+
+/// A steer or notice waiting for the model ends a window early, as it ends
+/// the process tools' waits.
+const fn preempts(preempt: ToolPreempt) -> bool {
+    matches!(preempt, ToolPreempt::Steer | ToolPreempt::Notice(_))
 }
 
 fn cancelled(error: impl std::fmt::Display) -> CellSessionError {

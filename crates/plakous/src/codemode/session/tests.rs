@@ -19,7 +19,7 @@ use plakous_model::{
 use plakous_tools::{
     AlwaysAllowPolicy, EffectAuthorizationGrantSource, ExecutionEnvironment,
     ExecutionEnvironmentConfig, ExecutionEnvironmentScope, ProgressSink, ReadOnlyToolPolicy,
-    ToolContext, ToolInvocationRequest, ToolPolicy, ToolPolicyRevision,
+    ToolContext, ToolInvocationRequest, ToolPolicy, ToolPolicyRevision, ToolPreempt,
 };
 use serde_json::{Value, json};
 
@@ -836,6 +836,53 @@ async fn a_window_ends_while_a_nested_call_runs() -> TestResult {
     assert_eq!(texts(&observed.output), ["a=10"]);
     assert_eq!(target.sent().len(), 1);
     assert_eq!(target.executions().len(), 1);
+    Ok(())
+}
+
+/// A steer or notice ends a long window early, as the process tools' waits
+/// end, both while a nested call runs and while the cell computes; the cell
+/// stays running.
+#[tokio::test]
+async fn a_steer_or_notice_ends_the_window_early() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    target.hold.store(true, Ordering::Release);
+    let (preempt, receiver) = tokio::sync::watch::channel(ToolPreempt::None);
+    let outer = outer_call(ORIGIN)?;
+    let context = outer.context.clone().with_preempt(receiver);
+    let session = session(&store, &target, false)?;
+    let window = Some(Duration::from_secs(600));
+    let exec = session.exec(
+        Language::JavaScript,
+        "text('before'); await tools.double({n: 5});",
+        window,
+        &context,
+    );
+    let steer = async {
+        while target.sent().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        preempt.send_replace(ToolPreempt::Steer);
+    };
+    let (started, ()) =
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(exec, steer) }).await?;
+    let started = started?;
+    assert_eq!(started.state, CellState::Running);
+    assert_eq!(texts(&started.output), ["before"]);
+
+    preempt.send_replace(ToolPreempt::Notice(false));
+    let computing = tokio::time::timeout(
+        Duration::from_secs(10),
+        session.exec(
+            Language::JavaScript,
+            "text('spin'); while (true) {}",
+            window,
+            &context,
+        ),
+    )
+    .await??;
+    assert_eq!(computing.state, CellState::Running);
+    assert_eq!(texts(&computing.output), ["spin"]);
     Ok(())
 }
 
