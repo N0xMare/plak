@@ -46,6 +46,18 @@ impl Default for MemoryStoreLimits {
 }
 
 impl MemoryStoreLimits {
+    /// The bounds of one `Line` Durable Object's store (spec 01 §5.2): one
+    /// session and branch and 256 MiB of payload bytes.
+    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
+    pub(crate) const DURABLE_OBJECT: Self = Self::new(
+        nonzero(1),
+        nonzero(1),
+        nonzero(DEFAULT_MAX_CHECKPOINTS),
+        nonzero(DEFAULT_MAX_OBJECTS),
+        nonzero(256 * 1024 * 1024),
+        nonzero(DEFAULT_MAX_PAGE_SIZE),
+    );
+
     /// Creates explicit nonzero semantic/object bounds.
     #[must_use]
     pub const fn new(

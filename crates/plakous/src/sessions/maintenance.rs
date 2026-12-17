@@ -18,7 +18,10 @@ impl AgentSessions {
             .map_err(store_error)
     }
 
-    /// Runs passive backend checkpoint maintenance after a consumer is promptable.
+    /// Runs a passive WAL checkpoint after a consumer is promptable: a
+    /// native file store copies committed frames into its database file
+    /// without waiting on other connections. The memory and Durable Object
+    /// stores have no WAL to copy.
     ///
     /// # Errors
     /// Returns a typed backend failure, without changing runtime authority.

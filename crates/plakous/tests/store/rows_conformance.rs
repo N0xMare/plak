@@ -17,7 +17,7 @@ use plakous_agent::internal::rows::{
 use plakous_agent::internal::{
     ArchiveSession, CommandId, DeleteSession, FeedChange, FeedFact, FeedHeadKind, FeedSeq,
     LineOrigin, RuntimeDurability, SessionQuery, SessionRevision, SessionStoreError,
-    StoreCapacityBound, StoreInvalidReason, StoreReclaimMode,
+    StoreAdmission, StoreCapacityBound, StoreInvalidReason, StoreReclaimMode,
 };
 use plakous_model::{
     Actor, AttemptId, CallId, CheckpointId, ContentBlock, ConversationItem, EntryId,
@@ -550,9 +550,9 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
             read_items(&store, session, Some(compacted_at.head.checkpoint))?,
             Some(compacted.clone())
         );
-        assert_eq!(read_items(&store, session, None)?, Some(compacted.clone()));
         Ok(())
     };
+    assert_eq!(read_items(&store, session, None)?, Some(compacted.clone()));
     check(false)?;
     assert_eq!(call_phases(&store, &appended, 1)?, [1]);
     assert_eq!(call_phases(&store, &masked_at, 1)?, [1, 4]);
@@ -561,7 +561,18 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
     assert!(has_terminal(&store, &closed_at, root)?);
     assert_eq!(block_on(store.open(session))?.history.len(), 2);
 
-    let later = block_on(store.commit(commit(&closed_at, 0x650, Vec::new())?))?;
+    // Four newer passes leave the masking and epoch passes unprotected.
+    let mut later = block_on(store.commit(commit(&closed_at, 0x650, Vec::new())?))?;
+    let mut latest = compacted.clone();
+    for pass in 0..4_u8 {
+        let summary = segment(0x630, &format!("summary {pass}"))?;
+        latest[0] = summary.canonical_bytes().to_vec();
+        later = block_on(store.commit(commit(
+            &later,
+            0x660 + u128::from(pass),
+            vec![RowDelta::RewriteItems(rows(0, vec![summary]))],
+        )?))?;
+    }
     let pruned = block_on(store.prune(PruneSession {
         session,
         expected: later.head,
@@ -571,6 +582,7 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
     assert_eq!(pruned.items, 3);
     assert_eq!((pruned.calls, pruned.attempts), (3, 1));
     check(true)?;
+    assert_eq!(read_items(&store, session, None)?, Some(latest));
     // Reads after the prune at checkpoints that keep their rows still answer.
     assert!(has_terminal(&store, &closed_at, root)?);
     assert_eq!(call_phases(&store, &compacted_at, 1)?, Vec::<u8>::new());
@@ -1527,5 +1539,257 @@ fn a_gap_or_corrupt_record_is_not_an_empty_feed_page() -> TestResult {
             "{sql}"
         );
     }
+    Ok(())
+}
+
+/// One commit that opens history epoch `epoch` with a one-segment summary.
+fn open_epoch(at: &Committed, id_value: u128, epoch: u64) -> TestResult<Commit> {
+    commit(
+        at,
+        id_value,
+        vec![RowDelta::OpenEpoch {
+            epoch,
+            items: rows(0, vec![segment(id_value, "summary")?]),
+        }],
+    )
+}
+
+fn items_rows(path: &Path) -> TestResult<i64> {
+    Ok(Connection::open(path)?.query_row("SELECT count(*) FROM items", [], |r| r.get(0))?)
+}
+
+/// A prune whose horizon lies in an earlier epoch keeps that epoch: a
+/// checkpoint at seq 2 still reads after compaction opened epoch 1 at seq 5
+/// and a prune below seq 2. The checkpoint each compaction pass read from
+/// also survives a prune at the tail.
+#[test]
+fn a_prune_keeps_the_epoch_at_its_horizon_and_compaction_sources() -> TestResult {
+    let store = SqliteRowStore::in_memory(limits())?;
+    let genesis = seeded(&store, 0x1100)?;
+    let session = genesis.session;
+    let second = block_on(store.commit(commit(&genesis, 0x1111, Vec::new())?))?;
+    assert_eq!(second.seq.get(), 2);
+    let third = block_on(store.commit(commit(&second, 0x1112, Vec::new())?))?;
+    let source = block_on(store.commit(commit(&third, 0x1113, Vec::new())?))?;
+    let compacted = block_on(store.commit(open_epoch(&source, 0x1114, 1)?))?;
+    assert_eq!(compacted.seq.get(), 5);
+    let before = read_items(&store, session, Some(second.head.checkpoint))?;
+    assert!(before.is_some());
+    block_on(store.prune(PruneSession {
+        session,
+        expected: compacted.head,
+        below: second.seq,
+    }))?;
+    assert_eq!(
+        read_items(&store, session, Some(second.head.checkpoint))?,
+        before
+    );
+    block_on(store.prune(PruneSession {
+        session,
+        expected: compacted.head,
+        below: FeedSeq::new(tail(&store, session)?),
+    }))?;
+    assert_eq!(
+        read_items(&store, session, Some(source.head.checkpoint))?,
+        before
+    );
+    Ok(())
+}
+
+/// Rows retained beyond the four newest compaction passes are pruned; a
+/// prune interrupted after it committed its horizon is finished by the
+/// next open.
+#[test]
+fn an_interrupted_prune_resumes_at_open() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("runtime.sqlite3");
+    let store = file_store(dir.path())?;
+    let request = new_session(
+        0x1200,
+        rows(
+            0,
+            (0..300)
+                .map(|n| segment(0x2000 + n, "old"))
+                .collect::<TestResult<_>>()?,
+        ),
+    )?;
+    let genesis = block_on(store.create(request))?;
+    let session = genesis.session;
+    let mut at = genesis;
+    for epoch in 1..=5 {
+        at = block_on(store.commit(open_epoch(&at, 0x1200 + u128::from(epoch) * 16, epoch)?))?;
+    }
+    assert_eq!(items_rows(&path)?, 305);
+    let raw = Connection::open(&path)?;
+    raw.execute_batch(
+        "CREATE TRIGGER stop_prune BEFORE DELETE ON items BEGIN SELECT RAISE(ABORT, 'crash'); END;",
+    )?;
+    assert!(
+        block_on(store.prune(PruneSession {
+            session,
+            expected: at.head,
+            below: at.seq,
+        }))
+        .is_err()
+    );
+    // The horizon committed; its rows did not go.
+    assert!(matches!(
+        block_on(store.read_feed(session, at.seq, NonZeroUsize::MIN))?,
+        FeedRows::Records { records, .. }
+            if matches!(records[0].header().change, FeedChange::Pruned { .. })
+    ));
+    assert_eq!(items_rows(&path)?, 305);
+    raw.execute_batch("DROP TRIGGER stop_prune;")?;
+    drop(store);
+    let store = file_store(dir.path())?;
+    // Epoch 0 (300 parts, two batches) went; epochs 1 to 5 hold the four
+    // newest passes' sources.
+    assert_eq!(items_rows(&path)?, 5);
+    assert_eq!(
+        read_items(&store, session, Some(genesis.head.checkpoint))?,
+        None
+    );
+    assert!(read_items(&store, session, None)?.is_some());
+    Ok(())
+}
+
+/// Delete commits its tombstone first; a crash before its rows went
+/// leaves them for the next open to reclaim in bounded batches.
+#[test]
+fn an_interrupted_delete_is_reclaimed_at_open() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("runtime.sqlite3");
+    let store = file_store(dir.path())?;
+    let request = new_session(
+        0x1300,
+        rows(
+            0,
+            (0..300)
+                .map(|n| segment(0x3000 + n, "row"))
+                .collect::<TestResult<_>>()?,
+        ),
+    )?;
+    let genesis = block_on(store.create(request))?;
+    let session = genesis.session;
+    let archived = block_on(store.archive(ArchiveSession::new(session, SessionRevision::INITIAL)))?;
+    let raw = Connection::open(&path)?;
+    raw.execute_batch(
+        "CREATE TRIGGER stop_delete BEFORE DELETE ON items BEGIN SELECT RAISE(ABORT, 'crash'); END;",
+    )?;
+    let delete = DeleteSession::new(session, archived.session().revision());
+    assert!(block_on(store.delete(delete)).is_err());
+    refused(block_on(store.open(session)), SessionStoreError::NotFound)?;
+    assert_eq!(items_rows(&path)?, 300);
+    raw.execute_batch("DROP TRIGGER stop_delete;")?;
+    drop(store);
+    let store = file_store(dir.path())?;
+    assert_eq!(items_rows(&path)?, 0);
+    let rows: i64 = raw.query_row(
+        "SELECT (SELECT count(*) FROM feed) + (SELECT count(*) FROM named_state)",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(rows, 0);
+    block_on(store.delete(delete))?;
+    Ok(())
+}
+
+/// Each write is held to its admission class inside its transaction:
+/// ordinary work stops at the limit minus its eighth, settlement at half
+/// the reserve, and a refusal writes nothing. Call bodies count as bytes.
+#[test]
+fn commits_are_held_to_their_admission_class() -> TestResult {
+    let defaults = limits();
+    let nonzero = |n: usize| NonZeroUsize::new(n).ok_or("nonzero");
+    let store = SqliteRowStore::in_memory(MemoryStoreLimits::new(
+        defaults.max_sessions(),
+        defaults.max_branches_per_session(),
+        nonzero(16)?,
+        defaults.max_objects(),
+        defaults.max_object_bytes(),
+        defaults.max_page_size(),
+    ))?;
+    let genesis = seeded(&store, 0x1400)?;
+    let root = turn(0x1401)?;
+    let bytes = block_on(store.usage())?.bounds()[2].used();
+    let mut at = block_on(store.commit(commit(
+        &genesis,
+        0x1410,
+        vec![
+            admit(root, "c1")?,
+            call(
+                root,
+                CallPhase::Prepared(CallIntent {
+                    attempt: id(0x1402)?,
+                    call: id(0x1403)?,
+                    source_index: Some(0),
+                    kind: CallKind::Effect,
+                    mutating: true,
+                    parent: None,
+                }),
+            ),
+        ],
+    )?))?;
+    assert_eq!(block_on(store.usage())?.bounds()[2].used(), bytes + 4);
+    for n in 0..12 {
+        at = block_on(store.commit(commit(&at, 0x1420 + n, Vec::new())?))?;
+    }
+    assert_eq!(block_on(store.usage())?.bounds()[0].used(), 14);
+    let refusal = |admission, current, max| {
+        move |result: Result<Committed, SessionStoreError>| match result {
+            Err(SessionStoreError::Capacity(capacity))
+                if capacity.bound == StoreCapacityBound::Checkpoints
+                    && capacity.admission == Some(admission)
+                    && (capacity.current, capacity.max, capacity.limit) == (current, max, 16) =>
+            {
+                Ok(())
+            }
+            other => Err(format!("expected a {admission} refusal, got {other:?}")),
+        }
+    };
+    refusal(StoreAdmission::Ordinary, 15, 14)(block_on(store.commit(commit(
+        &at,
+        0x1440,
+        Vec::new(),
+    )?)))?;
+    refusal(StoreAdmission::Ordinary, 15, 14)(block_on(
+        store.create(new_session(0x1500, Vec::new())?),
+    ))?;
+    assert_eq!(block_on(store.usage())?.bounds()[0].used(), 14);
+    at = block_on(store.commit(commit(&at, 0x1450, vec![close(root)])?))?;
+    let masked = RowDelta::RewriteItems(rows(0, vec![segment(0x1400, "[masked]")?]));
+    refusal(StoreAdmission::Settlement, 16, 15)(block_on(store.commit(commit(
+        &at,
+        0x1460,
+        vec![masked],
+    )?)))?;
+    assert_eq!(block_on(store.usage())?.bounds()[0].used(), 15);
+    Ok(())
+}
+
+/// A passive checkpoint copies committed frames into the database file.
+#[test]
+fn passive_checkpoint_moves_the_wal_into_the_database_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = file_store(dir.path())?;
+    seeded(&store, 0x1600)?;
+    let sessions_in_file = || -> TestResult<i64> {
+        let copy = tempfile::tempdir()?;
+        let file = copy.path().join("copy.sqlite3");
+        std::fs::copy(dir.path().join("runtime.sqlite3"), &file)?;
+        let c = Connection::open(file)?;
+        let tables: i64 = c.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'sessions'",
+            [],
+            |r| r.get(0),
+        )?;
+        if tables == 0 {
+            return Ok(0);
+        }
+        Ok(c.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))?)
+    };
+    assert_eq!(sessions_in_file()?, 0);
+    block_on(store.flush())?;
+    assert_eq!(sessions_in_file()?, 1);
     Ok(())
 }

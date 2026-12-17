@@ -1,5 +1,6 @@
-//! `fork`, `archive`, `delete`, `prune` and `reclaim`: each one transaction
-//! behind the writer fence.
+//! `fork`, `archive`, `delete`, `prune` and `reclaim`, behind the writer
+//! fence. `delete` and `prune` commit their tombstone or horizon in one
+//! transaction and reclaim the rows behind it in bounded batches.
 
 use plakous_agent::internal::rows::{
     Committed, ForkSession, Head, PruneReceipt, PruneSession, SessionRow, SessionState,
@@ -7,20 +8,22 @@ use plakous_agent::internal::rows::{
 use plakous_agent::internal::{
     ArchiveReceipt, ArchiveSession, BranchRevision, DeleteReceipt, DeleteSession,
     FeedBranchTransition, FeedChange, FeedLocator, FeedSeq, FeedTail, SessionHead, SessionId,
-    SessionRevision, SessionStoreError, StoreCapacityBound, StoreInvalidReason, StoreReclaimMode,
-    StoreReclaimReport,
+    SessionRevision, SessionStoreError, StoreAdmission, StoreCapacityBound, StoreInvalidReason,
+    StoreReclaimMode, StoreReclaimReport,
 };
 use plakous_model::LineId;
 
 use super::Meta;
+use super::admission::{admit, usage_counts};
 use super::codec::{
     Result, all, corrupt, exactly_one, exec, insert_session, int, load_session, one, session_head,
     superseded, text_at, uint_at, unsigned,
 };
 use super::commit::{
-    advance_tail, append_feed, fenced, forked_origin, receipt_of, require_session_capacity,
-    seed_rows,
+    advance_tail, append_feed, fenced, forked_origin, receipt_of, reclaiming,
+    require_session_capacity, seed_rows,
 };
+use super::reclaim::{reclaim_deleted, reclaim_pruned};
 use crate::sessions::store::sql::{Sql, bind};
 
 fn has_open_root<C: Sql>(c: &C, session: SessionId) -> Result<bool> {
@@ -48,6 +51,10 @@ pub(in crate::sessions::store) fn fork<C: Sql>(
 ) -> Result<Committed> {
     #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     let _trace = super::trace::label("fork");
+    reclaiming(c, meta, |c| fork_once(c, meta, request))
+}
+
+fn fork_once<C: Sql>(c: &mut C, meta: &Meta, request: &ForkSession) -> Result<Committed> {
     c.write(|c| {
         fenced(c, meta)?;
         if let Some((record, receipt)) = receipt_of(c, request.target, request.genesis)? {
@@ -76,6 +83,7 @@ pub(in crate::sessions::store) fn fork<C: Sql>(
             return Err(SessionStoreError::NotLineHead);
         }
         require_session_capacity(c, meta)?;
+        let before = usage_counts(c)?;
         let (line, generation, origin) = if request.continue_line {
             let generation = source.line_generation.checked_add(1).ok_or_else(corrupt)?;
             (source.line, generation, source.origin.clone())
@@ -168,6 +176,7 @@ pub(in crate::sessions::store) fn fork<C: Sql>(
             None,
             Vec::new(),
         )?;
+        admit(c, meta, before, StoreAdmission::Ordinary)?;
         Ok(Committed {
             session: request.target,
             branch: request.branch,
@@ -253,20 +262,6 @@ pub(in crate::sessions::store) fn archive<C: Sql>(
     })
 }
 
-/// Child tables in delete order: rows that reference `turns` first.
-const CHILD_TABLES: [&str; 10] = [
-    "body_parts",
-    "tool_calls",
-    "attempts",
-    "turns",
-    "items",
-    "provider_state",
-    "feed",
-    "commands",
-    "jobs",
-    "named_state",
-];
-
 pub(in crate::sessions::store) fn delete<C: Sql>(
     c: &mut C,
     meta: &Meta,
@@ -274,7 +269,7 @@ pub(in crate::sessions::store) fn delete<C: Sql>(
 ) -> Result<DeleteReceipt> {
     #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     let _trace = super::trace::label("delete");
-    c.write(|c| {
+    let receipt = c.write(|c| {
         fenced(c, meta)?;
         let session = request.session_id();
         let row = load_session(c, session, false)?.ok_or(SessionStoreError::NotFound)?;
@@ -310,22 +305,18 @@ pub(in crate::sessions::store) fn delete<C: Sql>(
         if has_open_root(c, session)? {
             return Err(SessionStoreError::Conflict);
         }
-        let id = session.to_string();
-        for table in CHILD_TABLES {
-            exec(
-                c,
-                &format!("DELETE FROM {table} WHERE session_id = ?1"),
-                bind![id],
-            )?;
-        }
+        // The tombstone removes the session's authority now; its rows are
+        // reclaimed behind it, and an open resumes what a crash left.
         exactly_one(exec(
             c,
             "UPDATE sessions SET state = 3, binding = x'', context = x''
              WHERE session_id = ?1 AND state = 2",
-            bind![id],
+            bind![session.to_string()],
         )?)?;
         Ok(receipt(&row))
-    })
+    })?;
+    reclaim_deleted(c, meta, StoreReclaimMode::Drain)?;
+    Ok(receipt)
 }
 
 /// Branched records carry a topology revision, not the head revision.
@@ -348,67 +339,13 @@ pub(in crate::sessions::store) fn prune<C: Sql>(
 ) -> Result<PruneReceipt> {
     #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     let _trace = super::trace::label("prune");
-    c.write(|c| {
+    let (head, below) = c.write(|c| {
         fenced(c, meta)?;
         let row = live(c, request.session, false)?;
         if row.head != request.expected {
             return Err(SessionStoreError::Conflict);
         }
         let below = request.below.get().min(row.feed.tail().get());
-        let (id, below_i) = (request.session.to_string(), int(below)?);
-        // Earlier epochs, then every revision a revision committed at or
-        // before the horizon superseded: no read at or after it selects one.
-        let mut items = exec(
-            c,
-            "DELETE FROM items WHERE session_id = ?1 AND epoch < ?2",
-            bind![id, int(row.history_epoch)?],
-        )?;
-        items += exec(
-            c,
-            "DELETE FROM items WHERE session_id = ?1 AND EXISTS (SELECT 1 FROM items j
-                WHERE j.session_id = items.session_id AND j.epoch = items.epoch
-                  AND j.ordinal = items.ordinal AND j.part = 0 AND j.rev > items.rev
-                  AND j.seq <= ?2)",
-            bind![id, below_i],
-        )?;
-        let closed = "SELECT root_id FROM turns WHERE session_id = ?1 AND terminal_seq < ?2";
-        // A live placeholder can refer to a result many turns older than
-        // the masking pass. Its original lives on the owning call.
-        let unreferenced = format!(
-            "{closed} EXCEPT SELECT root_id FROM items
-            WHERE session_id = ?1 AND epoch = ?3 AND part = 0"
-        );
-        let epoch = int(row.history_epoch)?;
-        exec(
-            c,
-            &format!(
-                "DELETE FROM body_parts WHERE session_id = ?1 AND kind = 'call'
-            AND owner IN (SELECT CAST(op_id AS TEXT) FROM tool_calls WHERE session_id = ?1
-                AND root_id IN ({unreferenced}))"
-            ),
-            bind![id, below_i, epoch],
-        )?;
-        let calls = exec(
-            c,
-            &format!(
-                "DELETE FROM tool_calls WHERE session_id = ?1 AND root_id IN ({unreferenced})"
-            ),
-            bind![id, below_i, epoch],
-        )?;
-        exec(
-            c,
-            &format!(
-                "DELETE FROM body_parts WHERE session_id = ?1 AND kind = 'attempt'
-            AND owner IN (SELECT attempt_id FROM attempts WHERE session_id = ?1
-                AND root_id IN ({closed}))"
-            ),
-            bind![id, below_i],
-        )?;
-        let attempts = exec(
-            c,
-            &format!("DELETE FROM attempts WHERE session_id = ?1 AND root_id IN ({closed})"),
-            bind![id, below_i],
-        )?;
         let horizon = revision_at(c, request.session, below)?;
         let seq = advance_tail(c, request.session)?;
         append_feed(
@@ -422,21 +359,38 @@ pub(in crate::sessions::store) fn prune<C: Sql>(
             None,
             Vec::new(),
         )?;
-        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
-        Ok(PruneReceipt {
-            head: row.head,
-            below: FeedSeq::new(below),
-            items: count(items),
-            calls: count(calls),
-            attempts: count(attempts),
-        })
+        Ok((row.head, below))
+    })?;
+    let pruned = reclaim_pruned(c, meta, request.session, below)?;
+    Ok(PruneReceipt {
+        head,
+        below: FeedSeq::new(below),
+        items: pruned.items,
+        calls: pruned.calls,
+        attempts: pruned.attempts,
     })
+}
+
+/// Deleted sessions' rows, then feed retention: one batch of each under
+/// `Bounded`, everything under `Drain`.
+pub(in crate::sessions::store) fn reclaim<C: Sql>(
+    c: &mut C,
+    meta: &Meta,
+    mode: StoreReclaimMode,
+) -> Result<StoreReclaimReport> {
+    let deleted = reclaim_deleted(c, meta, mode)?;
+    let feed = trim_feeds(c, meta, mode)?;
+    Ok(StoreReclaimReport::from_store(
+        feed.objects(),
+        feed.object_bytes(),
+        deleted || feed.pending(),
+    ))
 }
 
 /// Feed retention: every session over a feed bound raises its floor and
 /// deletes the records below it, at most one trim batch per session in a
 /// bounded pass. Native vacuum runs under the same writer fence.
-pub(in crate::sessions::store) fn trim_feeds<C: Sql>(
+fn trim_feeds<C: Sql>(
     c: &mut C,
     meta: &Meta,
     mode: StoreReclaimMode,

@@ -232,6 +232,11 @@ impl HttpLink {
         self.expired.swap(false, Ordering::AcqRel)
     }
 
+    /// Whether the session is expired and waits for a new `initialize`.
+    pub(crate) fn is_expired(&self) -> bool {
+        self.expired.load(Ordering::Acquire)
+    }
+
     /// Asks for another `initialize` before the next request.
     pub(crate) fn expire(&self) {
         *lock(&self.session) = None;

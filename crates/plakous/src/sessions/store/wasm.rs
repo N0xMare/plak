@@ -44,13 +44,9 @@ pub(in crate::sessions) fn open_wasm_rows(
 ) -> Result<(WasmRowStore, Option<String>), SessionStoreError> {
     let mut connection = Connection::new(host)?;
     let (generation, seed) = rows::bootstrap(&mut connection, seed)?;
-    Ok((
-        WasmRowStore {
-            connection,
-            meta: Meta::new(generation, limits, RuntimeDurability::Required),
-        },
-        seed,
-    ))
+    let meta = Meta::new(generation, limits, RuntimeDurability::Required);
+    rows::resume(&mut connection, &meta)?;
+    Ok((WasmRowStore { connection, meta }, seed))
 }
 
 impl WasmRowStore {

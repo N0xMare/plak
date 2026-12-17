@@ -42,6 +42,7 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
@@ -454,6 +455,9 @@ pub struct CellSession {
     driving: Mutex<HashSet<String>>,
     /// Held across each read-modify-write of the index.
     index_lock: Mutex<()>,
+    /// The index was reconciled with the stored cell records since this
+    /// activation began.
+    reconciled: AtomicBool,
 }
 
 /// Marks a cell driven for as long as it lives.
@@ -517,6 +521,7 @@ impl CellSession {
             flights: Mutex::new(HashMap::new()),
             driving: Mutex::new(HashSet::new()),
             index_lock: Mutex::new(()),
+            reconciled: AtomicBool::new(false),
         })
     }
 
@@ -588,7 +593,12 @@ impl CellSession {
         let (mut record, live, snapshot) = match held {
             Some(Live { cell, record }) => (record, Some(cell), None),
             None => match self.record(cell)? {
-                None => return Err(CellSessionError::UnknownCell(cell.to_owned())),
+                None => {
+                    // A reset between the index and record writes leaves
+                    // an entry no `wait` could ever end: drop it.
+                    self.forget(cell);
+                    return Err(CellSessionError::UnknownCell(cell.to_owned()));
+                }
                 Some((record, Some(snapshot))) if record.waiting => (record, None, Some(snapshot)),
                 Some((record, _)) => {
                     self.forget(cell);
@@ -1518,15 +1528,31 @@ impl CellSession {
         )
     }
 
+    /// Changes the index. The first change of an activation also drops the
+    /// open cells an earlier one left without a record, which a reset
+    /// between the separate index and record writes of an open or a forget
+    /// leaves; `next` stays as it was, so no id is taken twice.
     fn update_index(&self, change: impl FnOnce(&mut Index)) -> Result<(), CellSessionError> {
         let _held = self
             .index_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut index = self.index()?;
+        let reconcile = !self.reconciled.load(Ordering::Acquire);
+        if reconcile {
+            index.open.retain(|(cell, _)| {
+                self.live().contains_key(cell)
+                    || self.driving().contains(cell)
+                    || !matches!(self.store.load(&cell_key(cell)), Ok(None))
+            });
+        }
         change(&mut index);
         let bytes = serde_json::to_vec(&index).map_err(failed)?;
-        self.store.save(INDEX, &bytes).map_err(failed)
+        self.store.save(INDEX, &bytes).map_err(failed)?;
+        if reconcile {
+            self.reconciled.store(true, Ordering::Release);
+        }
+        Ok(())
     }
 
     fn live(&self) -> MutexGuard<'_, HashMap<String, Live>> {

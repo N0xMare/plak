@@ -149,9 +149,11 @@ impl SqliteRowStore {
         let (generation, _) = rows::bootstrap(&mut connection, None)?;
         #[cfg(feature = "test-support")]
         rows::trace::install(&mut connection, "runtime").map_err(sqlite)?;
+        let meta = Meta::new(generation, limits, RuntimeDurability::Required);
+        rows::resume(&mut connection, &meta)?;
         Ok(Self {
             connection: Mutex::new(connection),
-            meta: Meta::new(generation, limits, RuntimeDurability::Required),
+            meta,
             _lock: Some(lock),
         })
     }

@@ -393,10 +393,13 @@ impl McpClient {
         FrozenMcpListing::freeze(&self.server, &tools, allowlist, selection)
     }
 
-    /// Whether a frozen tool still matches the server's listing, listing it
-    /// first when this connection has not: a rebuilt pack checks drift at its
-    /// first call, not at bind.
+    /// Whether a frozen tool still matches the server's listing on the
+    /// session its call will use. An expired session is renewed first, and
+    /// a connection without a listing on that session lists it: a rebuilt
+    /// pack checks drift at its first call, not at bind.
     pub(crate) async fn is_current(&self, tool: &str, digest: Digest) -> Result<bool, McpError> {
+        self.open().await?;
+        self.resume(self.call_timeout).await?;
         if lock(&self.listed).is_none() {
             self.list_tools().await?;
         }
@@ -416,8 +419,28 @@ impl McpClient {
         name: &str,
         arguments: Map<String, Value>,
     ) -> Result<McpCallResult, McpError> {
+        self.call_on(name, arguments, Session::Renew).await
+    }
+
+    /// Calls a tool [`Self::is_current`] validated, on the session it
+    /// validated it on: a session that expired since is not renewed, and
+    /// the call is not sent.
+    pub(crate) async fn call_validated(
+        &self,
+        name: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<McpCallResult, McpError> {
+        self.call_on(name, arguments, Session::Validated).await
+    }
+
+    async fn call_on(
+        &self,
+        name: &str,
+        arguments: Map<String, Value>,
+        session: Session,
+    ) -> Result<McpCallResult, McpError> {
         let params = json!({"name": name, "arguments": arguments});
-        self.request("tools/call", Some(params), self.call_timeout)
+        self.request_on("tools/call", Some(params), self.call_timeout, session)
             .await
             .and_then(|result| {
                 serde_json::from_value(result).map_err(|error| {
@@ -452,8 +475,35 @@ impl McpClient {
         params: Option<Value>,
         limit: Duration,
     ) -> Result<Value, McpError> {
-        self.open().await?;
-        self.resume(limit).await?;
+        self.request_on(method, params, limit, Session::Renew).await
+    }
+
+    async fn request_on(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        limit: Duration,
+        session: Session,
+    ) -> Result<Value, McpError> {
+        match session {
+            Session::Renew => {
+                self.open().await?;
+                self.resume(limit).await?;
+            }
+            Session::Validated => {
+                let expired = match &self.link {
+                    Link::Http(link) => link.is_expired(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Link::Stdio(_) => false,
+                };
+                if self.session.get().is_none() || expired {
+                    return Err(McpError::new(
+                        McpErrorKind::Closed,
+                        "the session its tool was checked on ended before the call",
+                    ));
+                }
+            }
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         answer(
             self.exchange(Some(id), protocol::request(id, method, params), limit)
@@ -507,6 +557,15 @@ impl McpClient {
             })
         })
     }
+}
+
+/// Which session a request may use.
+#[derive(Clone, Copy)]
+enum Session {
+    /// Initialize or renew one as needed.
+    Renew,
+    /// Only the current one, which a check already used.
+    Validated,
 }
 
 /// The result of a request's reply; a JSON-RPC error is a definite refusal.

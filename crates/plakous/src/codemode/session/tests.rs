@@ -2567,3 +2567,67 @@ fn a_framed_json_result_keeps_its_untrusted_line_in_a_cell() -> TestResult {
     ));
     Ok(())
 }
+
+/// An activation that died between writing a cell's index entry and its
+/// record leaves an orphan. The next activation drops it, so retained
+/// Python opens again, and the cell id is not reused.
+#[tokio::test]
+async fn an_index_entry_an_open_left_without_its_record_is_dropped() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    {
+        let died = session(&store, &target, false)?;
+        let driving = died.open(Language::Python)?;
+        assert_eq!(driving.cell(), "1");
+    }
+    assert_eq!(store.open_cells()?, ["1"]);
+    assert!(!store.has("cell:1"));
+    let later = session(&store, &target, false)?
+        .exec(Language::Python, "print('ran')", None, &outer.context)
+        .await?;
+    assert_eq!(error(&later), "");
+    assert_eq!(texts(&later.output), ["ran"]);
+    assert_eq!(later.cell, "2");
+    assert_eq!(store.open_cells()?, Vec::<String>::new());
+    Ok(())
+}
+
+/// A forget that removed a waiting cell's record and died before its
+/// index write leaves an orphan; a `wait` on it drops it, and a cold
+/// activation drops it before opening another Python cell.
+#[tokio::test]
+async fn an_index_entry_a_forget_left_without_its_record_is_dropped() -> TestResult {
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    for observe_first in [true, false] {
+        let store = Arc::new(Rows::default());
+        let started = session(&store, &target, false)?
+            .exec(
+                Language::Python,
+                "await double(n=1)\nprint('never')",
+                ZERO,
+                &outer.context,
+            )
+            .await?;
+        assert_eq!(started.state, CellState::Running);
+        store.remove(&format!("cell:{}", started.cell));
+        assert_eq!(store.open_cells()?, std::slice::from_ref(&started.cell));
+        if observe_first {
+            let waited = session(&store, &target, false)?
+                .wait(&started.cell, ZERO, false, &outer.context)
+                .await;
+            assert_eq!(
+                waited,
+                Err(CellSessionError::UnknownCell(started.cell.clone()))
+            );
+            assert_eq!(store.open_cells()?, Vec::<String>::new());
+        }
+        let later = session(&store, &target, false)?
+            .exec(Language::Python, "print('ran')", None, &outer.context)
+            .await?;
+        assert_eq!(error(&later), "", "observe_first={observe_first}");
+        assert_eq!(later.cell, "2");
+    }
+    Ok(())
+}

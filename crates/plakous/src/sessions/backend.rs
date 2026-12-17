@@ -68,7 +68,7 @@ impl SessionBackend {
         seed: Option<&str>,
     ) -> Result<Self, AgentSessionsError> {
         let (store, wasm_line_seed) =
-            super::store::open_wasm_rows(host, seed, MemoryStoreLimits::default())
+            super::store::open_wasm_rows(host, seed, MemoryStoreLimits::DURABLE_OBJECT)
                 .map_err(store_error)?;
         let mut backend = Self::from_store(Arc::new(store), RuntimeDurability::Required);
         backend.wasm_line_seed = wasm_line_seed;

@@ -243,33 +243,46 @@ async fn checked_call(
     // untrusted header, which names the tool by its exposed name.
     let header = record_header(record);
     let tool = record.mcp_name();
-    if cancellation.is_cancelled() {
-        return Err(ToolRuntimeError::new(
+    let before = || {
+        ToolRuntimeError::new(
             ToolRuntimeErrorKind::Cancelled,
             "mcp call cancelled before dispatch",
-        ));
-    }
-    match client.is_current(tool, record.definition_digest()).await {
-        Ok(true) => {}
-        Ok(false) => return ToolOutcome::failure_text(TOOL_CHANGED).map(Err),
-        Err(error) => {
+        )
+    };
+    let current = Box::pin(client.is_current(tool, record.definition_digest()));
+    match select(Box::pin(cancellation.cancelled()), current).await {
+        Either::Left(_) => return Err(before()),
+        Either::Right((Ok(true), _)) => {}
+        Either::Right((Ok(false), _)) => return ToolOutcome::failure_text(TOOL_CHANGED).map(Err),
+        Either::Right((Err(error), _)) => {
             return ToolOutcome::failure_text(format!("{header}\n{error}; the call was not sent"))
                 .map(Err);
         }
     }
-    let call = Box::pin(client.call_tool(tool, arguments));
-    match select(call, Box::pin(cancellation.cancelled())).await {
-        Either::Left((Ok(result), _)) => Ok(Ok(result)),
-        Either::Left((Err(error), _)) if error.may_have_acted() => {
-            ToolOutcome::outcome_unknown_text(format!(
-                "{header}\n{error}; it may have acted; nothing was retried"
-            ))
-            .map(Err)
+    // Cancellation wins every poll, so a call is first polled, and can be
+    // written, only while the token has not fired.
+    let mut call = std::pin::pin!(client.call_validated(tool, arguments));
+    let mut cancelled = std::pin::pin!(cancellation.cancelled());
+    let mut dispatched = false;
+    let raced = std::future::poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(Err(dispatched));
         }
-        Either::Left((Err(error), _)) => {
+        dispatched = true;
+        call.as_mut().poll(cx).map(Ok)
+    })
+    .await;
+    match raced {
+        Ok(Ok(result)) => Ok(Ok(result)),
+        Ok(Err(error)) if error.may_have_acted() => ToolOutcome::outcome_unknown_text(format!(
+            "{header}\n{error}; it may have acted; nothing was retried"
+        ))
+        .map(Err),
+        Ok(Err(error)) => {
             ToolOutcome::failure_text(format!("{header}\n{error}; the call did not run")).map(Err)
         }
-        Either::Right(_) => ToolOutcome::outcome_unknown_text(format!(
+        Err(false) => Err(before()),
+        Err(true) => ToolOutcome::outcome_unknown_text(format!(
             "mcp call {}/{} was cancelled after it was sent; it may have acted; nothing was retried",
             record.server(),
             record.exposed_name().as_str()

@@ -6,11 +6,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use plakous_agent::internal::{DurabilityReport, RuntimeDurability};
 
 use super::MemoryStoreLimits;
+use super::sql;
 
+mod admission;
 mod codec;
 mod commit;
 mod open;
 mod reads;
+mod reclaim;
 mod schema;
 mod topology;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -19,8 +22,24 @@ pub mod trace;
 pub(super) use commit::{commit, create, release};
 pub(super) use open::open;
 pub(super) use reads::{feed_tail, items, list, read_feed, rows_at, usage};
+pub(super) use reclaim::resume;
 pub(super) use schema::bootstrap;
-pub(super) use topology::{archive, delete, fork, prune, trim_feeds};
+pub(super) use topology::{archive, delete, fork, prune, reclaim};
+
+/// Copies committed WAL frames into the database file without waiting on
+/// readers or writers. A store without a WAL, such as `:memory:`, reports
+/// nothing to copy; the Durable Object store has no WAL of its own.
+pub(super) fn passive_checkpoint<C: sql::Sql>(
+    c: &C,
+) -> Result<(), plakous_agent::internal::SessionStoreError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    codec::one(c, "PRAGMA wal_checkpoint(PASSIVE)", sql::bind![], |row| {
+        row.get::<_, i64>(0)
+    })?;
+    #[cfg(target_arch = "wasm32")]
+    let _ = c;
+    Ok(())
+}
 
 /// What one open handle carries into every transaction.
 pub(super) struct Meta {
@@ -116,10 +135,15 @@ macro_rules! impl_row_store {
                 Box::pin(async move { self.with(|c, m| rows::prune(c, m, &request)) })
             }
             fn reclaim(&self, mode: StoreReclaimMode) -> StoreFuture<'_, StoreReclaimReport> {
-                Box::pin(async move { self.with(|c, m| rows::trim_feeds(c, m, mode)) })
+                Box::pin(async move { self.with(|c, m| rows::reclaim(c, m, mode)) })
             }
             fn flush(&self) -> StoreFuture<'_, DurabilityReport> {
-                Box::pin(async move { self.with(|_, m| Ok(m.report())) })
+                Box::pin(async move {
+                    self.with(|c, m| {
+                        rows::passive_checkpoint(c)?;
+                        Ok(m.report())
+                    })
+                })
             }
             fn shutdown(&self) -> StoreFuture<'_, DurabilityReport> {
                 Box::pin(async move {

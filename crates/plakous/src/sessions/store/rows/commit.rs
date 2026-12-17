@@ -9,11 +9,13 @@ use plakous_agent::internal::rows::{
 use plakous_agent::internal::{
     BranchRevision, FeedBranchTransition, FeedChange, FeedFact, FeedHeader, FeedLocator,
     FeedRecord, FeedSeq, FeedTail, LineOrigin, RuntimeDurability, SessionId, SessionRef,
-    SessionRevision, SessionStoreError, StoreCapacityBound, StoreInvalidReason,
+    SessionRevision, SessionStoreError, StoreAdmission, StoreCapacityBound, StoreInvalidReason,
+    StoreReclaimMode,
 };
 use plakous_model::{BranchId, CheckpointId, LineId};
 
 use super::Meta;
+use super::admission::{admit, classify, reclaimable, usage_counts};
 use super::codec::{
     Body, Result, all, attempt_outcome_code, body_fits, call_kind_code, call_outcome_code,
     contiguous, corrupt, decode_record, exactly_one, exec, feed_change_code, frame_code,
@@ -174,6 +176,29 @@ pub(in crate::sessions::store) fn create<C: Sql>(
 ) -> Result<Committed> {
     #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     let _trace = super::trace::label("create");
+    reclaiming(c, meta, |c| create_once(c, meta, request))
+}
+
+/// Runs `write`; under aggregate pressure reclaims one bounded batch and
+/// runs it once more.
+pub(super) fn reclaiming<C: Sql, T>(
+    c: &mut C,
+    meta: &Meta,
+    mut write: impl FnMut(&mut C) -> Result<T>,
+) -> Result<T> {
+    match write(c) {
+        Err(error) if reclaimable(&error) => {
+            // The refusal stands when reclaim cannot run.
+            if super::topology::reclaim(c, meta, StoreReclaimMode::Bounded).is_err() {
+                return Err(error);
+            }
+            write(c)
+        }
+        result => result,
+    }
+}
+
+fn create_once<C: Sql>(c: &mut C, meta: &Meta, request: &NewSession) -> Result<Committed> {
     c.write(|c| {
         fenced(c, meta)?;
         if let Some((record, receipt)) = receipt_of(c, request.session, request.genesis)? {
@@ -193,6 +218,7 @@ pub(in crate::sessions::store) fn create<C: Sql>(
             ));
         }
         require_session_capacity(c, meta)?;
+        let before = usage_counts(c)?;
         contiguous(0, &request.items)?;
         let line = LineId::started_by(request.branch);
         let row = SessionRow {
@@ -233,6 +259,7 @@ pub(in crate::sessions::store) fn create<C: Sql>(
             Some(request.genesis),
             request.facts.clone(),
         )?;
+        admit(c, meta, before, StoreAdmission::Ordinary)?;
         Ok(Committed {
             session: request.session,
             branch: request.branch,
@@ -262,6 +289,10 @@ pub(in crate::sessions::store) fn commit<C: Sql>(
 ) -> Result<Committed> {
     #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     let _trace = super::trace::label("commit");
+    reclaiming(c, meta, |c| commit_once(c, meta, request))
+}
+
+fn commit_once<C: Sql>(c: &mut C, meta: &Meta, request: &Commit) -> Result<Committed> {
     c.write(|c| {
         fenced(c, meta)?;
         if let Some((record, receipt)) = receipt_of(c, request.session, request.id)? {
@@ -291,6 +322,8 @@ pub(in crate::sessions::store) fn commit<C: Sql>(
                 0,
             ))?;
         int(next.get())?;
+        let admission = classify(c, request)?;
+        let used = usage_counts(c)?;
         let changed = exec(
             c,
             "UPDATE sessions SET revision = revision + 1, head = ?3, feed_tail = feed_tail + 1,
@@ -350,6 +383,7 @@ pub(in crate::sessions::store) fn commit<C: Sql>(
             Some(request.id),
             request.facts.clone(),
         )?;
+        admit(c, meta, used, admission)?;
         Ok(Committed {
             session: request.session,
             branch: after.branch,

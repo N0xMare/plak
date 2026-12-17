@@ -119,11 +119,12 @@ pub(in crate::sessions::store) fn items<C: Sql>(
             Some(at) => resolve(c, read.session, at)?,
         };
         if epoch < row.history_epoch {
-            // Prune removes whole earlier epochs, and every epoch holds at
-            // least one segment.
+            // Every epoch starts at ordinal 0, and prune removes an earlier
+            // epoch's ordinal-0 heads before any other of its rows.
             let kept = one(
                 c,
-                "SELECT EXISTS(SELECT 1 FROM items WHERE session_id = ?1 AND epoch = ?2)",
+                "SELECT EXISTS(SELECT 1 FROM items WHERE session_id = ?1 AND epoch = ?2
+                    AND ordinal = 0 AND part = 0)",
                 bind![read.session.to_string(), int(epoch)?],
                 |r| r.get::<_, bool>(0),
             )?;
@@ -284,26 +285,12 @@ pub(in crate::sessions::store) fn list<C: Sql>(
 
 pub(in crate::sessions::store) fn usage<C: Sql>(c: &mut C, meta: &Meta) -> Result<StoreUsage> {
     c.write(|c| {
-        let (checkpoints, parts, bytes) = one(
-            c,
-            "SELECT (SELECT count(*) FROM feed WHERE checkpoint_id IS NOT NULL),
-                (SELECT count(*) FROM items), (SELECT COALESCE(sum(length(bytes)), 0) FROM items)",
-            bind![],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            },
-        )?
-        .ok_or_else(corrupt)?;
-        let count = |value: i64| u64::try_from(value).map_err(|_| corrupt());
-        let limit = |value: NonZeroUsize| u64::try_from(value.get()).unwrap_or(u64::MAX);
+        let [checkpoints, objects, bytes] = super::admission::usage_counts(c)?;
+        let [max_checkpoints, max_objects, max_bytes] = super::admission::limits(meta);
         Ok(StoreUsage::new(
-            (count(checkpoints)?, limit(meta.limits.max_checkpoints())),
-            (count(parts)?, limit(meta.limits.max_objects())),
-            (count(bytes)?, limit(meta.limits.max_object_bytes())),
+            (checkpoints, max_checkpoints),
+            (objects, max_objects),
+            (bytes, max_bytes),
         ))
     })
 }
