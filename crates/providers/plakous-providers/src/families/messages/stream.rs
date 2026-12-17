@@ -231,7 +231,7 @@ impl PreparedMessagesStreamBinding {
     ))]
     pub(crate) fn from_journal_config(
         data: &str,
-        projection: &plakous_model::PreparedModelProjection,
+        prepared: &plakous_model::PreparedRoundRecord,
         descriptor: &plakous_model::ResolvedModelDescriptor,
     ) -> Option<Self> {
         type JournalConfig = (
@@ -244,14 +244,14 @@ impl PreparedMessagesStreamBinding {
         let ((input, ()), tools, dialect, [], ()) =
             serde_json::from_str::<JournalConfig>(data).ok()?;
         if input.protocol != *descriptor.protocol()
-            || input.descriptor_binding != projection.descriptor_binding()
+            || input.descriptor_binding != prepared.descriptor_binding()
             || input.semantic_descriptor_binding != descriptor.semantic_binding_digest().ok()?
         {
             return None;
         }
         Some(Self::new(
             MessagesRequestPolicy::new(input),
-            projection.plan(),
+            prepared.plan(),
             tools,
             dialect,
         ))

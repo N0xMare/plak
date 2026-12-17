@@ -61,7 +61,7 @@ pub(super) async fn recover(
     let recover = async {
         let binding = PreparedMessagesStreamBinding::from_journal_config(
             &locator.decoder,
-            prepared.projection(),
+            &prepared.round_record(),
             descriptor,
         )?;
         let mut response = match client.recover_relay(&locator).await {

@@ -800,6 +800,8 @@ validated_struct! {
         metadata: ModelResponseMetadata,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         family_artifact_candidate: Option<SealedFamilyArtifactCandidate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_state: Option<crate::ProviderState>,
     }
     |wire| {
         if let Some(candidate) = &wire.family_artifact_candidate {
@@ -829,6 +831,7 @@ impl ModelResponse {
             plan_digest,
             metadata: ModelResponseMetadata::empty(),
             family_artifact_candidate: None,
+            provider_state: None,
         }
     }
 
@@ -914,6 +917,20 @@ impl ModelResponse {
     #[must_use]
     pub fn provider_request_id(&self) -> Option<&str> {
         self.metadata.provider_request_id()
+    }
+
+    /// Attaches the provider state the next round of this session should
+    /// receive. The runtime stores it without decoding it.
+    #[must_use]
+    pub fn with_provider_state(mut self, state: crate::ProviderState) -> Self {
+        self.provider_state = Some(state);
+        self
+    }
+
+    /// Returns the provider state produced by this response, when present.
+    #[must_use]
+    pub const fn provider_state(&self) -> Option<&crate::ProviderState> {
+        self.provider_state.as_ref()
     }
 
     /// Returns the sealed terminal family-artifact candidate, when present.

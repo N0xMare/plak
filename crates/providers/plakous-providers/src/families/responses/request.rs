@@ -38,7 +38,6 @@ pub use policy::{
     compile_provider_configuration, compile_provider_configuration_with_implementation,
     compile_provider_configuration_with_implementation_and_router_policy,
 };
-pub(in crate::families::responses) use replay::validate_authority_for_config;
 pub use replay::{
     ResponsesArtifactReplayBridge, ResponsesOutputReplayCoordinate, ResponsesPrefixBinding,
     ResponsesReplayContext, ResponsesReplayKind, ResponsesRequestAuthority,
@@ -48,6 +47,9 @@ use replay::{
 };
 #[cfg(test)]
 use replay::{operation_authority_digest, prefix_binding_digest};
+pub(in crate::families::responses) use replay::{
+    storage_mode, validate_authority, validate_authority_for_config, validate_replay_kind,
+};
 use serde::Serialize;
 #[cfg(test)]
 use serde_json::value::RawValue;
@@ -1302,7 +1304,7 @@ mod reasoning;
     clippy::unwrap_used,
     reason = "unit fixtures use expect/unwrap for clarity"
 )]
-mod tests;
+pub(in crate::families::responses) mod tests;
 mod tool_choice;
 
 pub use body::join_instruction_texts;

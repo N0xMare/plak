@@ -17,7 +17,7 @@ use plakous_model::{
 
 mod codec;
 mod error;
-mod native_compaction;
+pub(super) mod native_compaction;
 mod view;
 
 pub use codec::ResponsesArtifactCodec;
@@ -727,6 +727,12 @@ impl ResponsesReplayContract {
         }
     }
 
+    /// Returns the mandatory ordinary output-item pin.
+    #[must_use]
+    pub const fn output(&self) -> &ResponsesArtifactReplayKind {
+        &self.output
+    }
+
     fn purpose_for_kind(&self, kind: &ReplayKindId) -> Option<ResponsesReplayPurpose> {
         if self.output.kind == *kind {
             Some(ResponsesReplayPurpose::OutputItem)
@@ -1102,6 +1108,13 @@ impl ResponsesArtifact {
     #[must_use]
     pub const fn continuation(&self) -> Option<&ResponsesContinuation> {
         self.continuation.as_ref()
+    }
+
+    /// Returns the canonical item count and prefix a cache fact covers.
+    pub(in crate::families::responses) fn cache_coverage(&self) -> Option<(u32, Digest)> {
+        self.cache
+            .as_ref()
+            .map(|cache| (cache.covered_projection_items, cache.covered_projection))
     }
 
     /// Returns the exact response-retention mode.

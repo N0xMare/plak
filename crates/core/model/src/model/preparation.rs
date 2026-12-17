@@ -271,6 +271,7 @@ pub struct ModelPreparationContext {
     pub(super) authority: RuntimeModelAuthority,
     pub(super) prepared_at: Timestamp,
     active_family_artifact: Option<ActiveFamilyArtifact>,
+    provider_state: Option<super::ProviderState>,
     cache_affinity: Option<ModelCacheAffinity>,
     previous_response_metadata: Option<crate::ModelResponseMetadata>,
     previous_response_id: Option<ProviderResponseId>,
@@ -288,6 +289,7 @@ impl ModelPreparationContext {
             authority,
             prepared_at,
             active_family_artifact: None,
+            provider_state: None,
             cache_affinity: None,
             previous_response_metadata: None,
             previous_response_id: None,
@@ -387,6 +389,14 @@ impl ModelPreparationContext {
         self
     }
 
+    /// Supplies the provider state the same route returned last for this
+    /// session, unchanged. A family that cannot decode it prepares fresh.
+    #[must_use]
+    pub fn with_provider_state(mut self, state: super::ProviderState) -> Self {
+        self.provider_state = Some(state);
+        self
+    }
+
     /// Fixes the runtime-owned branch cache affinity before lowering.
     #[must_use]
     pub fn with_cache_affinity(mut self, affinity: ModelCacheAffinity) -> Self {
@@ -410,6 +420,12 @@ impl ModelPreparationContext {
     #[must_use]
     pub const fn active_family_artifact(&self) -> Option<&ActiveFamilyArtifact> {
         self.active_family_artifact.as_ref()
+    }
+
+    /// Returns the latest provider state supplied for this lowering.
+    #[must_use]
+    pub const fn provider_state(&self) -> Option<&super::ProviderState> {
+        self.provider_state.as_ref()
     }
 
     /// Returns the fixed runtime-owned cache affinity, when enabled.

@@ -28,6 +28,7 @@ mod dispatch_parking;
 mod family_artifact;
 mod preparation;
 mod prepared_call;
+mod provider_state;
 mod recovery;
 mod response_journal;
 
@@ -56,7 +57,11 @@ pub use preparation::{
     ModelPreparationError, ModelPreparationErrorKind, PreparedCacheUse, PreparedModelProjection,
     PreparedOutputLimit, PreparedOutputLimitSource, PreparedTokenProjection, TurnPosition,
 };
-pub use prepared_call::{PreparedCallError, PreparedModelCall};
+pub use prepared_call::{PreparedCallError, PreparedModelCall, PreparedRoundRecord};
+pub use provider_state::{
+    MAX_PROVIDER_STATE_BYTES, MAX_PROVIDER_STATE_KIND_BYTES, ProviderState, ProviderStateError,
+    ProviderStateKind,
+};
 pub use recovery::{
     MAX_PREPARED_CALL_RECORD_BYTES, MAX_PROVIDER_CALL_RECOVERY_LOCATOR_BYTES,
     MODEL_CALL_RECOVERY_EVIDENCE_SEMANTIC_REVISION, MODEL_CALL_RECOVERY_REQUEST_SEMANTIC_REVISION,

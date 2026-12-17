@@ -2,7 +2,7 @@
 
 use plakous_model::{Digest, ModelOperationRoot, ModelRequest, NativeOptions, StableRequestPrefix};
 
-pub(super) fn source_prefix(request: &ModelRequest) -> Option<Digest> {
+pub(in crate::families::responses) fn source_prefix(request: &ModelRequest) -> Option<Digest> {
     if !matches!(
         request.metadata().root(),
         ModelOperationRoot::SessionWorkflow(_)

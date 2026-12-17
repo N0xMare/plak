@@ -49,9 +49,9 @@ use crate::families::responses::response::{
     ResponsesResponse, ResponsesResponseLimits, ResponsesUsagePolicy,
 };
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+pub(crate) type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const CODEX: ResponsesRequestPolicy =
+pub(crate) const CODEX: ResponsesRequestPolicy =
     ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content");
 
 fn id<T>(value: u128) -> Result<T, plakous_model::IdentityError>
@@ -61,7 +61,7 @@ where
     T::try_from(Uuid::from_u128(value))
 }
 
-fn metadata() -> Result<RequestMetadata, plakous_model::IdentityError> {
+pub(crate) fn metadata() -> Result<RequestMetadata, plakous_model::IdentityError> {
     Ok(RequestMetadata::for_turn(
         id::<RunId>(1)?,
         id::<TurnId>(2)?,
@@ -365,16 +365,16 @@ fn bound_compaction_prior(
     )?)
 }
 
-struct ProjectorHistoryFixture {
-    protocol: ProtocolId,
-    family: ModelFamilyId,
-    model: ModelId,
-    account: Digest,
-    blank_native: Value,
-    call_native: Value,
-    request: ModelRequest,
-    artifact: ResponsesArtifact,
-    now: Timestamp,
+pub(crate) struct ProjectorHistoryFixture {
+    pub(crate) protocol: ProtocolId,
+    pub(crate) family: ModelFamilyId,
+    pub(crate) model: ModelId,
+    pub(crate) account: Digest,
+    pub(crate) blank_native: Value,
+    pub(crate) call_native: Value,
+    pub(crate) request: ModelRequest,
+    pub(crate) artifact: ResponsesArtifact,
+    pub(crate) now: Timestamp,
 }
 
 fn projector_history_replay(
@@ -443,7 +443,8 @@ fn projector_history_items(
     ])
 }
 
-fn projector_history_fixture() -> Result<ProjectorHistoryFixture, Box<dyn std::error::Error>> {
+pub(crate) fn projector_history_fixture()
+-> Result<ProjectorHistoryFixture, Box<dyn std::error::Error>> {
     let (protocol, family, model) = target_values()?;
     let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"responses-test-route"])?;
     let blank_native = json!({"id":"blank", "type":"message", "role":"assistant", "status":"completed", "content":[{"type":"output_text","text":"","annotations":[]}]});
@@ -824,7 +825,10 @@ fn non_codex_responses_policy_rejects_native_compaction_replay() -> TestResult {
     Ok(())
 }
 
-fn user(value: u128, text: &str) -> Result<ConversationItem, Box<dyn std::error::Error>> {
+pub(crate) fn user(
+    value: u128,
+    text: &str,
+) -> Result<ConversationItem, Box<dyn std::error::Error>> {
     Ok(ConversationItem::new(
         id::<EntryId>(value)?,
         Actor::User,
@@ -1127,7 +1131,8 @@ fn lower_in(
     )
 }
 
-fn target_values() -> Result<(ProtocolId, ModelFamilyId, ModelId), Box<dyn std::error::Error>> {
+pub(crate) fn target_values()
+-> Result<(ProtocolId, ModelFamilyId, ModelId), Box<dyn std::error::Error>> {
     Ok((
         ProtocolId::new("openai.responses")?,
         ModelFamilyId::new("gpt-family")?,
@@ -1344,7 +1349,7 @@ fn ordinary_tool_is_not_projected_by_provider_or_model_name() -> TestResult {
     Ok(())
 }
 
-fn harness_plan_identity() -> Result<Digest, plakous_model::DigestError> {
+pub(crate) fn harness_plan_identity() -> Result<Digest, plakous_model::DigestError> {
     Digest::sha256(
         DigestDomain::ResolvedHarnessPlan,
         1,
@@ -1352,7 +1357,9 @@ fn harness_plan_identity() -> Result<Digest, plakous_model::DigestError> {
     )
 }
 
-fn descriptor(route: &str) -> Result<ResolvedModelDescriptor, Box<dyn std::error::Error>> {
+pub(crate) fn descriptor(
+    route: &str,
+) -> Result<ResolvedModelDescriptor, Box<dyn std::error::Error>> {
     let (protocol, family, model) = target_values()?;
     let provenance = FactProvenance::new(
         FactSource::TestFixture,
@@ -1801,7 +1808,7 @@ fn operation_binding(
     )?)
 }
 
-fn output_artifact(
+pub(crate) fn output_artifact(
     producing_request: &ModelRequest,
     covered_request: &ModelRequest,
     route: &str,
@@ -1882,7 +1889,7 @@ fn output_artifact(
     )?)
 }
 
-fn operation_authority(
+pub(crate) fn operation_authority(
     request: &ModelRequest,
     route: &str,
     storage: ResponsesStoragePolicy,
@@ -1900,7 +1907,7 @@ fn operation_authority(
     )?)
 }
 
-fn active_artifact(
+pub(crate) fn active_artifact(
     artifact: &ResponsesArtifact,
 ) -> Result<ActiveFamilyArtifact, Box<dyn std::error::Error>> {
     Ok(ActiveFamilyArtifact::new(
@@ -1924,7 +1931,7 @@ fn active_replay_fixture(
     )
 }
 
-fn active_replay_fixture_with_encrypted(
+pub(crate) fn active_replay_fixture_with_encrypted(
     storage: ResponsesStorageMode,
     expires_at: Option<Timestamp>,
     status: Option<&str>,
@@ -4071,18 +4078,18 @@ fn active_artifact_expiry_storage_and_replay_kinds_fail_closed() -> TestResult {
     Ok(())
 }
 
-struct StoredReplayFixture {
-    protocol: ProtocolId,
-    family: ModelFamilyId,
-    model: ModelId,
-    replay: ReplayEnvelope,
-    producing_request: ModelRequest,
-    next_request: ModelRequest,
-    now: Timestamp,
-    expires: Timestamp,
-    stored: ActiveFamilyArtifact,
-    output_kind: ResponsesReplayKind<'static>,
-    previous_kind: ResponsesReplayKind<'static>,
+pub(crate) struct StoredReplayFixture {
+    pub(crate) protocol: ProtocolId,
+    pub(crate) family: ModelFamilyId,
+    pub(crate) model: ModelId,
+    pub(crate) replay: ReplayEnvelope,
+    pub(crate) producing_request: ModelRequest,
+    pub(crate) next_request: ModelRequest,
+    pub(crate) now: Timestamp,
+    pub(crate) expires: Timestamp,
+    pub(crate) stored: ActiveFamilyArtifact,
+    pub(crate) output_kind: ResponsesReplayKind<'static>,
+    pub(crate) previous_kind: ResponsesReplayKind<'static>,
 }
 
 struct StoredReplayRequests {
@@ -4090,9 +4097,9 @@ struct StoredReplayRequests {
     next_request: ModelRequest,
 }
 
-struct StoredThirdTurn {
-    request: ModelRequest,
-    replay: ReplayEnvelope,
+pub(crate) struct StoredThirdTurn {
+    pub(crate) request: ModelRequest,
+    pub(crate) replay: ReplayEnvelope,
 }
 
 fn stored_replay_envelope(
@@ -4172,7 +4179,7 @@ fn stored_replay_requests(
     })
 }
 
-fn stored_replay_fixture() -> Result<StoredReplayFixture, Box<dyn std::error::Error>> {
+pub(crate) fn stored_replay_fixture() -> Result<StoredReplayFixture, Box<dyn std::error::Error>> {
     let (protocol, family, model) = target_values()?;
     let replay = stored_replay_envelope(&protocol, &family, &model, 1)?;
     let StoredReplayRequests {
@@ -4211,7 +4218,7 @@ fn stored_replay_fixture() -> Result<StoredReplayFixture, Box<dyn std::error::Er
 }
 
 impl StoredReplayFixture {
-    fn third_request(&self) -> Result<StoredThirdTurn, Box<dyn std::error::Error>> {
+    pub(crate) fn third_request(&self) -> Result<StoredThirdTurn, Box<dyn std::error::Error>> {
         let fixture = self;
         let replay_two =
             stored_replay_envelope(&fixture.protocol, &fixture.family, &fixture.model, 2)?;
@@ -4247,7 +4254,9 @@ impl StoredReplayFixture {
         })
     }
 
-    fn stateless_artifact(&self) -> Result<ActiveFamilyArtifact, Box<dyn std::error::Error>> {
+    pub(crate) fn stateless_artifact(
+        &self,
+    ) -> Result<ActiveFamilyArtifact, Box<dyn std::error::Error>> {
         let fixture = self;
         let stateless = output_artifact(
             &fixture.producing_request,
@@ -4264,7 +4273,7 @@ impl StoredReplayFixture {
         Ok(stateless)
     }
 
-    fn wrap_up_request(&self) -> Result<ModelRequest, Box<dyn std::error::Error>> {
+    pub(crate) fn wrap_up_request(&self) -> Result<ModelRequest, Box<dyn std::error::Error>> {
         let fixture = self;
         let wrap_up_request = crate::families::responses::test_support::model_request_builder(
             fixture.next_request.input().clone(),
@@ -4737,14 +4746,14 @@ fn project_codec_append_and_next_request_are_exact_in_both_storage_modes() -> Te
     Ok(())
 }
 
-struct SameDigestFixture {
-    protocol: ProtocolId,
-    family: ModelFamilyId,
-    model: ModelId,
-    now: Timestamp,
-    output_kind: ResponsesReplayKind<'static>,
-    next_request: ModelRequest,
-    artifact_two: ResponsesArtifact,
+pub(crate) struct SameDigestFixture {
+    pub(crate) protocol: ProtocolId,
+    pub(crate) family: ModelFamilyId,
+    pub(crate) model: ModelId,
+    pub(crate) now: Timestamp,
+    pub(crate) output_kind: ResponsesReplayKind<'static>,
+    pub(crate) next_request: ModelRequest,
+    pub(crate) artifact_two: ResponsesArtifact,
 }
 
 fn same_digest_replay(
@@ -4776,7 +4785,7 @@ fn same_digest_replay(
     )?)
 }
 
-fn same_digest_fixture() -> Result<SameDigestFixture, Box<dyn std::error::Error>> {
+pub(crate) fn same_digest_fixture() -> Result<SameDigestFixture, Box<dyn std::error::Error>> {
     let (protocol, family, model) = target_values()?;
     let now = Timestamp::new(1_700_000_000, 0)?;
     let output_kind = ResponsesReplayKind::new("openai.output_item", 2);
@@ -5100,7 +5109,7 @@ fn long_history_replay(
         vec![user(30_001, "next")?],
     )?);
     let next = build(segments)?;
-    let storage = replay::storage_mode(policy.storage());
+    let storage = storage_mode(policy.storage());
     let artifact = output_artifact(
         &producing,
         &next,

@@ -87,6 +87,7 @@ pub(crate) use model_host::journal::responses_recovery;
 mod request;
 mod response;
 mod retrieval;
+mod state;
 mod stream;
 #[cfg(any(
     feature = "openai-native-auth",
@@ -176,6 +177,7 @@ pub use retrieval::{
     ResponsesRetrievalUsage, lowest_responses_effort, run_responses_json_side_request,
     run_responses_retrieval,
 };
+pub use state::{RESPONSES_STATE_KIND, RESPONSES_STATE_VERSION, ResponsesState};
 pub use stream::{
     ResponsesEventPolicy, ResponsesFamilySseDecoder, ResponsesFamilyStreamError,
     ResponsesFamilyStreamEvent, ResponsesJsonPolicy, ResponsesStreamCapabilities,

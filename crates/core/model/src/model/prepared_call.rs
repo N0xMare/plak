@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
+use serde::Serialize;
 use thiserror::Error;
 
 use super::authority::RuntimeModelAuthorityError;
@@ -264,6 +265,132 @@ impl fmt::Debug for PreparedModelCall {
             .field("start", &"<one-shot opaque capability>")
             .field("deferred_dispatch", &self.deferred_dispatch)
             .finish()
+    }
+}
+
+validated_struct! {
+    /// The prepared-call facts that reattaching a relay journal reads.
+    ///
+    /// `LanguageModel::recover_round` implementations read `route`, `dialect`,
+    /// `plan` and `descriptor_binding`; the runtime caller checks
+    /// `operation_root` and `attempt_id` against its attempt and `plan`
+    /// against the recovered response, and fills a recovered failure's
+    /// missing wire limit from `output_limit`. Nothing else of
+    /// [`PreparedCallRecord`] is read after dispatch, so this is the record a
+    /// durable attempt row needs to keep.
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PreparedRoundRecord {
+        operation_root: crate::ModelOperationRoot,
+        attempt_id: crate::AttemptId,
+        plan: crate::Digest,
+        descriptor_binding: crate::Digest,
+        dialect: crate::ProtocolId,
+        route: crate::RouteId,
+        output_limit: Option<std::num::NonZeroU32>,
+    }
+    |value| {
+        value.validate().map_err(serde::de::Error::custom)?;
+        Ok(value)
+    }
+}
+
+impl PreparedRoundRecord {
+    /// Captures the recovery facts of one prepared call.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a plan digest outside the request-plan domain or a descriptor
+    /// binding outside the model-binding domain.
+    pub fn new(
+        operation_root: crate::ModelOperationRoot,
+        attempt_id: crate::AttemptId,
+        plan: crate::Digest,
+        descriptor_binding: crate::Digest,
+        dialect: crate::ProtocolId,
+        route: crate::RouteId,
+        output_limit: Option<std::num::NonZeroU32>,
+    ) -> Result<Self, PreparedCallError> {
+        let value = Self {
+            operation_root,
+            attempt_id,
+            plan,
+            descriptor_binding,
+            dialect,
+            route,
+            output_limit,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    fn validate(&self) -> Result<(), PreparedCallError> {
+        super::preparation::validate_prepared_digest(self.plan, crate::DigestDomain::RequestPlan)?;
+        super::preparation::validate_prepared_digest(
+            self.descriptor_binding,
+            crate::DigestDomain::ModelBinding,
+        )
+    }
+
+    /// Returns the operation root the call was prepared under.
+    #[must_use]
+    pub const fn operation_root(&self) -> crate::ModelOperationRoot {
+        self.operation_root
+    }
+
+    /// Returns the logical attempt the call was prepared for.
+    #[must_use]
+    pub const fn attempt_id(&self) -> crate::AttemptId {
+        self.attempt_id
+    }
+
+    /// Returns the validated request-plan digest a recovered response must name.
+    #[must_use]
+    pub const fn plan(&self) -> crate::Digest {
+        self.plan
+    }
+
+    /// Returns the full descriptor binding the call was lowered against.
+    #[must_use]
+    pub const fn descriptor_binding(&self) -> crate::Digest {
+        self.descriptor_binding
+    }
+
+    /// Returns the exact wire dialect.
+    #[must_use]
+    pub const fn dialect(&self) -> &crate::ProtocolId {
+        &self.dialect
+    }
+
+    /// Returns the exact route.
+    #[must_use]
+    pub const fn route(&self) -> &crate::RouteId {
+        &self.route
+    }
+
+    /// Returns the output token limit the request enforced, when it set one.
+    #[must_use]
+    pub const fn output_limit(&self) -> Option<std::num::NonZeroU32> {
+        self.output_limit
+    }
+}
+
+impl PreparedCallRecord {
+    /// Projects the facts journal recovery reads; see [`PreparedRoundRecord`].
+    #[must_use]
+    pub fn round_record(&self) -> PreparedRoundRecord {
+        let projection = &self.projection;
+        PreparedRoundRecord {
+            operation_root: projection.operation_root,
+            attempt_id: projection.attempt_id,
+            plan: projection.plan,
+            descriptor_binding: projection.descriptor_binding,
+            dialect: projection.dialect.clone(),
+            route: projection.route.clone(),
+            output_limit: projection
+                .output_limit()
+                .map(super::PreparedOutputLimit::tokens),
+        }
     }
 }
 

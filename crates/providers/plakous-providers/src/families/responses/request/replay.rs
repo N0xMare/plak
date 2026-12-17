@@ -11,7 +11,8 @@ use super::{
     ValidatedRequestPlan, Value, fmt, parse_output_item, validate_output_semantic_pair,
 };
 use crate::families::responses::{
-    ResponsesCanonicalToolKind, ResponsesOutputItem, parse_unique_json_value,
+    ResponsesAuthorizedReplay, ResponsesCanonicalToolKind, ResponsesContinuation,
+    ResponsesOutputItem, parse_unique_json_value,
 };
 
 /// One versioned replay-envelope kind admitted by the selected dialect.
@@ -112,6 +113,10 @@ impl ResponsesRequestAuthority {
     #[must_use]
     pub const fn cache_affinity(&self) -> Option<Digest> {
         self.binding.cache_affinity()
+    }
+
+    pub(in crate::families::responses) const fn storage(&self) -> ResponsesStoragePolicy {
+        self.storage
     }
 
     /// Returns the derived current-operation authority identity.
@@ -294,10 +299,32 @@ impl ResponsesArtifactReplayBridge {
                 } => ResponsesReplayError::ArtifactCanonicalMismatch,
                 _ => ResponsesReplayError::InvalidArtifact,
             })?;
+        Self::from_reuse(
+            request,
+            authority,
+            artifact.production().producing_projection_items(),
+            artifact.production().covered_projection_items(),
+            reuse.replay(),
+            reuse.continuation().map(ResponsesContinuation::response_id),
+            previous_response,
+        )
+    }
 
-        let producing_prefix = usize::try_from(artifact.production().producing_projection_items())
+    /// Builds the bridge from validated reuse facts: the canonical item
+    /// counts before and after the producing response, the authorized local
+    /// replay, and the stored response id when continuation was selected.
+    pub(in crate::families::responses) fn from_reuse(
+        request: &ModelRequest,
+        authority: ResponsesRequestAuthority,
+        producing_items: u32,
+        covered_items: u32,
+        replay: &[ResponsesAuthorizedReplay<'_>],
+        continuation: Option<&str>,
+        previous_response: Option<ResponsesReplayKind<'_>>,
+    ) -> Result<Self, ResponsesRequestError> {
+        let producing_prefix = usize::try_from(producing_items)
             .map_err(|_| ResponsesReplayError::InvalidOutputCoordinates)?;
-        let covered_prefix = usize::try_from(artifact.production().covered_projection_items())
+        let covered_prefix = usize::try_from(covered_items)
             .map_err(|_| ResponsesReplayError::InvalidOutputCoordinates)?;
         let mut segment_starts = BTreeSet::new();
         let mut segment_position = 0_usize;
@@ -315,14 +342,10 @@ impl ResponsesArtifactReplayBridge {
         }
         // Artifact reuse already proves exact kind, scope, position and one
         // output per item. A gap between outputs must start a new segment.
-        let mut output_coordinates = Vec::with_capacity(reuse.replay().len());
+        let mut output_coordinates = Vec::with_capacity(replay.len());
         let mut canonical_items = request.input().items().iter().enumerate();
         let mut previous_end = None;
-        for replay in reuse
-            .replay()
-            .iter()
-            .filter(|item| item.purpose().is_output())
-        {
+        for replay in replay.iter().filter(|item| item.purpose().is_output()) {
             let position = replay.canonical_position();
             if (previous_end.is_some_and(|end| position != end)
                 && !segment_starts.contains(&position))
@@ -372,9 +395,9 @@ impl ResponsesArtifactReplayBridge {
                 call_kind,
             });
         }
-        let continuation = match (reuse.continuation(), previous_response) {
-            (Some(continuation), Some(_)) => Some(ResponsesProviderContinuation {
-                response_id: continuation.response_id().to_owned(),
+        let continuation = match (continuation, previous_response) {
+            (Some(response_id), Some(_)) => Some(ResponsesProviderContinuation {
+                response_id: response_id.to_owned(),
                 prefix_items: covered_prefix,
             }),
             (Some(_), None) => return Err(ResponsesReplayError::IncompatibleEnvelope.into()),
@@ -442,7 +465,9 @@ pub(super) fn exact_output_replay<'a>(
     Ok(Some(envelope))
 }
 
-fn validate_replay_kind(kind: ResponsesReplayKind<'_>) -> Result<(), ResponsesReplayError> {
+pub(in crate::families::responses) fn validate_replay_kind(
+    kind: ResponsesReplayKind<'_>,
+) -> Result<(), ResponsesReplayError> {
     if kind.name.len() > MAX_REPLAY_KIND_BYTES || ReplayKindId::new(kind.name).is_err() {
         return Err(ResponsesReplayError::InvalidKind);
     }
@@ -487,7 +512,7 @@ pub(in crate::families::responses) fn validate_authority_for_config(
     Ok(())
 }
 
-fn validate_authority(
+pub(in crate::families::responses) fn validate_authority(
     request: &ModelRequest,
     authority: &ResponsesRequestAuthority,
 ) -> Result<(), ResponsesReplayError> {
@@ -579,7 +604,9 @@ pub(super) fn prefix_binding_digest(
     .map_err(|_| ResponsesReplayError::AuthorityConstruction.into())
 }
 
-pub(super) fn storage_mode(policy: ResponsesStoragePolicy) -> ResponsesStorageMode {
+pub(in crate::families::responses) fn storage_mode(
+    policy: ResponsesStoragePolicy,
+) -> ResponsesStorageMode {
     match policy {
         ResponsesStoragePolicy::ProviderStored => ResponsesStorageMode::ProviderStored,
         ResponsesStoragePolicy::Stateless => ResponsesStorageMode::Stateless,

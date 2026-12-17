@@ -101,7 +101,7 @@ pub(crate) async fn recover_responses_round(
     else {
         return ModelJournalRecovery::Unknown;
     };
-    let projection = prepared.projection();
+    let round = prepared.round_record();
     let accepted = TerminalFacts::from_snapshot(ObservationSnapshot {
         physical_attempts: 1,
         provider_acceptance: ProviderAcceptance::Accepted,
@@ -116,8 +116,8 @@ pub(crate) async fn recover_responses_round(
     });
     if execution != data.execution()
         || descriptor.semantic_binding_digest().ok() != Some(decoder.descriptor)
-        || descriptor.route() != projection.route()
-        || descriptor.protocol() != projection.dialect()
+        || descriptor.route() != round.route()
+        || descriptor.protocol() != round.dialect()
     {
         return ModelJournalRecovery::Unknown;
     }
@@ -159,7 +159,7 @@ pub(crate) async fn recover_responses_round(
             Err(error) => return ModelJournalRecovery::Failure(Box::new(error), usage),
         };
         let Ok(canonical) =
-            project_canonical_terminal(&terminal, &decoder.canonical, projection.plan(), None, ids)
+            project_canonical_terminal(&terminal, &decoder.canonical, round.plan(), None, ids)
         else {
             return ModelJournalRecovery::Unknown;
         };

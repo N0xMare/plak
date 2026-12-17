@@ -36,7 +36,7 @@ pub struct ResponsesAuthorizedReplay<'a> {
 }
 
 impl<'a> ResponsesAuthorizedReplay<'a> {
-    pub(super) const fn new(
+    pub(in crate::families::responses) const fn new(
         purpose: ResponsesReplayPurpose,
         canonical_position: usize,
         envelope: &'a ReplayEnvelope,

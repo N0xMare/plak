@@ -27,6 +27,57 @@ fn authority_binding(label: &'static [u8]) -> Result<Digest, crate::DigestError>
 fn assert_object_safe(_: Option<&dyn LanguageModel>) {}
 
 #[test]
+fn prepared_round_record_round_trips_and_refuses_foreign_digest_domains()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = ModelOperationRoot::Turn(crate::TurnId::try_from(uuid::Uuid::from_u128(2))?);
+    let attempt = AttemptId::try_from(uuid::Uuid::from_u128(3))?;
+    let plan = Digest::sha256(DigestDomain::RequestPlan, 1, &[b"plan"])?;
+    let binding = authority_binding(b"descriptor")?;
+    let record = PreparedRoundRecord::new(
+        root,
+        attempt,
+        plan,
+        binding,
+        ProtocolId::new("test-protocol")?,
+        RouteId::new("test-route")?,
+        NonZeroU32::new(4_096),
+    )?;
+    let json = serde_json::to_string(&record)?;
+    assert_eq!(serde_json::from_str::<PreparedRoundRecord>(&json)?, record);
+    assert_eq!(
+        (
+            record.operation_root(),
+            record.attempt_id(),
+            record.plan(),
+            record.output_limit()
+        ),
+        (root, attempt, plan, NonZeroU32::new(4_096))
+    );
+    // Swapping the two digests puts each in the other's domain.
+    let swapped = json
+        .replace(&serde_json::to_string(&plan)?, "\"PLAN\"")
+        .replace(
+            &serde_json::to_string(&binding)?,
+            &serde_json::to_string(&plan)?,
+        )
+        .replace("\"PLAN\"", &serde_json::to_string(&binding)?);
+    assert!(serde_json::from_str::<PreparedRoundRecord>(&swapped).is_err());
+    assert_eq!(
+        PreparedRoundRecord::new(
+            root,
+            attempt,
+            binding,
+            binding,
+            ProtocolId::new("test-protocol")?,
+            RouteId::new("test-route")?,
+            None,
+        ),
+        Err(PreparedCallError::InvalidDigest)
+    );
+    Ok(())
+}
+
+#[test]
 fn language_model_is_object_safe() {
     assert_object_safe(None);
 }
