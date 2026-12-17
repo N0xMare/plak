@@ -21,6 +21,8 @@ pub use crate::dispatch::retry::ReplaySafety;
 use crate::registry::{Api, Compat};
 use crate::transport::SseMessage;
 
+#[cfg(feature = "messages")]
+pub(crate) mod messages;
 pub(crate) mod responses;
 
 /// One wire grammar.
