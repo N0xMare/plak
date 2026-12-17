@@ -671,3 +671,249 @@ fn a_lines_deferred_catalog_earns_its_inventory_line() -> TestResult {
     );
     Ok(())
 }
+
+/// Answers no retrieval: the fullest-surface budget reads only the web
+/// wrappers' definitions.
+struct NoRetrieval;
+
+impl plakous::tools::web::RetrievalPort for NoRetrieval {
+    fn kinds(&self) -> &[plakous::tools::web::RetrievalKind] {
+        &[
+            plakous::tools::web::RetrievalKind::WebSearch,
+            plakous::tools::web::RetrievalKind::PageFetch,
+        ]
+    }
+
+    fn retrieve(
+        &self,
+        _request: plakous::tools::web::RetrievalRequest,
+        _control: plakous::tools::OperationContext,
+    ) -> plakous::tools::web::RetrievalFuture {
+        Box::pin(std::future::ready(Err(
+            plakous::tools::web::RetrievalError::new(
+                plakous::tools::web::RetrievalErrorKind::Unavailable,
+                "unused",
+            ),
+        )))
+    }
+}
+
+/// The fullest surface stays at or under 8,000 approximate tokens (spec 02
+/// §6.7): a Claude OAuth Code Mode JS line on its runner with the web tools
+/// eager and an MCP tool, as a nested parent granted all seven topology
+/// tools and as the root the host wakes, between them earning every
+/// agreement paragraph. Its harness environment is the costume, the
+/// instructions and the compact `tools[]` JSON, at UTF-8 bytes over four.
+#[test]
+fn the_fullest_surface_stays_inside_its_budget() -> TestResult {
+    use crate::orchestration::epoch::{OrchestrationSnapshot, RosterInput};
+    use crate::orchestration::protocol::TopologyError;
+    use crate::orchestration::tree::hosted::HostedRunners;
+    use crate::orchestration::tree::{NodePlacement, ProductAgentTree};
+    use plakd_wire_types::topology::{SpawnAgentRequest, Tier, WriterMode};
+    use plakous::codemode::{
+        CodeMode, CodeModeCells, CodeModeTools, NestedTool, code_mode_pack, code_mode_registrations,
+    };
+    use plakous::tools::web::{FetchUrlLimits, FetchUrlPack, WebTool, WebToolPack};
+
+    const FULLEST_SURFACE_TOKENS: usize = 8_000;
+    let topology_error = |error: TopologyError| format!("{error:?}");
+    // The Claude OAuth system blocks before the instructions: the billing
+    // header at its longest for a spawned child, then the identity line.
+    let costume = concat!(
+        "x-anthropic-billing-header: cc_version=2.1.341.f6f; cc_entrypoint=cli; cch=00000; ",
+        "cc_is_subagent=true; cc_prev_req=req_011CXabcdefghijklmnopqrstuvwxyz0123; ",
+        "cc_prompt_id=00000000-0000-0000-0000-000000000000;",
+        "You are Claude Code, Anthropic's official CLI for Claude.",
+    );
+
+    // A roster as deep as a tree goes, whose `orchestrate` cards three
+    // leaves and may mutate.
+    let mut input = RosterInput::test_working_set("model");
+    input.bounds.max_depth = u16::from(plakd_wire_types::topology::MAX_TREE_DEPTH);
+    for (name, binding) in &mut input.templates {
+        binding.description = format!(
+            "Use {name} for a focused part of the task; it reports what it found, \
+             changed and could not finish."
+        );
+        if name.as_str() == "orchestrate" {
+            binding.max_tier = Tier::Mutate;
+        }
+    }
+    let mut tree = ProductAgentTree::bootstrap_root_at(
+        "tree".to_owned(),
+        "root".to_owned(),
+        "root".to_owned(),
+        std::path::PathBuf::from("/work"),
+        "model".to_owned(),
+        WriterMode::SingleLease,
+        NodePlacement {
+            runner_id: None,
+            workspace: None,
+        },
+    )
+    .map_err(topology_error)?;
+    tree.append_epoch(OrchestrationSnapshot::freeze(input))
+        .map_err(topology_error)?;
+    let request: SpawnAgentRequest = serde_json::from_value(json!({
+        "template": "orchestrate",
+        "description": "Coordinate the review",
+        "prompt": "Coordinate the review.",
+        "tier": "mutate",
+        "output_schema": r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#,
+    }))?;
+    let (spawned, _) = tree
+        .hosted_spawn(
+            "root",
+            &request,
+            HostedRunners {
+                session: None,
+                paired: None,
+            },
+            0,
+        )
+        .map_err(topology_error)?;
+    let parent = spawned.agent_id;
+
+    let mut settings = tool_settings(
+        "claude",
+        "claude-sonnet-5",
+        &["web_search", "web_fetch", "fetch_url"],
+    )?;
+    settings
+        .templates
+        .get_mut("lead")
+        .ok_or("lead")?
+        .composition = plakd_wire_types::CompositionSelection::CodeModeJs;
+    let line = resolve_line(
+        &settings,
+        &settings.templates["lead"],
+        "claude".parse()?,
+        "build",
+        None,
+        false,
+        Followed::Pinned(CompositionSelection::CodeModeJs),
+    )?;
+    assert_eq!(line.composition, CompositionSelection::CodeModeJs);
+    let (port, _requests) = topology_port();
+    for (agent, host_wakes, tools, earned) in [
+        (
+            parent.as_str(),
+            false,
+            7,
+            PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS,
+        ),
+        ("root", true, 6, PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS),
+    ] {
+        let contracts = tree.line_tool_contracts(agent).map_err(topology_error)?;
+        assert_eq!(contracts.len(), tools, "{agent}");
+        // The registry a Code Mode line's cells nest.
+        let mut builder = ToolRegistryBuilder::default();
+        register_coding(FilesToolPack::default(), &mut builder)?;
+        let topology = topology_registrations(&contracts, &port)?;
+        for registration in &topology {
+            builder.register(registration.clone())?;
+        }
+        let web = WebToolPack::new(
+            [WebTool::WebSearch, WebTool::WebFetch],
+            Arc::new(NoRetrieval),
+        )?;
+        let fetch = FetchUrlPack::new(FetchUrlLimits::default(), "plak/test")?;
+        for registration in web
+            .registrations()?
+            .into_iter()
+            .chain(fetch.registrations()?)
+        {
+            builder.register(registration)?;
+        }
+        let docs = ToolContract {
+            name: "docs_search".into(),
+            description: "Searches the docs.".into(),
+            schema: json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+        };
+        for registration in topology_registrations(&[docs], &port)? {
+            builder.register(
+                registration.with_owner(ToolOwnerClass::Mcp(McpServerName::new("docs")?)),
+            )?;
+        }
+        let cells = builder.freeze();
+        let surface = prompt_surface(
+            &cells,
+            target()?,
+            host_wakes,
+            Some(Coding {
+                role: CodingRole::Mutate,
+                sources: &[],
+                job_config: JobConfig::default(),
+            }),
+            &empty_deferred(),
+            true,
+        )?;
+        let instructions = line
+            .prompt_profile(
+                true,
+                &surface,
+                PromptWorkspace::new(Path::new("/work"), Path::new("/work"), "linux"),
+            )?
+            .base_instructions()
+            .to_owned();
+        for paragraph in [
+            PLAK_PRODUCT_TOPOLOGY_AGREEMENTS,
+            UNTRUSTED_TOOL_DATA_AGREEMENTS,
+            earned,
+        ] {
+            assert!(instructions.contains(paragraph), "{agent}");
+        }
+        // The cells' catalog, as the line binds it: topology tools by their
+        // own names, every other tool as the surface projects it.
+        let catalog = surface
+            .exposed_names()
+            .iter()
+            .map(|name| {
+                Ok(match topology.iter().find(|tool| tool.name() == name) {
+                    Some(tool) => super::super::codemode::topology_tool(tool.definition(), &port),
+                    None => NestedTool::projected(surface.projection(), name, surface.registry())?,
+                })
+            })
+            .collect::<Result<Vec<_>, ToolRuntimeError>>()?
+            .iter()
+            .map(NestedTool::catalog)
+            .collect();
+        let mode = CodeModeTools {
+            mode: CodeMode::Js,
+            custom: false,
+        };
+        let mut outer = ToolRegistryBuilder::default();
+        for registration in
+            code_mode_registrations(mode, &CodeModeCells::default(), "plak.test.cells", b"cells")?
+        {
+            outer.register(registration)?;
+        }
+        let presented = compile_over(&[code_mode_pack(mode, catalog)], outer.freeze(), target()?)?;
+        let tools = presented
+            .projection()
+            .compile_request_view_v2()?
+            .definitions()
+            .iter()
+            .map(|definition| {
+                json!({
+                    "name": definition.exposed_name().as_str(),
+                    "description": definition.description(),
+                    "input_schema": definition
+                        .input_schema()
+                        .map(plakous::model::PortableToolSchemaV2::wire_document),
+                })
+            })
+            .collect::<Vec<_>>();
+        let bytes = costume.len() + instructions.len() + Value::from(tools).to_string().len();
+        let total = bytes.div_ceil(4);
+        assert!(total <= FULLEST_SURFACE_TOKENS, "{agent}: {total} tokens");
+    }
+    Ok(())
+}
