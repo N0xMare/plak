@@ -30,7 +30,7 @@ pub use guard::{Admitted, DispatchGuard, GuardError, Settled};
 use retry::{AttemptFacts, Jitter, ReplaySafety, RetryBudget, RetryFailure, RetryWindow};
 
 use crate::auth::custody::{CredentialFields, pinned};
-use crate::codec::{DecodeCx, DecodeError, Lowered, WireCodec};
+use crate::codec::{DecodeCx, DecodeError, DecoderFactory, Lowered, WireCodec};
 use crate::registry::{HeaderList, RouteSpec};
 use crate::transport::{
     Bytes, CancellationToken as HttpCancellation, ErrorKind, ExchangeControl, Failure, HeaderMap,
@@ -71,6 +71,8 @@ pub struct Dispatch {
     pub model: String,
     /// The account binding replay envelopes are scoped to.
     pub account: Option<Digest>,
+    /// Call-bound decoder factory from [`WireCodec::lower_with_decoder`].
+    pub decoder: Option<DecoderFactory>,
 }
 
 /// Runs one logical call: the attempt loop over `dispatch`. The request URL
@@ -314,7 +316,8 @@ async fn attempt(
         }
     };
     let end = if (200..300).contains(&head.status) {
-        stream(dispatch, call, head.body, &http, events).await
+        let request_id = response_request_id(&head.headers);
+        stream(dispatch, call, head.body, request_id, &http, events).await
     } else {
         error_response(dispatch, call, head, &http).await
     };
@@ -398,23 +401,37 @@ async fn error_response(
     }
 }
 
+fn response_request_id(headers: &Headers) -> Option<plakous_model::ModelProviderRequestId> {
+    ["x-request-id", "request-id"].into_iter().find_map(|name| {
+        headers
+            .get(&HeaderName::from_static(name))
+            .and_then(|value| value.to_str().ok())
+            .and_then(|raw| plakous_model::ModelProviderRequestId::new(raw.trim()).ok())
+    })
+}
+
 /// Feeds the body's SSE frames to the codec's decoder and forwards events;
 /// only the decoder's `finish` produces the terminal response.
 async fn stream(
     dispatch: &Dispatch,
     call: &Call,
     mut body: Body,
+    request_id: Option<plakous_model::ModelProviderRequestId>,
     http: &HttpCancellation,
     events: &mut Events,
 ) -> End {
     let spec = dispatch.spec;
-    let mut decoder = dispatch.codec.decoder(&DecodeCx {
+    let dcx = DecodeCx {
         compat: &spec.compat,
         protocol: spec.protocol,
         model: &dispatch.model,
         account: dispatch.account,
         output_limit: dispatch.lowered.output_limit,
-    });
+    };
+    let mut decoder = dispatch.decoder.as_ref().map_or_else(
+        || dispatch.codec.decoder(&dcx),
+        |make| make(&dcx, request_id),
+    );
     let mut sse = SseDecoder::new(SseLimits::default());
     let mut out = Vec::new();
     let mut loss = ModelRetryLoss::default();

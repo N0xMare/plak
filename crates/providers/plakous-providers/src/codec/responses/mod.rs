@@ -7,15 +7,78 @@
     reason = "Wave 2 adds the codec before the Wave 3 route cutover"
 )]
 
+use std::sync::Arc;
+
 use plakous_model::{ModelProviderRequestId, ResolvedModelDescriptor, ValidatedRequestPlan};
 
-use super::{DecodeCx, LowerCx, LowerError, Lowered, ProviderErrorFacts, StreamDecoder, WireCodec};
+use super::{
+    DecodeCx, DecodeError, DecoderFactory, LowerCx, LowerError, Lowered, ProviderErrorFacts,
+    StreamDecoder, WireCodec,
+};
 use crate::registry::{Api, Compat};
 
 pub(crate) mod compat;
 mod lower;
 mod replay;
 pub(crate) mod stream;
+
+/// Static wire-codec entry point for the Responses grammar.
+pub(crate) struct ResponsesCodec;
+
+struct Unbound;
+
+impl StreamDecoder for Unbound {
+    fn push(
+        &mut self,
+        _: crate::transport::SseMessage,
+        _: &mut Vec<plakous_model::ModelEvent>,
+    ) -> Result<(), DecodeError> {
+        Err(DecodeError::invalid_event(
+            "the Responses decoder was started without its call binding",
+        ))
+    }
+
+    fn finish(self: Box<Self>) -> Result<plakous_model::ModelResponse, DecodeError> {
+        Err(DecodeError::invalid_event(
+            "the Responses decoder was started without its call binding",
+        ))
+    }
+}
+
+impl WireCodec for ResponsesCodec {
+    fn api(&self) -> Api {
+        Api::Responses
+    }
+
+    fn lower(&self, plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Lowered, LowerError> {
+        Responses::new(plan, cx.descriptor).lower(plan, cx)
+    }
+
+    fn lower_with_decoder(
+        &self,
+        plan: &ValidatedRequestPlan,
+        cx: &LowerCx<'_>,
+    ) -> Result<(Lowered, Option<DecoderFactory>), LowerError> {
+        let bound = Responses::new(plan, cx.descriptor);
+        let lowered = bound.lower(plan, cx)?;
+        let factory: DecoderFactory = Arc::new(move |dcx, request_id| {
+            let codec = match request_id {
+                Some(id) => bound.clone().with_request_id(id),
+                None => bound.clone(),
+            };
+            codec.decoder(dcx)
+        });
+        Ok((lowered, Some(factory)))
+    }
+
+    fn decoder(&self, _cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
+        Box::new(Unbound)
+    }
+
+    fn provider_error(&self, status: u16, body: &[u8]) -> ProviderErrorFacts {
+        compat::provider_error(status, body)
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Responses {

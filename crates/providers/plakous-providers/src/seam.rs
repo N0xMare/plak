@@ -198,7 +198,7 @@ impl LanguageModel for RouteModel {
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        let mut lowered = self.codec.lower(
+        let (mut lowered, decoder) = self.codec.lower_with_decoder(
             &plan,
             &LowerCx {
                 compat: &self.spec.compat,
@@ -230,6 +230,7 @@ impl LanguageModel for RouteModel {
             class: SubscriptionRequestClass::Inference,
             model: self.model.clone(),
             account: Some(self.account_binding),
+            decoder,
         };
         Ok(PreparedModelCall::new(record, move |call| {
             dispatch::run(dispatch, call)

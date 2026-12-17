@@ -8,11 +8,12 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use plakous_model::{
     Digest, ModelError, ModelErrorKind, ModelEvent, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, ModelResponse, PreparedCacheUse, ResolvedModelDescriptor,
-    SafeDiagnostic, ValidatedRequestPlan,
+    ModelPreparationErrorKind, ModelProviderRequestId, ModelResponse, PreparedCacheUse,
+    ResolvedModelDescriptor, SafeDiagnostic, ValidatedRequestPlan,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -25,8 +26,14 @@ use crate::transport::SseMessage;
 pub(crate) mod chat;
 #[cfg(feature = "messages")]
 pub(crate) mod messages;
+#[cfg(feature = "responses")]
 pub(crate) mod responses;
 pub(crate) mod side;
+
+/// Constructs one attempt's stream decoder bound to the call's lowered plan.
+pub type DecoderFactory = Arc<
+    dyn Fn(&DecodeCx<'_>, Option<ModelProviderRequestId>) -> Box<dyn StreamDecoder> + Send + Sync,
+>;
 
 /// One wire grammar.
 pub trait WireCodec: Send + Sync + 'static {
@@ -39,6 +46,19 @@ pub trait WireCodec: Send + Sync + 'static {
     /// Refuses a plan the route cannot carry, before any provider work.
     fn lower(&self, plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Lowered, LowerError>;
 
+    /// Lowers `plan` and returns a call-bound decoder factory when the codec's
+    /// decoder needs per-call state beyond [`DecodeCx`].
+    ///
+    /// # Errors
+    /// Refuses a plan the route cannot carry, before any provider work.
+    fn lower_with_decoder(
+        &self,
+        plan: &ValidatedRequestPlan,
+        cx: &LowerCx<'_>,
+    ) -> Result<(Lowered, Option<DecoderFactory>), LowerError> {
+        Ok((self.lower(plan, cx)?, None))
+    }
+
     /// A fresh decoder for one physical attempt's response stream.
     fn decoder(&self, cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder>;
 
@@ -46,11 +66,40 @@ pub trait WireCodec: Send + Sync + 'static {
     fn provider_error(&self, status: u16, body: &[u8]) -> ProviderErrorFacts;
 }
 
-/// The codec for `api` in this build; each codec package adds its arm.
+/// The codec for `api` in this build.
 #[must_use]
 pub const fn for_api(api: Api) -> Option<&'static dyn WireCodec> {
     match api {
-        Api::Messages | Api::Responses | Api::Chat => None,
+        Api::Messages => {
+            #[cfg(feature = "messages")]
+            {
+                Some(&messages::MessagesCodec)
+            }
+            #[cfg(not(feature = "messages"))]
+            {
+                None
+            }
+        }
+        Api::Responses => {
+            #[cfg(feature = "responses")]
+            {
+                Some(&responses::ResponsesCodec)
+            }
+            #[cfg(not(feature = "responses"))]
+            {
+                None
+            }
+        }
+        Api::Chat => {
+            #[cfg(feature = "chat-completions")]
+            {
+                Some(&chat::ChatCodec)
+            }
+            #[cfg(not(feature = "chat-completions"))]
+            {
+                None
+            }
+        }
     }
 }
 

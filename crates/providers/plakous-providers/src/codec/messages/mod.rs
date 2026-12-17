@@ -65,6 +65,23 @@ impl WireCodec for MessagesCodec {
         prepare(plan, cx).map(|(lowered, _)| lowered)
     }
 
+    fn lower_with_decoder(
+        &self,
+        plan: &ValidatedRequestPlan,
+        cx: &LowerCx<'_>,
+    ) -> Result<(Lowered, Option<super::DecoderFactory>), LowerError> {
+        let (lowered, binding) = prepare(plan, cx)?;
+        let factory: super::DecoderFactory = std::sync::Arc::new(move |_dcx, request_id| {
+            Box::new(stream::MessagesDecoder::new(
+                binding.clone(),
+                std::sync::Arc::new(plakous_model::SystemClock),
+                std::sync::Arc::new(plakous_model::SystemIdGenerator),
+                request_id,
+            ))
+        });
+        Ok((lowered, Some(factory)))
+    }
+
     /// `DecodeCx` carries neither the plan digest nor the replay facts a
     /// Messages response must be bound to, so this decoder refuses; build
     /// [`stream::MessagesDecoder`] from the [`Binding`] [`prepare`] returned.

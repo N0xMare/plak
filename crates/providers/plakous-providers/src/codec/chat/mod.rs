@@ -74,6 +74,23 @@ impl WireCodec for ChatCodec {
         lower::lower(plan, cx)
     }
 
+    fn lower_with_decoder(
+        &self,
+        plan: &ValidatedRequestPlan,
+        cx: &LowerCx<'_>,
+    ) -> Result<(Lowered, Option<super::DecoderFactory>), LowerError> {
+        let lowered = lower::lower(plan, cx)?;
+        let scope = Self::scope(plan, cx)?;
+        let factory: super::DecoderFactory = Arc::new(move |dcx, request_id| {
+            let scoped = match request_id {
+                Some(id) => scope.clone().with_request_id(id),
+                None => scope.clone(),
+            };
+            Self::stream(dcx, scoped)
+        });
+        Ok((lowered, Some(factory)))
+    }
+
     fn decoder(&self, _cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
         Box::new(Refused(Some(DecodeError::invalid_event(
             "the Chat decoder needs its call scope",

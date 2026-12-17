@@ -388,6 +388,7 @@ impl Case {
             class: SubscriptionRequestClass::Inference,
             model: "m".to_owned(),
             account: None,
+            decoder: None,
         };
         let call = ModelCallContext::new(
             AttemptId::try_from(uuid::Uuid::from_u128(7)).unwrap(),
