@@ -232,10 +232,32 @@ pub fn ignored_path_is_managed(copy: &Path, relative: &Path, base: Option<&str>)
 /// True when `{root}/.plak/bin/git` or `{root}/.plak/bin/jj` exists so the process
 /// backend should prepend that directory to PATH.
 #[must_use]
-#[cfg(test)]
 pub fn shim_present(root: &Path) -> bool {
     let bin = root.join(FENCE_BIN);
     bin.join(GIT_SHIM_NAME).is_file() || bin.join(JJ_SHIM_NAME).is_file()
+}
+
+/// The process options a workspace rooted at the canonical `root` is served
+/// with: a forked copy, or any root holding a shim, puts `.plak/bin` first on
+/// PATH, and a JJ copy also stops repository discovery at its parent. `None`
+/// for an ordinary checkout.
+///
+/// # Errors
+///
+/// Refuses a forked copy whose shim is missing.
+pub fn process_options(
+    root: &Path,
+) -> Result<Option<plakous::tools::HostProcessOptions>, plakous::tools::ExecutionEnvironmentError> {
+    let known_copy = is_minted_occupancy_copy(root);
+    let shim = shim_present(root);
+    if known_copy && !shim {
+        return Err(plakous::tools::runner::copy_fence_refusal());
+    }
+    if !known_copy && !shim {
+        return Ok(None);
+    }
+    plakous::tools::HostProcessOptions::new(Some(PathBuf::from(FENCE_BIN)))
+        .map(|options| Some(options.with_discovery_ceiling(is_minted_jj_copy(root))))
 }
 
 #[cfg(test)]

@@ -76,6 +76,16 @@ pub fn workspace_refusal() -> ExecutionEnvironmentError {
     )
 }
 
+/// What a runner answers for a forked copy whose `git` and `jj` fence is
+/// missing: its processes would reach the shared repository unfenced.
+#[must_use]
+pub fn copy_fence_refusal() -> ExecutionEnvironmentError {
+    ExecutionEnvironmentError::new(
+        ExecutionEnvironmentErrorKind::Workspace,
+        "the runner does not serve this workspace: it is a forked copy whose git and jj fence is missing",
+    )
+}
+
 /// The operations a runner answers through this seam.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunnerVerb {

@@ -189,17 +189,27 @@ pub fn initial_environment(
 
 /// A host environment that knows Plak's own names: its backend protects
 /// `PLAK_HOME`, `~/.plak` and the `plak` state directory from repository
-/// commands and prefixes its temporary entries `.plak-`.
+/// commands and prefixes its temporary entries `.plak-`. A forked copy's
+/// processes run its `git` and `jj` shims (spec 03 §12).
 fn host_environment(
     scope: ExecutionEnvironmentScope,
     root: &Path,
     cwd: &Path,
 ) -> std::result::Result<ExecutionEnvironment, plakous::tools::ExecutionEnvironmentError> {
     let paths = plakous::tools::ProductPaths::for_application(plakd_accounts::APPLICATION)?;
-    Ok(
-        ExecutionEnvironment::host(scope, root, cwd, ExecutionEnvironmentConfig::default())?
-            .with_product_paths(paths),
-    )
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let config = ExecutionEnvironmentConfig::default();
+    let environment = match crate::workspace::git_redirect_fence::process_options(&canonical)? {
+        None => ExecutionEnvironment::host(scope, root, cwd, config)?,
+        Some(options) => ExecutionEnvironment::host_with_policy_and_process_options(
+            scope,
+            plakous::tools::WorkspacePolicy::host(root, cwd)
+                .map_err(|_| plakous::tools::runner::workspace_refusal())?,
+            config,
+            options,
+        )?,
+    };
+    Ok(environment.with_product_paths(paths))
 }
 
 fn admitted_environment(

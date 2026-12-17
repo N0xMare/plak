@@ -308,6 +308,65 @@ fn workspace_admission_excludes_xdg_state_in_both_directions() {
     assert!(admitted_environment(scope, &roots, &product, &state, &safe, &safe).is_ok());
 }
 
+#[tokio::test]
+async fn a_forked_copy_runs_its_own_git_and_jj_shims_under_the_jj_ceiling() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let product = root.join("product");
+    let state = root.join("xdg/plak");
+    let scope = ExecutionEnvironmentScope::Run(uuid::Uuid::new_v4().try_into().unwrap());
+    let roots = vec![root.clone()];
+    let environment = |workspace: &Path| {
+        admitted_environment(scope, &roots, &product, &state, workspace, workspace)
+    };
+    let ordinary = root.join("launch");
+    let worktree = ordinary.join(".plak/worktrees/child");
+    let workspace = ordinary.join(".plak/workspaces/child");
+    for copy in [&worktree, &workspace] {
+        std::fs::create_dir_all(copy.join(".plak/bin")).unwrap();
+        // A known copy without its fence is never served.
+        assert!(environment(copy).is_err());
+        for shim in ["git", "jj"] {
+            let path = copy.join(".plak/bin").join(shim);
+            std::fs::write(
+                &path,
+                "#!/bin/sh\nprintf \"FENCED:$GIT_CEILING_DIRECTORIES\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let run = |workspace: PathBuf, program: &'static str| async move {
+        let request = plakous::tools::LiteralProcessRequest::new(
+            program,
+            Vec::<String>::new(),
+            ".",
+            [],
+            plakous::tools::LiteralProcessIntent::default(),
+        )
+        .unwrap();
+        let control =
+            plakous::tools::OperationContext::new(plakous::model::CancellationToken::new());
+        let result = environment(&workspace)
+            .unwrap()
+            .execute_literal_process(request, control)
+            .await
+            .unwrap();
+        String::from_utf8(result.stdout().to_vec()).unwrap()
+    };
+    for program in ["git", "jj"] {
+        assert_eq!(run(worktree.clone(), program).await, "FENCED:");
+        assert_eq!(
+            run(workspace.clone(), program).await,
+            format!("FENCED:{}", ordinary.join(".plak/workspaces").display())
+        );
+    }
+    // The launch checkout keeps the host's own tools.
+    std::fs::create_dir_all(&ordinary).unwrap();
+    assert!(environment(&ordinary).is_ok());
+}
+
 fn version() -> VersionTriple {
     VersionTriple::current("machine-tests", "debug")
 }
