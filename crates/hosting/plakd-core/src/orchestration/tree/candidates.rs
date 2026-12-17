@@ -350,7 +350,6 @@ impl ProductAgentTree {
         let snapshot = candidate.snapshot();
         let namespace = self.vcs_namespace();
         let adopt = OwnedAdopt::of(&AdoptRequest {
-            revert: None,
             target_path: &target_path,
             child_path: &child_path,
             base_commit: &candidate.base_commit,

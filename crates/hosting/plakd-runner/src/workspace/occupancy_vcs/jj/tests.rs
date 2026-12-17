@@ -42,7 +42,6 @@ fn adopt_into(
     expected: Option<&str>,
 ) -> Result<AdoptLanding, AdoptFailure> {
     adopt::adopt(&AdoptRequest {
-        revert: None,
         target_path: target,
         child_path: child,
         base_commit: base,

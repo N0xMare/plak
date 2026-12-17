@@ -59,8 +59,8 @@ use plakd_wire_types::topology::WorkspaceMode;
 pub use plakd_wire_types::vcs::{
     ADOPT_RECEIPT_FILE_LIMIT, AdoptFailure, AdoptLanding, AdoptRequest, BundleFacts, ChangeKind,
     ChangedPath, MintRequest, MintedCopy, OwnedAdopt, OwnedMint, ReclamationRefusal,
-    RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest, RevertRange, VcsError,
-    VcsErrorKind, VcsSnapshot,
+    RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest, VcsError, VcsErrorKind,
+    VcsSnapshot,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -277,10 +277,7 @@ pub fn adopt_candidate(request: &AdoptRequest<'_>) -> Result<AdoptLanding, Adopt
     } = *request;
     match detect_target_vcs(target_path) {
         Ok(SessionVcs::Git) => git_adopt(request),
-        Ok(SessionVcs::Jj)
-            if request.revert.is_none()
-                && matches!(SessionVcs::of_copy(child_path), Ok(SessionVcs::Git)) =>
-        {
+        Ok(SessionVcs::Jj) if matches!(SessionVcs::of_copy(child_path), Ok(SessionVcs::Git)) => {
             Err(AdoptFailure::Unavailable(
                 "git candidate into a jj target: not yet supported".to_owned(),
             ))

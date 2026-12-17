@@ -574,11 +574,11 @@ before seal. See section 5.2 for settlement.
 ### 4.7 `apply_agent_changes`
 
 `action=adopt` lands the named forked child's latest unadopted candidate. See
-section 7 for authority, conflicts and revert. Running jobs do not prevent
-landing; a stored warning identifies processes still using the target. Return
-exact before/after identity and total change count; Git's bounded path display
-keeps rename pairs and is lossy only in presentation, not path bytes. JJ omits
-the optional changed-path list.
+section 7 for authority and conflicts. Running jobs do not prevent landing; a
+stored warning identifies processes still using the target. Return exact
+before/after identity and total change count; Git's bounded path display keeps
+rename pairs and is lossy only in presentation, not path bytes. JJ omits the
+optional changed-path list.
 
 `action=discard` relinquishes the child's copy and its exact unadopted
 candidates, which are fenced before removal and never adoptable afterward.
@@ -1084,26 +1084,6 @@ seals from input copy or adopter; not wall time or repository guesses. Name
 the missing input/adopter; when an inherit adopter is in another checkout, ask
 it to land there, not seal. A relinquished input or same workspace is not a
 blocker; clean removal does not relinquish one.
-
-### 7.5 Reverting an adoption
-
-Only the original adopter may reverse one adoption delta, with the exact
-retained matching before/after pins and no later-sealed still-adopted work in
-participating copies (reverse that first). Merge before into current against
-adopted-after, preserving unrelated edits. Conflict changes nothing. Apply
-through the same Git worktree patch or JJ squash as adoption, without
-overwriting original pins. JJ restores the exact prior tree, including JJ
-conflicts, when no later edits intervene. It does not rewind the operation log
-or repository view. JJ refuses to reverse a JJ conflict if later edits changed
-that conflict on a path the reversal would touch. Hold all copies;
-interruption needs inspection, not auto-retry.
-
-Clear the candidate's acceptance and stamp resulting target/adopter.
-Restore copy bases/pins only if still at their accepted commit. A second
-revert refuses with its snapshot, not a second patch. A later acceptance
-clears reversal stamps. Re-adopt retained pins even after Git reclamation.
-Report reversal as tree information keyed to that operation, not another
-adoption milestone.
 
 ## 8. Wait and pushed completion
 
@@ -2126,10 +2106,10 @@ goes `sealing`, and its result mail, naming the candidate, is sent when the
 seal is recorded; a copy equal to its base records no candidate and its pin is
 dropped. An adopt probes that the adopter's checkout exists and lands the
 candidate three-way; a conflict, a moved target or a refusal changes neither
-checkout and restores the copy's status. An adopt refuses `revert`
-`adopt_not_applicable`. A discard removes the copy, then drops the pin of each
-unadopted candidate and its record. An adopt or discard parks its call until
-the stage settles, and the tree answers it as a parked wait's result.
+checkout and restores the copy's status. A discard removes the copy, then
+drops the pin of each unadopted candidate and its record. An adopt or discard
+parks its call until the stage settles, and the tree answers it as a parked
+wait's result.
 
 A followup to an idle child in its own fork refreshes its copy first
 (section 6.8) unless `refresh=false`; `refresh=true` to a child sharing

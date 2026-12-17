@@ -269,8 +269,6 @@ pub struct MintRequest<'a> {
 /// One three-way landing and the identity of its retained provenance.
 #[derive(Clone, Copy)]
 pub struct AdoptRequest<'a> {
-    /// Reverse the pinned adoption rather than landing the candidate.
-    pub revert: Option<&'a RevertRange>,
     /// Checkout receiving the patch.
     pub target_path: &'a Path,
     /// Copy that produced the candidate.
@@ -289,17 +287,6 @@ pub struct AdoptRequest<'a> {
     pub candidate_id: &'a str,
     /// Base pin to advance for a retained producing copy; absent after reclamation.
     pub source_agent_id: Option<&'a str>,
-}
-
-/// Immutable adoption provenance and conditional copy-base restorations.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RevertRange {
-    /// Pinned target snapshot before adoption.
-    pub before: String,
-    /// Pinned exact result of adoption, used as the reverse merge base.
-    pub after: String,
-    /// Producing agent and original base, only for copies still at the adopted base.
-    pub restore_bases: Vec<(String, String)>,
 }
 
 /// [`MintRequest`] owned, so its work can move to a blocking worker or
@@ -346,7 +333,6 @@ impl OwnedMint {
 /// across a runner link.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OwnedAdopt {
-    revert: Option<RevertRange>,
     /// Always false and empty: a protocol-10 runner built before conflict
     /// hand-off was retired refuses an adopt without these two fields.
     accept_conflicts: bool,
@@ -367,7 +353,6 @@ impl OwnedAdopt {
     #[must_use]
     pub fn of(request: &AdoptRequest<'_>) -> Self {
         Self {
-            revert: request.revert.cloned(),
             accept_conflicts: false,
             resolver_paths: Vec::new(),
             target_path: request.target_path.to_owned(),
@@ -386,7 +371,6 @@ impl OwnedAdopt {
     #[must_use]
     pub fn request(&self) -> AdoptRequest<'_> {
         AdoptRequest {
-            revert: self.revert.as_ref(),
             target_path: &self.target_path,
             child_path: &self.child_path,
             base_commit: &self.base_commit,

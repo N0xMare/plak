@@ -246,9 +246,9 @@ pub enum CandidateKind {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CandidateRecord {
-    /// Exact target snapshot after the last successful reversal.
+    /// Always `None`. Revert was retired; the stored column remains.
     pub reverted_at: Option<String>,
-    /// Node which performed that reversal.
+    /// Always `None`. Revert was retired; the stored column remains.
     pub reverted_by: Option<String>,
     /// Ordinary work or a conflicted merge.
     pub kind: CandidateKind,

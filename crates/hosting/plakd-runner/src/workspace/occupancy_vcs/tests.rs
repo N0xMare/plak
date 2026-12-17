@@ -116,7 +116,6 @@ fn assert_adoption_pin_failure(already_present: bool) {
             .success()
     );
     let failure = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &copy.path,
         source_agent_id: Some("c1"),
@@ -224,7 +223,6 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
     std::fs::write(first.path.join("first"), "first work").unwrap();
     let candidate = seal_candidate(&first.path, &namespace, "first", &first.base.commit).unwrap();
     let landing = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &first.path,
         source_agent_id: fixture_source(&first.path),
@@ -276,7 +274,6 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
     )
     .unwrap();
     let no_op = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &first.path,
         source_agent_id: Some("c1"),
@@ -346,7 +343,6 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
     std::fs::write(second.path.join("second"), "second work").unwrap();
     let next = seal_candidate(&second.path, &namespace, "second", &second.base.commit).unwrap();
     adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &second.path,
         source_agent_id: fixture_source(&second.path),
@@ -756,7 +752,6 @@ fn adopted_child_with_uncommitted_work_reports_zero_ahead() {
     )
     .unwrap();
     adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &minted.path,
         source_agent_id: fixture_source(&minted.path),
@@ -987,7 +982,6 @@ fn git_fork_seals_after_launch_colocation() {
         "seal did not pin {reference}"
     );
     let refused = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &minted.path,
         source_agent_id: fixture_source(&minted.path),
@@ -1048,7 +1042,6 @@ fn colocated_launch_keeps_all_copy_queries_and_maintenance_on_git() {
         refused.detail
     );
     let refused = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &copy.path,
         source_agent_id: fixture_source(&copy.path),
@@ -1107,7 +1100,6 @@ fn jj_adoption_reports_bounded_files_with_the_exact_full_count() {
     )
     .unwrap();
     let landing = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &copy.path,
         source_agent_id: fixture_source(&copy.path),
@@ -1405,7 +1397,6 @@ fn binary_and_modify_delete_conflicts_name_their_kinds() {
     )
     .unwrap();
     let failure = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &minted.path,
         source_agent_id: fixture_source(&minted.path),
@@ -1634,7 +1625,6 @@ fn repository_hooks_never_run_in_plak_git_steps() {
     )
     .unwrap();
     adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &minted.path,
         source_agent_id: fixture_source(&minted.path),
@@ -1690,7 +1680,6 @@ fn adopt_ignores_external_diff_and_textconv() {
     )
     .unwrap();
     let landing = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &minted.path,
         source_agent_id: fixture_source(&minted.path),
@@ -1765,7 +1754,6 @@ fn adopt_receipt_lists_changed_files_with_status_and_bounds_at_64() {
     )
     .unwrap();
     let landing = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &minted.path,
         source_agent_id: fixture_source(&minted.path),
@@ -1834,7 +1822,6 @@ fn adopt_receipt_uses_lossy_names_without_losing_non_utf8_files() {
     )
     .unwrap();
     let landing = adopt_candidate(&AdoptRequest {
-        revert: None,
         target_path: repo.path(),
         child_path: &minted.path,
         source_agent_id: fixture_source(&minted.path),
@@ -2284,7 +2271,6 @@ fn git_command_neutralizes_external_diff_and_ext_protocol_and_refuses_filtered_r
     );
 
     let adopt_err = git_adopt(&AdoptRequest {
-        revert: None,
         target_path: hostile.path(),
         child_path: hostile.path(),
         source_agent_id: None,

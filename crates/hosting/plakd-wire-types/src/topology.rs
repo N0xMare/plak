@@ -1393,7 +1393,7 @@ pub struct ConflictPath {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AdoptOutcome {
-    /// This receipt reversed an adoption rather than landing new work.
+    /// Always false: revert was retired, and protocol 14 keeps the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reverted: bool,
     /// The candidate that was landed.

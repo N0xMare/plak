@@ -10,13 +10,6 @@ pub(super) fn landing(
     before: &str,
     after: &str,
 ) -> Vec<(String, String)> {
-    if let Some(range) = request.revert {
-        return range
-            .restore_bases
-            .iter()
-            .map(|(agent, base)| (super::copy_base_ref(request.namespace, agent), base.clone()))
-            .collect();
-    }
     let id = request.candidate_id;
     let mut refs = vec![
         (

@@ -6,19 +6,13 @@
 //! result is squashed into the working copy; a conflicted one never touches
 //! it. Scratch commits are abandoned afterwards.
 
-use std::collections::BTreeSet;
-
 use super::{
-    ENTRY_TEMPLATE, Entry, Repo, change, exact, file, is_protected, parse_entries, parse_paths,
-    recovery, refused,
+    ENTRY_TEMPLATE, Entry, Repo, change, exact, is_protected, parse_entries, recovery, refused,
 };
 use crate::workspace::occupancy_vcs::{
     ADOPT_RECEIPT_FILE_LIMIT, AdoptFailure, AdoptLanding, AdoptRequest, ChangeKind, ChangedPath,
-    ConflictPath, VcsError, VcsErrorKind, candidate_refs,
+    ConflictPath, VcsError, VcsErrorKind,
 };
-
-/// Most paths passed to one step as filesets; a revert accepts no larger set.
-const MAX_FILESET_PATHS: usize = 1024;
 
 fn failure(error: VcsError) -> AdoptFailure {
     if error.kind == VcsErrorKind::RecoveryRequired {
@@ -37,7 +31,7 @@ fn contents(path: &str) -> ConflictPath {
 
 pub(super) fn adopt(request: &AdoptRequest<'_>) -> Result<AdoptLanding, AdoptFailure> {
     let target = Repo::open(request.target_path).map_err(failure)?;
-    if request.revert.is_none() && request.child_path.symlink_metadata().is_ok() {
+    if request.child_path.symlink_metadata().is_ok() {
         let child = Repo::open(request.child_path).map_err(failure)?;
         if !child.same_repo(&target) {
             return Err(AdoptFailure::Unavailable(
@@ -64,20 +58,7 @@ fn land(
     request: &AdoptRequest<'_>,
     scratch: &mut Vec<String>,
 ) -> Result<Result<AdoptLanding, AdoptFailure>, VcsError> {
-    let (base, incoming) = match request.revert {
-        Some(range) => {
-            let [_, _, before, after] = candidate_refs(request.namespace, request.candidate_id);
-            if target.read_pin(&before)?.as_deref() != Some(range.before.as_str())
-                || target.read_pin(&after)?.as_deref() != Some(range.after.as_str())
-            {
-                return Ok(Err(AdoptFailure::NotApplicable(
-                    "adoption provenance pins are missing or changed; nothing was reverted".into(),
-                )));
-            }
-            (range.after.as_str(), range.before.as_str())
-        }
-        None => (request.base_commit, request.candidate.commit.as_str()),
-    };
+    let (base, incoming) = (request.base_commit, request.candidate.commit.as_str());
     let (base_rev, incoming_rev) = (exact(base)?, exact(incoming)?);
     target.commit(&base_rev)?;
     target.commit(&incoming_rev)?;
@@ -90,12 +71,6 @@ fn land(
         return Ok(Err(AdoptFailure::TargetChanged(before.token())));
     }
     let head_rev = exact(&head.id)?;
-    if request.revert.is_some() {
-        let paths = revert_conflicts(target, &base_rev, &head_rev, &incoming_rev)?;
-        if !paths.is_empty() {
-            return Ok(Err(AdoptFailure::Conflict { paths }));
-        }
-    }
     let merged = target.new_commit(&[base.to_owned()], incoming, "plak adopt")?;
     scratch.push(merged.clone());
     let merged_rev = change(&merged)?;
@@ -122,7 +97,11 @@ fn land(
             ENTRY_TEMPLATE,
         ],
     )?)?;
-    let paths = new_conflicts(target, request, &entries, &incoming_rev, &merged_rev)?;
+    let paths = entries
+        .iter()
+        .filter(|entry| entry.conflict)
+        .map(|entry| entry.path.as_str())
+        .collect::<Vec<_>>();
     if !paths.is_empty() {
         return Ok(Err(AdoptFailure::Conflict {
             paths: paths.iter().map(|path| contents(path)).collect(),
@@ -171,94 +150,6 @@ fn land(
         files,
         child_base: None,
     }))
-}
-
-fn filesets(paths: &[String]) -> Result<Vec<String>, VcsError> {
-    paths.iter().map(|path| file(path)).collect()
-}
-
-fn changed(
-    target: &Repo,
-    from: &str,
-    to: &str,
-    paths: &[String],
-) -> Result<BTreeSet<String>, VcsError> {
-    let mut args = [
-        "--ignore-working-copy",
-        "diff",
-        "--from",
-        from,
-        "--to",
-        to,
-        "-T",
-        "json(path) ++ \"\\n\"",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    args.extend(filesets(paths)?);
-    Ok(parse_paths(&target.jj(false, &args)?)?
-        .into_iter()
-        .collect())
-}
-
-/// A conflict the reverted adoption recorded and that both the target and
-/// the pre-adoption tree have since moved away from: flattening the reverse
-/// merge would cancel a side a later resolution chose.
-fn revert_conflicts(
-    target: &Repo,
-    base: &str,
-    head: &str,
-    incoming: &str,
-) -> Result<Vec<ConflictPath>, VcsError> {
-    let conflicted = parse_paths(&target.jj(
-        false,
-        [
-            "--ignore-working-copy",
-            "file",
-            "list",
-            "-r",
-            base,
-            "-T",
-            "if(conflict, json(path) ++ \"\\n\")",
-        ],
-    )?)?;
-    if conflicted.is_empty() {
-        return Ok(Vec::new());
-    }
-    if conflicted.len() > MAX_FILESET_PATHS {
-        return Err(refused("too many recorded conflicts to revert"));
-    }
-    let target_moved = changed(target, base, head, &conflicted)?;
-    let incoming_moved = changed(target, base, incoming, &conflicted)?;
-    Ok(conflicted
-        .iter()
-        .filter(|path| target_moved.contains(*path) && incoming_moved.contains(*path))
-        .map(|path| contents(path))
-        .collect())
-}
-
-/// Conflicts the merge introduced. A revert accepts the conflicts it
-/// restores unchanged.
-fn new_conflicts(
-    target: &Repo,
-    request: &AdoptRequest<'_>,
-    entries: &[Entry],
-    incoming: &str,
-    merged: &str,
-) -> Result<Vec<String>, VcsError> {
-    let conflicted = entries
-        .iter()
-        .filter(|entry| entry.conflict)
-        .map(|entry| entry.path.clone())
-        .collect::<Vec<_>>();
-    if request.revert.is_none() || conflicted.is_empty() || conflicted.len() > MAX_FILESET_PATHS {
-        return Ok(conflicted);
-    }
-    let differ = changed(target, incoming, merged, &conflicted)?;
-    Ok(conflicted
-        .into_iter()
-        .filter(|path| differ.contains(path))
-        .collect())
 }
 
 /// The receipt for a clean landing, refusing what checkout must not write.
