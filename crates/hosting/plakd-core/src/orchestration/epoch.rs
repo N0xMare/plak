@@ -295,7 +295,8 @@ pub struct OrchestrationSnapshot {
     /// Off by default.
     #[serde(default)]
     pub require_review_evidence: bool,
-    /// Maximum transient continuation rounds per attempt.
+    /// Retired: nothing reads it. Every epoch stores and digests it, so a
+    /// fresh epoch still records [`STORED_TRANSIENT_RESUMES`].
     pub transient_resumes: u8,
     /// The root's spawn menu: `[roster] working_set`.
     pub working_set: BTreeSet<TemplateName>,
@@ -328,6 +329,11 @@ pub struct OrchestrationSnapshot {
 const fn default_max_attempts() -> u16 {
     DEFAULT_TREE_ATTEMPTS as u16
 }
+
+/// The `transient_resumes` every fresh epoch records: the value every
+/// stored epoch carries, kept so the epoch's encoding and digest stay as
+/// they were.
+pub const STORED_TRANSIENT_RESUMES: u8 = 1;
 
 const fn default_max_agents_per_cell() -> u16 {
     CEILING_MAX_AGENTS_PER_CELL
@@ -436,8 +442,6 @@ pub struct RosterInput {
     pub bounds: EpochBounds,
     /// Adopting a candidate must cite review evidence.
     pub require_review_evidence: bool,
-    /// Maximum transient continuation rounds per attempt.
-    pub transient_resumes: u8,
     /// The root's spawn menu, `[roster] working_set`.
     pub working_set: BTreeSet<TemplateName>,
     /// One resolved card per template in the closure: the working set plus
@@ -469,7 +473,6 @@ impl RosterInput {
             writer_mode: WriterMode::SingleLease,
             bounds: EpochBounds::DEFAULT,
             require_review_evidence: false,
-            transient_resumes: 1,
             working_set: BTreeSet::new(),
             templates: BTreeMap::new(),
             templates_digest: String::new(),
@@ -537,7 +540,6 @@ impl OrchestrationSnapshot {
             writer_mode,
             bounds,
             require_review_evidence,
-            transient_resumes,
             working_set,
             templates,
             templates_digest,
@@ -564,7 +566,7 @@ impl OrchestrationSnapshot {
                 bounds.max_agents_per_cell,
             ),
             require_review_evidence,
-            transient_resumes: transient_resumes.min(2),
+            transient_resumes: STORED_TRANSIENT_RESUMES,
             working_set,
             roster: templates,
             templates_digest,

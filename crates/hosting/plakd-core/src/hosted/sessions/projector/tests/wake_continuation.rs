@@ -105,7 +105,6 @@ fn loss_continuation_acceptance_rearms_wakes_but_a_later_stop_still_wins() {
         None,
         Some(RootContinuationCause::Handoff),
         Some(RootContinuationCause::OwnerLost),
-        Some(RootContinuationCause::Transient),
     ] {
         for matches in [false, true] {
             let mut feed = Feed::new();

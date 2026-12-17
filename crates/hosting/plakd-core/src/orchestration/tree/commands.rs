@@ -36,8 +36,6 @@ pub enum AgentCommandKind {
     Followup,
     /// A submit-harness corrective round.
     Corrective,
-    /// A new turn continuing after a committed transient model failure.
-    Resume,
 }
 
 /// What the recipient's feed recorded for a command: a view.

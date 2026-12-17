@@ -288,8 +288,6 @@ pub struct RootInterrupt {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootContinuationCause {
-    /// A committed transient model failure.
-    Transient,
     /// The turn's owner was lost.
     OwnerLost,
     /// A planned handoff to another host.

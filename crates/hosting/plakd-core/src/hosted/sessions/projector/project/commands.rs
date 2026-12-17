@@ -84,16 +84,12 @@ impl TranscriptProjector<'_> {
                     );
                 }
                 // A loss continuation resumes the interrupted work, including
-                // its permission to wake for children. Ordinary host wakes and
-                // transient retries must not clear an operator's suppression.
+                // its permission to wake for children. Ordinary host wakes
+                // must not clear an operator's suppression.
                 // Later intents still join after this fact; only a pause
                 // between the decision and this acceptance vetoes the rearm.
                 let loss_resume = self.intents.root_continuations.iter().find(|intent| {
                     intent.anchor < self.seq()
-                        && matches!(
-                            intent.value.cause,
-                            RootContinuationCause::Handoff | RootContinuationCause::OwnerLost
-                        )
                         && matches!(
                             &intent.value.decision,
                             RootContinuationDecision::NewTurn {
