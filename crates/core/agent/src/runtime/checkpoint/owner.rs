@@ -18,15 +18,13 @@ use crate::runtime::durable::workflow_closure::{WorkflowClosureRuntime, publish_
 use crate::runtime::terminal::{cancelled_error, lock_mutex};
 use crate::{
     AgentError, AgentErrorKind, BranchRevision, CheckpointId, DriverState, DurabilityAttemptKind,
-    RowStore, RuntimeDurability, SessionStoreCapacity, SessionStoreError, StoreAdmission,
-    StoreBoundUsage,
+    RowStore, RuntimeDurability, SessionStoreCapacity, SessionStoreError, StoreBoundUsage,
 };
 use plakous_model::{
     CallId, CancellationToken, ContentBlock, ConversationView, Digest, ToolName, TurnId,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 
 #[derive(Clone)]
@@ -273,7 +271,6 @@ impl CheckpointOwner {
         &mut self,
         facts: SuccessorFacts,
         telemetry: &DurabilityCommitTelemetry,
-        _admission: StoreAdmission,
     ) -> Result<Arc<DriverState>, AgentError> {
         let pause = super::storage_pause::StoragePause::current();
         let interrupt = lock_mutex(&self.state).storage_interrupt.clone();
@@ -403,7 +400,6 @@ impl CheckpointOwner {
     }
     pub(in crate::runtime) async fn retire(
         &mut self,
-        _fallback_timeout: Duration,
         telemetry: Option<&DurabilityCommitTelemetry>,
     ) -> [Result<(), AgentError>; 2] {
         if lock_mutex(&self.state).abandoned {
@@ -527,6 +523,13 @@ async fn publish_rows(
     };
     let mut current = lock_mutex(state);
     if let (Some(receipt), Some(branch)) = (receipt, &mut current.durable) {
+        if receipt.head.checkpoint != next.id()
+            || Some(receipt.head.revision) != expected.revision.checked_next()
+            || receipt.session != topology.session_id
+            || receipt.branch != topology.branch_id
+        {
+            return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
+        }
         branch.head = receipt.head;
         current.published_feed_seq = Some((next.id(), receipt.seq));
     }

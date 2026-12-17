@@ -15,7 +15,7 @@ use crate::runtime::terminal::{agent_terminal_status, cancelled_error};
 use crate::runtime::{OperationId, PromptCommand};
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, AgentSessionEndpointError, DurableOperationKind,
-    DurableOperationState, EventContext, RuntimeComponentKind, StoreAdmission, TelemetryContext,
+    DurableOperationState, EventContext, RuntimeComponentKind, TelemetryContext,
     TelemetryObservationKind, TelemetryTerminalStatus,
 };
 use futures_util::StreamExt;
@@ -483,7 +483,6 @@ impl Driver {
         })?;
         let prepared_operation = self
             .prepare_operation(
-                StoreAdmission::Ordinary,
                 command.turn_id,
                 DurableOperationKind::Provider {
                     root: ModelOperationRoot::Turn(command.turn_id),
@@ -987,13 +986,7 @@ impl Driver {
             )?),
             (locator, _) => locator,
         };
-        let admission = if retry.is_some() {
-            StoreAdmission::Ordinary
-        } else {
-            super::operations::transition_admission(&previous, &DurableOperationState::Dispatched)
-        };
         self.transition_operation_with_relay(
-            admission,
             command.turn_id,
             operation,
             DurableOperationState::Dispatched,

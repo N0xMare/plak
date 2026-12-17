@@ -11,7 +11,7 @@ use crate::runtime::driver::Driver;
 use crate::runtime::terminal::tool_cleanup_error;
 use crate::{
     AgentError, AgentErrorKind, DurabilityAttemptKind, DurableOperationKind, DurableOperationState,
-    RuntimeComponentKind, StoreAdmission,
+    RuntimeComponentKind,
 };
 use plakous_model::{Digest, DigestDomain, TurnId};
 use std::collections::BTreeSet;
@@ -157,10 +157,7 @@ impl Driver {
                 &job_records_result
             },
         );
-        let [release_result, flush_result] = self
-            .authority
-            .retire(self.config.model_cleanup_timeout, Some(&telemetry))
-            .await;
+        let [release_result, flush_result] = self.authority.retire(Some(&telemetry)).await;
         let events_result = contain_cleanup_panic(async {
             let _ = self.events.close();
             Ok(())
@@ -327,7 +324,6 @@ impl Driver {
             })?;
             let operation_id = self
                 .prepare_operation(
-                    StoreAdmission::Settlement,
                     turn_id,
                     DurableOperationKind::ProcessSession {
                         turn_id,
@@ -340,13 +336,8 @@ impl Driver {
                 )
                 .await?;
             // The process already started; recording its lifetime settles it.
-            self.transition_operation_as(
-                StoreAdmission::Settlement,
-                turn_id,
-                operation_id,
-                DurableOperationState::Dispatched,
-            )
-            .await?;
+            self.transition_operation(turn_id, operation_id, DurableOperationState::Dispatched)
+                .await?;
             return self.reconcile_joined_process_sessions(turn_id).await;
         };
         if record_turn != turn_id || record_generation != owner_generation {

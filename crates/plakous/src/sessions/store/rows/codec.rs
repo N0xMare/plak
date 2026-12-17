@@ -65,6 +65,128 @@ pub(super) fn exactly_one(changed: usize) -> Result<()> {
     if changed == 1 { Ok(()) } else { Err(corrupt()) }
 }
 
+// A record can hold several 64 MiB operation components in base64.
+const MAX_RECORD_BYTES: usize = 256 * 1024 * 1024;
+
+/// Part zero lives on the owning row. Only journal bindings have more
+/// than one version of the same phase.
+pub(super) enum Body<'a> {
+    Command(&'a str),
+    Frame(&'a str),
+    Terminal(&'a str),
+    Call(u64, i64),
+    Attempt(&'a str, i64, i64),
+}
+
+impl Body<'_> {
+    fn key(&self) -> (&'static str, std::borrow::Cow<'_, str>, i64, i64) {
+        match *self {
+            Self::Command(id) => ("command", id.into(), 0, 0),
+            Self::Frame(id) => ("frame", id.into(), 0, 0),
+            Self::Terminal(id) => ("terminal", id.into(), 0, 0),
+            Self::Call(op, phase) => ("call", op.to_string().into(), phase, 0),
+            Self::Attempt(id, phase, seq) => ("attempt", id.into(), phase, seq),
+        }
+    }
+
+    pub(super) fn clear(&self, c: &impl Sql, session: &str) -> Result<()> {
+        let (kind, owner, phase, seq) = self.key();
+        exec(
+            c,
+            "DELETE FROM body_parts WHERE session_id = ?1 AND kind = ?2
+            AND owner = ?3 AND phase = ?4 AND seq = ?5",
+            bind![session, kind, owner.as_ref(), phase, seq],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn write<'b>(
+        &self,
+        c: &impl Sql,
+        session: &str,
+        bytes: &'b [u8],
+    ) -> Result<(&'b [u8], i64)> {
+        if bytes.len() > MAX_RECORD_BYTES {
+            return Err(SessionStoreError::capacity(
+                StoreCapacityBound::ObjectBytes,
+                bytes.len() as u64,
+                MAX_RECORD_BYTES as u64,
+            ));
+        }
+        if matches!(self, Self::Command(_) | Self::Frame(_)) {
+            self.clear(c, session)?;
+        }
+        if bytes.len() > ITEM_PART_BYTES {
+            let (kind, owner, phase, seq) = self.key();
+            for (part, chunk) in bytes.chunks(ITEM_PART_BYTES).enumerate().skip(1) {
+                exactly_one(exec(
+                    c,
+                    "INSERT INTO body_parts (session_id, kind, owner, phase, seq, part, bytes)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    bind![
+                        session,
+                        kind,
+                        owner.as_ref(),
+                        phase,
+                        seq,
+                        int(part as u64)?,
+                        chunk
+                    ],
+                )?)?;
+            }
+        }
+        Ok((
+            &bytes[..bytes.len().min(ITEM_PART_BYTES)],
+            int(bytes.len() as u64)?,
+        ))
+    }
+
+    pub(super) fn read(
+        &self,
+        c: &impl Sql,
+        session: &str,
+        row: &Row<'_>,
+        index: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(mut bytes) = opt_blob_at(row, index)? else {
+            return if opt_int_at(row, index + 1)?.is_none() {
+                Ok(None)
+            } else {
+                Err(corrupt())
+            };
+        };
+        let len = usize::try_from(int_at(row, index + 1)?).map_err(|_| corrupt())?;
+        if len > MAX_RECORD_BYTES || bytes.len() != len.min(ITEM_PART_BYTES) {
+            return Err(corrupt());
+        }
+        if len > ITEM_PART_BYTES {
+            let (kind, owner, phase, seq) = self.key();
+            let mut query = c
+                .select(
+                    "SELECT part, bytes FROM body_parts WHERE session_id = ?1
+                AND kind = ?2 AND owner = ?3 AND phase = ?4 AND seq = ?5 ORDER BY part",
+                )
+                .map_err(map)?;
+            let mut parts = query
+                .scan(bind![session, kind, owner.as_ref(), phase, seq])
+                .map_err(map)?;
+            while let Some(part) = parts.next().map_err(map)? {
+                let chunk = blob_at(part, 1)?;
+                if uint_at(part, 0)? != (bytes.len() / ITEM_PART_BYTES) as u64
+                    || chunk.len() != (len - bytes.len()).min(ITEM_PART_BYTES)
+                {
+                    return Err(corrupt());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            if bytes.len() != len {
+                return Err(corrupt());
+            }
+        }
+        Ok(Some(bytes))
+    }
+}
+
 /// Runs one statement under the Durable Object transport limits on every
 /// backend, so a write the hosted store would refuse is refused natively.
 pub(super) fn exec<C: Sql>(c: &C, statement: &str, bindings: Bindings<'_>) -> Result<usize> {
@@ -364,6 +486,7 @@ pub(super) fn insert_segment<C: Sql>(
     let count = int(row.segment.items().len() as u64)?;
     let kind = segment_kind(row.segment.kind())?;
     let byte_len = int(bytes.len() as u64)?;
+    let entry = row.segment.items()[0].id().to_string();
     let root = row.root.map(root_text);
     let (session, epoch, ordinal, rev, seq) = (
         session.to_string(),
@@ -378,7 +501,7 @@ pub(super) fn insert_segment<C: Sql>(
         exactly_one(exec(
             c,
             "INSERT INTO items (session_id, epoch, ordinal, rev, part, seq, count, kind, byte_len,
-                root_id, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                root_id, bytes, first_entry) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             bind![
                 session,
                 epoch,
@@ -390,7 +513,8 @@ pub(super) fn insert_segment<C: Sql>(
                 head.then_some(kind),
                 head.then_some(byte_len),
                 if head { root.as_deref() } else { None },
-                chunk
+                chunk,
+                head.then_some(entry.as_str())
             ],
         )?)?;
     }

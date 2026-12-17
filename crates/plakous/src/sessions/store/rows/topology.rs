@@ -14,8 +14,8 @@ use plakous_model::LineId;
 
 use super::Meta;
 use super::codec::{
-    Result, all, corrupt, decode_record, exactly_one, exec, insert_session, int, load_session, one,
-    session_head, superseded, text_at, uint_at,
+    Result, all, corrupt, exactly_one, exec, insert_session, int, load_session, one, session_head,
+    superseded, text_at, uint_at, unsigned,
 };
 use super::commit::{
     advance_tail, append_feed, fenced, forked_origin, receipt_of, require_session_capacity,
@@ -114,8 +114,8 @@ pub(in crate::sessions::store) fn fork<C: Sql>(
         exec(
             c,
             "INSERT INTO items (session_id, epoch, ordinal, rev, part, seq, count, kind, byte_len,
-                root_id, bytes)
-             SELECT ?1, 0, i.ordinal, 0, i.part, 1, i.count, i.kind, i.byte_len, NULL, i.bytes
+                root_id, bytes, first_entry)
+             SELECT ?1, 0, i.ordinal, 0, i.part, 1, i.count, i.kind, i.byte_len, NULL, i.bytes, i.first_entry
              FROM items i WHERE i.session_id = ?2 AND i.epoch = ?3
                AND i.rev = (SELECT max(j.rev) FROM items j WHERE j.session_id = i.session_id
                    AND j.epoch = i.epoch AND j.ordinal = i.ordinal AND j.part = 0)",
@@ -165,7 +165,7 @@ pub(in crate::sessions::store) fn fork<C: Sql>(
                 new_head: request.continue_line,
                 generation,
             },
-            Some(request.genesis),
+            None,
             Vec::new(),
         )?;
         Ok(Committed {
@@ -254,7 +254,8 @@ pub(in crate::sessions::store) fn archive<C: Sql>(
 }
 
 /// Child tables in delete order: rows that reference `turns` first.
-const CHILD_TABLES: [&str; 9] = [
+const CHILD_TABLES: [&str; 10] = [
+    "body_parts",
     "tool_calls",
     "attempts",
     "turns",
@@ -327,23 +328,17 @@ pub(in crate::sessions::store) fn delete<C: Sql>(
     })
 }
 
-/// The head revision as of feed sequence `below`, read from the newest
-/// retained head-moving record at or before it.
+/// Branched records carry a topology revision, not the head revision.
 fn revision_at<C: Sql>(c: &C, session: SessionId, below: u64) -> Result<BranchRevision> {
-    let Some(bytes) = one(
+    let revision = one(
         c,
-        "SELECT record FROM feed WHERE session_id = ?1 AND checkpoint_id IS NOT NULL
+        "SELECT head_revision FROM feed WHERE session_id = ?1
             AND seq <= ?2 ORDER BY seq DESC LIMIT 1",
         bind![session.to_string(), int(below)?],
-        |row| row.get::<_, Vec<u8>>(0),
+        |row| row.get::<_, i64>(0),
     )?
-    else {
-        return Ok(BranchRevision::INITIAL);
-    };
-    Ok(match decode_record(&bytes)?.header().change {
-        FeedChange::Created { revision, .. } | FeedChange::Advanced { revision, .. } => revision,
-        _ => BranchRevision::INITIAL,
-    })
+    .unwrap_or(0);
+    Ok(BranchRevision::from_store(unsigned(revision)?))
 }
 
 pub(in crate::sessions::store) fn prune<C: Sql>(
@@ -377,9 +372,36 @@ pub(in crate::sessions::store) fn prune<C: Sql>(
             bind![id, below_i],
         )?;
         let closed = "SELECT root_id FROM turns WHERE session_id = ?1 AND terminal_seq < ?2";
+        // A live placeholder can refer to a result many turns older than
+        // the masking pass. Its original lives on the owning call.
+        let unreferenced = format!(
+            "{closed} EXCEPT SELECT root_id FROM items
+            WHERE session_id = ?1 AND epoch = ?3 AND part = 0"
+        );
+        let epoch = int(row.history_epoch)?;
+        exec(
+            c,
+            &format!(
+                "DELETE FROM body_parts WHERE session_id = ?1 AND kind = 'call'
+            AND owner IN (SELECT CAST(op_id AS TEXT) FROM tool_calls WHERE session_id = ?1
+                AND root_id IN ({unreferenced}))"
+            ),
+            bind![id, below_i, epoch],
+        )?;
         let calls = exec(
             c,
-            &format!("DELETE FROM tool_calls WHERE session_id = ?1 AND root_id IN ({closed})"),
+            &format!(
+                "DELETE FROM tool_calls WHERE session_id = ?1 AND root_id IN ({unreferenced})"
+            ),
+            bind![id, below_i, epoch],
+        )?;
+        exec(
+            c,
+            &format!(
+                "DELETE FROM body_parts WHERE session_id = ?1 AND kind = 'attempt'
+            AND owner IN (SELECT attempt_id FROM attempts WHERE session_id = ?1
+                AND root_id IN ({closed}))"
+            ),
             bind![id, below_i],
         )?;
         let attempts = exec(
@@ -452,6 +474,8 @@ pub(in crate::sessions::store) fn trim_feeds<C: Sql>(
                 let oldest = all(
                     c,
                     "SELECT seq, length(record) FROM feed WHERE session_id = ?1
+                       AND seq < (SELECT f.seq FROM feed f JOIN sessions s ON s.session_id = f.session_id
+                           AND s.head = f.checkpoint_id WHERE s.session_id = ?1)
                      ORDER BY seq LIMIT ?2",
                     bind![id, int(batch as u64)?],
                     |r| Ok((uint_at(r, 0)?, uint_at(r, 1)?)),
@@ -469,7 +493,7 @@ pub(in crate::sessions::store) fn trim_feeds<C: Sql>(
                     removed_bytes = removed_bytes.saturating_add(length);
                     next += 1;
                 }
-                pending |= left > keep_records || size > keep_bytes;
+                pending |= next - floor == batch as u64 && (left > keep_records || size > keep_bytes);
                 removed += next - floor;
                 exec(
                     c,

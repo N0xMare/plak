@@ -45,7 +45,7 @@ use crate::tool_runtime::PendingEffectDecision;
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, DurableOperationKind, DurableOperationRecord,
     DurableOperationState, DurableOperationTransition, EventContext, RuntimeComponentKind,
-    SessionStoreError, StoreAdmission, ToolAuditIdentity,
+    SessionStoreError, ToolAuditIdentity,
 };
 use futures_util::FutureExt;
 use plakous_model::{

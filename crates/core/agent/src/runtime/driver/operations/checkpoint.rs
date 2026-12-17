@@ -1,8 +1,8 @@
 use super::{
     AgentError, AgentEventKind, Arc, BTreeSet, CanonicalHistory, CheckpointId, Driver, DriverState,
     DurabilityCommitTelemetry, DurableOperationState, EventContext, HistorySegmentKind,
-    ProviderState, RuntimeContextState, RuntimeLifecycle, RuntimeOperationLedger, StoreAdmission,
-    SuccessorFacts, ledger_needs_retention, retain_quiescent_ledger, runtime_manifest_error,
+    ProviderState, RuntimeContextState, RuntimeLifecycle, RuntimeOperationLedger, SuccessorFacts,
+    ledger_needs_retention, retain_quiescent_ledger, runtime_manifest_error,
 };
 
 impl Driver {
@@ -34,7 +34,6 @@ impl Driver {
         }
         let checkpoint_id = self.checkpoint_id()?;
         self.publish_ledger(
-            StoreAdmission::Settlement,
             checkpoint_id,
             RuntimeLifecycle::Quiescent,
             prior.ledger().clone(),
@@ -46,14 +45,12 @@ impl Driver {
     /// Ledger-only transitions preserve the exact replay context and provider state.
     pub(in crate::runtime::driver) async fn publish_ledger(
         &mut self,
-        admission: StoreAdmission,
         checkpoint_id: CheckpointId,
         lifecycle: RuntimeLifecycle,
         ledger: RuntimeOperationLedger,
     ) -> Result<Arc<DriverState>, AgentError> {
         let manifest = self.authority.checkpoint();
         self.publish_checkpoint(
-            admission,
             checkpoint_id,
             lifecycle,
             manifest.canonical().history().clone(),
@@ -66,7 +63,6 @@ impl Driver {
 
     pub(in crate::runtime::driver) async fn publish_checkpoint(
         &mut self,
-        admission: StoreAdmission,
         checkpoint_id: CheckpointId,
         lifecycle: RuntimeLifecycle,
         history: CanonicalHistory,
@@ -75,7 +71,6 @@ impl Driver {
         provider_state: Option<ProviderState>,
     ) -> Result<Arc<DriverState>, AgentError> {
         Box::pin(self.publish_checkpoint_consuming_jobs(
-            admission,
             checkpoint_id,
             lifecycle,
             history,
@@ -89,7 +84,6 @@ impl Driver {
 
     pub(super) async fn publish_checkpoint_consuming_jobs(
         &mut self,
-        admission: StoreAdmission,
         checkpoint_id: CheckpointId,
         lifecycle: RuntimeLifecycle,
         history: CanonicalHistory,
@@ -152,7 +146,6 @@ impl Driver {
                 family: provider_state,
             },
             &telemetry,
-            admission,
         )))
         .await?;
         self.settle_checkpoint_publication(

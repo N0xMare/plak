@@ -14,7 +14,6 @@ use crate::runtime::driver::model_cleanup::{
     abandoned_compaction_error, ambiguous_compaction_error, join_cancelled_control_start,
     join_cancelled_control_stream,
 };
-use crate::runtime::driver::operations::transition_admission;
 use crate::runtime::driver::{Driver, ModelStartAdmission};
 use crate::runtime::operation_record::working_lifecycle_for_root;
 use crate::runtime::request_slots::RequestSlot;
@@ -22,7 +21,7 @@ use crate::runtime::terminal::cancelled_error;
 use crate::{
     AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentEventKind,
     AgentSessionEndpointError, CheckpointId, DurableOperationState, DurableOperationTransition,
-    EventContext, StoreAdmission, TelemetryObservationKind,
+    EventContext, TelemetryObservationKind,
 };
 use futures_util::StreamExt;
 use plakous_model::{
@@ -391,14 +390,6 @@ impl Driver {
         checkpoint_id: CheckpointId,
         state: DurableOperationState,
     ) -> Result<(), AgentError> {
-        let mut admission = StoreAdmission::Ordinary;
-        for operation in [compaction_operation, provider_operation] {
-            if transition_admission(&self.operation_state(operation)?, &state)
-                != StoreAdmission::Ordinary
-            {
-                admission = StoreAdmission::Settlement;
-            }
-        }
         let mut ledger = self.authority.checkpoint().ledger().clone();
         for operation in [compaction_operation, provider_operation] {
             ledger = ledger
@@ -412,7 +403,7 @@ impl Driver {
             ModelOperationRoot::SessionWorkflow(identity.workflow_id),
             &ledger,
         )?;
-        self.publish_ledger(admission, checkpoint_id, lifecycle, ledger)
+        self.publish_ledger(checkpoint_id, lifecycle, ledger)
             .await?;
         Ok(())
     }

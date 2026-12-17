@@ -19,9 +19,9 @@ use crate::tool_runtime::{
 use crate::{
     ActorControl, AgentError, AgentErrorKind, AgentSessionEndpointError, CheckpointId, CommandId,
     ControlError, ControlErrorKind, DurableOperationState, EffectDecisionRef,
-    EffectDecisionResolution, EventContext, EventHub, EventPipeline, StoreAdmission,
-    SubscriptionLimits, TelemetryContext, TelemetryEmitter, ToolAuditIdentity,
-    ToolCallAttemptIdentity, ToolCallObservation, ToolCallerLineageView, TurnCommand,
+    EffectDecisionResolution, EventContext, EventHub, EventPipeline, SubscriptionLimits,
+    TelemetryContext, TelemetryEmitter, ToolAuditIdentity, ToolCallAttemptIdentity,
+    ToolCallObservation, ToolCallerLineageView, TurnCommand,
 };
 use admitted_round::AdmittedRound;
 use futures_util::FutureExt;
@@ -156,7 +156,6 @@ struct Driver {
     command_ledger: BTreeMap<CommandId, CommandLedgerEntry>,
     next_command_sequence: u64,
     next_operation_sequence: u64,
-    next_checkpoint_sequence: u64,
     process_session_cleanup_uncertainty: Option<TurnId>,
     pending_job_promotions: Vec<crate::manifest::JobRow>,
     pending_named_state: Option<(OperationId, crate::manifest::NamedState)>,
@@ -342,8 +341,7 @@ impl Driver {
             }
             let operation_id = self.root_operation_for_command(&command)?;
             if let Err(error) = self
-                .transition_operation_as(
-                    StoreAdmission::Settlement,
+                .transition_operation(
                     command.turn_id,
                     operation_id,
                     DurableOperationState::Dispatched,
@@ -414,18 +412,11 @@ impl Driver {
             .map_err(|error| AgentError::from_identity(&error))
     }
 
-    fn checkpoint_id(&mut self) -> Result<CheckpointId, AgentError> {
-        let sequence = self.next_checkpoint_sequence;
-        self.next_checkpoint_sequence =
-            self.next_checkpoint_sequence
-                .checked_add(1)
-                .ok_or_else(|| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "in-memory checkpoint identity space was exhausted",
-                    )
-                })?;
-        deterministic_checkpoint_id(self.run_id, sequence)
+    fn checkpoint_id(&self) -> Result<CheckpointId, AgentError> {
+        deterministic_checkpoint_id(
+            self.run_id,
+            self.authority.checkpoint().topology().branch_revision,
+        )
     }
 
     fn take_operation_id(&mut self) -> Result<OperationId, AgentError> {

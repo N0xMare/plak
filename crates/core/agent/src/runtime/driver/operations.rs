@@ -42,8 +42,7 @@ use crate::{
     ControlError, DriverState, DurableCommandDisposition, DurableCommandRecord,
     DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, EffectDecisionResolution, EventContext, RuntimeComponentKind,
-    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
-    StoreAdmission, TurnUsage,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, TurnUsage,
 };
 use plakous_model::{
     Actor, AttemptId, CanonicalHistory, ContentBlock, ContextStatusKind, ConversationItem,
@@ -383,26 +382,6 @@ fn turn_note_failed() -> AgentError {
         AgentErrorKind::Internal,
         "terminal turn note could not be built",
     )
-}
-
-/// Store admission of one operation transition. Only the first fence out of
-/// `Prepared` (a claim, a prepared locator, or the dispatch itself) starts new
-/// work: a refusal there leaves the operation `Prepared`, which the turn's
-/// settlement commit records as proven not dispatched. Every later step of an
-/// operation that already crossed a fence records work that has begun.
-pub(super) fn transition_admission(
-    current: &DurableOperationState,
-    target: &DurableOperationState,
-) -> StoreAdmission {
-    match (current, target) {
-        (
-            DurableOperationState::Prepared,
-            DurableOperationState::Claimed(_)
-            | DurableOperationState::LocatorBound(_)
-            | DurableOperationState::Dispatched,
-        ) => StoreAdmission::Ordinary,
-        _ => StoreAdmission::Settlement,
-    }
 }
 
 #[cfg(test)]

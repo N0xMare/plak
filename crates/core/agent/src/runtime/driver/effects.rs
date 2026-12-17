@@ -32,7 +32,7 @@ use crate::{
     AgentEventKind, CommandAck, ControlError, ControlErrorKind, DurableOperationKind,
     DurableOperationState, EffectDecisionChoice, EffectDecisionRef, EffectDecisionResolution,
     EffectDecisionStatus, EventContext, PendingEffectDecisionState, RuntimeComponentKind,
-    StoreAdmission, ToolAuditIdentity, ToolCallerLineageView, TurnCommand, ViewError,
+    ToolAuditIdentity, ToolCallerLineageView, TurnCommand, ViewError,
 };
 use plakous_model::{AttemptId, Digest, EntryId, EventId, ToolCallBlock, WorkingProjection};
 use plakous_tools::{
@@ -499,7 +499,6 @@ impl Driver {
         continuation_bytes: Vec<u8>,
     ) -> Result<(), AgentError> {
         self.prepare_operation_with_id(
-            StoreAdmission::Ordinary,
             command.turn_id,
             operation_id,
             DurableOperationKind::EffectDecision {

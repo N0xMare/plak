@@ -15,10 +15,10 @@ use plakous_model::{BranchId, CheckpointId, LineId};
 
 use super::Meta;
 use super::codec::{
-    Result, attempt_outcome_code, body_fits, call_kind_code, call_outcome_code, contiguous,
-    corrupt, decode_record, exactly_one, exec, feed_change_code, frame_code, insert_segment,
-    insert_session, int, load_session, one, purpose_code, root_kind, root_text, superseded,
-    topology,
+    Body, Result, all, attempt_outcome_code, body_fits, call_kind_code, call_outcome_code,
+    contiguous, corrupt, decode_record, exactly_one, exec, feed_change_code, frame_code,
+    insert_segment, insert_session, int, load_session, one, purpose_code, root_kind, root_text,
+    superseded, topology, unsigned,
 };
 use super::schema::require_writer_epoch;
 use crate::sessions::store::limits::encode_feed_record;
@@ -38,11 +38,11 @@ pub(super) fn receipt_of<C: Sql>(
     session: SessionId,
     checkpoint: CheckpointId,
 ) -> Result<Option<(FeedRecord, Committed)>> {
-    let Some(bytes) = one(
+    let Some((bytes, revision)) = one(
         c,
-        "SELECT record FROM feed WHERE session_id = ?1 AND checkpoint_id = ?2",
+        "SELECT record, head_revision FROM feed WHERE session_id = ?1 AND checkpoint_id = ?2",
         bind![session.to_string(), checkpoint.to_string()],
-        |row| row.get::<_, Vec<u8>>(0),
+        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
     )?
     else {
         return Ok(None);
@@ -64,8 +64,12 @@ pub(super) fn receipt_of<C: Sql>(
             revision,
             checkpoint,
         },
-        FeedChange::Branched { target, .. } => Head {
-            revision: BranchRevision::INITIAL,
+        FeedChange::Branched {
+            target,
+            transition: FeedBranchTransition::Rebind,
+            ..
+        } => Head {
+            revision: BranchRevision::from_store(unsigned(revision)?),
             checkpoint: target,
         },
         _ => return Err(corrupt()),
@@ -108,15 +112,16 @@ pub(super) fn append_feed<C: Sql>(
     let bytes = encode_feed_record(&record)?;
     exactly_one(exec(
         c,
-        "INSERT INTO feed (session_id, seq, change, checkpoint_id, history_epoch, record)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO feed (session_id, seq, change, checkpoint_id, history_epoch, record, head_revision)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         bind![
             row.session.to_string(),
             int(seq)?,
             code,
             checkpoint.map(|id| id.to_string()),
             int(row.history_epoch)?,
-            bytes
+            bytes,
+            int(row.head.revision.get())?
         ],
     )?)
 }
@@ -260,14 +265,18 @@ pub(in crate::sessions::store) fn commit<C: Sql>(
     c.write(|c| {
         fenced(c, meta)?;
         if let Some((record, receipt)) = receipt_of(c, request.session, request.id)? {
-            let rebind = matches!(
-                record.header().change,
+            let parent = match record.header().change {
+                FeedChange::Advanced { parent, .. } => parent,
                 FeedChange::Branched {
+                    source,
                     transition: FeedBranchTransition::Rebind,
                     ..
-                }
-            );
-            if !rebind && !matches!(record.header().change, FeedChange::Advanced { .. }) {
+                } => source.checkpoint_id,
+                _ => return Err(SessionStoreError::IdentityConflict),
+            };
+            if request.expected.revision.checked_next() != Some(receipt.head.revision)
+                || request.expected.checkpoint != parent
+            {
                 return Err(SessionStoreError::IdentityConflict);
             }
             return Ok(receipt);
@@ -414,36 +423,40 @@ fn apply<C: Sql>(
             terminal,
             usage,
         } => {
+            let root = root_text(*root);
+            Body::Frame(&root).clear(c, &id)?;
+            let (terminal, len) = Body::Terminal(&root).write(c, &id, terminal)?;
             let changed = exec(
                 c,
                 "UPDATE turns SET terminal_seq = ?3, terminal = ?4, usage = ?5, frame_kind = NULL,
-                    frame = NULL
+                    frame = NULL, frame_len = NULL, terminal_len = ?6
                  WHERE session_id = ?1 AND root_id = ?2 AND terminal_seq IS NULL",
-                bind![
-                    id,
-                    root_text(*root),
-                    seq_i,
-                    terminal.as_slice(),
-                    usage.as_slice()
-                ],
+                bind![id, root, seq_i, terminal, usage.as_slice(), len],
             )?;
             if changed != 1 {
                 return Err(SessionStoreError::Conflict);
             }
         }
         RowDelta::SetFrame { root, frame } => {
-            if let Some(frame) = frame {
-                body_fits(frame.bytes.len())?;
-            }
+            let root = root_text(*root);
+            let body = Body::Frame(&root);
+            let (bytes, len) = if let Some(frame) = frame {
+                let (bytes, len) = body.write(c, &id, &frame.bytes)?;
+                (Some(bytes), Some(len))
+            } else {
+                body.clear(c, &id)?;
+                (None, None)
+            };
             let changed = exec(
                 c,
-                "UPDATE turns SET frame_kind = ?3, frame = ?4
+                "UPDATE turns SET frame_kind = ?3, frame = ?4, frame_len = ?5
                  WHERE session_id = ?1 AND root_id = ?2 AND terminal_seq IS NULL",
                 bind![
                     id,
-                    root_text(*root),
+                    root,
                     frame.as_ref().map(|frame| frame_code(frame.kind)),
-                    frame.as_ref().map(|frame| frame.bytes.as_slice())
+                    bytes,
+                    len
                 ],
             )?;
             if changed != 1 {
@@ -462,21 +475,30 @@ fn apply<C: Sql>(
             for row in rows {
                 let current = one(
                     c,
-                    "SELECT rev, count FROM items WHERE session_id = ?1 AND epoch = ?2
+                    "SELECT rev, count, root_id FROM items WHERE session_id = ?1 AND epoch = ?2
                         AND ordinal = ?3 AND part = 0 ORDER BY rev DESC LIMIT 1",
                     bind![id, int(epoch)?, int(row.ordinal)?],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    },
                 )?;
                 // A rewrite keeps each segment's entry count; one that does
                 // not is a new epoch.
-                let Some((rev, count)) = current else {
+                let Some((rev, count, owner)) = current else {
                     return Err(topology());
                 };
                 if u64::try_from(count).ok() != Some(row.segment.items().len() as u64) {
                     return Err(topology());
                 }
                 let rev = u64::try_from(rev).map_err(|_| corrupt())? + 1;
-                insert_segment(c, session.session, epoch, rev, seq, row)?;
+                // Masking changes the contents, not which turn supplied them.
+                let mut rewritten = row.clone();
+                rewritten.root = owner.as_deref().map(super::codec::parse_root).transpose()?;
+                insert_segment(c, session.session, epoch, rev, seq, &rewritten)?;
             }
         }
         RowDelta::OpenEpoch { epoch, items } => {
@@ -485,8 +507,28 @@ fn apply<C: Sql>(
                 return Err(topology());
             }
             contiguous(0, items)?;
+            // A masking notice can shift ordinals into a new epoch. Entries
+            // that survive the move still belong to their original turns.
+            let owners: std::collections::BTreeMap<_, _> = all(
+                c,
+                "SELECT first_entry, root_id FROM items WHERE session_id = ?1 AND epoch = ?2
+                 AND part = 0 ORDER BY rev",
+                bind![id, int(epoch - 1)?],
+                |r| {
+                    Ok((
+                        super::codec::text_at(r, 0)?,
+                        super::codec::opt_text_at(r, 1)?,
+                    ))
+                },
+            )?
+            .into_iter()
+            .collect();
             for row in items {
-                insert_segment(c, session.session, *epoch, 0, seq, row)?;
+                let mut next = row.clone();
+                if let Some(owner) = owners.get(&row.segment.items()[0].id().to_string()) {
+                    next.root = owner.as_deref().map(super::codec::parse_root).transpose()?;
+                }
+                insert_segment(c, session.session, *epoch, 0, seq, &next)?;
             }
             exactly_one(exec(
                 c,
@@ -496,27 +538,32 @@ fn apply<C: Sql>(
         }
         RowDelta::Call(row) => insert_call(c, session.session, seq, row)?,
         RowDelta::Attempt(row) => insert_attempt(c, session.session, seq, row)?,
-        RowDelta::ForgetCommand(command) => exactly_one(exec(
-            c,
-            "DELETE FROM commands WHERE session_id = ?1 AND command_id = ?2",
-            bind![id, command.as_str()],
-        )?)?,
+        RowDelta::ForgetCommand(command) => {
+            Body::Command(command.as_str()).clear(c, &id)?;
+            exactly_one(exec(
+                c,
+                "DELETE FROM commands WHERE session_id = ?1 AND command_id = ?2",
+                bind![id, command.as_str()],
+            )?)?;
+        }
         RowDelta::Command(row) => {
-            body_fits(row.record.len())?;
+            let (record, len) = Body::Command(&row.command).write(c, &id, &row.record)?;
             // Keep the admission sequence and identity fixed. A command
             // without an operation has no further progress to publish.
             let changed = exec(
                 c,
-                "INSERT INTO commands (session_id, command_id, seq, op_id, record)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (session_id, command_id) DO UPDATE SET record = excluded.record
+                "INSERT INTO commands (session_id, command_id, seq, op_id, record, record_len)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (session_id, command_id) DO UPDATE SET record = excluded.record,
+                    record_len = excluded.record_len
                  WHERE commands.op_id = excluded.op_id",
                 bind![
                     id,
                     row.command.as_str(),
                     seq_i,
                     row.op.map(int).transpose()?,
-                    row.record.as_slice()
+                    record,
+                    len
                 ],
             )?;
             if changed != 1 {
@@ -582,7 +629,7 @@ fn apply<C: Sql>(
             exactly_one(exec(
                 c,
                 "UPDATE sessions SET binding = ?2, branch_id = ?3, line_generation = ?4,
-                    revision = 0, topology_rev = topology_rev + 1
+                    topology_rev = topology_rev + 1
                  WHERE session_id = ?1",
                 bind![
                     id,
@@ -677,9 +724,6 @@ fn insert_call<C: Sql>(c: &C, session: SessionId, seq: u64, row: &CallPhaseRow) 
     let op = int(row.op)?;
     let phase = i64::from(row.phase.number());
     require_open_root(c, session, &root)?;
-    if let Some(body) = &row.body {
-        body_fits(body.len())?;
-    }
     let exists = one(
         c,
         "SELECT EXISTS(SELECT 1 FROM tool_calls WHERE session_id = ?1 AND op_id = ?2
@@ -710,11 +754,17 @@ fn insert_call<C: Sql>(c: &C, session: SessionId, seq: u64, row: &CallPhaseRow) 
         CallPhase::Settled(outcome) => Some(call_outcome_code(outcome)),
         _ => None,
     };
+    let (body, len) = row
+        .body
+        .as_deref()
+        .map(|bytes| Body::Call(row.op, phase).write(c, &id, bytes))
+        .transpose()?
+        .unzip();
     exactly_one(exec(
         c,
         "INSERT INTO tool_calls (session_id, op_id, phase, root_id, seq, attempt_id, call_id,
-            source_index, kind, mutating, parent_op, outcome, body)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            source_index, kind, mutating, parent_op, outcome, body, body_len)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         bind![
             id,
             op,
@@ -731,7 +781,8 @@ fn insert_call<C: Sql>(c: &C, session: SessionId, seq: u64, row: &CallPhaseRow) 
                 .map(int)
                 .transpose()?,
             outcome,
-            row.body.as_deref()
+            body,
+            len
         ],
     )?)
 }
@@ -747,9 +798,6 @@ fn insert_attempt<C: Sql>(
     let root = root_text(row.root);
     let phase = i64::from(row.phase.number());
     require_open_root(c, session, &root)?;
-    if let Some(body) = &row.body {
-        body_fits(body.len())?;
-    }
     if !matches!(row.phase, AttemptPhase::Prepared { .. }) {
         let prepared = one(
             c,
@@ -775,47 +823,41 @@ fn insert_attempt<C: Sql>(
         }
         _ => (None, None),
     };
-    // Only the latest journal locator is useful, so `bound` is replaced in
-    // place; every other phase is written once, which is what makes a
-    // second dispatch of one deterministic attempt a key conflict.
-    let replace = matches!(row.phase, AttemptPhase::Bound);
-    if !replace {
-        let exists = one(
-            c,
-            "SELECT EXISTS(SELECT 1 FROM attempts WHERE session_id = ?1 AND attempt_id = ?2
-                AND phase = ?3)",
-            bind![id, attempt, phase],
-            |r| r.get::<_, bool>(0),
-        )?;
-        if exists == Some(true) {
-            return Err(SessionStoreError::Conflict);
-        }
+    // A locator may precede dispatch. Settlement closes both fences;
+    // a later locator never overwrites an earlier checkpoint's binding.
+    let seq = int(seq)?;
+    let conflict = one(
+        c,
+        "SELECT EXISTS(SELECT 1 FROM attempts WHERE session_id = ?1
+        AND attempt_id = ?2 AND (phase = 4 OR (phase = ?3 AND (phase != 3 OR seq = ?4))))",
+        bind![id, attempt, phase, seq],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if conflict == Some(true) {
+        return Err(SessionStoreError::Conflict);
     }
+    let (body, len) = row
+        .body
+        .as_deref()
+        .map(|bytes| Body::Attempt(&attempt, phase, seq).write(c, &id, bytes))
+        .transpose()?
+        .unzip();
     exactly_one(exec(
         c,
-        &format!(
-            "INSERT INTO attempts (session_id, attempt_id, phase, root_id, seq, op_id, purpose,
-                round, outcome, usage, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             {}",
-            if replace {
-                "ON CONFLICT (session_id, attempt_id, phase) DO UPDATE SET seq = excluded.seq,
-                    body = excluded.body"
-            } else {
-                ""
-            }
-        ),
+        "INSERT INTO attempts (session_id, attempt_id, phase, root_id, seq, op_id, purpose,
+            round, outcome, usage, body, body_len) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         bind![
             id,
             attempt,
             phase,
             root,
-            int(seq)?,
+            seq,
             op,
             purpose,
             round,
             outcome,
             usage,
-            row.body.as_deref()
+            body, len
         ],
     )?)
 }

@@ -26,7 +26,6 @@ use crate::{
     AgentError, AgentErrorKind, CheckpointId, DriverState, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, DurableOperationTransition, RecoveryAction,
     RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
-    StoreAdmission,
 };
 use plakous_model::{
     Digest, DigestDomain, EntryId, HistorySegment, ToolCallBlock, ToolResultBlock, ToolResultKind,
@@ -88,7 +87,7 @@ impl DurableSessionRuntime {
                     let record = RuntimeOperationLedger::call_from_rows(&phases)?;
                     validate_retained_effect(&record, identity, &request)?;
                 }
-                Ok(RowsAt::Terminal(_)) => {
+                Ok(RowsAt::Terminal(_) | RowsAt::Attempt(_)) => {
                     return Err(AgentError::from_store(SessionStoreError::corrupt()));
                 }
                 Err(StoreCallError::Store(SessionStoreError::NotFound)) => {
@@ -139,7 +138,6 @@ impl DurableSessionRuntime {
                             family: checkpoint.provider_state().cloned(),
                         },
                         &recovery_telemetry(&checkpoint)?,
-                        StoreAdmission::Recovery,
                     )
                     .await?;
                 Ok(DurableEffectEvidenceRecoveryOutcome::Finalized { source, target })

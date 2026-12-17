@@ -18,12 +18,11 @@ use crate::runtime::compaction::{
 use crate::runtime::context::pending_user_segment;
 use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
 use crate::runtime::driver::Driver;
-use crate::runtime::driver::operations::transition_admission;
 use crate::runtime::operation_record::working_lifecycle_for_root;
 use crate::{
     AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentSessionEndpointError,
     CheckpointId, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, RuntimeComponentKind, StoreAdmission,
+    DurableOperationTransition, RuntimeComponentKind,
 };
 use plakous_model::{
     ContextHistoryPlan, ModelCacheAffinity, ModelError, ModelErrorKind, ModelErrorPhase,
@@ -350,13 +349,8 @@ impl Driver {
             ModelOperationRoot::SessionWorkflow(identity.workflow_id),
             &ledger,
         )?;
-        self.publish_ledger(
-            StoreAdmission::Ordinary,
-            identity.prepared_checkpoint,
-            lifecycle,
-            ledger,
-        )
-        .await?;
+        self.publish_ledger(identity.prepared_checkpoint, lifecycle, ledger)
+            .await?;
         Ok((compaction_operation, provider_operation))
     }
 
@@ -376,7 +370,7 @@ impl Driver {
                 "provider recovery locator belongs to another compaction stage or root",
             ));
         }
-        let (admission, ledger) = {
+        let ledger = {
             let manifest = self.authority.checkpoint();
             let provider = manifest
                 .ledger()
@@ -412,22 +406,19 @@ impl Driver {
                 })?,
             )?;
             let target = DurableOperationState::LocatorBound(evidence);
-            (
-                transition_admission(provider.state(), &target),
-                manifest
-                    .ledger()
-                    .transition_operation(
-                        provider_operation.0,
-                        DurableOperationTransition::new(checkpoint_id, target),
-                    )
-                    .map_err(runtime_manifest_error)?,
-            )
+            manifest
+                .ledger()
+                .transition_operation(
+                    provider_operation.0,
+                    DurableOperationTransition::new(checkpoint_id, target),
+                )
+                .map_err(runtime_manifest_error)?
         };
         let lifecycle = working_lifecycle_for_root(
             ModelOperationRoot::SessionWorkflow(identity.workflow_id),
             &ledger,
         )?;
-        self.publish_ledger(admission, checkpoint_id, lifecycle, ledger)
+        self.publish_ledger(checkpoint_id, lifecycle, ledger)
             .await?;
         Ok(())
     }

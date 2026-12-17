@@ -28,7 +28,7 @@ use crate::runtime::driver::Driver;
 use crate::runtime::observation::committed_compaction_summary;
 use crate::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentError, AgentEventKind,
-    AgentSessionEndpointError, ContextEvaluationAudit, EventContext, StoreAdmission,
+    AgentSessionEndpointError, ContextEvaluationAudit, EventContext,
 };
 use plakous_model::{
     CanonicalHistory, ContextStatus, ContextStatusKind, ConversationView, Digest, ModelError,
@@ -414,7 +414,6 @@ impl Driver {
             || self.entry_id(),
         )?;
         self.publish_compacted_history(
-            StoreAdmission::Ordinary,
             identity,
             checkpoint.lifecycle().clone(),
             published_history,

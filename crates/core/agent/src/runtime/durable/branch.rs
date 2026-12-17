@@ -24,8 +24,8 @@ use crate::session::row_store::{Commit, FeedRows, ForkSession};
 use crate::session::rows::RowDelta;
 use crate::tool_runtime::ToolRuntime;
 use crate::{
-    AgentError, AgentErrorKind, BranchTransitionMode, CheckpointId, DriverState, ForkLineage,
-    ModelRouteBinding, ProducerProvenance, RuntimeCanonicalState, RuntimeLifecycle,
+    AgentError, AgentErrorKind, BranchRevision, BranchTransitionMode, CheckpointId, DriverState,
+    ForkLineage, ModelRouteBinding, ProducerProvenance, RuntimeCanonicalState, RuntimeLifecycle,
     RuntimeTopology, SessionStoreError, SessionWorkflowId,
 };
 use plakous_model::{
@@ -267,6 +267,7 @@ impl DurableSessionRuntime {
                 StorePhase::Commit,
                 || self.store.commit(commit.clone()),
                 target,
+                BranchRevision::from_store(target_checkpoint.topology().branch_revision),
             )
             .await?
         } else {
@@ -288,8 +289,13 @@ impl DurableSessionRuntime {
                 rows,
                 facts,
             };
-            self.publish_rows(StorePhase::Fork, || self.store.fork(fork.clone()), target)
-                .await?;
+            self.publish_rows(
+                StorePhase::Fork,
+                || self.store.fork(fork.clone()),
+                target,
+                BranchRevision::INITIAL,
+            )
+            .await?;
             // The fork receipt names the new session's genesis. Callers
             // consume the Branched record on the source's feed instead.
             self.branch_sequence(source, target, loaded.tail)
@@ -900,7 +906,19 @@ fn prepare_branch_checkpoint(
             branch_id: identity.target_branch,
             checkpoint_id: material.checkpoint_id,
             parent_checkpoint_id: Some(source_topology.checkpoint_id),
-            branch_revision: 0,
+            branch_revision: if advance.is_some() {
+                source_topology
+                    .branch_revision
+                    .checked_add(1)
+                    .ok_or_else(|| {
+                        AgentError::new(
+                            AgentErrorKind::Session,
+                            "branch revision space was exhausted",
+                        )
+                    })?
+            } else {
+                0
+            },
             fork: Some(ForkLineage {
                 session_id: source_topology.session_id,
                 branch_id: source_topology.branch_id,
@@ -1095,7 +1113,14 @@ mod jobs_carry_tests {
             let topology = seeded.topology();
             assert_ne!(topology.branch_id, prior.topology().branch_id);
             assert_eq!(seeded.jobs().next_id(), prior.jobs().next_id());
-            assert_eq!(topology.branch_revision, 0);
+            assert_eq!(
+                topology.branch_revision,
+                if advance {
+                    prior.topology().branch_revision + 1
+                } else {
+                    0
+                }
+            );
             assert_eq!(topology.session_id == prior.topology().session_id, advance);
             assert_ne!(
                 seeded.canonical().context().affinity(),

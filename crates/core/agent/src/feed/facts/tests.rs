@@ -91,12 +91,13 @@ fn command(
     tag: &[u8],
     accepted: bool,
 ) -> TestResult<DurableCommandRecord> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     let mut canonical = Vec::new();
     frame(&mut canonical, tag);
     frame(&mut canonical, b"text");
     let envelope = serde_json::json!({
         "version": 1,
-        "canonical_input": canonical,
+        "canonical_input": STANDARD.encode(canonical),
         "effect": if accepted { "Root" } else { "Rejected" },
         "rejection": (!accepted).then(|| serde_json::json!({"kind": "Stale", "message": "stale"})),
     });

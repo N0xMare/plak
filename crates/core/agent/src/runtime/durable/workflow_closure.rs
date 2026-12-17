@@ -29,7 +29,7 @@ use crate::runtime::operation_record::{compaction_success_lifecycle, operation_r
 use crate::runtime::{OperationId, PostCompactionNote};
 use crate::{
     AgentError, AgentErrorKind, DriverState, DurableOperationKind, DurableOperationState,
-    DurableOperationTransition, RuntimeLifecycle, RuntimeWorkingRoot, StoreAdmission,
+    DurableOperationTransition, RuntimeLifecycle, RuntimeWorkingRoot,
 };
 
 /// The row a workflow head matches, decided from the ledger alone.
@@ -353,9 +353,7 @@ pub(in crate::runtime) async fn publish_workflow_closure(
             });
             match successor {
                 Ok(facts) => {
-                    owner
-                        .publish(facts, &telemetry, StoreAdmission::Recovery)
-                        .await?;
+                    owner.publish(facts, &telemetry).await?;
                     return Ok(());
                 }
                 // An authority or measurement fault fences this open; the
@@ -436,7 +434,6 @@ pub(in crate::runtime) async fn publish_workflow_closure(
                 family: source.provider_state().cloned(),
             },
             &telemetry,
-            StoreAdmission::Recovery,
         )
         .await?;
     Ok(())

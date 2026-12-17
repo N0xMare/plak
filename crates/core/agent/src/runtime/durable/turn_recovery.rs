@@ -59,8 +59,8 @@ use crate::{
     DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, ReconstructiveComponent, RecoveryAction, RecoveryObligation,
     RecoveryObligationKind, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
-    RuntimeWorkingRoot, SessionStoreError, StoreAdmission, TelemetryContext, TelemetryEmitter,
-    TurnUsage, WorkingRecoveryPhase,
+    RuntimeWorkingRoot, SessionStoreError, TelemetryContext, TelemetryEmitter, TurnUsage,
+    WorkingRecoveryPhase,
 };
 use plakous_model::{
     Actor, ContentBlock, ConversationItem, Digest, DigestDomain, DriverInstanceId, EntryId,
@@ -749,7 +749,6 @@ pub(in crate::runtime) async fn recover_root_turn_publication(
                 family: provider_state,
             },
             telemetry,
-            StoreAdmission::Recovery,
         )
         .await?;
     Ok(())

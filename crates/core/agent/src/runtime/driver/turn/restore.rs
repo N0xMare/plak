@@ -3,7 +3,7 @@ use super::{
     AuthorizationOutcome, AwaitEffectDecisionV1, AwaitServerPauseV1, AwaitToolBatchV2,
     ContinuationToolSlot, ConversationItem, Digest, Driver, DurableEffectIntentEnvelope,
     DurableOperationKind, EntryId, ModelRequest, OperationId, PendingEffectDecision, PromptCommand,
-    RestoredHostedFrame, SessionStoreError, StoreAdmission, ToolAdmission, ToolAuditIdentity,
+    RestoredHostedFrame, SessionStoreError, ToolAdmission, ToolAuditIdentity,
     ToolBatchContinuation, ToolBatchResult, ToolCallBlock, ToolExecutionResult, ToolInvocation,
     ToolProjectionReceiptV2, TurnResult, ValidatedRequestPlan, canonical_tool_operation_binding,
     canonicalize_observed_tool_execution, effect_intent_bytes, history_segment_kind,
@@ -659,14 +659,7 @@ impl Driver {
                     )
                 })?;
                 let operation_id = self
-                    .prepare_operation(
-                        StoreAdmission::Ordinary,
-                        command.turn_id,
-                        kind,
-                        binding,
-                        Some(input),
-                        None,
-                    )
+                    .prepare_operation(command.turn_id, kind, binding, Some(input), None)
                     .await?;
                 let audit_identity = ToolAuditIdentity::from_invocation(&invocation);
                 let mut one = vec![None; items.len()];
@@ -713,14 +706,7 @@ impl Driver {
                     )
                 })?;
                 let operation_id = self
-                    .prepare_operation(
-                        StoreAdmission::Ordinary,
-                        command.turn_id,
-                        kind,
-                        intent.digest(),
-                        Some(input),
-                        None,
-                    )
+                    .prepare_operation(command.turn_id, kind, intent.digest(), Some(input), None)
                     .await?;
                 let claimed = self
                     .claim_mutating_effect(command.turn_id, operation_id, *intent, *authorized)

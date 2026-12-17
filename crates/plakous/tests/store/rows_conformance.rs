@@ -21,7 +21,8 @@ use plakous_agent::internal::{
 };
 use plakous_model::{
     Actor, AttemptId, CallId, CheckpointId, ContentBlock, ConversationItem, EntryId,
-    HistorySegment, HistorySegmentKind, Provenance, SessionId, TextBlock, Timestamp, TurnId,
+    HistorySegment, HistorySegmentKind, Provenance, SessionId, TextBlock, Timestamp,
+    ToolCorrelation, ToolExecutionOwner, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId,
 };
 use rusqlite::Connection;
 
@@ -150,7 +151,7 @@ fn file_store(dir: &Path) -> TestResult<SqliteRowStore> {
 }
 
 #[test]
-fn schema_is_eleven_strict_tables_six_indexes_and_no_triggers() -> TestResult {
+fn schema_is_twelve_strict_tables_six_indexes_and_no_triggers() -> TestResult {
     let dir = tempfile::tempdir()?;
     drop(file_store(dir.path())?);
     let c = Connection::open(dir.path().join("runtime.sqlite3"))?;
@@ -173,7 +174,7 @@ fn schema_is_eleven_strict_tables_six_indexes_and_no_triggers() -> TestResult {
             |row| row.get(0),
         )
     };
-    assert_eq!(count("table")?, 11);
+    assert_eq!(count("table")?, 12);
     assert_eq!(count("index")?, 6);
     assert_eq!(count("trigger")?, 0);
     let strict: i64 = c.query_row(
@@ -182,7 +183,7 @@ fn schema_is_eleven_strict_tables_six_indexes_and_no_triggers() -> TestResult {
         [],
         |row| row.get(0),
     )?;
-    assert_eq!(strict, 11);
+    assert_eq!(strict, 12);
     let meta: (i64, i64, i64) = c.query_row(
         "SELECT format_epoch, schema_rev, generation FROM store_meta",
         [],
@@ -221,11 +222,19 @@ fn a_repeated_commit_returns_the_first_receipt() -> TestResult {
     let again = block_on(store.commit(request))?;
     assert_eq!(again, first);
     assert_eq!(tail(&store, genesis.session)?, 2);
-    // The same id with another expected head is still the first receipt:
-    // the id is the idempotence key.
-    let mut moved = commit(&first, 0x110, Vec::new())?;
-    moved.expected = first.head;
-    assert_eq!(block_on(store.commit(moved))?, first);
+    let mut moved = commit(&genesis, 0x110, Vec::new())?;
+    moved.expected.revision = first.head.revision;
+    refused(
+        block_on(store.commit(moved)),
+        SessionStoreError::IdentityConflict,
+    )?;
+    let mut forged = commit(&genesis, 0x110, Vec::new())?;
+    forged.expected.checkpoint = first.head.checkpoint;
+    refused(
+        block_on(store.commit(forged)),
+        SessionStoreError::IdentityConflict,
+    )?;
+    assert_eq!(tail(&store, genesis.session)?, 2);
     Ok(())
 }
 
@@ -748,6 +757,82 @@ fn a_64_mib_segment_round_trips_in_256_kib_parts() -> TestResult {
 }
 
 #[test]
+fn multi_megabyte_tool_settlement_reopens_in_bounded_parts_and_is_reclaimed() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("runtime.sqlite3");
+    let store = file_store(dir.path())?;
+    let genesis = seeded(&store, 0x990)?;
+    let session = genesis.session;
+    let root = turn(0x991)?;
+    let intent = CallIntent {
+        attempt: id(0x992)?,
+        call: id(0x993)?,
+        source_index: Some(0),
+        kind: CallKind::Effect,
+        mutating: false,
+        parent: None,
+    };
+    let result = ToolResultBlock::new(
+        intent.call,
+        ToolExecutionOwner::Local,
+        ToolResultKind::Success,
+        vec![ToolResultPart::Text(TextBlock::new(
+            "0123".repeat(524_289),
+            None,
+        )?)],
+        ToolCorrelation::default(),
+    )?;
+    let mut request = commit(
+        &genesis,
+        0x994,
+        vec![
+            admit(root, "large")?,
+            call(root, CallPhase::Prepared(intent)),
+            call(root, CallPhase::Dispatched),
+            RowDelta::Call(CallPhaseRow {
+                op: 1,
+                root,
+                phase: CallPhase::Settled(CallOutcome::Completed),
+                body: Some(serde_json::to_vec(&result)?),
+            }),
+            close(root),
+        ],
+    )?;
+    request.next_op = 2;
+    request.head_kind = FeedHeadKind::Quiescent;
+    let closed = block_on(store.commit(request))?;
+    drop(store);
+    let store = file_store(dir.path())?;
+    assert!(block_on(store.open(session))?.open_root.is_none());
+    assert_eq!(largest_cell(&path)?, ITEM_PART_BYTES);
+    let read = RowsRead {
+        session,
+        at: closed.head.checkpoint,
+        target: RowTarget::Call(1),
+    };
+    let RowsAt::Call(phases) = block_on(store.rows_at(read))? else {
+        return Err("missing call".into());
+    };
+    let body = phases[2].body.as_deref().ok_or("missing settlement")?;
+    assert_eq!(serde_json::from_slice::<ToolResultBlock>(body)?, result);
+    let c = Connection::open(path)?;
+    assert_eq!(c.execute("DELETE FROM body_parts WHERE part = 2", [])?, 1);
+    refused(block_on(store.rows_at(read)), SessionStoreError::corrupt())?;
+    let later = block_on(store.commit(commit(&closed, 0x995, Vec::new())?))?;
+    block_on(store.prune(PruneSession {
+        session,
+        expected: later.head,
+        below: later.seq,
+    }))?;
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM body_parts", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn a_fork_copies_the_live_epoch_without_provider_state() -> TestResult {
     let store = SqliteRowStore::in_memory(limits())?;
     let genesis = seeded(&store, 0xa00)?;
@@ -821,6 +906,15 @@ fn a_fork_copies_the_live_epoch_without_provider_state() -> TestResult {
         return Err("feed behind retention".into());
     };
     let genesis_id: CheckpointId = id(0xa22)?;
+    refused(
+        block_on(store.items(ItemsRead {
+            session,
+            at: Some(genesis_id),
+            first_ordinal: 0,
+            count: 1,
+        })),
+        SessionStoreError::NotFound,
+    )?;
     assert!(matches!(
         records[0].header().change,
         FeedChange::Branched { new_head: false, target, .. } if target == genesis_id
@@ -973,6 +1067,29 @@ fn session_pages_respect_the_store_limit_and_archives_count_until_deletion() -> 
         archive.session().revision(),
     )))?;
     block_on(store.create(pending))?;
+    Ok(())
+}
+
+#[test]
+fn reclaim_keeps_the_head_receipt_before_nonpublishing_records() -> TestResult {
+    let feed = MemoryFeedLimits::new(1, u64::MAX, NonZeroUsize::MIN);
+    let store = SqliteRowStore::in_memory(limits().with_feed_limits(feed))?;
+    let genesis = seeded(&store, 0xb50)?;
+    let request = commit(&genesis, 0xb51, Vec::new())?;
+    let at = block_on(store.commit(request.clone()))?;
+    block_on(store.release(at.session, at.head))?;
+    block_on(store.prune(PruneSession {
+        session: at.session,
+        expected: at.head,
+        below: at.seq,
+    }))?;
+    block_on(store.reclaim(StoreReclaimMode::Drain))?;
+    assert_eq!(
+        block_on(store.feed_tail(at.session))?.retained_from(),
+        at.seq
+    );
+    assert_eq!(block_on(store.commit(request))?, at);
+    assert!(read_items(&store, at.session, Some(at.head.checkpoint))?.is_some());
     Ok(())
 }
 
@@ -1165,6 +1282,20 @@ fn genesis_and_rebind_preserve_jobs_and_named_state_across_reopen() -> TestResul
     assert_eq!(opened.provider_state, []);
     assert_eq!(opened.named_state, initial.named_state);
     assert_eq!(opened.jobs, [job]);
+    assert_eq!(rebound.head.revision.get(), 2);
+    block_on(store.prune(PruneSession {
+        session: rebound.session,
+        expected: rebound.head,
+        below: rebound.seq,
+    }))?;
+    let FeedRows::Records { records, .. } =
+        block_on(store.read_feed(rebound.session, rebound.seq, NonZeroUsize::MIN))?
+    else {
+        return Err("missing prune".into());
+    };
+    assert!(
+        matches!(records[0].header().change, FeedChange::Pruned { horizon, .. } if horizon == rebound.head.revision)
+    );
     block_on(store.commit(commit(
         &rebound,
         0xd13,
@@ -1239,6 +1370,18 @@ fn command_progress_frame_and_latest_attempt_locator_survive_reopen() -> TestRes
     assert_eq!(working.frame, Some(frame));
     assert_eq!(working.attempts.len(), 3);
     assert_eq!(RowDelta::Attempt(working.attempts[2].clone()), bound(2));
+    for (at, locator) in [(admitted.head.checkpoint, 1), (progress.head.checkpoint, 2)] {
+        let RowsAt::Attempt(phases) = block_on(store.rows_at(RowsRead {
+            session: genesis.session,
+            at,
+            target: RowTarget::Attempt(round),
+        }))?
+        else {
+            return Err("missing attempt".into());
+        };
+        assert_eq!(phases.len(), 3);
+        assert_eq!(RowDelta::Attempt(phases[2].clone()), bound(locator));
+    }
     let settle = attempt(
         round,
         root,
@@ -1248,6 +1391,10 @@ fn command_progress_frame_and_latest_attempt_locator_survive_reopen() -> TestRes
         },
     );
     let settled = block_on(store.commit(commit(&progress, 0xe05, vec![settle.clone()])?))?;
+    refused(
+        block_on(store.commit(commit(&settled, 0xe06, vec![bound(3)])?)),
+        SessionStoreError::Conflict,
+    )?;
     refused(
         block_on(store.commit(commit(&settled, 0xe06, vec![settle])?)),
         SessionStoreError::Conflict,

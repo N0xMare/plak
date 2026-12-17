@@ -13,7 +13,7 @@ use crate::runtime::driver::Driver;
 use crate::runtime::operation_record::{compaction_success_lifecycle, working_lifecycle};
 use crate::{
     AgentError, CheckpointId, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, RuntimeLifecycle, RuntimeOperationLedger, StoreAdmission,
+    DurableOperationTransition, RuntimeLifecycle, RuntimeOperationLedger,
 };
 use plakous_model::{CanonicalHistory, ModelResponse};
 use std::sync::Arc;
@@ -93,7 +93,6 @@ impl Driver {
         }
         .map_err(CompactionCompletionError::semantic)?;
         self.publish_compacted_history(
-            StoreAdmission::Settlement,
             identity,
             lifecycle,
             fold.history,
@@ -107,7 +106,6 @@ impl Driver {
 
     pub(in crate::runtime::driver) async fn publish_compacted_history(
         &mut self,
-        admission: StoreAdmission,
         identity: DurableCompactionIdentity,
         lifecycle: RuntimeLifecycle,
         history: CanonicalHistory,
@@ -119,7 +117,6 @@ impl Driver {
         self.context_anchor = None;
         self.request_anchor = None;
         self.publish_checkpoint(
-            admission,
             identity.success_checkpoint,
             lifecycle,
             history,

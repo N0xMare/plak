@@ -221,7 +221,6 @@ impl Driver {
         let ledger = self.offline_compaction_ledger(identity, &request, &evidence)?;
         self.admitted_round = None;
         self.publish_compacted_history(
-            crate::StoreAdmission::Ordinary,
             identity,
             source.lifecycle().clone(),
             successor.history,

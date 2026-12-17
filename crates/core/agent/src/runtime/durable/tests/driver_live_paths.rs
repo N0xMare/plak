@@ -113,6 +113,8 @@ async fn live_decision_is_answerable_after_an_acceptance_write_fails() -> TestRe
         )
         .await;
     assert_eq!(first.unwrap_err().kind(), ControlErrorKind::StoragePressure);
+    let refused = lock_mutex(&store.rejected_checkpoint).ok_or("expected rejected checkpoint")?;
+    let prior = agent.checkpoint().id();
     let retry = turn
         .control()
         .allow_effect(
@@ -121,6 +123,14 @@ async fn live_decision_is_answerable_after_an_acceptance_write_fails() -> TestRe
         )
         .await?;
     assert_eq!(retry, EffectDecisionStatus::Allowed);
+    assert!(
+        lock_mutex(&store.feed_records)
+            .iter()
+            .any(|record| matches!(
+                record.header().change, crate::feed::FeedChange::Advanced {parent, checkpoint, ..}
+                    if parent == prior && checkpoint == refused
+            ))
+    );
     // A liveness bound only: generous, so load never trips it.
     let result = tokio::time::timeout(Duration::from_secs(30), turn.result()).await??;
     agent.shutdown().await?;

@@ -40,9 +40,7 @@ impl AgentSessions {
         )
         .map_err(|error| runtime_error(&error))?;
         let _session = self.drivers.reserve_session(locator.session_id)?;
-        let outcome = self
-            .runtime
-            .recover_effect_evidence(request)
+        let outcome = Box::pin(self.runtime.recover_effect_evidence(request))
             .await
             .map_err(|error| runtime_error(&error))?;
         Ok(match outcome {

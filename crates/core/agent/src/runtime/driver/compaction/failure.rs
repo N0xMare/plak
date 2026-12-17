@@ -8,7 +8,7 @@ use crate::runtime::driver::model_cleanup::agent_model_timeout;
 use crate::runtime::operation_record::{operation_result_component, working_lifecycle};
 use crate::{
     AgentCompactSessionOutcome, AgentError, AgentErrorKind, DurableOperationState,
-    DurableOperationTransition, RuntimeLifecycle, StoreAdmission,
+    DurableOperationTransition, RuntimeLifecycle,
 };
 use plakous_model::ModelResponse;
 
@@ -114,13 +114,8 @@ impl Driver {
             Some(turn) if live.origin.is_turn_fence() => working_lifecycle(turn, &ledger)?,
             _ => RuntimeLifecycle::Quiescent,
         };
-        self.publish_ledger(
-            StoreAdmission::Settlement,
-            identity.failure_checkpoint,
-            lifecycle,
-            ledger,
-        )
-        .await?;
+        self.publish_ledger(identity.failure_checkpoint, lifecycle, ledger)
+            .await?;
         Ok(AgentCompactSessionOutcome::Failed {
             checkpoint: identity.failure_checkpoint,
             diagnostic: Some(compact_diagnostic(error)),

@@ -9,17 +9,17 @@ use plakous_agent::internal::{FeedSeq, SessionId, SessionStoreError};
 
 use super::Meta;
 use super::codec::{
-    Result, all, attempt_outcome, blob_at, call_kind, call_outcome, corrupt, frame_kind, int_at,
-    load_session, opt_blob_at, opt_int_at, opt_text_at, parse, parse_root, purpose, text_at,
-    uint_at, unsigned,
+    Body, Result, all, attempt_outcome, blob_at, call_kind, call_outcome, corrupt, frame_kind,
+    int_at, load_session, opt_blob_at, opt_int_at, opt_text_at, parse, parse_root, purpose,
+    text_at, uint_at, unsigned,
 };
 use super::reads::live_segments;
 use crate::sessions::store::sql::{Row, Sql, bind};
 
 pub(super) const CALL_COLUMNS: &str = "op_id, phase, root_id, attempt_id, call_id, source_index,
-    kind, mutating, parent_op, outcome, body";
+    kind, mutating, parent_op, outcome, body, body_len";
 
-pub(super) fn decode_call(row: &Row<'_>) -> Result<CallPhaseRow> {
+pub(super) fn decode_call(c: &impl Sql, id: &str, row: &Row<'_>) -> Result<CallPhaseRow> {
     let phase = match int_at(row, 1)? {
         1 => CallPhase::Prepared(CallIntent {
             attempt: parse(&opt_text_at(row, 3)?.ok_or_else(corrupt)?)?,
@@ -37,15 +37,19 @@ pub(super) fn decode_call(row: &Row<'_>) -> Result<CallPhaseRow> {
         5 => CallPhase::Settled(call_outcome(opt_int_at(row, 9)?.ok_or_else(corrupt)?)?),
         _ => return Err(corrupt()),
     };
+    let op = uint_at(row, 0)?;
     Ok(CallPhaseRow {
-        op: uint_at(row, 0)?,
+        op,
         root: parse_root(&text_at(row, 2)?)?,
         phase,
-        body: opt_blob_at(row, 10)?,
+        body: Body::Call(op, i64::from(phase.number())).read(c, id, row, 10)?,
     })
 }
 
-fn decode_attempt(row: &Row<'_>) -> Result<AttemptPhaseRow> {
+pub(super) const ATTEMPT_COLUMNS: &str =
+    "attempt_id, phase, root_id, op_id, purpose, round, outcome, usage, body, body_len, seq";
+
+pub(super) fn decode_attempt(c: &impl Sql, id: &str, row: &Row<'_>) -> Result<AttemptPhaseRow> {
     let phase = match int_at(row, 1)? {
         1 => AttemptPhase::Prepared {
             op: unsigned(opt_int_at(row, 3)?.ok_or_else(corrupt)?)?,
@@ -62,11 +66,13 @@ fn decode_attempt(row: &Row<'_>) -> Result<AttemptPhaseRow> {
         },
         _ => return Err(corrupt()),
     };
+    let attempt = text_at(row, 0)?;
     Ok(AttemptPhaseRow {
-        attempt: parse(&text_at(row, 0)?)?,
+        attempt: parse(&attempt)?,
         root: parse_root(&text_at(row, 2)?)?,
+        body: Body::Attempt(&attempt, i64::from(phase.number()), int_at(row, 10)?)
+            .read(c, id, row, 8)?,
         phase,
-        body: opt_blob_at(row, 8)?,
     })
 }
 
@@ -85,11 +91,11 @@ pub(in crate::sessions::store) fn open<C: Sql>(
         let id = session.to_string();
         let open_root = all(
             c,
-            "SELECT root_id, command_id, admitted_seq, frame_kind, frame FROM turns
+            "SELECT root_id, command_id, admitted_seq, frame_kind, frame, frame_len FROM turns
              WHERE session_id = ?1 AND terminal_seq IS NULL",
             bind![id],
             |r| {
-                let frame = match (opt_int_at(r, 3)?, opt_blob_at(r, 4)?) {
+                let frame = match (opt_int_at(r, 3)?, Body::Frame(&text_at(r, 0)?).read(c, &id, r, 4)?) {
                     (Some(kind), Some(bytes)) => Some(Frame {
                         kind: frame_kind(kind)?,
                         bytes,
@@ -122,15 +128,15 @@ pub(in crate::sessions::store) fn open<C: Sql>(
                          AND root_id = ?2 ORDER BY op_id, phase"
                     ),
                     bind![id, text],
-                    decode_call,
+                    |r| decode_call(c, &id, r),
                 )?,
                 attempts: all(
                     c,
-                    "SELECT attempt_id, phase, root_id, op_id, purpose, round, outcome, usage, body
-                     FROM attempts WHERE session_id = ?1 AND root_id = ?2
-                     ORDER BY attempt_id, phase",
+                    &format!("SELECT {ATTEMPT_COLUMNS} FROM attempts a WHERE session_id = ?1 AND root_id = ?2
+                     AND (phase != 3 OR seq = (SELECT max(seq) FROM attempts b WHERE b.session_id = ?1
+                         AND b.attempt_id = a.attempt_id AND b.phase = 3)) ORDER BY attempt_id, phase"),
                     bind![id, text],
-                    decode_attempt,
+                    |r| decode_attempt(c, &id, r),
                 )?,
             }),
         };
@@ -153,14 +159,14 @@ pub(in crate::sessions::store) fn open<C: Sql>(
         )?;
         let commands = all(
             c,
-            "SELECT command_id, op_id, record FROM commands
+            "SELECT command_id, op_id, record, record_len FROM commands
              WHERE session_id = ?1 ORDER BY seq, command_id",
             bind![id],
             |r| {
                 Ok(CommandRow {
                     command: text_at(r, 0)?,
                     op: opt_int_at(r, 1)?.map(unsigned).transpose()?,
-                    record: blob_at(r, 2)?,
+                    record: Body::Command(&text_at(r, 0)?).read(c, &id, r, 2)?.ok_or_else(corrupt)?,
                 })
             },
         )?;

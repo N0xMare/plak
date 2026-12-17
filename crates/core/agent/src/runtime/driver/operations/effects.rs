@@ -5,18 +5,15 @@ use super::{
     ClaimedToolInvocation, CommandId, ControlError, Digest, Driver, DurableCommandDisposition,
     DurableCommandEnvelope, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
     DurableOperationState, DurableOperationTransition, EffectDispatchIntent, HistorySegment,
-    OperationId, Ordering, RuntimeComponentKind, RuntimeLifecycle, RuntimeWorkingRoot,
-    StoreAdmission, TurnId, durable_command_effect, durable_control_error_kind, durable_rejection,
-    effect_intent_bytes, effect_operation_intent_digest, ledger_needs_retention,
-    operation_kind_turn_id, runtime_component, runtime_manifest_error, working_lifecycle,
+    OperationId, Ordering, RuntimeComponentKind, RuntimeLifecycle, RuntimeWorkingRoot, TurnId,
+    durable_command_effect, durable_control_error_kind, durable_rejection, effect_intent_bytes,
+    effect_operation_intent_digest, ledger_needs_retention, operation_kind_turn_id,
+    runtime_component, runtime_manifest_error, working_lifecycle,
 };
 
 impl Driver {
-    /// Prepares one operation. The caller classifies the commit: preparing
-    /// new work is ordinary, recording a started or settled fact is settlement.
     pub(in crate::runtime::driver) async fn prepare_operation(
         &mut self,
-        admission: StoreAdmission,
         turn_id: TurnId,
         kind: DurableOperationKind,
         binding: Digest,
@@ -25,7 +22,6 @@ impl Driver {
     ) -> Result<OperationId, AgentError> {
         let operation_id = self.take_operation_id()?;
         self.prepare_operation_with_id(
-            admission,
             turn_id,
             operation_id,
             kind,
@@ -38,7 +34,6 @@ impl Driver {
 
     pub(in crate::runtime::driver) async fn prepare_operation_with_id(
         &mut self,
-        admission: StoreAdmission,
         turn_id: TurnId,
         operation_id: OperationId,
         kind: DurableOperationKind,
@@ -47,7 +42,6 @@ impl Driver {
         segment: Option<HistorySegment>,
     ) -> Result<OperationId, AgentError> {
         Box::pin(self.publish_prepared_operations(
-            admission,
             turn_id,
             [(operation_id, kind, binding, recoverable_input)],
             segment,
@@ -68,19 +62,12 @@ impl Driver {
             ids.push(id);
             records.push((id, kind, binding, Some(input)));
         }
-        Box::pin(self.publish_prepared_operations(
-            StoreAdmission::Ordinary,
-            turn_id,
-            records,
-            None,
-        ))
-        .await?;
+        Box::pin(self.publish_prepared_operations(turn_id, records, None)).await?;
         Ok(ids)
     }
 
     async fn publish_prepared_operations(
         &mut self,
-        admission: StoreAdmission,
         turn_id: TurnId,
         records: impl IntoIterator<Item = (OperationId, DurableOperationKind, Digest, Option<Vec<u8>>)>
         + Send,
@@ -124,16 +111,8 @@ impl Driver {
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;
-        self.publish_checkpoint(
-            admission,
-            checkpoint_id,
-            lifecycle,
-            history,
-            ledger,
-            context,
-            family,
-        )
-        .await?;
+        self.publish_checkpoint(checkpoint_id, lifecycle, history, ledger, context, family)
+            .await?;
         Ok(())
     }
 
@@ -250,16 +229,6 @@ impl Driver {
         let (component, operation) =
             crate::runtime::continuation::command_receipt_components(bytes)?;
         let accepted = rejection.is_none();
-        // Root and steering receipts begin work; cancel, decision and shutdown
-        // receipts settle work already admitted and must fit in the reserve.
-        let admission = match effect {
-            ActorCommandEffect::Root
-            | ActorCommandEffect::Steer(_)
-            | ActorCommandEffect::Rejected => StoreAdmission::Ordinary,
-            ActorCommandEffect::Cancel(_)
-            | ActorCommandEffect::EffectDecision(_)
-            | ActorCommandEffect::Shutdown => StoreAdmission::Settlement,
-        };
         let operation_id = accepted.then(|| self.take_operation_id()).transpose()?;
         let (history, ledger, context, family, prior_lifecycle) = {
             let manifest = self.authority.checkpoint();
@@ -386,15 +355,7 @@ impl Driver {
             prior_lifecycle
         };
         let published = self
-            .publish_checkpoint(
-                admission,
-                checkpoint_id,
-                lifecycle,
-                history,
-                ledger,
-                context,
-                family,
-            )
+            .publish_checkpoint(checkpoint_id, lifecycle, history, ledger, context, family)
             .await?;
         // The caller inserts this new receipt into the actor index next.
         // Mirror admission-time retention only after its CAS has succeeded.

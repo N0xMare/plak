@@ -1158,7 +1158,7 @@ impl TurnResult {
     #[must_use]
     pub fn wire_output_limit(&self) -> Option<std::num::NonZeroU32> {
         let plan = self.response()?.plan_digest();
-        let prepared = self
+        let round = self
             .checkpoint
             .ledger()
             .operations()
@@ -1170,16 +1170,14 @@ impl TurnResult {
             } if *turn == self.turn_id)
             })
             .filter_map(|record| {
-                serde_json::from_slice::<plakous_model::PreparedCallRecord>(
-                    record.request().bytes(),
-                )
-                .ok()
+                let bytes = record.request().bytes();
+                serde_json::from_slice::<plakous_model::PreparedCallRecord>(bytes)
+                    .map(|prepared| prepared.round_record())
+                    .or_else(|_| serde_json::from_slice(bytes))
+                    .ok()
             })
-            .find(|prepared| prepared.projection().plan() == plan)?;
-        prepared
-            .projection()
-            .output_limit()
-            .map(plakous_model::PreparedOutputLimit::tokens)
+            .find(|round| round.plan() == plan)?;
+        round.output_limit()
     }
 
     /// Returns the final canonical model aggregate for a completed turn.

@@ -1,15 +1,18 @@
 //! Each paid operation owns one dispatch fence and one usage-bearing
-//! settlement. Bound is replaceable: it carries the current journal progress,
+//! settlement. Each binding carries the current journal progress,
 //! including any relay retries, without granting a second dispatch fence.
 
 use super::{AgentError, Kind, Record, RootId, State, Transition, corrupt, decode, encode};
 use crate::runtime::compaction::record::compaction_checkpoint_id;
-use crate::runtime::operation_record::{ProviderAttemptResult, ProviderOutcome};
+use crate::runtime::operation_record::ProviderOutcome;
 use crate::session::rows::{
     AttemptOutcome, AttemptPhase, AttemptPhaseRow, AttemptPurpose, RowDelta,
 };
 use crate::{ReconstructiveComponent, RuntimeOperationLedger};
-use plakous_model::{CheckpointId, ModelResponse, PreparedCallRecord, PreparedRoundRecord};
+use plakous_model::{
+    CheckpointId, ContentBlock, ConversationItem, ModelResponse, ModelResponseMetadata,
+    PreparedCallRecord, PreparedRoundRecord,
+};
 
 fn projection(record: &Record) -> Result<PreparedRoundRecord, AgentError> {
     let prepared: PreparedCallRecord = decode(record.request().bytes())?;
@@ -31,23 +34,37 @@ fn purpose(root: RootId, provider: RootId) -> Result<AttemptPurpose, AgentError>
     }
 }
 
+// Approval and hosted frames restore the exact plan. Response attribution
+// also needs the prepared authority, absent from the seven-field projection.
+fn needs_authority(response: &ModelResponse) -> bool {
+    response.provider_state().is_some()
+        || response.response_id().is_some()
+        || *response.metadata() != ModelResponseMetadata::empty()
+        || response
+            .output()
+            .iter()
+            .flat_map(ConversationItem::blocks)
+            .any(|block| matches!(block, ContentBlock::ToolCall(_)))
+}
+
 fn settlement(
     provider: RootId,
     state: &State,
     fold: Option<CheckpointId>,
-) -> Result<AttemptPhase, AgentError> {
+) -> Result<(AttemptPhase, bool), AgentError> {
     let (State::Completed(evidence)
     | State::ProvenNotDispatched(evidence)
     | State::OutcomeUnknown(evidence)) = state
     else {
         return Err(corrupt());
     };
-    let (completed, usage) = match (provider, fold) {
+    let (completed, usage, authority) = match (provider, fold) {
         (RootId::Turn(_), None) => {
-            ProviderOutcome::decode(evidence)?.map_or((false, None), |outcome| {
+            ProviderOutcome::decode(evidence)?.map_or((false, None, false), |outcome| {
                 (
-                    matches!(outcome.result, ProviderAttemptResult::Response(_)),
+                    outcome.response().is_some(),
                     outcome.usage,
+                    outcome.response().is_some_and(needs_authority),
                 )
             })
         }
@@ -60,12 +77,15 @@ fn settlement(
                 && (response.is_some()
                     || checkpoint != compaction_checkpoint_id(workflow, b"failed")?)
             {
-                return Ok(AttemptPhase::Settled {
-                    outcome: AttemptOutcome::CompactionNotApplied,
-                    usage: usage.as_ref().map(encode).transpose()?,
-                });
+                return Ok((
+                    AttemptPhase::Settled {
+                        outcome: AttemptOutcome::CompactionNotApplied,
+                        usage: usage.as_ref().map(encode).transpose()?,
+                    },
+                    false,
+                ));
             }
-            (response.is_some(), usage)
+            (response.is_some(), usage, false)
         }
         _ => return Err(corrupt()),
     };
@@ -75,10 +95,13 @@ fn settlement(
         _ if completed => AttemptOutcome::Completed,
         _ => AttemptOutcome::Failed,
     };
-    Ok(AttemptPhase::Settled {
-        outcome,
-        usage: usage.as_ref().map(encode).transpose()?,
-    })
+    Ok((
+        AttemptPhase::Settled {
+            outcome,
+            usage: usage.as_ref().map(encode).transpose()?,
+        },
+        authority,
+    ))
 }
 
 pub(super) fn append(
@@ -98,6 +121,7 @@ pub(super) fn append(
     let op = record.operation_id();
     let mut settled = false;
     let mut dispatched = false;
+    let mut relay = false;
     let mut progress = Vec::new();
     for (index, transition) in record.transitions().iter().enumerate() {
         if settled {
@@ -105,6 +129,7 @@ pub(super) fn append(
             continue;
         }
         let state = transition.state();
+        let mut full = false;
         let phase = match state {
             State::Prepared if index == 0 => {
                 if start != 0 {
@@ -124,7 +149,7 @@ pub(super) fn append(
                     phase: AttemptPhase::Prepared { op, purpose, round },
                     body: Some(encode(&(
                         projection(record)?,
-                        record.request(),
+                        matches!(provider, RootId::SessionWorkflow(_)).then_some(record.request()),
                         transition,
                     ))?),
                 }));
@@ -132,6 +157,9 @@ pub(super) fn append(
             }
             State::Dispatched if !dispatched => {
                 dispatched = true;
+                // The adapter needs a full prepared call to reattach a journal.
+                relay = transition.relay_transmission().is_some();
+                full = relay && matches!(provider, RootId::Turn(_));
                 AttemptPhase::Dispatched
             }
             State::Dispatched | State::LocatorBound(_) => AttemptPhase::Bound,
@@ -151,7 +179,7 @@ pub(super) fn append(
                 rows.push(RowDelta::Attempt(AttemptPhaseRow {
                     attempt: attempt_id,
                     root,
-                    phase: settlement(provider, state, Some(checkpoint))?,
+                    phase: settlement(provider, state, Some(checkpoint))?.0,
                     body: Some(encode(&(checkpoint, evidence))?),
                 }));
                 progress.push((record.transitions().len() - 1, fold.clone()));
@@ -162,7 +190,9 @@ pub(super) fn append(
                 if index < start {
                     continue;
                 }
-                settlement(provider, state, None)?
+                let (phase, authority) = settlement(provider, state, None)?;
+                full = authority && !relay;
+                phase
             }
         };
         if index < start {
@@ -175,9 +205,13 @@ pub(super) fn append(
             {
                 continue;
             }
-            encode(&record.transitions()[1..=index])?
+            let retry_locator = !relay && transition.relay_transmission().is_some();
+            encode(&(
+                &record.transitions()[1..=index],
+                retry_locator.then_some(record.request()),
+            ))?
         } else {
-            encode(transition)?
+            encode(&(transition, full.then_some(record.request())))?
         };
         rows.push(RowDelta::Attempt(AttemptPhaseRow {
             attempt: attempt_id,
@@ -199,13 +233,14 @@ pub(super) fn read(rows: &[AttemptPhaseRow]) -> Result<Record, AgentError> {
     else {
         return Err(corrupt());
     };
-    let (projection_row, request, prepared): (
+    let (projection_row, mut request, prepared): (
         PreparedRoundRecord,
-        ReconstructiveComponent,
+        Option<ReconstructiveComponent>,
         Transition,
     ) = decode(first.body.as_deref().ok_or_else(corrupt)?)?;
     let provider = projection_row.operation_root();
-    if stored != purpose(first.root, provider)?
+    if projection_row.attempt_id() != first.attempt
+        || stored != purpose(first.root, provider)?
         || round.is_some() != (stored == AttemptPurpose::Round)
         || round == Some(0)
     {
@@ -220,7 +255,8 @@ pub(super) fn read(rows: &[AttemptPhaseRow]) -> Result<Record, AgentError> {
         last = row.phase.number();
         let bytes = row.body.as_deref().ok_or_else(corrupt)?;
         if row.phase == AttemptPhase::Bound {
-            let bound: Vec<Transition> = decode(bytes)?;
+            let (bound, full): (Vec<Transition>, Option<ReconstructiveComponent>) = decode(bytes)?;
+            request = request.or(full);
             if bound
                 .iter()
                 .any(|t| !matches!(t.state(), State::Dispatched | State::LocatorBound(_)))
@@ -250,20 +286,24 @@ pub(super) fn read(rows: &[AttemptPhaseRow]) -> Result<Record, AgentError> {
             let state = evidence.last().ok_or_else(corrupt)?.state();
             if !matches!(evidence.as_slice(), [_] | [_, _])
                 || evidence.len() == 2 && !matches!(evidence[0].state(), State::OutcomeUnknown(_))
-                || row.phase != settlement(provider, state, Some(checkpoint))?
+                || row.phase != settlement(provider, state, Some(checkpoint))?.0
             {
                 return Err(corrupt());
             }
             transitions.extend(evidence);
             continue;
         }
-        let transition: Transition = decode(bytes)?;
-        let expected = if matches!(transition.state(), State::Dispatched) {
-            AttemptPhase::Dispatched
+        let (transition, full): (Transition, Option<ReconstructiveComponent>) = decode(bytes)?;
+        request = request.or(full);
+        let (expected, authority) = if matches!(transition.state(), State::Dispatched) {
+            (
+                AttemptPhase::Dispatched,
+                transition.relay_transmission().is_some(),
+            )
         } else {
             settlement(provider, transition.state(), None)?
         };
-        if row.phase != expected {
+        if row.phase != expected || (authority && request.is_none()) {
             return Err(corrupt());
         }
         transitions.push(transition);
@@ -272,9 +312,17 @@ pub(super) fn read(rows: &[AttemptPhaseRow]) -> Result<Record, AgentError> {
         root: provider,
         attempt_id: first.attempt,
     };
-    let record = Record::new(op, kind, request, transitions).map_err(|_| corrupt())?;
-    if projection(&record)? != projection_row {
-        return Err(corrupt());
-    }
-    Ok(record)
+    let request = match request {
+        Some(request) => {
+            if decode::<PreparedCallRecord>(request.bytes())?.round_record() != projection_row {
+                return Err(corrupt());
+            }
+            request
+        }
+        None => crate::runtime::continuation::runtime_component(
+            crate::RuntimeComponentKind::Operation,
+            encode(&projection_row)?,
+        )?,
+    };
+    Record::new(op, kind, request, transitions).map_err(|_| corrupt())
 }

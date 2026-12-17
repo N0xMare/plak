@@ -18,8 +18,7 @@ pub const ROW_FORMAT_EPOCH: u32 = 42;
 pub const ROW_SCHEMA_REVISION: u32 = 29;
 /// Largest stored part of one history segment.
 pub const ITEM_PART_BYTES: usize = 256 * 1024;
-/// Largest frame, call or attempt body, provider state, named value or
-/// command record.
+/// Largest unchunked provider state, named value or job record.
 pub const MAX_ROW_BODY_BYTES: usize = 1024 * 1024;
 /// Most named-state keys one session holds.
 pub const MAX_NAMED_STATE_KEYS: usize = 64;
@@ -97,7 +96,7 @@ pub enum FrameKind {
 pub struct Frame {
     /// Continuation class.
     pub kind: FrameKind,
-    /// Encoded frame, at most [`MAX_ROW_BODY_BYTES`].
+    /// Encoded frame.
     pub bytes: Vec<u8>,
 }
 
@@ -250,7 +249,7 @@ pub enum AttemptPhase {
     },
     /// Sent without a journal locator.
     Dispatched,
-    /// Bound to a relay journal; replaced in place by a later locator.
+    /// Bound to a relay journal; reads select the latest visible locator.
     Bound,
     /// Settled. The single row per attempt that carries usage.
     Settled {

@@ -186,6 +186,7 @@ impl DurableSessionRuntime {
         phase: StorePhase,
         mut write: impl FnMut() -> F,
         expected: DurableSessionAddress,
+        revision: BranchRevision,
     ) -> Result<FeedSeq, AgentError>
     where
         F: Future<Output = Result<Committed, SessionStoreError>>,
@@ -211,7 +212,7 @@ impl DurableSessionRuntime {
         if committed.session != expected.session_id
             || committed.branch != expected.branch_id
             || committed.head.checkpoint != expected.checkpoint_id
-            || committed.head.revision != BranchRevision::INITIAL
+            || committed.head.revision != revision
             || committed.seq == FeedSeq::ZERO
         {
             return Err(AgentError::from_store(SessionStoreError::corrupt()));
@@ -288,6 +289,7 @@ impl DurableSessionRuntime {
             StorePhase::Create,
             || self.store.create(request.clone()),
             address,
+            BranchRevision::INITIAL,
         )
         .await?;
         // Even a successful retry must use the stored affinity and genesis,

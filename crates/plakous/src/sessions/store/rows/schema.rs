@@ -6,7 +6,7 @@ use plakous_agent::internal::rows::{ROW_FORMAT_EPOCH, ROW_SCHEMA_REVISION};
 use super::codec::{Result, exactly_one, exec, one, unsigned};
 use crate::sessions::store::sql::{Sql, bind};
 
-/// Eleven `STRICT` tables, six secondary indexes, no triggers.
+/// Twelve `STRICT` tables, six secondary indexes, no triggers.
 pub(in crate::sessions::store) const SCHEMA: &str = r"
 CREATE TABLE store_meta (
   id           INTEGER PRIMARY KEY CHECK (id = 1),
@@ -45,9 +45,11 @@ CREATE TABLE turns (
   command_id   TEXT NOT NULL,
   admitted_seq INTEGER NOT NULL CHECK (admitted_seq >= 1),
   frame_kind   INTEGER CHECK (frame_kind IN (1, 2)),
-  frame        BLOB CHECK (frame IS NULL OR length(frame) <= 1048576),
+  frame        BLOB CHECK (frame IS NULL OR length(frame) <= 262144),
+  frame_len    INTEGER,
   terminal_seq INTEGER CHECK (terminal_seq >= admitted_seq),
-  terminal     BLOB,
+  terminal     BLOB CHECK (terminal IS NULL OR length(terminal) <= 262144),
+  terminal_len INTEGER,
   usage        BLOB,
   CHECK ((frame_kind IS NULL) = (frame IS NULL)),
   CHECK ((terminal_seq IS NULL) = (terminal IS NULL)
@@ -67,14 +69,27 @@ CREATE TABLE items (
   count      INTEGER CHECK (count BETWEEN 1 AND 4096),
   kind       INTEGER,
   byte_len   INTEGER CHECK (byte_len BETWEEN 1 AND 67108864),
+  first_entry TEXT,
   root_id    TEXT,
   bytes      BLOB NOT NULL CHECK (length(bytes) BETWEEN 1 AND 262144),
   CHECK ((part = 0) = (count IS NOT NULL)
+     AND (part = 0) = (first_entry IS NOT NULL)
      AND (part = 0) = (kind IS NOT NULL)
      AND (part = 0) = (byte_len IS NOT NULL)),
   PRIMARY KEY (session_id, epoch, ordinal, rev, part)
 ) STRICT;
 CREATE INDEX items_seq ON items(session_id, seq);
+
+CREATE TABLE body_parts (
+  session_id TEXT NOT NULL REFERENCES sessions(session_id),
+  kind       TEXT NOT NULL,
+  owner      TEXT NOT NULL,
+  phase      INTEGER NOT NULL,
+  seq        INTEGER NOT NULL,
+  part       INTEGER NOT NULL CHECK (part >= 1),
+  bytes      BLOB NOT NULL CHECK (length(bytes) BETWEEN 1 AND 262144),
+  PRIMARY KEY (session_id, kind, owner, phase, seq, part)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE tool_calls (
   session_id   TEXT NOT NULL REFERENCES sessions(session_id),
@@ -89,7 +104,8 @@ CREATE TABLE tool_calls (
   mutating     INTEGER CHECK (mutating IN (0, 1)),
   parent_op    INTEGER,
   outcome      INTEGER CHECK (outcome BETWEEN 1 AND 4),
-  body         BLOB CHECK (body IS NULL OR length(body) <= 1048576),
+  body         BLOB CHECK (body IS NULL OR length(body) <= 262144),
+  body_len     INTEGER,
   CHECK ((phase = 1) = (call_id IS NOT NULL)
      AND (phase = 1) = (attempt_id IS NOT NULL)
      AND (phase = 1) = (kind IS NOT NULL)
@@ -113,11 +129,12 @@ CREATE TABLE attempts (
   round      INTEGER CHECK (round >= 0),
   outcome    INTEGER CHECK (outcome BETWEEN 1 AND 5),
   usage      BLOB,
-  body       BLOB CHECK (body IS NULL OR length(body) <= 1048576),
+  body       BLOB CHECK (body IS NULL OR length(body) <= 262144),
+  body_len   INTEGER,
   CHECK ((phase = 1) = (purpose IS NOT NULL) AND (phase = 1) = (op_id IS NOT NULL)),
   CHECK ((phase = 4) = (outcome IS NOT NULL)),
   CHECK (usage IS NULL OR phase = 4),
-  PRIMARY KEY (session_id, attempt_id, phase),
+  PRIMARY KEY (session_id, attempt_id, phase, seq),
   FOREIGN KEY (session_id, root_id) REFERENCES turns(session_id, root_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX attempts_root ON attempts(session_id, root_id, seq);
@@ -138,9 +155,10 @@ CREATE TABLE feed (
   seq           INTEGER NOT NULL CHECK (seq >= 1),
   change        INTEGER NOT NULL CHECK (change BETWEEN 1 AND 7),
   checkpoint_id TEXT,
+  head_revision INTEGER NOT NULL CHECK (head_revision >= 0),
   history_epoch INTEGER NOT NULL CHECK (history_epoch >= 0),
   record        BLOB NOT NULL,
-  CHECK ((change IN (1, 2, 3)) = (checkpoint_id IS NOT NULL)),
+  CHECK (change = 3 OR (change IN (1, 2)) = (checkpoint_id IS NOT NULL)),
   PRIMARY KEY (session_id, seq)
 ) STRICT, WITHOUT ROWID;
 CREATE UNIQUE INDEX feed_checkpoint ON feed(session_id, checkpoint_id)
@@ -151,7 +169,8 @@ CREATE TABLE commands (
   command_id TEXT NOT NULL,
   seq        INTEGER NOT NULL CHECK (seq >= 1),
   op_id      INTEGER CHECK (op_id >= 1),
-  record     BLOB NOT NULL CHECK (length(record) <= 1048576),
+  record     BLOB NOT NULL CHECK (length(record) <= 262144),
+  record_len INTEGER NOT NULL,
   PRIMARY KEY (session_id, command_id)
 ) STRICT, WITHOUT ROWID;
 

@@ -859,9 +859,12 @@ fn assert_refused_retirement(
     );
     let state = lock_mutex(&store.state);
     let stored = DriverState::from_rows(state.live.as_ref().ok_or("head")?)?;
-    assert_ne!(stored.id(), candidate.id());
+    // The failure settlement can use the refused revision's id. Compare
+    // what the store installed, not just the name of that revision.
+    assert_eq!(stored.id(), installed.id());
+    assert_eq!(stored.ledger().next_op(), installed.ledger().next_op());
+    assert_eq!(stored.ledger().commands(), installed.ledger().commands());
     assert!(stored.ledger().retired_counter().is_none());
-    assert!(!state.commits.contains_key(&candidate.id()));
     Ok(())
 }
 

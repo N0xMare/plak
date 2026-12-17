@@ -278,6 +278,7 @@ pub(super) struct TestCreateStore {
     pub(super) commits_blocked: AtomicBool,
     pub(super) commits_halted: AtomicBool,
     pub(super) reject_next_commit: Mutex<Option<SessionStoreError>>,
+    pub(super) rejected_checkpoint: Mutex<Option<CheckpointId>>,
     #[cfg(feature = "test-hooks")]
     pub(super) reject_retirement_commit: Mutex<Option<SessionStoreError>>,
     #[cfg(feature = "test-hooks")]
@@ -556,6 +557,7 @@ impl RowStore for TestCreateStore {
                 return Err(SessionStoreError::StorageFull);
             }
             if let Some(error) = lock_mutex(&self.reject_next_commit).take() {
+                *lock_mutex(&self.rejected_checkpoint) = Some(request.id);
                 return Err(error);
             }
             if self.commits_blocked.load(Ordering::Acquire) {
@@ -810,6 +812,7 @@ impl RowStore for TestCreateStore {
                 .ok_or(SessionStoreError::NotFound)?
                 .seq;
             let mut calls = Vec::new();
+            let mut attempts = BTreeMap::new();
             for (seq, _, deltas) in &state.changes {
                 if *seq > at {
                     break;
@@ -818,6 +821,9 @@ impl RowStore for TestCreateStore {
                     match (read.target, delta) {
                         (RowTarget::Call(op), RowDelta::Call(row)) if row.op == op => {
                             calls.push(row.clone());
+                        }
+                        (RowTarget::Attempt(id), RowDelta::Attempt(row)) if row.attempt == id => {
+                            attempts.insert(row.phase.number(), row.clone());
                         }
                         (
                             RowTarget::Terminal(id),
@@ -840,6 +846,7 @@ impl RowStore for TestCreateStore {
             Ok(match read.target {
                 RowTarget::Terminal(_) => RowsAt::Terminal(None),
                 RowTarget::Call(_) => RowsAt::Call(calls),
+                RowTarget::Attempt(_) => RowsAt::Attempt(attempts.into_values().collect()),
             })
         })
     }

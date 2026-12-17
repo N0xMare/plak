@@ -2,39 +2,24 @@ use super::{
     AgentError, AgentErrorKind, Arc, CommitPlan, ConversationItem, Digest, Driver, DriverState,
     DurableOperationState, DurableOperationTransition, EffectDecisionResolution, HistorySegment,
     HistorySegmentKind, ModelResponse, OperationId, ProviderOutcome, RuntimeComponentKind,
-    SessionStoreError, StoreAdmission, TurnId, expected_provider_dispatch,
-    finalized_operation_evidence, history_segment_kind, provider_terminal_state, runtime_component,
-    runtime_manifest_error, transition_admission, working_lifecycle,
+    SessionStoreError, TurnId, expected_provider_dispatch, finalized_operation_evidence,
+    history_segment_kind, provider_terminal_state, runtime_component, runtime_manifest_error,
+    working_lifecycle,
 };
 
 impl Driver {
-    /// Transitions one operation under the class `transition_admission`
-    /// derives from its current and target states.
     pub(in crate::runtime::driver) async fn transition_operation(
         &mut self,
         turn_id: TurnId,
         operation_id: OperationId,
         state: DurableOperationState,
     ) -> Result<Arc<DriverState>, AgentError> {
-        let admission = transition_admission(&self.operation_state(operation_id)?, &state);
-        self.transition_operation_as(admission, turn_id, operation_id, state)
-            .await
-    }
-
-    pub(in crate::runtime::driver) async fn transition_operation_as(
-        &mut self,
-        admission: StoreAdmission,
-        turn_id: TurnId,
-        operation_id: OperationId,
-        state: DurableOperationState,
-    ) -> Result<Arc<DriverState>, AgentError> {
-        self.transition_operation_with_relay(admission, turn_id, operation_id, state, None, None)
+        self.transition_operation_with_relay(turn_id, operation_id, state, None, None)
             .await
     }
 
     pub(in crate::runtime::driver) async fn transition_operation_with_relay(
         &mut self,
-        admission: StoreAdmission,
         turn_id: TurnId,
         operation_id: OperationId,
         state: DurableOperationState,
@@ -51,36 +36,21 @@ impl Driver {
         } else {
             DurableOperationTransition::new(checkpoint_id, state)
         };
-        self.commit_transitions(
-            admission,
-            turn_id,
-            checkpoint_id,
-            [(operation_id, transition)],
-        )
-        .await
+        self.commit_transitions(turn_id, checkpoint_id, [(operation_id, transition)])
+            .await
     }
 
-    /// Transitions several operations atomically; the commit is ordinary
-    /// only when every transition is a first fence out of `Prepared`.
+    /// Transitions several operations atomically.
     pub(in crate::runtime::driver) async fn transition_operations(
         &mut self,
         turn_id: TurnId,
         transitions: Vec<(OperationId, DurableOperationState)>,
     ) -> Result<Arc<DriverState>, AgentError> {
-        let mut admission = StoreAdmission::Ordinary;
-        for (operation_id, state) in &transitions {
-            if transition_admission(&self.operation_state(*operation_id)?, state)
-                != StoreAdmission::Ordinary
-            {
-                admission = StoreAdmission::Settlement;
-            }
-        }
         if transitions.is_empty() {
             return Ok(self.authority.checkpoint());
         }
         let checkpoint_id = self.checkpoint_id()?;
         self.commit_transitions(
-            admission,
             turn_id,
             checkpoint_id,
             transitions
@@ -92,7 +62,6 @@ impl Driver {
 
     async fn commit_transitions(
         &mut self,
-        admission: StoreAdmission,
         turn_id: TurnId,
         checkpoint_id: crate::CheckpointId,
         transitions: impl IntoIterator<Item = (OperationId, DurableOperationTransition)> + Send,
@@ -122,7 +91,7 @@ impl Driver {
         }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;
         let published = self
-            .publish_ledger(admission, checkpoint_id, lifecycle, ledger)
+            .publish_ledger(checkpoint_id, lifecycle, ledger)
             .await?;
         for (call, attempt) in terminals {
             self.tools
@@ -292,7 +261,6 @@ impl Driver {
         let lifecycle = working_lifecycle(turn_id, &ledger)?;
         let checkpoint = self
             .publish_checkpoint_consuming_jobs(
-                StoreAdmission::Ordinary,
                 checkpoint_id,
                 lifecycle,
                 history,
@@ -438,16 +406,8 @@ impl Driver {
             )
         };
         let lifecycle = working_lifecycle(turn_id, &ledger)?;
-        self.publish_checkpoint(
-            StoreAdmission::Settlement,
-            checkpoint_id,
-            lifecycle,
-            history,
-            ledger,
-            context,
-            family,
-        )
-        .await?;
+        self.publish_checkpoint(checkpoint_id, lifecycle, history, ledger, context, family)
+            .await?;
         Ok(())
     }
 

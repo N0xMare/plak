@@ -6,8 +6,8 @@ use super::{
     DurableOperationTransition, DurableTerminalOutcome, DurableTerminalResultRecord, FailTurnShape,
     ModelErrorKind, ModelOperationRoot, OperationId, PendingTerminalResultRecord, ProviderOutcome,
     ProviderState, RoundDecision, RuntimeComponentKind, RuntimeContextState, RuntimeLifecycle,
-    RuntimeOperationLedger, StoreAdmission, TERMINAL_RESULT_RECORD_VERSION, TerminalPromptTail,
-    TurnConsequence, TurnId, TurnUsage, cancelled_error, encode_pending_terminal_record,
+    RuntimeOperationLedger, TERMINAL_RESULT_RECORD_VERSION, TerminalPromptTail, TurnConsequence,
+    TurnId, TurnUsage, cancelled_error, encode_pending_terminal_record,
     encode_terminal_result_record, failure_preserves_artifact, failure_prompt_tail,
     finalized_operation_evidence, operation_turn_id, provider_outcome, runtime_component,
     runtime_manifest_error, trailing_prompt, working_lifecycle_for_root,
@@ -423,16 +423,8 @@ impl Driver {
             )
         };
         let lifecycle = working_lifecycle_for_root(lifecycle_root, &ledger)?;
-        self.publish_checkpoint(
-            StoreAdmission::Settlement,
-            checkpoint_id,
-            lifecycle,
-            history,
-            ledger,
-            context,
-            family,
-        )
-        .await
+        self.publish_checkpoint(checkpoint_id, lifecycle, history, ledger, context, family)
+            .await
     }
 
     /// A `RecoveryRequired` terminal in one commit: the root's record and its
@@ -560,7 +552,6 @@ impl Driver {
         notice_consumptions: &[u32],
     ) -> Result<Arc<DriverState>, AgentError> {
         self.publish_checkpoint_consuming_jobs(
-            StoreAdmission::Settlement,
             checkpoint_id,
             lifecycle,
             history,

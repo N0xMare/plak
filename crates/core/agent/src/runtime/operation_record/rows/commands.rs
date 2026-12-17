@@ -104,7 +104,12 @@ pub(super) fn append(
             op: operation.map(Record::operation_id),
             record: encode(&Stored::Command {
                 receipt: Box::new(command.clone()),
-                operation: operation.cloned().map(Box::new),
+                operation: operation.map(|record| {
+                    (
+                        super::super::operation_turn_id(record),
+                        record.transitions().to_vec(),
+                    )
+                }),
                 retired,
             })?,
         }));
@@ -155,10 +160,24 @@ pub(super) fn retain_providers(
         kept_latest = true;
         kept_response |= response;
         rows.retain(|row| !matches!(row, RowDelta::Command(command) if command.op == Some(op)));
+        // Store a large response only once when finalization reuses it.
+        let (previous, fold) = match record.transitions() {
+            [before @ .., last, finalized] if super::repeats_evidence(last, finalized) => {
+                let previous = Record::new(
+                    op,
+                    record.kind().clone(),
+                    record.request().clone(),
+                    record.transitions()[..=before.len()].to_vec(),
+                )
+                .map_err(|_| corrupt())?;
+                (previous, Some(finalized.checkpoint_id()))
+            }
+            _ => (record.clone(), None),
+        };
         metadata(
             rows,
             op,
-            &Stored::PreviousProvider(Box::new(record.clone())),
+            &Stored::PreviousProvider(Box::new(previous), fold),
         )?;
     }
     Ok(())

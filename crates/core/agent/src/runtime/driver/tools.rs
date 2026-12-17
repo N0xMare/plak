@@ -27,7 +27,7 @@ use crate::runtime::{
 use crate::tool_runtime::{AuthorizedToolInvocation, EffectDispatchIntent, PendingEffectDecision};
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, DurableOperationKind, DurableOperationState,
-    EventContext, SessionStoreError, StoreAdmission, ToolAuditIdentity, ToolCallAttemptIdentity,
+    EventContext, SessionStoreError, ToolAuditIdentity, ToolCallAttemptIdentity,
     ToolCallerLineageView,
 };
 use futures_util::StreamExt;
@@ -490,7 +490,6 @@ impl Driver {
                 })?;
                 let operation_id = self
                     .prepare_operation(
-                        StoreAdmission::Ordinary,
                         command.turn_id,
                         kind,
                         intent.digest(),
@@ -778,7 +777,6 @@ impl Driver {
                         })?;
                         let operation_id = self
                             .prepare_operation(
-                                StoreAdmission::Ordinary,
                                 command.turn_id,
                                 kind,
                                 effect_binding,
@@ -821,7 +819,6 @@ impl Driver {
                         })?;
                         let operation_id = self
                             .prepare_operation(
-                                StoreAdmission::Ordinary,
                                 command.turn_id,
                                 kind,
                                 intent.digest(),
@@ -902,7 +899,6 @@ impl Driver {
         })?;
         let operation_id = self
             .prepare_operation(
-                StoreAdmission::Settlement,
                 turn_id,
                 DurableOperationKind::Effect {
                     turn_id,

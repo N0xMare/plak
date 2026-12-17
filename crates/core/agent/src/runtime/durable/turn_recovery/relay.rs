@@ -24,7 +24,7 @@ use crate::runtime::{
 };
 use crate::{
     AgentError, DurableOperationKind, DurableOperationState, DurableOperationTransition,
-    RuntimeComponentKind, SessionStoreError, StoreAdmission,
+    RuntimeComponentKind, SessionStoreError,
 };
 
 pub(super) const UNCLAIMED: &[u8] = br#"["plakous-agent/relay-consumed-unclaimed-v1",null]"#;
@@ -302,7 +302,6 @@ pub(in crate::runtime) async fn recover_relay_round(
                 family: checkpoint.provider_state().cloned(),
             },
             &recovery_telemetry(&checkpoint)?,
-            StoreAdmission::Recovery,
         )
         .await?;
     Ok(true)

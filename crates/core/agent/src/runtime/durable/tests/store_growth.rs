@@ -45,7 +45,7 @@ fn round_bytes(store: &TestCreateStore, model: &ArtifactModel) -> TestResult<Vec
     let live = model
         .prepared_records()
         .into_iter()
-        .map(|record| (record.identity().to_string(), record))
+        .map(|record| (record.round_record().attempt_id(), record))
         .collect::<BTreeMap<_, _>>();
     let stored = lock_mutex(&store.state);
     let mut bytes = vec![RoundBytes::default(); ROUNDS + 2];
@@ -66,23 +66,15 @@ fn round_bytes(store: &TestCreateStore, model: &ArtifactModel) -> TestResult<Vec
                 assert_eq!(round, usize::try_from(number)?);
                 let (projection, request, _): (
                     plakous_model::PreparedRoundRecord,
-                    ReconstructiveComponent,
+                    Option<ReconstructiveComponent>,
                     serde::de::IgnoredAny,
                 ) = serde_json::from_slice(row.body.as_deref().ok_or("missing prepared row")?)?;
-                let prepared: PreparedCallRecord = serde_json::from_slice(request.bytes())?;
-                assert_eq!(prepared.round_record(), projection);
-                assert!(
-                    prepared
-                        .projection()
-                        .token_projection()
-                        .wire_input()
-                        .is_none()
-                );
+                assert!(request.is_none());
                 let live = live
-                    .get(&prepared.identity().to_string())
+                    .get(&row.attempt)
                     .ok_or("attempt was not prepared live")?;
-                assert_eq!(prepared, *live);
-                bytes[round].record = request.bytes().len();
+                assert_eq!(projection, live.round_record());
+                bytes[round].record = row.body.as_ref().ok_or("missing prepared row")?.len();
                 bytes[round].embedded_record = embedded_record_bytes(live)?;
             }
         }

@@ -596,12 +596,7 @@ impl Driver {
             }
         };
         if let Err(error) = self
-            .transition_operation_as(
-                StoreAdmission::Settlement,
-                turn_id,
-                operation_id,
-                DurableOperationState::Dispatched,
-            )
+            .transition_operation(turn_id, operation_id, DurableOperationState::Dispatched)
             .await
         {
             return self.command_persistence_failure(command_id, Some(turn_id), &error);

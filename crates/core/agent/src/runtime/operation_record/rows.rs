@@ -237,14 +237,21 @@ pub(crate) fn operation_rows(
 enum Stored {
     Command {
         receipt: Box<DurableCommandRecord>,
-        operation: Option<Box<Record>>,
+        operation: Option<(Option<plakous_model::TurnId>, Vec<Transition>)>,
         retired: u64,
     },
     Workflow(Box<Record>),
-    PreviousProvider(Box<Record>),
+    PreviousProvider(Box<Record>, Option<CheckpointId>),
     Fold(RootId, CheckpointId),
     Progress(RootId, Vec<(usize, Transition)>),
     Retired,
+}
+
+fn repeats_evidence(previous: &Transition, next: &Transition) -> bool {
+    matches!(
+        (previous.state(), next.state()),
+        (State::Completed(a) | State::OutcomeUnknown(a) | State::ProvenNotDispatched(a), State::Finalized(b)) if a == b
+    )
 }
 
 fn progress(
@@ -256,12 +263,7 @@ fn progress(
 ) -> Result<(), AgentError> {
     if extra.last().is_some_and(|(index, _)| *index >= start) {
         let stored = match extra.as_slice() {
-            [(index, t)]
-                if matches!(
-                    (record.transitions()[index - 1].state(), t.state()),
-                    (State::Completed(a) | State::OutcomeUnknown(a) | State::ProvenNotDispatched(a), State::Finalized(b)) if a == b
-                ) =>
-            {
+            [(index, t)] if repeats_evidence(&record.transitions()[index - 1], t) => {
                 Stored::Fold(root, t.checkpoint_id())
             }
             _ => Stored::Progress(root, extra),
@@ -323,7 +325,7 @@ impl RuntimeOperationLedger {
             {
                 if CommandId::new(&row.command).is_err()
                     || receipt.command_id() != row.command.as_str()
-                    || row.op != operation.as_ref().map(|r| r.operation_id())
+                    || row.op.is_some() != operation.is_some()
                     || (receipt.disposition() == DurableCommandDisposition::Accepted)
                         != operation.is_some()
                 {
@@ -339,20 +341,27 @@ impl RuntimeOperationLedger {
                         retired,
                     ));
                 }
-                if let Some(operation) = operation {
-                    if !matches!(operation.kind(), Kind::Command { .. })
-                        || operation.request().bytes() != receipt.command_component().bytes()
-                        || is_accepted_root(&receipt)
-                            && operation_root(&operation) != receipt.turn_id().map(RootId::Turn)
-                    {
+                if let Some((turn_id, transitions)) = operation {
+                    if is_accepted_root(&receipt) && turn_id != receipt.turn_id() {
                         return Err(corrupt());
                     }
+                    let request = crate::runtime::continuation::runtime_component(
+                        crate::RuntimeComponentKind::Operation,
+                        receipt.command_component().bytes().to_vec(),
+                    )?;
+                    let operation = Record::new(
+                        row.op.ok_or_else(corrupt)?,
+                        Kind::Command { turn_id },
+                        request,
+                        transitions,
+                    )
+                    .map_err(|_| corrupt())?;
                     // An idle control cannot create turn debt on reopen.
                     if (root.is_some() && operation_root(&operation) == root)
                         || is_accepted_root(&receipt)
                         || matches!(operation.state(), State::Finalized(_))
                     {
-                        records.push(*operation);
+                        records.push(operation);
                     }
                 }
                 commands.push(*receipt);
@@ -371,12 +380,15 @@ impl RuntimeOperationLedger {
                 {
                     records.push(*record);
                 }
-                Stored::PreviousProvider(record)
-                    if record.operation_id() == op
-                        && matches!(record.kind(), Kind::Provider { .. })
-                        && matches!(record.state(), State::Finalized(_)) =>
-                {
-                    records.push(*record);
+                Stored::PreviousProvider(record, fold) if record.operation_id() == op => {
+                    let Kind::Provider { root, .. } = *record.kind() else {
+                        return Err(corrupt());
+                    };
+                    let record = restore_progress(*record, fold.map(|id| Stored::Fold(root, id)))?;
+                    if !matches!(record.state(), State::Finalized(_)) {
+                        return Err(corrupt());
+                    }
+                    records.push(record);
                 }
                 Stored::Progress(owner, _) | Stored::Fold(owner, _) => {
                     if Some(owner) == root && progress.insert(op, stored).is_some() {

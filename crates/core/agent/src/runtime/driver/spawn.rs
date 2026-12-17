@@ -38,7 +38,6 @@ impl PreparedAgent {
         let accepting = Arc::new(AtomicBool::new(true));
         let event_limits = self.event_limits;
         let known_turns = Arc::new(Mutex::new(BTreeMap::new()));
-        let next_checkpoint_sequence = self.authority.checkpoint().topology().branch_revision;
         let checkpoint_owner = self.authority.start();
         let authority = checkpoint_owner.reader();
         let provider_dispatch_gate = Arc::new(AsyncMutex::new(()));
@@ -259,7 +258,6 @@ impl PreparedAgent {
             command_ledger,
             next_command_sequence: self.next_command_sequence,
             next_operation_sequence: self.next_operation_sequence,
-            next_checkpoint_sequence,
             process_session_cleanup_uncertainty: None,
             pending_named_state: None,
             recovery_gated: false,

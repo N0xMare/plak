@@ -766,9 +766,25 @@ struct DurableControlRejection {
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct DurableCommandEnvelope {
     version: u32,
+    #[serde(with = "command_bytes")]
     canonical_input: Vec<u8>,
     effect: DurableActorCommandEffect,
     rejection: Option<DurableControlRejection>,
+}
+
+mod command_bytes {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD
+            .decode(<&str>::deserialize(decoder)?)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Clone)]

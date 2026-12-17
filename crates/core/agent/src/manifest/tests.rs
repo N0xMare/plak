@@ -789,10 +789,10 @@ fn provider_continuation_is_bound_to_the_live_history_epoch() -> TestResult {
     assert_eq!(reopened.provider_state(), state.provider_state());
     assert!(!format!("{reopened:?}").contains("exact-state-v1"));
     rows.provider_state[0].epoch = 2;
-    assert!(DriverState::from_rows(&rows).is_err());
+    assert!(DriverState::from_rows(&rows)?.provider_state().is_none());
     rows.provider_state[0].epoch = 3;
     rows.provider_state[0].covered += 1;
-    assert!(DriverState::from_rows(&rows).is_err());
+    assert!(DriverState::from_rows(&rows)?.provider_state().is_none());
     Ok(())
 }
 

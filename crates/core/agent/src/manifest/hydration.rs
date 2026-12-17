@@ -95,12 +95,12 @@ impl DriverState {
             line_generation: session.line_generation,
         };
         let history = CanonicalHistory::new(rows.history.clone()).map_err(|_| corrupt())?;
-        let provider_state = match rows.provider_state.as_slice() {
-            [] => None,
-            [row]
-                if row.epoch == session.history_epoch
-                    && row.covered <= history.item_count() as u64 =>
-            {
+        let mut current = rows.provider_state.iter().filter(|row| {
+            row.epoch == session.history_epoch && row.covered <= history.item_count() as u64
+        });
+        let provider_state = match (current.next(), current.next()) {
+            (None, None) => None,
+            (Some(row), None) => {
                 let kind = ProviderStateKind::new(&row.kind).map_err(|_| corrupt())?;
                 Some(
                     ProviderState::new(kind, row.version, row.state.as_slice())

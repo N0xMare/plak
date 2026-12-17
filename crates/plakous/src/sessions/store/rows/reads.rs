@@ -15,10 +15,10 @@ use plakous_model::{CheckpointId, HistorySegment};
 
 use super::Meta;
 use super::codec::{
-    Result, all, blob_at, corrupt, decode_record, decode_segment, int, int_at, load_session, one,
-    root_text, session_head, uint_at,
+    Body, Result, all, blob_at, corrupt, decode_record, decode_segment, int, int_at, load_session,
+    one, root_text, session_head, uint_at,
 };
-use super::open::{CALL_COLUMNS, decode_call};
+use super::open::{ATTEMPT_COLUMNS, CALL_COLUMNS, decode_attempt, decode_call};
 use crate::sessions::store::sql::{MAX_SAFE_INTEGER, Sql, bind};
 
 /// The feed sequence and history epoch a checkpoint was published at.
@@ -159,19 +159,27 @@ pub(in crate::sessions::store) fn rows_at<C: Sql>(
                      AND seq <= ?3 ORDER BY phase"
                 ),
                 bind![id, int(op)?, int(seq)?],
-                decode_call,
+                |r| decode_call(c, &id, r),
+            )?)),
+            RowTarget::Attempt(attempt) => Ok(RowsAt::Attempt(all(
+                c,
+                &format!("SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE session_id = ?1 AND attempt_id = ?2
+                    AND seq <= ?3 AND (phase != 3 OR seq = (SELECT max(seq) FROM attempts WHERE session_id = ?1
+                        AND attempt_id = ?2 AND phase = 3 AND seq <= ?3)) ORDER BY phase"),
+                bind![id, attempt.to_string(), int(seq)?],
+                |r| decode_attempt(c, &id, r),
             )?)),
             RowTarget::Terminal(root) => Ok(RowsAt::Terminal(
                 all(
                     c,
-                    "SELECT terminal_seq, terminal, usage FROM turns
+                    "SELECT terminal_seq, terminal, terminal_len, usage FROM turns
                      WHERE session_id = ?1 AND root_id = ?2 AND terminal_seq <= ?3",
                     bind![id, root_text(root), int(seq)?],
                     |r| {
                         Ok(RootTerminal {
                             seq: FeedSeq::new(uint_at(r, 0)?),
-                            terminal: blob_at(r, 1)?,
-                            usage: blob_at(r, 2)?,
+                            terminal: Body::Terminal(&root_text(root)).read(c, &id, r, 1)?.ok_or_else(corrupt)?,
+                            usage: blob_at(r, 3)?,
                         })
                     },
                 )?

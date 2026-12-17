@@ -7,9 +7,9 @@
 
 use std::num::NonZeroUsize;
 
-use plakous_model::{BranchId, CheckpointId, SessionId, Timestamp};
+use plakous_model::{AttemptId, BranchId, CheckpointId, SessionId, Timestamp};
 
-use super::rows::{CallPhaseRow, Head, OpenedRows, RootId, RowDelta, SegmentRow};
+use super::rows::{AttemptPhaseRow, CallPhaseRow, Head, OpenedRows, RootId, RowDelta, SegmentRow};
 use super::{
     ArchiveReceipt, ArchiveSession, DeleteReceipt, DeleteSession, DurabilityReport, LineOrigin,
     Page, SessionQuery, SessionSummary, StoreFuture, StoreReclaimMode, StoreReclaimReport,
@@ -151,6 +151,8 @@ pub struct ItemsRead {
 pub enum RowTarget {
     /// Every phase of one call.
     Call(u64),
+    /// Every phase of one attempt, including the then-current locator.
+    Attempt(AttemptId),
     /// One root's terminal.
     Terminal(RootId),
 }
@@ -182,6 +184,8 @@ pub struct RootTerminal {
 pub enum RowsAt {
     /// The call's phases committed at or before the checkpoint.
     Call(Vec<CallPhaseRow>),
+    /// The attempt's phases committed at or before the checkpoint.
+    Attempt(Vec<AttemptPhaseRow>),
     /// The root's terminal when it was committed at or before the
     /// checkpoint.
     Terminal(Option<RootTerminal>),

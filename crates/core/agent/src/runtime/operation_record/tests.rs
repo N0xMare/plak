@@ -164,7 +164,7 @@ pub(super) fn candidate(
     use crate::runtime::checkpoint::candidate::SuccessorFacts;
     use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
     use crate::runtime::checkpoint::owner::PreparedCheckpoint;
-    use crate::{StoreAdmission, TelemetryContext, TelemetryEmitter};
+    use crate::{TelemetryContext, TelemetryEmitter};
     use plakous_model::{DriverInstanceId, RunId, SystemClock};
     use std::sync::Arc;
 
@@ -192,7 +192,6 @@ pub(super) fn candidate(
             family: prior.provider_state().cloned(),
         },
         &telemetry,
-        StoreAdmission::Ordinary,
     ))
     .map(|_| ())
 }

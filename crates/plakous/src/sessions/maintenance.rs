@@ -161,35 +161,16 @@ impl AgentSessions {
             .open(locator.session_id)
             .await
             .map_err(store_error)?;
-        let exact = super::ExactSource::validate(locator, &rows)?;
+        super::ExactSource::validate(locator, &rows)?;
         if rows.open_root.is_some() {
             return Ok(PruneHistoryOutcome::RecoveryRequired);
-        }
-        // The latest placeholder pass promises access to original results by
-        // call id. Keep its turn's phase rows even when its history epoch goes.
-        let mut below = rows.session.feed.tail();
-        if let Some(pass) = exact
-            .checkpoint
-            .canonical()
-            .context()
-            .compaction_provenance()
-            && pass.strategy()
-                == plakous_agent::internal::RuntimeCompactionStrategy::ToolResultPlaceholdersV1
-            && let Some(seq) = self
-                .find_in_feed(locator.session_id, |record| {
-                    (super::feed::publication(record) == Some(pass.source_checkpoint()))
-                        .then_some(record.header().seq)
-                })
-                .await?
-        {
-            below = seq;
         }
         let receipt = self
             .store
             .prune(plakous_agent::internal::rows::PruneSession {
                 session: locator.session_id,
                 expected: rows.session.head,
-                below,
+                below: rows.session.feed.tail(),
             })
             .await
             .map_err(store_error)?;
