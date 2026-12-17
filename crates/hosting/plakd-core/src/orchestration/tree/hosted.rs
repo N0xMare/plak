@@ -1223,7 +1223,7 @@ impl ProductAgentTree {
                         AttemptStatus::CompletedWithoutSubmission,
                     ),
                     // A provider quota refusal blocks the attempt on its
-                    // account.
+                    // account; any other failure says why it failed.
                     FeedTurnOutcome::Failed {
                         model_kind: Some(plakous::model::ModelErrorKind::QuotaExceeded),
                         ..
@@ -1234,6 +1234,14 @@ impl ProductAgentTree {
                             resets_at: None,
                         });
                         (NodeStatus::Failed, AttemptStatus::Blocked)
+                    }
+                    FeedTurnOutcome::Failed {
+                        kind, model_kind, ..
+                    } => {
+                        attempt
+                            .failure
+                            .get_or_insert_with(|| turn_failure(kind, model_kind));
+                        (NodeStatus::Failed, AttemptStatus::Failed)
                     }
                     _ => (NodeStatus::Failed, AttemptStatus::Failed),
                 };
@@ -1312,6 +1320,7 @@ impl ProductAgentTree {
         }
         if let Some(failure) = &attempt.failure {
             body["failure"] = serde_json::json!(failure.kind);
+            body["reason"] = serde_json::json!(failure.message);
         }
         if let Some(blocked) = &attempt.blocked {
             body["blocked"] = serde_json::json!(blocked);
@@ -1405,5 +1414,61 @@ fn spawn_output(
             mode,
             base: None,
         },
+    }
+}
+
+/// A failed turn's class, as a stable label and a sentence its parent can
+/// act on. The child already retried inside the turn; nothing reruns it.
+fn turn_failure(
+    kind: plakous::agent::AgentErrorKind,
+    model: Option<plakous::model::ModelErrorKind>,
+) -> super::AttemptFailure {
+    use plakous::agent::AgentErrorKind as Agent;
+    use plakous::model::ModelErrorKind as Model;
+    let (kind, message) = match model {
+        Some(Model::Unavailable) => (
+            "overloaded",
+            "the provider was overloaded or unavailable after the child's retries; re-task it later or spawn on another model",
+        ),
+        Some(Model::RateLimited) => (
+            "rate_limited",
+            "the provider rate-limited the child after its retries; re-task it later",
+        ),
+        Some(Model::Transport | Model::Timeout) => (
+            "provider_unreachable",
+            "the provider could not be reached after the child's retries; re-task it later",
+        ),
+        Some(Model::ContextLimit) => (
+            "context_limit",
+            "the child's conversation exceeded its model's context limit; spawn a new agent with a narrower task",
+        ),
+        Some(Model::Authentication | Model::ReauthenticationRequired | Model::Authorization) => (
+            "provider_auth",
+            "the provider refused the child's account; it cannot continue until the operator fixes the account",
+        ),
+        Some(Model::Policy) => (
+            "provider_policy",
+            "the provider refused the child's request under its usage policy; change the task before re-tasking it",
+        ),
+        Some(Model::OutputLimit) => (
+            "output_limit",
+            "the child's answer exceeded its model's output limit; re-task it asking for a shorter answer",
+        ),
+        Some(_) => (
+            "model_error",
+            "the child's model call failed; re-task it to try again",
+        ),
+        None if kind == Agent::RoundLimit => (
+            "round_limit",
+            "the child used its turn's tool-round limit; re-task it to continue",
+        ),
+        None => (
+            "turn_failed",
+            "the child's turn failed in the host; re-task it to try again",
+        ),
+    };
+    super::AttemptFailure {
+        kind: kind.to_owned(),
+        message: message.to_owned(),
     }
 }
