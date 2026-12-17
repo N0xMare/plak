@@ -283,6 +283,9 @@ pub struct AdoptRequest<'a> {
     pub expected_target: Option<&'a str>,
     /// Full tree digest owning the provenance refs.
     pub namespace: &'a str,
+    /// Paths a refresh left conflict markers in: a candidate still holding
+    /// an opening or closing marker line there is refused.
+    pub resolver_paths: &'a [String],
     /// Candidate whose landing is recorded.
     pub candidate_id: &'a str,
     /// Base pin to advance for a retained producing copy; absent after reclamation.
@@ -333,8 +336,8 @@ impl OwnedMint {
 /// across a runner link.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OwnedAdopt {
-    /// Always false and empty: a protocol-10 runner built before conflict
-    /// hand-off was retired refuses an adopt without these two fields.
+    /// Always false: a protocol-10 runner built before conflict hand-off was
+    /// retired refuses an adopt without it.
     accept_conflicts: bool,
     resolver_paths: Vec<String>,
     target_path: PathBuf,
@@ -354,7 +357,7 @@ impl OwnedAdopt {
     pub fn of(request: &AdoptRequest<'_>) -> Self {
         Self {
             accept_conflicts: false,
-            resolver_paths: Vec::new(),
+            resolver_paths: request.resolver_paths.to_vec(),
             target_path: request.target_path.to_owned(),
             child_path: request.child_path.to_owned(),
             base_commit: request.base_commit.to_owned(),
@@ -378,6 +381,7 @@ impl OwnedAdopt {
             candidate: &self.candidate,
             expected_target: self.expected_target.as_deref(),
             namespace: &self.namespace,
+            resolver_paths: &self.resolver_paths,
             candidate_id: &self.candidate_id,
             source_agent_id: self.source_agent_id.as_deref(),
         }
@@ -399,6 +403,10 @@ pub struct RefreshRequest {
     pub namespace: String,
     /// Producer whose base pin is advanced.
     pub agent: String,
+    /// Take a text-only conflict into the copy as markers rather than
+    /// refusing it. An older host sends none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflicts: bool,
 }
 
 /// Object-only preparation; only `Ready` requires a durable apply intent.
@@ -433,6 +441,9 @@ pub struct RefreshPlan {
     pub head_old: String,
     /// Parent-tree checkpoint, parented by old HEAD and the parent snapshot.
     pub merge_commit: String,
+    /// Paths the merged result holds conflict markers in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<ConflictPath>,
 }
 
 /// Settled application, including a proven no-write abandonment.

@@ -83,8 +83,8 @@ pub(crate) fn prepare(request: &RefreshRequest) -> Result<RefreshPreparation, Vc
     }
     let child = git::git_snapshot(&request.child, "refresh-child")?;
     let head = query(&request.child, &["rev-parse", "HEAD"])?;
-    let merged_content = match merge(request, &parent.commit, &child.commit)? {
-        Ok(whole) => whole,
+    let (merged_content, conflicts) = match merge(request, &parent.commit, &child.commit)? {
+        Ok(merged) => merged,
         Err(paths) => return Ok(RefreshPreparation::Conflict(paths)),
     };
     // The logical base may include adopted uncommitted work absent from HEAD.
@@ -99,14 +99,17 @@ pub(crate) fn prepare(request: &RefreshRequest) -> Result<RefreshPreparation, Vc
         merged_content,
         head_old: head,
         merge_commit,
+        conflicts,
     })))
 }
 
-fn merge(
-    request: &RefreshRequest,
-    parent: &str,
-    child: &str,
-) -> Result<Result<String, Vec<ConflictPath>>, VcsError> {
+/// The merged tree and the paths it holds conflict markers in, or the
+/// conflicting paths a refresh refuses.
+type Merged = Result<(String, Vec<ConflictPath>), Vec<ConflictPath>>;
+
+/// A conflict refuses unless the request takes markers and every path is a
+/// text conflict: a binary or structural one keeps only one side in the tree.
+fn merge(request: &RefreshRequest, parent: &str, child: &str) -> Result<Merged, VcsError> {
     let output = git::git_run(
         &request.child,
         &[
@@ -120,15 +123,24 @@ fn merge(
     )
     .map_err(|error| VcsError::mint_unavailable(error.to_string()))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let tree = stdout.split('\0').next().unwrap_or_default().to_owned();
     if output.status.code() == Some(1) {
-        return Ok(Err(git::parse_merge_tree_conflicts(&stdout)));
+        let paths = git::parse_merge_tree_conflicts(&stdout);
+        let textual = paths
+            .iter()
+            .all(|path| matches!(path.kind.as_str(), "contents" | "add/add"));
+        return Ok(if request.conflicts && textual && !paths.is_empty() {
+            Ok((tree, paths))
+        } else {
+            Err(paths)
+        });
     }
     if !output.status.success() {
         return Err(VcsError::mint_unavailable(git::stderr_excerpt(
             &output.stderr,
         )));
     }
-    Ok(Ok(stdout.split('\0').next().unwrap_or_default().to_owned()))
+    Ok(Ok((tree, Vec::new())))
 }
 
 fn merge_commit(

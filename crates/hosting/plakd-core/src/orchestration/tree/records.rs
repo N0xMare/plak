@@ -312,7 +312,8 @@ pub struct WorkspaceRecord {
     pub conflict_base: Option<String>,
     /// Original adopter whose checkout may accept the resolution.
     pub conflict_target: Option<String>,
-    /// Immutable marker-inspection paths captured at mint.
+    /// Paths a refresh left conflict markers in, checked at each adopt
+    /// until a landing passes that check.
     pub conflict_paths: Vec<plakd_wire_types::topology::ConflictPath>,
     /// Candidate this copy was minted over, absent for a live-state fork.
     pub input_candidate_id: Option<CandidateId>,

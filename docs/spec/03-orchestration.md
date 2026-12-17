@@ -988,16 +988,21 @@ staged content. Snapshot, inherit and candidate-minted copies never refresh
 and explicit true refuses; JJ reports skipped. Default catches up, false opts
 out. Preparation errors skip with a bounded reason.
 
-Merge whole parent P and child C over logical base B, not HEAD; no parent
-tree change means no refresh. Conflict leaves exact old files, branch, index
-and base, giving paths to parent and child. Clean prep writes a deterministic
-checkpoint Mc with P's tree and parents old HEAD and P. Reserve mailbox
-capacity including the bounded Start line. Publish a plan binding request
-digest, snapshots, result, branch and old/new heads before copy writes. Apply
-an atomic worktree-only patch, CAS branch, reset only index to Mc, CAS base
-pin to P; then advance row/generation and admit. Child deltas stay
-uncommitted. Pending ownership blocks other followup, adopt, discard,
-reclamation and retirement.
+Merge whole parent P and child C over logical base B, not HEAD; no parent tree
+change means no refresh. A conflict wholly of text (contents or add/add)
+merges with markers, parent side first, when the host asks; record its paths
+on the copy, name them in the Start line with the sides and ask the child to
+resolve them. Adopt refuses a candidate still holding an opening or closing
+marker line in a recorded path; a landing clears them. Any other conflict, or
+a host that does not ask, leaves exact old files, branch, index and base,
+giving paths to parent and child. Clean prep writes a deterministic checkpoint
+Mc with P's tree and parents old HEAD and P. Reserve mailbox capacity
+including the bounded Start line. Publish a plan binding request digest,
+snapshots, result, branch and old/new heads before copy writes. Apply an
+atomic worktree-only patch, CAS branch, reset only index to Mc, CAS base pin
+to P; then advance row/generation and admit. Child deltas stay uncommitted.
+Pending ownership blocks other followup, adopt, discard, reclamation and
+retirement.
 
 Check branch, original or new head, exact original or merged content, and
 old/new pin before write; new head requires merged content. An untouched plan
@@ -2111,25 +2116,26 @@ drops the pin of each unadopted candidate and its record. An adopt or discard
 parks its call until the stage settles, and the tree answers it as a parked
 wait's result.
 
-A followup to an idle child in its own fork refreshes its copy first
-(section 6.8) unless `refresh=false`; `refresh=true` to a child sharing
-its parent's checkout refuses `schema_mismatch`. The followup is admitted
-with room for the report line, then parks on a refresh stage carrying the
-followup: its probe is `prepare_refresh` against the parent's checkout,
-and a `Ready` plan is recorded as the stage's `apply_refresh` with its
-dispatch, before the copy is written. Unchanged, skipped and conflicted
-preparations settle the stage with nothing applied. A step the runner can
-no longer tell reruns with `recover`, which finishes or abandons the plan
-from the copy's exact state; a prepare interrupted before its plan was
-recorded is asked again. Once the stage settles the followup is admitted
-again and sent, its report after the message in the child's Start and in
-the parent's receipt as `refresh`. An apply that ends `recovery_required`,
-or fails without proving it wrote nothing, refuses the followup
-`workspace_recovery_required`, sends nothing and keeps the copy from
-reclamation; a later followup prepares again. While a background job or
-process session runs on a line rooted at or under the copy, the runner
-answers `prepare_refresh` skipped with `child has running background jobs`
-without reading the copy, and the followup is sent unrefreshed.
+A followup to an idle child in its own fork refreshes its copy first (section
+6.8) unless `refresh=false`; `refresh=true` to a child sharing its parent's
+checkout refuses `schema_mismatch`. The followup is admitted with room for the
+report line, then parks on a refresh stage carrying the followup: its probe is
+`prepare_refresh` against the parent's checkout, and a `Ready` plan is
+recorded as the stage's `apply_refresh` with its dispatch, before the copy is
+written; a plan with text conflicts carries their paths, and its settled
+report is `merged`. Unchanged, skipped and conflicted preparations settle the
+stage with nothing applied. A step the runner can no longer tell reruns with
+`recover`, which finishes or abandons the plan from the copy's exact state; a
+prepare interrupted before its plan was recorded is asked again. Once the
+stage settles the followup is admitted again and sent, its report after the
+message in the child's Start and in the parent's receipt as `refresh`. An
+apply that ends `recovery_required`, or fails without proving it wrote
+nothing, refuses the followup `workspace_recovery_required`, sends nothing and
+keeps the copy from reclamation; a later followup prepares again. While a
+background job or process session runs on a line rooted at or under the copy,
+the runner answers `prepare_refresh` skipped with `child has running
+background jobs` without reading the copy, and the followup is sent
+unrefreshed.
 
 A copy idle for the epoch's `workspace_idle_seconds`
 since its last attempt ended or seal was taken is sealed if needed,

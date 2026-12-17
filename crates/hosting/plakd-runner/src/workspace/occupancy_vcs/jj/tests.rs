@@ -48,6 +48,7 @@ fn adopt_into(
         base_change_id: None,
         candidate,
         expected_target: expected,
+        resolver_paths: &[],
         namespace: &namespace(),
         candidate_id: "cand-1",
         source_agent_id: None,

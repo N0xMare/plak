@@ -123,6 +123,7 @@ fn assert_adoption_pin_failure(already_present: bool) {
         base_change_id: None,
         candidate: &candidate,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &namespace,
         candidate_id: "candidate",
     })
@@ -230,6 +231,7 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
         base_change_id: None,
         candidate: &candidate,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &namespace,
         candidate_id: "first",
     })
@@ -281,6 +283,7 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
         base_change_id: None,
         candidate: &repeated,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &namespace,
         candidate_id: "already-present",
     })
@@ -350,6 +353,7 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
         base_change_id: None,
         candidate: &next,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &namespace,
         candidate_id: "second",
     })
@@ -759,6 +763,7 @@ fn adopted_child_with_uncommitted_work_reports_zero_ahead() {
         base_change_id: None,
         candidate: &candidate,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &digest_text("fixture"),
         candidate_id: "cand-1",
     })
@@ -989,6 +994,7 @@ fn git_fork_seals_after_launch_colocation() {
         base_change_id: None,
         candidate: &sealed,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &digest_text("fixture"),
         candidate_id: "cand-1",
     })
@@ -1049,6 +1055,7 @@ fn colocated_launch_keeps_all_copy_queries_and_maintenance_on_git() {
         base_change_id: None,
         candidate: &sealed,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &digest_text("fixture"),
         candidate_id: "cand-1",
     })
@@ -1107,6 +1114,7 @@ fn jj_adoption_reports_bounded_files_with_the_exact_full_count() {
         base_change_id: copy.base.change_id.as_deref(),
         candidate: &sealed,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &digest_text("fixture"),
         candidate_id: "cand-1",
     })
@@ -1404,6 +1412,7 @@ fn binary_and_modify_delete_conflicts_name_their_kinds() {
         base_change_id: None,
         candidate: &candidate,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &digest_text("fixture"),
         candidate_id: "cand-1",
     })
@@ -1632,6 +1641,7 @@ fn repository_hooks_never_run_in_plak_git_steps() {
         base_change_id: None,
         candidate: &candidate,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &digest_text("fixture"),
         candidate_id: "cand-1",
     })
@@ -1687,6 +1697,7 @@ fn adopt_ignores_external_diff_and_textconv() {
         base_change_id: None,
         candidate: &candidate,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &digest_text("fixture"),
         candidate_id: "cand-1",
     })
@@ -1761,6 +1772,7 @@ fn adopt_receipt_lists_changed_files_with_status_and_bounds_at_64() {
         base_change_id: None,
         candidate: &candidate,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &digest_text("fixture"),
         candidate_id: "cand-1",
     })
@@ -1829,6 +1841,7 @@ fn adopt_receipt_uses_lossy_names_without_losing_non_utf8_files() {
         base_change_id: None,
         candidate: &candidate,
         expected_target: None,
+        resolver_paths: &[],
         namespace: &digest_text("fixture"),
         candidate_id: "cand-1",
     })
@@ -2278,6 +2291,7 @@ fn git_command_neutralizes_external_diff_and_ext_protocol_and_refuses_filtered_r
         base_change_id: None,
         candidate: &clean_seed,
         expected_target: None,
+        resolver_paths: &[],
         namespace: "1111111122222222",
         candidate_id: "cand-1",
     })
@@ -2513,4 +2527,36 @@ fn seed_private_never_reuses_or_follows_an_existing_destination() {
         assert!(seed_private_with(&missing, &dest, clone).is_err());
         assert!(!dest.exists(), "a failed seed leaves no file behind");
     }
+}
+
+/// A text conflict becomes a plan with markers only when the host asks; a
+/// host that does not, such as one built before conflict mode, still gets
+/// the refusal.
+#[test]
+fn a_refresh_takes_a_text_conflict_only_when_asked() {
+    let repo = git_repo();
+    let copy =
+        mint_worktree_from(repo.path(), "c1", repo.path(), WorkspaceMode::Fork, None).unwrap();
+    std::fs::write(copy.path.join("SEED.txt"), "child\n").unwrap();
+    std::fs::write(repo.path().join("SEED.txt"), "parent\n").unwrap();
+    let mut request = RefreshRequest {
+        parent: repo.path().to_owned(),
+        child: copy.path.clone(),
+        base: copy.base.commit.clone(),
+        branch: copy.branch.clone().unwrap(),
+        namespace: fixture_namespace("c1"),
+        agent: "c1".to_owned(),
+        conflicts: false,
+    };
+    let RefreshPreparation::Conflict(paths) = refresh::prepare(&request).unwrap() else {
+        panic!("an older host is refused");
+    };
+    assert_eq!(paths[0].path, "SEED.txt");
+    request.conflicts = true;
+    let RefreshPreparation::Ready(plan) = refresh::prepare(&request).unwrap() else {
+        panic!("a host that asks gets a plan");
+    };
+    assert_eq!(plan.conflicts, paths);
+    let seed = std::fs::read_to_string(copy.path.join("SEED.txt")).unwrap();
+    assert_eq!(seed, "child\n", "preparing writes nothing");
 }

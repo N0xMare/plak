@@ -876,6 +876,7 @@ pub(super) fn git_adopt(request: &AdoptRequest<'_>) -> Result<AdoptLanding, Adop
     {
         return Err(AdoptFailure::TargetChanged(target.token()));
     }
+    check_markers(request)?;
     let merged_tree = merge_adoption_tree(request, &target, base_commit, candidate_commit)?;
     apply_adoption_tree(request, target, &merged_tree)
 }
@@ -1059,6 +1060,47 @@ fn pin_adoption(request: &AdoptRequest<'_>, before: &str, after: &str) -> Result
             .collect::<Vec<_>>(),
         false,
     )
+}
+
+/// Refuses a candidate that still holds an opening or closing conflict
+/// marker line in a path a refresh left markers in.
+fn check_markers(request: &AdoptRequest<'_>) -> Result<(), AdoptFailure> {
+    if request.resolver_paths.is_empty() {
+        return Ok(());
+    }
+    let commit = request.candidate.commit.as_str();
+    let mut args = vec![
+        "--literal-pathspecs",
+        "grep",
+        "-l",
+        "-z",
+        "-I",
+        "-E",
+        "^(<<<<<<<|>>>>>>>)( |$)",
+        commit,
+        "--",
+    ];
+    args.extend(request.resolver_paths.iter().map(String::as_str));
+    let output = git_query(request.target_path, &args)
+        .map_err(|error| AdoptFailure::Unavailable(error.to_string()))?;
+    if output.status.code() == Some(1) {
+        return Ok(());
+    }
+    if !output.status.success() {
+        return Err(AdoptFailure::Unavailable(
+            "cannot inspect conflict markers".into(),
+        ));
+    }
+    let prefix = format!("{commit}:");
+    let paths = String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| ConflictPath {
+            path: path.strip_prefix(&prefix).unwrap_or(path).to_owned(),
+            kind: "unresolved markers".into(),
+        })
+        .collect();
+    Err(AdoptFailure::Conflict { paths })
 }
 
 /// `git diff --name-status -z -M`: one record is `<status> NUL <path> NUL`,

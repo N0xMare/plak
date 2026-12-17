@@ -349,6 +349,11 @@ impl ProductAgentTree {
         };
         let snapshot = candidate.snapshot();
         let namespace = self.vcs_namespace();
+        let resolver_paths: Vec<String> = row
+            .conflict_paths
+            .iter()
+            .map(|path| path.path.clone())
+            .collect();
         let adopt = OwnedAdopt::of(&AdoptRequest {
             target_path: &target_path,
             child_path: &child_path,
@@ -357,6 +362,7 @@ impl ProductAgentTree {
             candidate: &snapshot,
             expected_target,
             namespace: &namespace,
+            resolver_paths: &resolver_paths,
             candidate_id: candidate.candidate_id.as_str(),
             source_agent_id: retained.then_some(candidate.producing_agent_id.as_str()),
         });
@@ -420,6 +426,10 @@ impl ProductAgentTree {
                         row.base_change_id = base.change_id;
                     }
                 }
+                // The landing passed the marker check on these paths.
+                if let Some(row) = self.workspaces.get_mut(&workspace_id) {
+                    row.conflict_paths.clear();
+                }
                 json!({
                     "purpose": "adopt", "candidate_id": candidate_id, "outcome": "adopted",
                     "target_before": landing.target_before, "target_after": landing.target_after,
@@ -438,15 +448,20 @@ impl ProductAgentTree {
                             .iter()
                             .map(|conflict| format!("{} ({})", conflict.path, conflict.kind))
                             .collect();
-                        (
-                            Code::MergeConflict,
+                        let message = if paths.iter().all(|path| path.kind == "unresolved markers")
+                        {
+                            format!(
+                                "the child's work still holds conflict markers in {}; nothing was applied: message the child to resolve them",
+                                listed.join(", ")
+                            )
+                        } else {
                             format!(
                                 "{} path(s) conflict with your checkout: {}; nothing was applied and the child copy is kept",
                                 paths.len(),
                                 listed.join(", ")
-                            ),
-                            paths,
-                        )
+                            )
+                        };
+                        (Code::MergeConflict, message, paths)
                     }
                     AdoptFailure::TargetChanged(current) => (
                         Code::TargetChanged,

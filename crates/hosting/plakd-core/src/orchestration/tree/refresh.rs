@@ -33,6 +33,9 @@ pub enum RefreshStatus {
     Skipped,
     /// The parent's state conflicts with the child's; nothing was applied.
     Conflict,
+    /// The copy now includes its parent's current state, with conflict
+    /// markers in text the child must resolve.
+    Merged,
 }
 
 /// What the parent's receipt and the child's Start both report.
@@ -109,18 +112,27 @@ impl RefreshReport {
                 "Your workspace was not refreshed: merging the parent's current state conflicts \
                  in {} path(s): {}; your base is unchanged.",
                 self.paths_total,
-                bounded_text(
-                    &self
-                        .paths
-                        .iter()
-                        .map(|path| format!("{} ({})", path.path, path.kind))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    768
-                )
+                self.listed(768)
+            ),
+            RefreshStatus::Merged => format!(
+                "Your workspace was refreshed onto the parent's current state, but it conflicts \
+                 with your work in {} path(s): {}. Each conflict holds markers: the lines \
+                 between <<<<<<< and ======= are the parent's, those between ======= and \
+                 >>>>>>> are yours. Resolve every one, keeping what both sides need, before you \
+                 finish; work that still holds markers is not adopted.",
+                self.paths_total,
+                self.listed(384)
             ),
         };
         bounded_text(&line, MAX_START_LINE_BYTES)
+    }
+
+    fn listed(&self, bytes: usize) -> String {
+        let paths = self
+            .paths
+            .iter()
+            .map(|path| format!("{} ({})", path.path, path.kind));
+        bounded_text(&paths.collect::<Vec<_>>().join(", "), bytes)
     }
 }
 
@@ -187,6 +199,7 @@ impl ProductAgentTree {
             branch: node.branch.clone().unwrap_or_default(),
             namespace: self.vcs_namespace(),
             agent: agent.to_owned(),
+            conflicts: true,
         };
         // The effect is the plan the probe returns, recorded before it runs.
         let mut intent = VcsStageIntent::new(VcsStageKind::Refresh, agent, runner, Value::Null);
@@ -231,16 +244,21 @@ impl ProductAgentTree {
                     row.base_content = Some(plan.parent_content.clone());
                     row.base_change_id = None;
                     row.generation = row.generation.saturating_add(1);
+                    for path in &plan.conflicts {
+                        if !row.conflict_paths.contains(path) {
+                            row.conflict_paths.push(path.clone());
+                        }
+                    }
                 }
                 self.bump();
-                RefreshSettled::Send(Some(RefreshReport {
-                    status: RefreshStatus::Refreshed,
-                    base: Some(plan.parent.clone()),
-                    paths: Vec::new(),
-                    paths_total: 0,
-                    paths_truncated: false,
-                    reason: None,
-                }))
+                let mut report = RefreshReport::conflict(plan.conflicts.clone());
+                report.status = if plan.conflicts.is_empty() {
+                    RefreshStatus::Refreshed
+                } else {
+                    RefreshStatus::Merged
+                };
+                report.base = Some(plan.parent.clone());
+                RefreshSettled::Send(Some(report))
             }
             Ok(RefreshApplied::Abandoned(reason)) => {
                 RefreshSettled::Send(Some(RefreshReport::skipped(&reason)))

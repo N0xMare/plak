@@ -43,6 +43,10 @@ const VCS_PINS: &[(&str, &str)] = &[
         r#"{"op":"prepare_refresh","request":{"parent":"/w","child":"/w/.plak/worktrees/a2","base":"b1","branch":"plak/t1/a2","namespace":"ns","agent":"a2"}}"#,
     ),
     (
+        "call/prepare_refresh_conflicts",
+        r#"{"op":"prepare_refresh","request":{"parent":"/w","child":"/w/.plak/worktrees/a2","base":"b1","branch":"plak/t1/a2","namespace":"ns","agent":"a2","conflicts":true}}"#,
+    ),
+    (
         "call/mint",
         r#"{"op":"mint","request":{"launch":"/w","agent_id":"a2","namespace":"ns","parent_cwd":"/w/sub","mode":"fork","base":{"history_left_base":false,"commit":"c2","content":"t2","change_id":"z2"}}}"#,
     ),
@@ -139,6 +143,10 @@ const VCS_PINS: &[(&str, &str)] = &[
         r#"{"accept_conflicts":false,"resolver_paths":[],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}"#,
     ),
     (
+        "owned_adopt/resolver_paths",
+        r#"{"accept_conflicts":false,"resolver_paths":["src/lib.rs"],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}"#,
+    ),
+    (
         "adopt_landing",
         r#"{"target_before":"c0:t0","target_after":"c1:t1","files_changed":3,"files":[{"status":"Added","path":"a.rs","from":null},{"status":"Renamed","path":"b.rs","from":"old.rs"},{"status":"TypeChanged","path":"c","from":null}],"child_base":{"history_left_base":false,"commit":"c1","content":"t1","change_id":null}}"#,
     ),
@@ -205,6 +213,10 @@ const VCS_PINS: &[(&str, &str)] = &[
         "refresh_preparation/ready",
         r#"{"Ready":{"request":{"parent":"/w","child":"/w/.plak/worktrees/a2","base":"b1","branch":"plak/t1/a2","namespace":"ns","agent":"a2"},"parent":"p1","parent_content":"pt1","child":"k1","child_content":"kt1","merged_content":"mt1","head_old":"h0","merge_commit":"m1"}}"#,
     ),
+    (
+        "refresh_preparation/ready_conflicts",
+        r#"{"Ready":{"request":{"parent":"/w","child":"/w/.plak/worktrees/a2","base":"b1","branch":"plak/t1/a2","namespace":"ns","agent":"a2","conflicts":true},"parent":"p1","parent_content":"pt1","child":"k1","child_content":"kt1","merged_content":"mt1","head_old":"h0","merge_commit":"m1","conflicts":[{"path":"a","kind":"contents"}]}}"#,
+    ),
     ("refresh_applied/refreshed", r#""Refreshed""#),
     ("refresh_applied/abandoned", r#"{"Abandoned":"moved"}"#),
     ("bundle_facts", r#"{"id":"b-1","digest":"d1","len":42}"#),
@@ -231,6 +243,7 @@ fn refresh_request() -> RefreshRequest {
         branch: "plak/t1/a2".to_owned(),
         namespace: "ns".to_owned(),
         agent: "a2".to_owned(),
+        conflicts: false,
     }
 }
 
@@ -244,6 +257,7 @@ fn refresh_plan() -> RefreshPlan {
         merged_content: "mt1".to_owned(),
         head_old: "h0".to_owned(),
         merge_commit: "m1".to_owned(),
+        conflicts: Vec::new(),
     }
 }
 
@@ -268,7 +282,7 @@ fn mint() -> OwnedMint {
     })
 }
 
-fn adopt() -> OwnedAdopt {
+fn adopt(resolver_paths: &[String]) -> OwnedAdopt {
     let candidate = snapshot(3);
     OwnedAdopt::of(&AdoptRequest {
         target_path: Path::new("/w"),
@@ -278,6 +292,7 @@ fn adopt() -> OwnedAdopt {
         candidate: &candidate,
         expected_target: Some("c0:t0"),
         namespace: "ns",
+        resolver_paths,
         candidate_id: "cand-a2-1",
         source_agent_id: Some("a2"),
     })
@@ -339,6 +354,15 @@ fn samples() -> Vec<(&'static str, String)> {
                 request: refresh_request(),
             },
         ),
+        (
+            "call/prepare_refresh_conflicts",
+            VcsCall::PrepareRefresh {
+                request: RefreshRequest {
+                    conflicts: true,
+                    ..refresh_request()
+                },
+            },
+        ),
         ("call/mint", VcsCall::Mint { request: mint() }),
         (
             "call/seal",
@@ -369,7 +393,7 @@ fn samples() -> Vec<(&'static str, String)> {
         (
             "call/adopt",
             VcsCall::Adopt {
-                request: Box::new(adopt()),
+                request: Box::new(adopt(&[])),
             },
         ),
         (
@@ -522,7 +546,11 @@ fn samples() -> Vec<(&'static str, String)> {
             }),
         ),
         ("owned_mint", json(&mint())),
-        ("owned_adopt", json(&adopt())),
+        ("owned_adopt", json(&adopt(&[]))),
+        (
+            "owned_adopt/resolver_paths",
+            json(&adopt(&["src/lib.rs".to_owned()])),
+        ),
         ("adopt_landing", json(&landing)),
         (
             "adopt_failure/not_applicable",
@@ -594,6 +622,20 @@ fn samples() -> Vec<(&'static str, String)> {
         (
             "refresh_preparation/ready",
             json(&RefreshPreparation::Ready(Box::new(refresh_plan()))),
+        ),
+        (
+            "refresh_preparation/ready_conflicts",
+            json(&RefreshPreparation::Ready(Box::new(RefreshPlan {
+                request: RefreshRequest {
+                    conflicts: true,
+                    ..refresh_request()
+                },
+                conflicts: vec![ConflictPath {
+                    path: "a".to_owned(),
+                    kind: "contents".to_owned(),
+                }],
+                ..refresh_plan()
+            }))),
         ),
         (
             "refresh_applied/refreshed",

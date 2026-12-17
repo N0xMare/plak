@@ -1540,16 +1540,180 @@ fn a_followup_refreshes_a_live_fork_onto_its_parents_state() {
     });
 }
 
-/// A parent whose state conflicts with its child's changes nothing in the
-/// copy; the followup still starts, naming the conflicting paths.
+/// Runs `agent`'s pending followup turn on line stream `seq`: `edit` works
+/// in its copy, then the turn ends and the copy seals.
+async fn run_followup(
+    fixture: &Fixture,
+    tree: &TreeCoordinator<NativeDatabase>,
+    host: &Host,
+    agent: &str,
+    (seq, n): (i64, u8),
+    edit: impl FnOnce(&Path),
+) {
+    drain(tree, &fixture.dir, 100);
+    let command = rows(tree, |rows| {
+        rows.commands()
+            .values()
+            .find(|command| {
+                command.recipient == agent
+                    && command.kind == AgentCommandKind::Followup
+                    && command.unresolved()
+            })
+            .expect("the followup was started")
+            .command_id
+            .clone()
+    });
+    let line = line_object(&line_for_node(ID, agent).unwrap());
+    let feed = u64::try_from(seq).unwrap();
+    send(
+        tree,
+        &line,
+        seq,
+        facts(agent, feed, vec![accepted(&command, turn(n))]),
+        100,
+    );
+    edit(&copy(tree, agent).0);
+    let ended = ended(&command, turn(n), FeedTurnOutcome::Refused);
+    send(
+        tree,
+        &line,
+        seq + 1,
+        facts(agent, feed + 1, vec![ended]),
+        100,
+    );
+    settle_stages(tree, host).await;
+}
+
+fn conflict_paths(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> Vec<String> {
+    rows(tree, |rows| {
+        rows.workspaces()[&format!("ws-{agent}")]
+            .conflict_paths
+            .iter()
+            .map(|path| path.path.clone())
+            .collect()
+    })
+}
+
+/// The decided design end to end: a parent and child edit the same line,
+/// the adopt refuses, and the re-task merges the parent's state into the
+/// copy with markers. Work that keeps the markers is refused; once the
+/// child resolves them its work lands on the parent's state.
 #[test]
-fn a_conflicting_refresh_leaves_the_copy_and_reports_its_paths() {
+fn a_retask_after_a_conflict_lands_the_childs_resolution() {
     local(async {
         let (fixture, tree) = Fixture::new();
         let host = fixture.host(&tree, 100);
         let (child, path) = idle_child(&fixture, &tree, &host, "one", Some("child\n")).await;
-        let before = base(&tree, &child);
         std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+        let before = base(&tree, &child);
+
+        fixture.call(&tree, "adopt-1", adopt(&child));
+        settle_stages(&tree, &host).await;
+        let refused = fixture.call(&tree, "adopt-1", adopt(&child));
+        assert_eq!(
+            refused["result"]["error"]["code"], "merge_conflict",
+            "{refused}"
+        );
+
+        fixture.call(&tree, "redo", followup(&child, None));
+        settle_stages(&tree, &host).await;
+        let receipt = fixture.call(&tree, "redo", followup(&child, None));
+        let refresh = &receipt["result"]["refresh"];
+        assert_eq!(refresh["status"], "merged", "{receipt}");
+        assert_eq!(refresh["paths"][0]["path"], "SEED.txt", "{receipt}");
+        assert_ne!(base(&tree, &child), before);
+        assert_eq!(refresh["base"], base(&tree, &child).as_str(), "{receipt}");
+        let marked = read(&path.join("SEED.txt"));
+        let lines: Vec<&str> = marked.lines().collect();
+        assert!(lines[0].starts_with("<<<<<<< "), "{marked}");
+        assert_eq!(lines[1..4], ["parent", "=======", "child"], "{marked}");
+        assert!(lines[4].starts_with(">>>>>>> "), "{marked}");
+        assert_eq!(read(&path.join("CHILD.txt")), "child\n");
+        assert_eq!(conflict_paths(&tree, &child), ["SEED.txt"]);
+        let start = followup_start(&tree, &child);
+        assert!(
+            start.contains("conflicts with your work in 1 path(s): SEED.txt"),
+            "{start}"
+        );
+        assert!(
+            start.contains("between <<<<<<< and ======= are the parent's"),
+            "{start}"
+        );
+
+        // The child ends without resolving: its markers are refused.
+        run_followup(&fixture, &tree, &host, &child, (3, 2), |_| {}).await;
+        fixture.call(&tree, "adopt-2", adopt(&child));
+        settle_stages(&tree, &host).await;
+        let refused = fixture.call(&tree, "adopt-2", adopt(&child));
+        let result = &refused["result"];
+        assert_eq!(result["error"]["code"], "merge_conflict", "{refused}");
+        assert_eq!(
+            result["conflicts"][0]["kind"], "unresolved markers",
+            "{refused}"
+        );
+        let message = result["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("message the child to resolve them"),
+            "{message}"
+        );
+        assert_eq!(seed(&fixture), "parent\n");
+
+        // Re-tasked again on an unchanged parent, the child resolves.
+        fixture.call(&tree, "finish", followup(&child, None));
+        settle_stages(&tree, &host).await;
+        let receipt = fixture.call(&tree, "finish", followup(&child, None));
+        assert!(receipt["result"].get("refresh").is_none(), "{receipt}");
+        run_followup(&fixture, &tree, &host, &child, (5, 3), |copy| {
+            std::fs::write(copy.join("SEED.txt"), "parent and child\n").unwrap();
+        })
+        .await;
+        fixture.call(&tree, "adopt-3", adopt(&child));
+        settle_stages(&tree, &host).await;
+        let landed = fixture.call(&tree, "adopt-3", adopt(&child));
+        assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
+        assert_eq!(seed(&fixture), "parent and child\n");
+        assert_eq!(read(&fixture.repo.join("CHILD.txt")), "child\n");
+        assert_eq!(conflict_paths(&tree, &child), Vec::<String>::new());
+    });
+}
+
+/// A conflict a text merge cannot hold, here a binary file both sides
+/// changed, changes nothing in the copy; the followup still starts,
+/// naming the conflicting paths.
+#[test]
+fn a_binary_conflict_leaves_the_copy_and_reports_its_paths() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&fixture.repo)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        std::fs::write(fixture.repo.join("BIN.dat"), [0, 1]).unwrap();
+        git(&["add", "BIN.dat"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "bin",
+        ]);
+        let child = fixture.fork(&tree, "one");
+        settle_stages(&tree, &host).await;
+        let (path, _) = copy(&tree, &child);
+        // A new size: a same-size write in the mint's timestamp tick can
+        // look unchanged to the snapshot.
+        std::fs::write(path.join("BIN.dat"), [0, 3, 3]).unwrap();
+        run_child(&fixture, &tree, &child, 1, "seed\n", 100);
+        settle_stages(&tree, &host).await;
+        let before = base(&tree, &child);
+        std::fs::write(fixture.repo.join("BIN.dat"), [0, 2]).unwrap();
 
         fixture.call(&tree, "followup", followup(&child, None));
         settle_stages(&tree, &host).await;
@@ -1557,13 +1721,14 @@ fn a_conflicting_refresh_leaves_the_copy_and_reports_its_paths() {
         let refresh = &receipt["result"]["refresh"];
         assert_eq!(receipt["result"]["disposition"], "started", "{receipt}");
         assert_eq!(refresh["status"], "conflict", "{receipt}");
-        assert_eq!(refresh["paths_total"], 1, "{receipt}");
-        assert_eq!(refresh["paths"][0]["path"], "SEED.txt", "{receipt}");
-        assert_eq!(read(&path.join("SEED.txt")), "child\n");
+        assert_eq!(refresh["paths"][0]["path"], "BIN.dat", "{receipt}");
+        assert_eq!(refresh["paths"][0]["kind"], "binary", "{receipt}");
+        assert_eq!(std::fs::read(path.join("BIN.dat")).unwrap(), [0, 3, 3]);
         assert_eq!(base(&tree, &child), before);
+        assert_eq!(conflict_paths(&tree, &child), Vec::<String>::new());
         let start = followup_start(&tree, &child);
         assert!(
-            start.contains("merging the parent's current state conflicts in 1 path(s): SEED.txt"),
+            start.contains("merging the parent's current state conflicts in 1 path(s): BIN.dat"),
             "{start}"
         );
         assert!(
@@ -1652,6 +1817,42 @@ fn every_crash_point_of_a_refresh_applies_it_once() {
             assert_eq!(refresh["status"], "refreshed", "{cut:?}: {receipt}");
             assert_eq!(read(&path.join("SEED.txt")), "parent\n", "{cut:?}");
             assert_ne!(base(&tree, &child), before, "{cut:?}");
+            assert_eq!(refresh["base"], base(&tree, &child).as_str(), "{cut:?}");
+            let applied = fixture
+                .runner
+                .effects()
+                .iter()
+                .filter(|effect| *effect == "apply_refresh")
+                .count();
+            assert_eq!(applied, 1, "{cut:?}");
+        });
+    }
+}
+
+/// A tree reset at each point of a conflict-mode apply, including between
+/// its recorded plan and the apply: the copy ends on the planned tree with
+/// its markers, applied once, and the paths are recorded.
+#[test]
+fn every_crash_point_of_a_conflict_refresh_reaches_the_planned_tree() {
+    for cut in [VcsCut::Recorded, VcsCut::Sent, VcsCut::Answered] {
+        local(async move {
+            let (fixture, tree) = Fixture::new();
+            let host = fixture.host(&tree, 100);
+            let (child, path) = idle_child(&fixture, &tree, &host, "one", Some("child\n")).await;
+            std::fs::write(fixture.repo.join("SEED.txt"), "parent\n").unwrap();
+            fixture.call(&tree, "followup", followup(&child, None));
+            host.cut.set(Some(cut));
+            tree.run_vcs(&host).await.unwrap();
+            assert_eq!(host.cut.get(), None, "{cut:?} was reached");
+            drop(tree);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let (tree, host) = fixture.reopen(200);
+            settle_stages(&tree, &host).await;
+            let receipt = fixture.call(&tree, "followup", followup(&child, None));
+            let refresh = &receipt["result"]["refresh"];
+            assert_eq!(refresh["status"], "merged", "{cut:?}: {receipt}");
+            assert!(read(&path.join("SEED.txt")).contains("<<<<<<< "), "{cut:?}");
+            assert_eq!(conflict_paths(&tree, &child), ["SEED.txt"], "{cut:?}");
             assert_eq!(refresh["base"], base(&tree, &child).as_str(), "{cut:?}");
             let applied = fixture
                 .runner
