@@ -684,8 +684,8 @@ run_group() {
       run_wasm_portability_checks || standalone_failed=1
       return "$standalone_failed" ;;
     builds)
-      echo "== release resolution (default gateway and runner features) =="
-      run_build_denying_warnings cargo build --locked -p plak-gateway -p plak-runner --bins ${target_args[@]+"${target_args[@]}"}
+      echo "== release resolution (default plak, gateway and runner features) =="
+      run_build_denying_warnings cargo build --locked -p plak -p plak-gateway -p plak-runner --bins ${target_args[@]+"${target_args[@]}"}
       python3 tools/build/check-artifact-linkage.py "$target_dir/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug" ;;
     rustdoc)
       echo "== rustdoc =="

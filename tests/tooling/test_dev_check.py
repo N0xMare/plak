@@ -43,6 +43,8 @@ BUILDS = [
         'build',
         '--locked',
         '-p',
+        'plak',
+        '-p',
         'plak-gateway',
         '-p',
         'plak-runner',
