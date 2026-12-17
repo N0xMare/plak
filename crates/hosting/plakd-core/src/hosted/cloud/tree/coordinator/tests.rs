@@ -2271,8 +2271,9 @@ fn a_submitted_result_survives_pruning_and_reopen() {
 }
 
 #[test]
-fn a_settled_child_closes_the_work_it_left_running() {
+fn a_child_that_ends_with_running_subagents_is_asked_again_before_they_close() {
     use crate::orchestration::protocol::NodeStatus;
+    use crate::orchestration::tree::AgentCommandKind;
 
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -2306,14 +2307,67 @@ fn a_settled_child_closes_the_work_it_left_running() {
         .unwrap_or_else(|| panic!("{body}"))
         .to_owned();
     assert_eq!(status(&tree, &grandchild), NodeStatus::Pending);
-    // c1 answers without waiting: its answer stands, and the grandchild
-    // it left behind is closed instead of refusing that answer.
+    // c1 answers without waiting: it is asked again, naming the
+    // grandchild, from its corrective budget, and the grandchild runs on.
+    let corrective = |tree: &TreeCoordinator<NativeDatabase>| {
+        tree.store
+            .update_with(|_, rows| {
+                Ok(rows
+                    .commands()
+                    .values()
+                    .find(|command| {
+                        command.recipient == "c1"
+                            && command.kind == AgentCommandKind::Corrective
+                            && command.fact.is_none()
+                    })
+                    .map(|command| (command.command_id.clone(), command.text.clone())))
+            })
+            .unwrap()
+    };
+    let mut command = start.command.command_id.clone();
+    let mut seq = 2_u8;
+    for round in 1..=2_u8 {
+        send(
+            &tree,
+            &child,
+            i64::from(seq) + 1,
+            says_and_ends("c1", u64::from(seq), &command, turn(round), "done early"),
+            121,
+        );
+        assert_eq!(status(&tree, "c1"), NodeStatus::Running, "round {round}");
+        assert_eq!(
+            status(&tree, &grandchild),
+            NodeStatus::Pending,
+            "round {round}"
+        );
+        let (next, text) =
+            corrective(&tree).unwrap_or_else(|| panic!("round {round}: no corrective round"));
+        assert!(
+            text.contains(&grandchild) && text.contains("wait_agents"),
+            "{text}"
+        );
+        command = next;
+        send(
+            &tree,
+            &child,
+            i64::from(seq) + 2,
+            facts(
+                "c1",
+                u64::from(seq) + 1,
+                vec![accepted(&command, turn(round + 1))],
+            ),
+            122,
+        );
+        seq += 2;
+    }
+    // Its corrective budget spent, its answer stands and the grandchild it
+    // left behind is closed instead of refusing that answer.
     send(
         &tree,
         &child,
-        3,
-        says_and_ends("c1", 2, &start.command.command_id, turn(1), "done early"),
-        121,
+        i64::from(seq) + 1,
+        says_and_ends("c1", u64::from(seq), &command, turn(3), "done early"),
+        123,
     );
     assert_eq!(status(&tree, "c1"), NodeStatus::Completed);
     assert_eq!(output_json(&tree, "c1"), r#""done early""#);

@@ -599,8 +599,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return Ok(());
         };
         let round = attempt.submit_harness_nudge.rounds();
-        let nudge = crate::hosted::child_prompts::SubmitNudge::after(round)
-            .render(&attempt.output_schema_json);
+        let live = tree.hosted_live_descendants(id);
+        let nudge = if live.is_empty() {
+            crate::hosted::child_prompts::SubmitNudge::after(round)
+                .render(&attempt.output_schema_json)
+        } else {
+            crate::hosted::child_prompts::PLAK_CHILD_LIVE_SUBAGENTS_NUDGE_TEMPLATE
+                .replace("{agents}", &live.join(", "))
+        };
         let command = format!("corrective:{}:{round}", attempt.attempt_id);
         let (text, mail) = framed_mail(tree, id, &nudge);
         tree.hosted_prune_commands();

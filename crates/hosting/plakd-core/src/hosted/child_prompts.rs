@@ -117,6 +117,10 @@ pub const PLAK_CHILD_ASSIGNMENT_MESSAGE_PREFIX: &str = "\n\nMessage:\n";
 /// without `submit_result`; `{schema}`.
 pub const PLAK_CHILD_SUBMIT_NUDGE_REMINDER_TEMPLATE: &str = "Your previous turn ended without calling submit_result, so your parent has no result yet. Call submit_result once (directly if it is a top-level tool; otherwise inside a cell) with a result object matching this schema, then end your turn.\n\nResult schema:\n{schema}";
 
+/// The corrective round for a child that ended its turn while its own
+/// subagents still run; `{agents}`.
+pub const PLAK_CHILD_LIVE_SUBAGENTS_NUDGE_TEMPLATE: &str = "Your previous turn ended while your subagents {agents} are still working, so your assignment is not finished. Wait for them with wait_agents and use their results, or stop the ones you no longer need with stop_agent, then finish your assignment. If you keep ending your turn with subagents still working, they are closed.";
+
 /// Second submit harness nudge; `{schema}`.
 pub const PLAK_CHILD_SUBMIT_NUDGE_FORCE_TEMPLATE: &str = "Required: call submit_result now (top-level tool, or inside a cell when that is the only callable path) with a schema-valid result object. Ending this turn without it ends the assignment as completed_without_submission.\n\nResult schema:\n{schema}";
 

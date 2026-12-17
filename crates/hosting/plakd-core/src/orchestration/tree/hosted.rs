@@ -1097,8 +1097,9 @@ impl ProductAgentTree {
 
     /// Settles one turn's terminal. A freeform child's completed turn
     /// settles its attempt on `final_text`, the turn's last assistant text.
-    /// Returns true when a schema-bound child ended without `submit_result`
-    /// and has a corrective round left of its native 1+1 submit-harness
+    /// Returns true when a schema-bound child ended without `submit_result`,
+    /// or a child ended while its own subagents still work, and has a
+    /// corrective round left of its native 1+1 submit-harness
     /// budget, within its template's `max_turns`: the coordinator then
     /// stages it.
     #[allow(
@@ -1127,6 +1128,7 @@ impl ProductAgentTree {
         };
         // The turn just ended counted when its command was accepted.
         let turns_spent = self.attempt_turns_spent(node);
+        let live_below = !self.hosted_live_descendants(node).is_empty();
         let Some(row) = self
             .nodes
             .get_mut(node)
@@ -1166,6 +1168,18 @@ impl ProductAgentTree {
             let completed = matches!(outcome, FeedTurnOutcome::Completed { .. });
             if row.status == NodeStatus::RecoveryRequired {
                 attempt.status = AttemptStatus::RecoveryRequired;
+            } else if let Some(next) = next_nudge.filter(|_| {
+                completed
+                    && live_below
+                    && row.status == NodeStatus::Running
+                    && attempt.status == AttemptStatus::Running
+                    && !turns_spent
+            }) {
+                // The child ended its turn while its own subagents still
+                // work: it is asked to wait for or stop them before it
+                // settles, from the same corrective budget.
+                attempt.submit_harness_nudge = next;
+                nudge = true;
             } else if freeform
                 && completed
                 && row.status == NodeStatus::Running
@@ -1287,6 +1301,18 @@ impl ProductAgentTree {
                     .is_some_and(|row| !row.status.is_finished() || row.active_turn)
         });
         ids.reverse();
+        ids
+    }
+
+    /// The nodes below `node` still pending or running. A sealing child
+    /// already ended its turn.
+    pub(crate) fn hosted_live_descendants(&self, node: &str) -> Vec<String> {
+        let mut ids = self.hosted_unfinished_descendants(node);
+        ids.retain(|id| {
+            self.nodes.get(id).is_some_and(|row| {
+                row.active_turn || matches!(row.status, NodeStatus::Pending | NodeStatus::Running)
+            })
+        });
         ids
     }
 
