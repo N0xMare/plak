@@ -73,16 +73,16 @@ cause host-side project discovery. Embedded NewSession selects the home
 default without a payload. A new API or native root acquires its reserved
 topology, not the source's hub.
 
-The caller's epoch owns spawn authority, review-evidence policy and cell
-budget. A child inherits the caller's epoch at spawn and keeps its own card,
-tool tables, tier, turn and transient-resume bounds and mint hook for bind,
-reopen and followup. Its card sets composition; omission pins FollowCatalog,
-not the parent's composition. The saved parent composition matters only for
-an untemplated bind. The root follows the current epoch for its bind, profile
-and per-prompt attempt bound; housekeeping uses that epoch (with the section
-6.7 age override). Open verifies all retained digests and refuses missing
-epoch references. A frozen card can place a child, not the root, on a runner;
-an absent runner field adds no encoding or digest input.
+The caller's epoch owns spawn authority and cell budget. A child inherits the
+caller's epoch at spawn and keeps its own card, tool tables, tier, turn and
+transient-resume bounds and mint hook for bind, reopen and followup. Its card
+sets composition; omission pins FollowCatalog, not the parent's composition.
+The saved parent composition matters only for an untemplated bind. The root
+follows the current epoch for its bind, profile and per-prompt attempt bound;
+housekeeping uses that epoch (with the section 6.7 age override). Open
+verifies all retained digests and refuses missing epoch references. A frozen
+card can place a child, not the root, on a runner; an absent runner field adds
+no encoding or digest input.
 
 Configuration edits do not rewrite epochs on restart or reload. New sessions
 and explicit profile switches take new settings. Explicit rebind may carry
@@ -574,11 +574,11 @@ before seal. See section 5.2 for settlement.
 ### 4.7 `apply_agent_changes`
 
 `action=adopt` lands the named forked child's latest unadopted candidate. See
-section 7 for authority, conflicts, evidence and revert. Running jobs do not
-prevent landing; a stored warning identifies processes still using the target.
-Return exact before/after identity and total change count; Git's bounded path
-display keeps rename pairs and is lossy only in presentation, not path bytes.
-JJ omits the optional changed-path list.
+section 7 for authority, conflicts and revert. Running jobs do not prevent
+landing; a stored warning identifies processes still using the target. Return
+exact before/after identity and total change count; Git's bounded path display
+keeps rename pairs and is lossy only in presentation, not path bytes. JJ omits
+the optional changed-path list.
 
 `action=discard` relinquishes the child's copy and its exact unadopted
 candidates, which are fenced before removal and never adoptable afterward.
@@ -1024,11 +1024,11 @@ The root checkout never receives a Plak-authored commit.
 The root commits, pushes or opens a pull request only on user instruction
 using ordinary VCS tools; the host has no commit or pull-request tool. Use a
 fenced reservation and unlocked landing, then publish the outcome. Ambiguous
-adoption opens under recovery hold, not retry. Keep adopter, evidence, and
-exact before/after provenance after copy removal until candidate collection;
-no merged-at commit on refusal. `list_agents` and `plakd session show` expose
-the adopted merged-at commit and its before identity. A process warning is
-part of the stored receipt.
+adoption opens under recovery hold, not retry. Keep adopter and exact
+before/after provenance after copy removal until candidate collection; no
+merged-at commit on refusal. `list_agents` and `plakd session show` expose the
+adopted merged-at commit and its before identity. A process warning is part of
+the stored receipt.
 
 A conflict changes neither checkout and refuses `merge_conflict` with its
 paths; the adopter re-tasks the child to redo its work on its current state.
@@ -1085,13 +1085,7 @@ the missing input/adopter; when an inherit adopter is in another checkout, ask
 it to land there, not seal. A relinquished input or same workspace is not a
 blocker; clean removal does not relinquish one.
 
-### 7.5 Review evidence
-
-Review evidence is opt-in. If required, accept only an attempt in the
-caller's subtree whose output contains this candidate id. Persist supplied
-evidence on the candidate whether validation was required or not.
-
-### 7.6 Reverting an adoption
+### 7.5 Reverting an adoption
 
 Only the original adopter may reverse one adoption delta, with the exact
 retained matching before/after pins and no later-sealed still-adopted work in

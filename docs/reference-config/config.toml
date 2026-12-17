@@ -66,10 +66,6 @@ max_attempts = 64
 # type: integer · default: 1 · 0..=2
 transient_resumes = 1
 
-# When true, adopting refuses unless its evidence names a subtree attempt that referenced the candidate.
-# type: bool · default: false · true or false
-require_review_evidence = false
-
 # How long one root turn may run; there is no wall clock.
 [turn]
 

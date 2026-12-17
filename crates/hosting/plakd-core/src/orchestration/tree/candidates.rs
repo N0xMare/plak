@@ -406,7 +406,6 @@ impl ProductAgentTree {
                     record.adopted_by = Some(intent.agent_id.clone());
                     record.target_before = Some(landing.target_before.clone());
                     record.merged_at = Some(landing.target_after.clone());
-                    record.adopted_evidence.clone_from(&intent.evidence);
                 }
                 // The copy's next seal diverges from what was just adopted,
                 // not from its mint base, or a second adopt would re-apply it.

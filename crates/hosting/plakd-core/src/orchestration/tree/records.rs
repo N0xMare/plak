@@ -297,9 +297,7 @@ pub struct CandidateRecord {
     pub merged_at: Option<String>,
     /// Exact target snapshot before the landing, pinned for provenance.
     pub target_before: Option<String>,
-    /// Review attempt ids the adopter recorded with the landing.
-    /// Validated against the caller's subtree at `begin_adopt`; kept here so
-    /// "what evidence stood behind this landing" survives the process.
+    /// Always empty. Review evidence was retired; the stored column remains.
     pub adopted_evidence: Vec<String>,
 }
 

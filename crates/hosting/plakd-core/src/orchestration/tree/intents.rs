@@ -96,7 +96,8 @@ pub struct VcsStageIntent {
     pub retries: u32,
     /// The workspace status an adopt or seal restores.
     pub resume: Option<WorkspaceStatus>,
-    /// Review attempts an adopt records as evidence.
+    /// Always empty. Review evidence was retired; stored intents still
+    /// carry the field.
     pub evidence: Vec<String>,
     /// A seal taken for an idle reclamation reclaims again once recorded.
     pub reclaim: bool,

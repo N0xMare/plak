@@ -291,8 +291,8 @@ pub struct OrchestrationSnapshot {
         skip_serializing_if = "is_default_max_agents_per_cell"
     )]
     pub max_agents_per_cell: u16,
-    /// Adopting a candidate must cite review evidence about it.
-    /// Off by default.
+    /// Always false. Review evidence was retired; stored epochs, their
+    /// digests and session exports still carry the field.
     #[serde(default)]
     pub require_review_evidence: bool,
     /// Retired: nothing reads it. Every epoch stores and digests it, so a
@@ -419,7 +419,7 @@ impl Default for EpochBounds {
 }
 
 /// Everything one tree epoch freezes: the root bind, the
-/// occupancy mode, the bounds, the evidence rule, the working set as
+/// occupancy mode, the bounds, the working set as
 /// already-resolved cards, and a digest over the template contents behind
 /// them. The tree reads nothing else — not a `ProductConfig`, not a template
 /// file — so the product builds one of these (`from_product_config`) and the
@@ -440,8 +440,6 @@ pub struct RosterInput {
     pub writer_mode: WriterMode,
     /// The five bounds as written; `freeze` clamps them.
     pub bounds: EpochBounds,
-    /// Adopting a candidate must cite review evidence.
-    pub require_review_evidence: bool,
     /// The root's spawn menu, `[roster] working_set`.
     pub working_set: BTreeSet<TemplateName>,
     /// One resolved card per template in the closure: the working set plus
@@ -472,7 +470,6 @@ impl RosterInput {
             child_retention_count: 128,
             writer_mode: WriterMode::SingleLease,
             bounds: EpochBounds::DEFAULT,
-            require_review_evidence: false,
             working_set: BTreeSet::new(),
             templates: BTreeMap::new(),
             templates_digest: String::new(),
@@ -539,7 +536,6 @@ impl OrchestrationSnapshot {
             child_retention_count,
             writer_mode,
             bounds,
-            require_review_evidence,
             working_set,
             templates,
             templates_digest,
@@ -565,7 +561,7 @@ impl OrchestrationSnapshot {
             max_agents_per_cell: crate::orchestration::cell_budget::clamp_max_agents_per_cell(
                 bounds.max_agents_per_cell,
             ),
-            require_review_evidence,
+            require_review_evidence: false,
             transient_resumes: STORED_TRANSIENT_RESUMES,
             working_set,
             roster: templates,
