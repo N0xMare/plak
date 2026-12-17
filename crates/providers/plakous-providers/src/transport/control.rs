@@ -219,7 +219,7 @@ impl ExchangeControl {
         self
     }
 
-    #[cfg(all(feature = "gateway-client", feature = "exchange"))]
+    #[cfg(feature = "gateway-client")]
     pub(crate) const fn with_relay_deadline(mut self, deadline: Option<Instant>) -> Self {
         self.relay_deadline = deadline;
         self

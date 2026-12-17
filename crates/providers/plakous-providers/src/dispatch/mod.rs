@@ -338,10 +338,18 @@ async fn attempt(
     let control =
         ExchangeControl::streaming(head_deadline, http.clone()).with_body_deadline(body_deadline);
     #[cfg(feature = "gateway-client")]
-    let control = control
-        .with_exact_fence()
-        .with_dispatch_fence(call.context.dispatch_fence().cloned())
-        .with_dispatch_parking(call.context.dispatch_parking().cloned());
+    let control = {
+        let mut control = control
+            .with_exact_fence()
+            .with_dispatch_parking(call.context.dispatch_parking().cloned());
+        if call.context.ordinary_round() {
+            control = control
+                .with_resumable_relay()
+                .with_relay_deadline(body_deadline)
+                .with_dispatch_fence(call.context.dispatch_fence().cloned());
+        }
+        control
+    };
     let head = joined(
         send(&call.upstream, request, control),
         call.cancellation(),
