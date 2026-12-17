@@ -6191,3 +6191,33 @@ async fn attached_context_status_revives_expired_but_refuses_taken_over_and_arch
     }
     Ok(())
 }
+
+#[test]
+fn responses_family_artifact_revisions_match_provider_codec() -> TestResult {
+    use plakous_providers::families::responses::{
+        RESPONSES_ARTIFACT_CODEC_REVISION, RESPONSES_ARTIFACT_SCHEMA_REVISION,
+    };
+
+    assert_eq!(
+        RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
+        RESPONSES_ARTIFACT_SCHEMA_REVISION
+    );
+    assert_eq!(
+        RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
+        RESPONSES_ARTIFACT_CODEC_REVISION
+    );
+    let binding = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"responses-parity"])?;
+    let artifact = FamilyArtifact::new(
+        "responses",
+        RESPONSES_ARTIFACT_SCHEMA_REVISION,
+        RESPONSES_ARTIFACT_CODEC_REVISION,
+        binding,
+        b"responses-artifact-parity".as_slice(),
+    )?;
+    assert_eq!(
+        artifact.schema_revision(),
+        RESPONSES_ARTIFACT_SCHEMA_REVISION
+    );
+    assert_eq!(artifact.codec_revision(), RESPONSES_ARTIFACT_CODEC_REVISION);
+    Ok(())
+}

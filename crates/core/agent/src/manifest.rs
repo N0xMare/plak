@@ -124,7 +124,7 @@ pub const RUNTIME_PROVIDER_CONFIGURATION_CODEC_REVISION: u32 = 4;
 /// Responses-family artifact schema revision supported by this runtime.
 pub const RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION: u32 = 7;
 /// Responses-family artifact codec revision supported by this runtime.
-pub const RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION: u32 = 6;
+pub const RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION: u32 = 7;
 /// Messages-family artifact schema revision supported by this runtime.
 pub const MESSAGES_FAMILY_ARTIFACT_SCHEMA_REVISION: u32 = 1;
 /// Messages-family artifact codec revision supported by this runtime.
