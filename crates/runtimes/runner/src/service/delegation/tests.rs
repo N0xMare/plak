@@ -256,8 +256,7 @@ fn command() -> JoinedProcessStartRequest {
 #[tokio::test]
 async fn incomplete_carry_inventory_refuses_carry_to_every_build_of_the_protocol() {
     let root = tempfile::tempdir().unwrap();
-    let (mut service, directory) = Worker::service(root.path(), "current");
-    Arc::get_mut(&mut service.inner).unwrap().home_local = Some("home".into());
+    let (service, directory) = Worker::service(root.path(), "current");
     let _endpoint = crate::retention::Endpoint::bind(&directory, &service)
         .await
         .unwrap();
@@ -279,7 +278,7 @@ async fn incomplete_carry_inventory_refuses_carry_to_every_build_of_the_protocol
         let (host, runner) = tokio::io::duplex(8192);
         let service = service.clone();
         let serving = tokio::spawn(async move { service.serve_connection(runner).await });
-        let (client, _) = crate::RunnerClient::connect_home_local(
+        let (client, _) = crate::RunnerClient::connect(
             host,
             Bind {
                 host_id: "home".into(),
@@ -288,7 +287,6 @@ async fn incomplete_carry_inventory_refuses_carry_to_every_build_of_the_protocol
                 inspect: false,
             },
             ClientWindows::default(),
-            None,
         )
         .await
         .unwrap();

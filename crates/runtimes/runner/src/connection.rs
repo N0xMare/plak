@@ -8,12 +8,10 @@ use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-/// Runner writes control ahead of bounded operator bulk, draining queued refusals
-/// before close. A stalled write has a fixed bound, not an unbounded bulk queue.
-pub(crate) async fn write_prioritized<W, T>(
+/// Drain queued refusals before close and bound each write to a stalled peer.
+pub(crate) async fn write_frames<W, T>(
     mut writer: W,
     mut control: mpsc::UnboundedReceiver<T>,
-    mut bulk: mpsc::Receiver<T>,
     closer: CancellationToken,
     written_frame: impl Fn(&T),
 ) where
@@ -23,9 +21,8 @@ pub(crate) async fn write_prioritized<W, T>(
     loop {
         let frame = tokio::select! {
             biased;
-            frame=control.recv()=>frame,
-            frame=bulk.recv()=>frame,
-            ()=closer.cancelled()=>None,
+            frame = control.recv() => frame,
+            () = closer.cancelled() => None,
         };
         let Some(frame) = frame else {
             break;
@@ -43,38 +40,6 @@ pub(crate) async fn write_prioritized<W, T>(
             break;
         }
         written_frame(&frame);
-    }
-    let _ = writer.shutdown().await;
-}
-
-/// Writes each queued frame until the queue closes, the stream fails or
-/// `closer` fires, then shuts the write half down so the peer sees the end. A
-/// frame that cannot be encoded is skipped; senders check their frames first
-/// with [`fits`].
-pub(crate) async fn write_frames<W, T>(
-    mut writer: W,
-    mut frames: mpsc::UnboundedReceiver<T>,
-    closer: CancellationToken,
-) where
-    W: AsyncWrite + Unpin,
-    T: Serialize,
-{
-    loop {
-        // Frames already queued are written before a close takes effect.
-        let frame = tokio::select! {
-            biased;
-            frame = frames.recv() => frame,
-            () = closer.cancelled() => None,
-        };
-        let Some(frame) = frame else {
-            break;
-        };
-        let Ok(bytes) = encode(&frame) else {
-            continue;
-        };
-        if writer.write_all(&bytes).await.is_err() || writer.flush().await.is_err() {
-            break;
-        }
     }
     let _ = writer.shutdown().await;
 }

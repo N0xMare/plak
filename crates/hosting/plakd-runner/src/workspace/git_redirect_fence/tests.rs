@@ -369,16 +369,17 @@ fn jj_shim_immutability_and_secret_auto_track() {
     }
     let launch = plakous_test_support::vcs::jj_repo();
     let mint = |agent_id| {
-        crate::workspace::occupancy_vcs::SystemVcs
-            .mint_from(&crate::workspace::occupancy_vcs::MintRequest {
+        crate::workspace::occupancy_vcs::mint_worktree_from(
+            &crate::workspace::occupancy_vcs::MintRequest {
                 launch: launch.path(),
                 agent_id,
                 namespace: &crate::workspace::occupancy_vcs::digest_text("shim-immutability"),
                 parent_cwd: launch.path(),
                 mode: plakd_wire_types::topology::WorkspaceMode::Fork,
                 base: None,
-            })
-            .unwrap()
+            },
+        )
+        .unwrap()
     };
     let child = mint("protected");
     let sibling = mint("sibling");

@@ -109,7 +109,7 @@ fn spawn(role: &str, directory: &Path, lease: Duration) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "link_fault_child",
+            "link_faults::link_fault_child",
             "--nocapture",
             "--test-threads=1",
         ])

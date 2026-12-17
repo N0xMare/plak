@@ -298,11 +298,6 @@ impl RunnerService {
             .hosts_allowed
             .as_ref()
             .is_some_and(|allow| !allow(host))
-            || self
-                .inner
-                .home_local
-                .as_ref()
-                .is_some_and(|local| local != host)
         {
             return Err(Refusal::StaleOwner);
         }
@@ -482,7 +477,7 @@ impl RunnerService {
             verb.as_str(),
             payload,
             OperationContext::new(plakous_model::CancellationToken::new()),
-            self.inner.home_local.is_some(),
+            false,
         )
         .await;
         let answer = super::answer_frame(call.id.as_str().into(), answer);

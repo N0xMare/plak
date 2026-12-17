@@ -67,8 +67,6 @@ class MacSensitiveTests(unittest.TestCase):
                 "crates/core/tools/src/environment/backend/owned_child.rs",
                 "crates/core/tools/src/environment/backend/process/cleanup/reaper.rs",
                 "crates/plakous/src/packs/process/session.rs",
-                "crates/runtimes/runner/src/operator/pty/tests.rs",
-                "crates/runtimes/runner/tests/operator_terminal.rs",
             ]
             for path in supervision:
                 write(path, "#[cfg(unix)]\n")

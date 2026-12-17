@@ -2622,14 +2622,10 @@ async fn an_obsolete_v9_peer_can_only_inspect() {
         Err(ConnectError::VersionMismatch { runner }) if runner.protocol == 9
     ));
     let (stream, mut peer) = fake_runner(&old_hello).await;
-    let (client, _) = plakous_runner::RunnerClient::connect_home_local(
-        stream,
-        obsolete,
-        ClientWindows::default(),
-        None,
-    )
-    .await
-    .unwrap();
+    let (client, _) =
+        plakous_runner::RunnerClient::connect(stream, obsolete, ClientWindows::default())
+            .await
+            .unwrap();
     assert!(matches!(
         peer.next_host().await,
         HostFrame::Bind(Bind { inspect: true, .. })

@@ -31,7 +31,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 
-use crate::connection::{FrameStream, fits, write_prioritized};
+use crate::connection::{FrameStream, fits, write_frames};
 use crate::floors::OwnerFloors;
 use crate::state::{Admission, OpKey, Tables};
 use crate::streams::{
@@ -44,7 +44,6 @@ mod job_terminals;
 mod link_activity;
 #[cfg(test)]
 mod native_job_ack_tests;
-mod operator;
 mod owner_floors;
 pub(crate) mod qualification;
 #[cfg(test)]
@@ -68,7 +67,6 @@ pub struct RunnerService {
 
 struct Inner {
     retention: retention::State,
-    operator: Option<crate::operator::OperatorTerminalService>,
     environment: ExecutionEnvironment,
     changes_git_enabled: bool,
     workspaces: Option<Arc<WorkspaceFactory>>,
@@ -91,8 +89,6 @@ struct Inner {
     /// The host identity of this machine's own product home: an inspection
     /// under it is a local `plak runner ps` and sees every host's lines.
     local_host: Option<String>,
-    /// See [`RunnerOptions::home_local`].
-    home_local: Option<String>,
     /// Each host instance's current connection: a key's answer goes to the
     /// instance that last sent the key, so an answer that outlives its
     /// connection reaches that instance's reconnection.
@@ -192,8 +188,6 @@ pub struct RunnerOptions {
     /// The embedding build's Git CLI gate. Product callers pass the existing
     /// compile-time gate, never a client or environment value. Defaults closed.
     pub changes_git_enabled: bool,
-    /// Operator-only PTY workspace policy; absent means no operator capability.
-    pub operator_workspace: Option<Arc<crate::operator::OperatorWorkspace>>,
     /// Explicit lease clock; absent uses the platform's suspend-excluding clock.
     pub lease_clock: Option<Arc<RunnerLeaseClock>>,
     /// Stable physical-machine identity; unknown identities cannot be paired for placement.
@@ -228,13 +222,6 @@ pub struct RunnerOptions {
     /// secrets are read from; without it a service that names one is
     /// refused.
     pub secrets: Option<Arc<RunnerSecretResolver>>,
-    /// Set, a home-local runner of the home whose host identity it names
-    /// (spec 01 §8.4): it binds only that host, whatever [`Self::hosts`]
-    /// says, from a build of its protocol version whatever the build's
-    /// revision or flavor; it answers only the process-session verbs; and it
-    /// starts each process in the process context its host sends with the
-    /// start.
-    pub home_local: Option<String>,
 }
 
 impl RunnerService {
@@ -306,19 +293,7 @@ impl RunnerService {
         let tables = options
             .floors
             .map_or_else(Tables::default, Tables::with_floors);
-        let operator = options.operator_workspace.and_then(|workspace| {
-            crate::operator::OperatorTerminalService::new(
-                hello.instance.clone(),
-                workspace,
-                options.lease_clock.clone(),
-            )
-            .ok()
-        });
-        if operator.is_some() {
-            hello.capabilities.push(capabilities::OPERATOR_PTY.into());
-        }
-        // A home-local runner refuses every workspace verb.
-        if options.workspace_catalog.is_some() && options.home_local.is_none() {
+        if options.workspace_catalog.is_some() {
             hello
                 .capabilities
                 .push(capabilities::WORKSPACE_DIRECTORIES.into());
@@ -326,7 +301,6 @@ impl RunnerService {
         Ok(Self {
             inner: Arc::new(Inner {
                 retention: retention::State::default(),
-                operator,
                 environment,
                 changes_git_enabled: options.changes_git_enabled,
                 workspaces: options.workspaces,
@@ -343,7 +317,6 @@ impl RunnerService {
                 hosts_allowed: options.hosts,
                 probe_paths: options.probe_paths,
                 local_host: options.local_host,
-                home_local: options.home_local,
                 hosts: Mutex::default(),
                 leases: Mutex::default(),
                 foreground: foreground::Authority::default(),
@@ -374,16 +347,8 @@ impl RunnerService {
     where
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
-        self.serve_open_connection(stream).await;
-    }
-
-    async fn serve_open_connection<S>(&self, stream: S)
-    where
-        S: AsyncRead + AsyncWrite + Send + 'static,
-    {
         let (reader, writer) = tokio::io::split(stream);
         let (sender, frames) = mpsc::unbounded_channel();
-        let (terminal_sender, terminal_frames) = mpsc::channel(64);
         let calls = Arc::new(link_activity::Calls::default());
         let closer = calls.closer.clone();
         {
@@ -392,13 +357,9 @@ impl RunnerService {
             links.push(Arc::downgrade(&calls));
         }
         let written = Arc::clone(&calls);
-        tokio::spawn(write_prioritized(
-            writer,
-            frames,
-            terminal_frames,
-            closer.clone(),
-            move |frame| written.answered(frame),
-        ));
+        tokio::spawn(write_frames(writer, frames, closer.clone(), move |frame| {
+            written.answered(frame);
+        }));
         let mut reader = FrameStream::new(reader);
         let mut hello = self.hello().clone();
         if self.retention_context().is_some() {
@@ -463,7 +424,7 @@ impl RunnerService {
             closer.cancel();
             return;
         }
-        self.serve_bound_connection(&bind, &mut reader, sender, terminal_sender, closer, calls)
+        self.serve_bound_connection(&bind, &mut reader, sender, closer, calls)
             .await;
     }
 
@@ -472,40 +433,22 @@ impl RunnerService {
         bind: &Bind,
         reader: &mut FrameStream<R>,
         sender: mpsc::UnboundedSender<RunnerFrame>,
-        terminal_sender: mpsc::Sender<RunnerFrame>,
         closer: CancellationToken,
         calls: Arc<link_activity::Calls>,
     ) {
         let host = bind.host_id.as_str();
         let instance = bind.host_instance.as_str();
         let connection = self.enter(host, instance, &sender, &closer, Arc::clone(&calls));
-        let mut terminal_tick = tokio::time::interval(Duration::from_millis(64));
         let mut read_deadline = tokio::time::Instant::now() + self.inner.dead;
         loop {
-            let (reserve, operator_active) =
-                self.inner.operator.as_ref().map_or((1, false), |operator| {
-                    operator.link_activity(host, instance, connection)
-                });
-            let readable = terminal_sender.capacity() >= reserve;
             let active = || calls.active() || self.active_stream(connection);
             let frame = tokio::select! {
-                frame = reader.next::<HostFrame>(), if readable => frame,
-                () = tokio::time::sleep_until(read_deadline), if operator_active || active() => {
-                    let operator_active = self.inner.operator.as_ref().is_some_and(|operator| {
-                        operator.link_activity(host, instance, connection).1
-                    });
-                    if operator_active || active() { break; }
-                    continue;
-                }
-                room = terminal_sender.reserve_many(reserve), if !readable => {
-                    if room.is_err() { break; }
+                frame = reader.next::<HostFrame>() => frame,
+                () = tokio::time::sleep_until(read_deadline), if active() => {
+                    if active() { break; }
                     continue;
                 }
                 () = closer.cancelled() => break,
-                _ = terminal_tick.tick(), if self.inner.operator.is_some() => {
-                    self.operator_output(host, instance, connection, &terminal_sender);
-                    continue;
-                }
             };
             let frame = match frame {
                 None => break,
@@ -531,7 +474,7 @@ impl RunnerService {
                 HostFrame::CarryLines { request_id } => {
                     self.receive_carry_lines(bind, request_id, &sender);
                 }
-                _ => self.receive(host, instance, connection, frame, &sender, &terminal_sender),
+                _ => self.receive(host, instance, connection, frame, &sender),
             }
         }
         self.leave(host, instance, connection);
@@ -539,8 +482,7 @@ impl RunnerService {
     }
 
     /// A runner admits any build of its own protocol; the revision and
-    /// flavor are evidence, like the binary id (spec 01 §8.4). A home-local
-    /// runner never admits another home.
+    /// flavor are evidence, like the binary id (spec 01 §8.4).
     fn bind_refusal(&self, bind: &Bind) -> Option<Refusal> {
         let ours = &self.inner.hello.version;
         if bind.version.protocol != ours.protocol {
@@ -548,12 +490,7 @@ impl RunnerService {
                 runner: ours.clone(),
             });
         }
-        match &self.inner.home_local {
-            Some(home) if *home != bind.host_id => Some(Refusal::NotPaired {
-                host_id: bind.host_id.clone(),
-            }),
-            _ => None,
-        }
+        None
     }
 
     /// Makes a bound connection its host instance's current one, draining
@@ -611,9 +548,6 @@ impl RunnerService {
             }
         }
         self.end_services(host, connection);
-        if let Some(operator) = &self.inner.operator {
-            operator.disconnect(host, connection);
-        }
     }
 
     async fn serve_read_only<R: AsyncRead + Unpin>(
@@ -749,7 +683,7 @@ impl RunnerService {
                 RunnerVerb::JobsSnapshot.as_str(),
                 Value::Null,
                 OperationContext::new(CancellationToken::new()),
-                self.inner.home_local.is_some(),
+                false,
             )
             .await
             .unwrap_or(Value::Null);
@@ -780,14 +714,6 @@ impl RunnerService {
             return false;
         }
         self.inner.foreground.prune();
-        if self
-            .inner
-            .operator
-            .as_ref()
-            .is_some_and(crate::operator::OperatorTerminalService::has_live_terminals)
-        {
-            return false;
-        }
         let active_link = {
             let mut links = lock(&self.inner.links);
             links.retain(|link| link.strong_count() != 0);
@@ -849,13 +775,17 @@ impl RunnerService {
         connection: u64,
         frame: HostFrame,
         sender: &mpsc::UnboundedSender<RunnerFrame>,
-        terminal_sender: &mpsc::Sender<RunnerFrame>,
     ) {
         self.expire_leases(self.lease_now());
         match frame {
             HostFrame::Request(request) => {
                 if matches!(request.class, RequestClass::OperatorControl { .. }) {
-                    self.operator_request(host, instance, connection, request, sender);
+                    let _ = sender.send(refused(
+                        Some(request.request_id),
+                        crate::protocol::operator::OperatorRefusal::Unsupported {
+                            what: request.operation.verb,
+                        },
+                    ));
                 } else {
                     self.admit(host, instance, connection, request, sender);
                 }
@@ -935,21 +865,21 @@ impl RunnerService {
                 ));
             }
             HostFrame::Stream(frame) => {
-                if !self.operator_link_current(host, instance, connection) {
-                    return;
-                }
-                if let Some(operator) = &self.inner.operator
-                    && let Some(frames) =
-                        operator.receive(host, instance, connection, frame.clone())
-                {
-                    for frame in frames {
-                        let _ = terminal_sender.try_send(RunnerFrame::Stream(frame));
-                    }
-                } else {
-                    self.stream(host, frame);
-                }
+                self.stream(host, connection, frame);
             }
         }
+    }
+
+    fn serve_extension(&self, verb: RunnerVerb, payload: Value) -> ServeFuture {
+        let Some(extension) = &self.inner.extension else {
+            return Box::pin(std::future::ready(Err(ServeFailure::Unsupported)));
+        };
+        if let Some((workspace, busy)) = extension.quiet_workspace(verb, &payload)
+            && self.processes_running_under(&workspace)
+        {
+            return Box::pin(std::future::ready(Ok(busy)));
+        }
+        extension.serve(verb, payload)
     }
 
     fn admit(
@@ -970,11 +900,9 @@ impl RunnerService {
             ));
             return;
         };
-        // Home-local is process-only. Changes is operator-only and must never
-        // reserve a model/effect key or carry an owner.
-        if (self.inner.home_local.is_some() && verb.family() != RunnerVerbFamily::Sessions)
-            || (verb == RunnerVerb::WorkspaceChanges
-                && (request.class != RequestClass::BuildRead || request.owner.is_some()))
+        // Changes must never reserve a model/effect key or carry an owner.
+        if verb == RunnerVerb::WorkspaceChanges
+            && (request.class != RequestClass::BuildRead || request.owner.is_some())
         {
             let _ = sender.send(refused(
                 Some(id),
@@ -1119,7 +1047,7 @@ impl RunnerService {
                 verb.as_str(),
                 payload,
                 control,
-                self.inner.home_local.is_some(),
+                false,
             ),
             Err(failure) => Box::pin(std::future::ready(Err(failure))),
         }
@@ -1332,10 +1260,13 @@ impl RunnerService {
         serve_service_terminate(handle, payload)
     }
 
-    fn stream(&self, host: &str, frame: StreamFrame) {
+    fn stream(&self, host: &str, connection: u64, frame: StreamFrame) {
         let mut services = lock(&self.inner.services);
         let key = (host.to_owned(), frame.stream);
-        let Some(hosted) = services.get_mut(&key) else {
+        let Some(hosted) = services
+            .get_mut(&key)
+            .filter(|hosted| hosted.connection == connection)
+        else {
             return;
         };
         if !hosted.ends.receive(frame) {
@@ -1366,11 +1297,6 @@ impl RunnerService {
     pub(crate) async fn shutdown(&self) {
         self.inner.closing.store(true, Ordering::Release);
         self.stop_retention_maintenance();
-        // Terminal cleanup runs on its own workers alongside the joins below.
-        let cleanup_deadline = tokio::time::Instant::now() + crate::operator::CLEANUP_BOUND;
-        if let Some(operator) = &self.inner.operator {
-            operator.close_all();
-        }
         for (_, connection) in std::mem::take(&mut *lock(&self.inner.hosts)) {
             connection.closer.cancel();
         }
@@ -1395,13 +1321,6 @@ impl RunnerService {
             );
         }
         self.stop_owned().await;
-        if !self.join_operator_shutdown(cleanup_deadline).await {
-            use std::io::Write as _;
-            let _ = writeln!(
-                std::io::stderr(),
-                "operator terminal cleanup remains unknown after runner shutdown"
-            );
-        }
     }
 
     async fn stop_owned(&self) {

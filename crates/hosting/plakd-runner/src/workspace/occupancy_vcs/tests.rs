@@ -54,17 +54,16 @@ fn tree_prefix_collision_refuses_mint_without_changing_existing_artifacts() {
         mode: WorkspaceMode::Fork,
         base: None,
     };
-    let copy = SystemVcs.mint_from(&request).unwrap();
+    let copy = super::mint_worktree_from(&request).unwrap();
     assert_eq!(copy.branch.as_deref(), Some("plak/1234abcd/c1"));
     assert_eq!(copy.path.file_name().unwrap(), "1234abcd-c1");
     let before = git_text(repo.path(), &["for-each-ref"], "refs").unwrap();
-    let error = SystemVcs
-        .mint_from(&MintRequest {
-            namespace: &other,
-            agent_id: "c2",
-            ..request
-        })
-        .unwrap_err();
+    let error = super::mint_worktree_from(&MintRequest {
+        namespace: &other,
+        agent_id: "c2",
+        ..request
+    })
+    .unwrap_err();
     assert_eq!(error.kind, VcsErrorKind::MintUnavailable);
     assert!(error.detail.contains("tree prefix collision"), "{error:?}");
     assert!(!repo.path().join(".plak/worktrees/1234abcd-c2").exists());
@@ -93,21 +92,18 @@ fn no_op_adoption_pin_failure_is_unavailable() {
 fn assert_adoption_pin_failure(already_present: bool) {
     let repo = git_repo();
     let namespace = digest_text("failed-adoption-pins");
-    let copy = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let copy = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            namespace: &namespace,
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-        })
-        .unwrap();
+        namespace: &namespace,
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+    })
+    .unwrap();
     std::fs::write(copy.path.join("work"), "retained landing").unwrap();
-    let candidate = SystemVcs
-        .seal(&copy.path, &namespace, "candidate", &copy.base.commit)
-        .unwrap();
+    let candidate = seal_candidate(&copy.path, &namespace, "candidate", &copy.base.commit).unwrap();
     if already_present {
         std::fs::write(repo.path().join("work"), "retained landing").unwrap();
     }
@@ -119,25 +115,24 @@ fn assert_adoption_pin_failure(already_present: bool) {
             .status
             .success()
     );
-    let failure = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &copy.path,
-            source_agent_id: Some("c1"),
-            base_commit: &copy.base.commit,
-            base_change_id: None,
-            candidate: &candidate,
-            expected_target: None,
-            namespace: &namespace,
-            candidate_id: "candidate",
-        })
-        .unwrap_err();
+    let failure = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &copy.path,
+        source_agent_id: Some("c1"),
+        base_commit: &copy.base.commit,
+        base_change_id: None,
+        candidate: &candidate,
+        expected_target: None,
+        namespace: &namespace,
+        candidate_id: "candidate",
+    })
+    .unwrap_err();
     assert!(
         matches!(
             (&failure, already_present),
@@ -171,31 +166,24 @@ fn assert_adoption_pin_failure(already_present: bool) {
 fn seal_pins_candidate_and_base_atomically() {
     let repo = git_repo();
     let namespace = digest_text("pin-transaction");
-    let copy = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let copy = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            namespace: &namespace,
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-        })
-        .unwrap();
+        namespace: &namespace,
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+    })
+    .unwrap();
     std::fs::write(copy.path.join("work"), "candidate bytes").unwrap();
     let before = git_text(repo.path(), &["for-each-ref", "refs/plak/"], "refs").unwrap();
-    assert!(
-        SystemVcs
-            .seal(&copy.path, &namespace, "candidate", "not-an-object")
-            .is_err()
-    );
+    assert!(seal_candidate(&copy.path, &namespace, "candidate", "not-an-object").is_err());
     assert_eq!(
         git_text(repo.path(), &["for-each-ref", "refs/plak/"], "refs").unwrap(),
         before
     );
-    let sealed = SystemVcs
-        .seal(&copy.path, &namespace, "candidate", &copy.base.commit)
-        .unwrap();
+    let sealed = seal_candidate(&copy.path, &namespace, "candidate", &copy.base.commit).unwrap();
     let refs = candidate_refs(&namespace, "candidate");
     assert_eq!(
         git_text(repo.path(), &["rev-parse", &refs[0]], "candidate")
@@ -226,42 +214,38 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
     let repo = git_repo();
     let namespace = digest_text("retained-provenance");
     let mint = |agent, base| {
-        SystemVcs
-            .mint_from(&MintRequest {
-                launch: repo.path(),
-                agent_id: agent,
+        super::mint_worktree_from(&MintRequest {
+            launch: repo.path(),
+            agent_id: agent,
 
-                namespace: &namespace,
-                parent_cwd: repo.path(),
-                mode: WorkspaceMode::Fork,
-                base,
-            })
-            .unwrap()
+            namespace: &namespace,
+            parent_cwd: repo.path(),
+            mode: WorkspaceMode::Fork,
+            base,
+        })
+        .unwrap()
     };
     let first = mint("c1", None);
     std::fs::write(first.path.join("first"), "first work").unwrap();
-    let candidate = SystemVcs
-        .seal(&first.path, &namespace, "first", &first.base.commit)
-        .unwrap();
-    let landing = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &first.path,
-            source_agent_id: fixture_source(&first.path),
-            base_commit: &first.base.commit,
-            base_change_id: None,
-            candidate: &candidate,
-            expected_target: None,
-            namespace: &namespace,
-            candidate_id: "first",
-        })
-        .unwrap();
+    let candidate = seal_candidate(&first.path, &namespace, "first", &first.base.commit).unwrap();
+    let landing = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &first.path,
+        source_agent_id: fixture_source(&first.path),
+        base_commit: &first.base.commit,
+        base_change_id: None,
+        candidate: &candidate,
+        expected_target: None,
+        namespace: &namespace,
+        candidate_id: "first",
+    })
+    .unwrap();
     let refs = candidate_refs(&namespace, "first");
     assert_eq!(
         git_text(
@@ -294,33 +278,31 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
         .trim(),
         landing.target_before
     );
-    let repeated = SystemVcs
-        .seal(
-            &first.path,
-            &namespace,
-            "already-present",
-            &first.base.commit,
-        )
-        .unwrap();
-    let no_op = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &first.path,
-            source_agent_id: Some("c1"),
-            base_commit: &first.base.commit,
-            base_change_id: None,
-            candidate: &repeated,
-            expected_target: None,
-            namespace: &namespace,
-            candidate_id: "already-present",
-        })
-        .unwrap();
+    let repeated = seal_candidate(
+        &first.path,
+        &namespace,
+        "already-present",
+        &first.base.commit,
+    )
+    .unwrap();
+    let no_op = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &first.path,
+        source_agent_id: Some("c1"),
+        base_commit: &first.base.commit,
+        base_change_id: None,
+        candidate: &repeated,
+        expected_target: None,
+        namespace: &namespace,
+        candidate_id: "already-present",
+    })
+    .unwrap();
     assert_eq!(no_op.files_changed, 0);
     assert_eq!(
         git_text(
@@ -342,9 +324,7 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
         .trim(),
         repeated.commit
     );
-    SystemVcs
-        .unmint(repo.path(), &first.path, &namespace)
-        .unwrap();
+    unmint_copy(repo.path(), &first.path, &namespace).unwrap();
     assert!(
         git_run(repo.path(), &["gc", "--prune=now"])
             .unwrap()
@@ -363,7 +343,7 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
     // the old record is collected and all four refs dropped, adoption still
     // has its exact base, even after immediate collection.
     let second = mint("c2", Some(&candidate));
-    SystemVcs.unpin(repo.path(), &namespace, "first").unwrap();
+    unpin_candidate(repo.path(), &namespace, "first").unwrap();
     for reference in &refs {
         assert!(
             !git_run(repo.path(), &["show-ref", "--verify", "--quiet", reference])
@@ -379,28 +359,25 @@ fn adopted_candidate_and_provenance_survive_copy_prune_and_gc_prune_now() {
             .success()
     );
     std::fs::write(second.path.join("second"), "second work").unwrap();
-    let next = SystemVcs
-        .seal(&second.path, &namespace, "second", &second.base.commit)
-        .unwrap();
-    SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &second.path,
-            source_agent_id: fixture_source(&second.path),
-            base_commit: &second.base.commit,
-            base_change_id: None,
-            candidate: &next,
-            expected_target: None,
-            namespace: &namespace,
-            candidate_id: "second",
-        })
-        .unwrap();
+    let next = seal_candidate(&second.path, &namespace, "second", &second.base.commit).unwrap();
+    adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &second.path,
+        source_agent_id: fixture_source(&second.path),
+        base_commit: &second.base.commit,
+        base_change_id: None,
+        candidate: &next,
+        expected_target: None,
+        namespace: &namespace,
+        candidate_id: "second",
+    })
+    .unwrap();
     assert_eq!(
         std::fs::read_to_string(repo.path().join("first")).unwrap(),
         "first work"
@@ -575,17 +552,16 @@ fn a_stale_plak_branch_does_not_block_a_fork_mint() {
             .unwrap()
             .success()
     );
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     assert_eq!(
         minted.branch,
         Some(copy_names(&digest_text("fixture")[..8], "c1").branch)
@@ -602,38 +578,32 @@ fn stale_tree_cleanup_cannot_remove_another_trees_reused_child_id() {
     let repo = git_repo();
     let first_namespace = digest_text("tree-first");
     let second_namespace = digest_text("tree-second");
-    let first = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let first = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &first_namespace,
-        })
-        .unwrap();
-    SystemVcs
-        .unmint(repo.path(), &first.path, &first_namespace)
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &first_namespace,
+    })
+    .unwrap();
+    unmint_copy(repo.path(), &first.path, &first_namespace).unwrap();
 
-    let second = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let second = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &second_namespace,
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &second_namespace,
+    })
+    .unwrap();
     assert_ne!(first.path, second.path);
     // A stale repeat of the first tree's cleanup finds its copy already
     // gone and succeeds without touching the second tree's copy.
-    SystemVcs
-        .unmint(repo.path(), &first.path, &first_namespace)
-        .unwrap();
+    unmint_copy(repo.path(), &first.path, &first_namespace).unwrap();
     assert!(second.path.join("SEED.txt").is_file());
     let branch = second.branch.as_deref().unwrap();
     assert!(
@@ -734,14 +704,13 @@ fn a_standalone_jj_repo_in_a_minted_copy_is_refused_by_name() {
         "{}",
         error.detail
     );
-    let error = SystemVcs
-        .seal(
-            &copy.path,
-            &fixture_namespace("c1"),
-            "candidate",
-            &base.commit,
-        )
-        .unwrap_err();
+    let error = seal_candidate(
+        &copy.path,
+        &fixture_namespace("c1"),
+        "candidate",
+        &base.commit,
+    )
+    .unwrap_err();
     assert_eq!(error.kind, VcsErrorKind::MintUnavailable);
     assert!(
         error.detail.contains("not a workspace of the launch repo") && error.detail.contains("c1"),
@@ -768,17 +737,16 @@ fn jj_candidate_resolution_uses_immutable_commit_identity() {
 fn git_untouched_fork_over_dirty_parent_reports_zero_zero() {
     let repo = git_repo();
     std::fs::write(repo.path().join("DIRT.txt"), "dirt\n").unwrap();
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     assert_eq!(
         ahead_behind(&minted.path, repo.path(), Some(&minted.base.commit)),
         Some((0, 0))
@@ -788,46 +756,43 @@ fn git_untouched_fork_over_dirty_parent_reports_zero_zero() {
 #[test]
 fn adopted_child_with_uncommitted_work_reports_zero_ahead() {
     let repo = git_repo();
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(minted.path.join("ADOPTED.txt"), "adopted\n").unwrap();
     std::fs::write(minted.path.join("SEED.txt"), "edited seed\n").unwrap();
-    let candidate = SystemVcs
-        .seal(
-            &minted.path,
-            &digest_text("fixture"),
-            "cand-1",
-            &minted.base.commit,
-        )
-        .unwrap();
-    SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &minted.path,
-            source_agent_id: fixture_source(&minted.path),
-            base_commit: &minted.base.commit,
-            base_change_id: None,
-            candidate: &candidate,
-            expected_target: None,
-            namespace: &digest_text("fixture"),
-            candidate_id: "cand-1",
-        })
-        .unwrap();
+    let candidate = seal_candidate(
+        &minted.path,
+        &digest_text("fixture"),
+        "cand-1",
+        &minted.base.commit,
+    )
+    .unwrap();
+    adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &minted.path,
+        source_agent_id: fixture_source(&minted.path),
+        base_commit: &minted.base.commit,
+        base_change_id: None,
+        candidate: &candidate,
+        expected_target: None,
+        namespace: &digest_text("fixture"),
+        candidate_id: "cand-1",
+    })
+    .unwrap();
     let base = candidate.commit.as_str();
     let status = git_in(&minted.path, &["status", "--porcelain"]);
     assert!(String::from_utf8_lossy(&status.stdout).contains("SEED.txt"));
@@ -860,17 +825,16 @@ fn adopted_child_with_uncommitted_work_reports_zero_ahead() {
 #[test]
 fn child_uncommitted_edit_counts_one_ahead() {
     let repo = git_repo();
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(minted.path.join("AHEAD.txt"), "ahead\n").unwrap();
     assert_eq!(
         ahead_behind(&minted.path, repo.path(), Some(&minted.base.commit)),
@@ -882,17 +846,16 @@ fn child_uncommitted_edit_counts_one_ahead() {
 fn parent_commit_of_mint_dirt_adds_no_behind() {
     let repo = git_repo();
     std::fs::write(repo.path().join("DIRT.txt"), "dirt\n").unwrap();
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     git_in(repo.path(), &["add", "DIRT.txt"]);
     git_in(repo.path(), &["commit", "-q", "-m", "mint dirt"]);
     assert_eq!(
@@ -910,17 +873,16 @@ fn parent_commit_of_mint_dirt_adds_no_behind() {
 fn parent_commit_plus_mint_dirt_counts_one_behind() {
     let repo = git_repo();
     std::fs::write(repo.path().join("a"), "mint dirt\n").unwrap();
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(repo.path().join("y"), "committed later\n").unwrap();
     git_in(repo.path(), &["add", "y"]);
     git_in(repo.path(), &["commit", "-qm", "new file"]);
@@ -933,17 +895,16 @@ fn parent_commit_plus_mint_dirt_counts_one_behind() {
 #[test]
 fn secret_only_changes_count_nothing() {
     let repo = git_repo();
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(minted.path.join(".env"), "CHILD=1\n").unwrap();
     std::fs::write(repo.path().join(".env"), "PARENT=1\n").unwrap();
     assert_eq!(
@@ -981,22 +942,19 @@ fn git_worktree_copy_unmints_through_git_after_colocation() {
         return;
     }
     let repo = git_repo();
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("t-c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("t-c1"),
+    })
+    .unwrap();
     colocate_jj(repo.path());
     assert_eq!(detect_vcs(repo.path()).unwrap(), SessionVcs::Jj);
-    SystemVcs
-        .unmint(repo.path(), &minted.path, &digest_text("fixture"))
-        .unwrap();
+    unmint_copy(repo.path(), &minted.path, &digest_text("fixture")).unwrap();
     assert!(!minted.path.exists());
     assert!(
         !git_run(
@@ -1020,17 +978,16 @@ fn git_fork_seals_after_launch_colocation() {
         return;
     }
     let repo = git_repo();
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(minted.path.join("H.txt"), "child\n").unwrap();
     colocate_jj(repo.path());
     std::fs::create_dir(minted.path.join(".jj")).unwrap();
@@ -1042,9 +999,7 @@ fn git_fork_seals_after_launch_colocation() {
         refused.detail
     );
     let namespace = digest_text("fixture");
-    let sealed = SystemVcs
-        .seal(&minted.path, &namespace, "cand-1", &minted.base.commit)
-        .unwrap();
+    let sealed = seal_candidate(&minted.path, &namespace, "cand-1", &minted.base.commit).unwrap();
     let reference = candidate_ref(&namespace, "cand-1");
     assert!(
         git_run(
@@ -1056,25 +1011,24 @@ fn git_fork_seals_after_launch_colocation() {
         .success(),
         "seal did not pin {reference}"
     );
-    let refused = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &minted.path,
-            source_agent_id: fixture_source(&minted.path),
-            base_commit: &minted.base.commit,
-            base_change_id: None,
-            candidate: &sealed,
-            expected_target: None,
-            namespace: &digest_text("fixture"),
-            candidate_id: "cand-1",
-        })
-        .unwrap_err();
+    let refused = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &minted.path,
+        source_agent_id: fixture_source(&minted.path),
+        base_commit: &minted.base.commit,
+        base_change_id: None,
+        candidate: &sealed,
+        expected_target: None,
+        namespace: &digest_text("fixture"),
+        candidate_id: "cand-1",
+    })
+    .unwrap_err();
     assert!(
         matches!(refused, AdoptFailure::Unavailable(ref reason) if reason.contains("git candidate into a jj target")),
         "{refused:?}"
@@ -1090,27 +1044,24 @@ fn colocated_launch_keeps_all_copy_queries_and_maintenance_on_git() {
     std::fs::write(repo.path().join(".gitignore"), "target/\n").unwrap();
     git_in(repo.path(), &["add", ".gitignore"]);
     git_in(repo.path(), &["commit", "-qm", "ignore build cache"]);
-    let copy = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let copy = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(copy.path.join("WIP.txt"), "work\n").unwrap();
     colocate_jj(repo.path());
     let namespace = digest_text("colocation");
-    let sealed = SystemVcs
-        .seal(&copy.path, &namespace, "candidate", &copy.base.commit)
-        .unwrap();
-    assert!(SystemVcs.dirty(&copy.path));
-    assert_eq!(SystemVcs.label(&copy.path), copy.branch);
+    let sealed = seal_candidate(&copy.path, &namespace, "candidate", &copy.base.commit).unwrap();
+    assert!(copy_is_dirty(&copy.path));
+    assert_eq!(workspace_label(&copy.path), copy.branch);
     assert_eq!(
-        SystemVcs.ahead_behind(&copy.path, repo.path(), Some(&copy.base.commit)),
+        ahead_behind(&copy.path, repo.path(), Some(&copy.base.commit)),
         Some((1, 0))
     );
     assert!(maintenance::dirty(&copy.path).unwrap());
@@ -1126,31 +1077,28 @@ fn colocated_launch_keeps_all_copy_queries_and_maintenance_on_git() {
         "{}",
         refused.detail
     );
-    let refused = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &copy.path,
-            source_agent_id: fixture_source(&copy.path),
-            base_commit: &copy.base.commit,
-            base_change_id: None,
-            candidate: &sealed,
-            expected_target: None,
-            namespace: &digest_text("fixture"),
-            candidate_id: "cand-1",
-        })
-        .unwrap_err();
+    let refused = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &copy.path,
+        source_agent_id: fixture_source(&copy.path),
+        base_commit: &copy.base.commit,
+        base_change_id: None,
+        candidate: &sealed,
+        expected_target: None,
+        namespace: &digest_text("fixture"),
+        candidate_id: "cand-1",
+    })
+    .unwrap_err();
     assert!(
         matches!(refused, AdoptFailure::Unavailable(reason) if reason.contains("git candidate into a jj target: not yet supported"))
     );
-    SystemVcs
-        .unpin(&copy.path, &namespace, "candidate")
-        .unwrap();
+    unpin_candidate(&copy.path, &namespace, "candidate").unwrap();
     assert!(
         !git_run(
             repo.path(),
@@ -1173,47 +1121,44 @@ fn jj_adoption_reports_bounded_files_with_the_exact_full_count() {
         return;
     }
     let repo = jj_repo();
-    let copy = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let copy = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     for i in 0..70 {
         std::fs::write(copy.path.join(format!("WORK-{i:02}.txt")), "work\n").unwrap();
     }
-    let sealed = SystemVcs
-        .seal(
-            &copy.path,
-            &digest_text("jj-receipt"),
-            "candidate",
-            &copy.base.commit,
-        )
-        .unwrap();
-    let landing = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &copy.path,
-            source_agent_id: fixture_source(&copy.path),
-            base_commit: &copy.base.commit,
-            base_change_id: copy.base.change_id.as_deref(),
-            candidate: &sealed,
-            expected_target: None,
-            namespace: &digest_text("fixture"),
-            candidate_id: "cand-1",
-        })
-        .unwrap();
+    let sealed = seal_candidate(
+        &copy.path,
+        &digest_text("jj-receipt"),
+        "candidate",
+        &copy.base.commit,
+    )
+    .unwrap();
+    let landing = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &copy.path,
+        source_agent_id: fixture_source(&copy.path),
+        base_commit: &copy.base.commit,
+        base_change_id: copy.base.change_id.as_deref(),
+        candidate: &sealed,
+        expected_target: None,
+        namespace: &digest_text("fixture"),
+        candidate_id: "cand-1",
+    })
+    .unwrap();
     assert_eq!(landing.files_changed, 70);
     assert_eq!(
         landing.receipt_files(),
@@ -1271,16 +1216,12 @@ fn assert_failed_snapshot_ref_is_create_only(repo: &tempfile::TempDir) {
     let namespace = digest_text("create-only-failure");
     let id = "failed-worker-a1";
     std::fs::write(repo.path().join("SEED.txt"), "first failure\n").unwrap();
-    let first = SystemVcs.seal(repo.path(), &namespace, id, "HEAD").unwrap();
-    let repeated = SystemVcs
-        .seal(repo.path(), &namespace, id, "HEAD")
-        .unwrap_err();
+    let first = seal_candidate(repo.path(), &namespace, id, "HEAD").unwrap();
+    let repeated = seal_candidate(repo.path(), &namespace, id, "HEAD").unwrap_err();
     let reference = candidate_ref(&namespace, id);
     assert!(repeated.detail.contains(&reference), "{repeated:?}");
     std::fs::write(repo.path().join("SEED.txt"), "later work\n").unwrap();
-    let error = SystemVcs
-        .seal(repo.path(), &namespace, id, "HEAD")
-        .unwrap_err();
+    let error = seal_candidate(repo.path(), &namespace, id, "HEAD").unwrap_err();
     assert!(error.detail.contains(&reference), "{error:?}");
     assert_eq!(
         git_text(repo.path(), &["rev-parse", &reference], "ref").unwrap(),
@@ -1307,16 +1248,12 @@ fn failed_attempt_jj_snapshot_ref_is_create_only() {
     let id = "failed-worker-a1";
     let base = jj_snapshot(repo.path()).unwrap().commit;
     std::fs::write(repo.path().join("SEED.txt"), "first failure\n").unwrap();
-    let first = SystemVcs.seal(repo.path(), &namespace, id, &base).unwrap();
-    let repeated = SystemVcs
-        .seal(repo.path(), &namespace, id, &base)
-        .unwrap_err();
+    let first = seal_candidate(repo.path(), &namespace, id, &base).unwrap();
+    let repeated = seal_candidate(repo.path(), &namespace, id, &base).unwrap_err();
     let reference = candidate_ref(&namespace, id);
     assert!(repeated.detail.contains(&reference), "{repeated:?}");
     std::fs::write(repo.path().join("SEED.txt"), "later work\n").unwrap();
-    let error = SystemVcs
-        .seal(repo.path(), &namespace, id, &base)
-        .unwrap_err();
+    let error = seal_candidate(repo.path(), &namespace, id, &base).unwrap_err();
     assert!(error.detail.contains(&reference), "{error:?}");
     let output = Command::new("git")
         .arg("--git-dir=.jj/repo/store/git")
@@ -1343,9 +1280,7 @@ fn failed_attempt_snapshot_pins_dirty_files_without_moving_branch() {
     std::fs::write(repo.path().join(".env"), "SANITIZED_FIXTURE=1\n").unwrap();
     let index = std::fs::read(repo.path().join(".git/index")).unwrap();
     let namespace = digest_text("failure-test");
-    let snap = SystemVcs
-        .seal(repo.path(), &namespace, "failed-worker-a1", "HEAD")
-        .unwrap();
+    let snap = seal_candidate(repo.path(), &namespace, "failed-worker-a1", "HEAD").unwrap();
     let reference = candidate_ref(&namespace, "failed-worker-a1");
     let files = git_text(
         repo.path(),
@@ -1485,17 +1420,16 @@ fn binary_and_modify_delete_conflicts_name_their_kinds() {
     git_in(repo.path(), &["add", "."]);
     git_in(repo.path(), &["commit", "-q", "-m", "files"]);
 
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(repo.path().join("src/a.rs"), "parent\n").unwrap();
     std::fs::write(repo.path().join("img.png"), b"BBB\0").unwrap();
     std::fs::write(repo.path().join("gone.txt"), "parent\n").unwrap();
@@ -1503,33 +1437,31 @@ fn binary_and_modify_delete_conflicts_name_their_kinds() {
     std::fs::write(minted.path.join("img.png"), b"CCC\0").unwrap();
     std::fs::remove_file(minted.path.join("gone.txt")).unwrap();
 
-    let candidate = SystemVcs
-        .seal(
-            &minted.path,
-            &digest_text("fixture"),
-            "cand-1",
-            &minted.base.commit,
-        )
-        .unwrap();
-    let failure = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &minted.path,
-            source_agent_id: fixture_source(&minted.path),
-            base_commit: &minted.base.commit,
-            base_change_id: None,
-            candidate: &candidate,
-            expected_target: None,
-            namespace: &digest_text("fixture"),
-            candidate_id: "cand-1",
-        })
-        .unwrap_err();
+    let candidate = seal_candidate(
+        &minted.path,
+        &digest_text("fixture"),
+        "cand-1",
+        &minted.base.commit,
+    )
+    .unwrap();
+    let failure = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &minted.path,
+        source_agent_id: fixture_source(&minted.path),
+        base_commit: &minted.base.commit,
+        base_change_id: None,
+        candidate: &candidate,
+        expected_target: None,
+        namespace: &digest_text("fixture"),
+        candidate_id: "cand-1",
+    })
+    .unwrap_err();
     let AdoptFailure::Conflict { paths, .. } = failure else {
         panic!("expected a conflict, got {failure:?}");
     };
@@ -1719,48 +1651,43 @@ fn repository_hooks_never_run_in_plak_git_steps() {
     );
     git_in(repo.path(), &["config", "core.fsmonitor", &monitor]);
 
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(minted.path.join("SEED.txt"), "child\n").unwrap();
-    let candidate = SystemVcs
-        .seal(
-            &minted.path,
-            &digest_text("fixture"),
-            "cand-1",
-            &minted.base.commit,
-        )
-        .unwrap();
-    SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &minted.path,
-            source_agent_id: fixture_source(&minted.path),
-            base_commit: &minted.base.commit,
-            base_change_id: None,
-            candidate: &candidate,
-            expected_target: None,
-            namespace: &digest_text("fixture"),
-            candidate_id: "cand-1",
-        })
-        .unwrap();
-    SystemVcs
-        .unmint(repo.path(), &minted.path, &digest_text("fixture"))
-        .unwrap();
+    let candidate = seal_candidate(
+        &minted.path,
+        &digest_text("fixture"),
+        "cand-1",
+        &minted.base.commit,
+    )
+    .unwrap();
+    adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &minted.path,
+        source_agent_id: fixture_source(&minted.path),
+        base_commit: &minted.base.commit,
+        base_change_id: None,
+        candidate: &candidate,
+        expected_target: None,
+        namespace: &digest_text("fixture"),
+        candidate_id: "cand-1",
+    })
+    .unwrap();
+    unmint_copy(repo.path(), &minted.path, &digest_text("fixture")).unwrap();
     assert_eq!(
         std::fs::read_to_string(repo.path().join("SEED.txt")).unwrap(),
         "child\n"
@@ -1784,46 +1711,43 @@ fn adopt_ignores_external_diff_and_textconv() {
     git_in(repo.path(), &["add", ".gitattributes"]);
     git_in(repo.path(), &["commit", "-q", "-m", "attributes"]);
 
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(minted.path.join("SEED.txt"), "seed\nchild line\n").unwrap();
     std::fs::write(minted.path.join("NEW.txt"), "new\n").unwrap();
-    let candidate = SystemVcs
-        .seal(
-            &minted.path,
-            &digest_text("fixture"),
-            "cand-1",
-            &minted.base.commit,
-        )
-        .unwrap();
-    let landing = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &minted.path,
-            source_agent_id: fixture_source(&minted.path),
-            base_commit: &minted.base.commit,
-            base_change_id: None,
-            candidate: &candidate,
-            expected_target: None,
-            namespace: &digest_text("fixture"),
-            candidate_id: "cand-1",
-        })
-        .unwrap();
+    let candidate = seal_candidate(
+        &minted.path,
+        &digest_text("fixture"),
+        "cand-1",
+        &minted.base.commit,
+    )
+    .unwrap();
+    let landing = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &minted.path,
+        source_agent_id: fixture_source(&minted.path),
+        base_commit: &minted.base.commit,
+        base_change_id: None,
+        candidate: &candidate,
+        expected_target: None,
+        namespace: &digest_text("fixture"),
+        candidate_id: "cand-1",
+    })
+    .unwrap();
     assert_eq!(landing.files_changed, 2);
     assert_eq!(
         std::fs::read_to_string(repo.path().join("SEED.txt")).unwrap(),
@@ -1855,17 +1779,16 @@ fn adopt_receipt_lists_changed_files_with_status_and_bounds_at_64() {
     git_in(repo.path(), &["add", "."]);
     git_in(repo.path(), &["commit", "-q", "-m", "base files"]);
 
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     std::fs::write(minted.path.join("0-keep.txt"), "keep\nchanged\n").unwrap();
     std::fs::remove_file(minted.path.join("1-gone.txt")).unwrap();
     std::fs::rename(minted.path.join("2-old.txt"), minted.path.join("2-new.txt")).unwrap();
@@ -1880,33 +1803,31 @@ fn adopt_receipt_lists_changed_files_with_status_and_bounds_at_64() {
         .unwrap();
     }
 
-    let candidate = SystemVcs
-        .seal(
-            &minted.path,
-            &digest_text("fixture"),
-            "cand-1",
-            &minted.base.commit,
-        )
-        .unwrap();
-    let landing = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &minted.path,
-            source_agent_id: fixture_source(&minted.path),
-            base_commit: &minted.base.commit,
-            base_change_id: None,
-            candidate: &candidate,
-            expected_target: None,
-            namespace: &digest_text("fixture"),
-            candidate_id: "cand-1",
-        })
-        .unwrap();
+    let candidate = seal_candidate(
+        &minted.path,
+        &digest_text("fixture"),
+        "cand-1",
+        &minted.base.commit,
+    )
+    .unwrap();
+    let landing = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &minted.path,
+        source_agent_id: fixture_source(&minted.path),
+        base_commit: &minted.base.commit,
+        base_change_id: None,
+        candidate: &candidate,
+        expected_target: None,
+        namespace: &digest_text("fixture"),
+        candidate_id: "cand-1",
+    })
+    .unwrap();
     let (files, truncated) = landing.receipt_files();
     assert_eq!(landing.files_changed, 75, "{files:?}");
     assert!(truncated);
@@ -1944,46 +1865,43 @@ fn adopt_receipt_uses_lossy_names_without_losing_non_utf8_files() {
     use std::os::unix::ffi::OsStrExt as _;
 
     let repo = git_repo();
-    let minted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let minted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("c1"),
+    })
+    .unwrap();
     let name = std::ffi::OsStr::from_bytes(b"non-utf8-\xff.txt");
     std::fs::write(minted.path.join(name), "work\n").unwrap();
-    let candidate = SystemVcs
-        .seal(
-            &minted.path,
-            &digest_text("fixture"),
-            "cand-1",
-            &minted.base.commit,
-        )
-        .unwrap();
-    let landing = SystemVcs
-        .adopt(&AdoptRequest {
-            resolution_refusal: None,
-            revert: None,
-            accept_conflicts: false,
-            conflict_pin: None,
-            resolver_paths: &[],
-            resolved_source: None,
-            target_path: repo.path(),
-            child_path: &minted.path,
-            source_agent_id: fixture_source(&minted.path),
-            base_commit: &minted.base.commit,
-            base_change_id: None,
-            candidate: &candidate,
-            expected_target: None,
-            namespace: &digest_text("fixture"),
-            candidate_id: "cand-1",
-        })
-        .unwrap();
+    let candidate = seal_candidate(
+        &minted.path,
+        &digest_text("fixture"),
+        "cand-1",
+        &minted.base.commit,
+    )
+    .unwrap();
+    let landing = adopt_candidate(&AdoptRequest {
+        resolution_refusal: None,
+        revert: None,
+        accept_conflicts: false,
+        conflict_pin: None,
+        resolver_paths: &[],
+        resolved_source: None,
+        target_path: repo.path(),
+        child_path: &minted.path,
+        source_agent_id: fixture_source(&minted.path),
+        base_commit: &minted.base.commit,
+        base_change_id: None,
+        candidate: &candidate,
+        expected_target: None,
+        namespace: &digest_text("fixture"),
+        candidate_id: "cand-1",
+    })
+    .unwrap();
     assert_eq!(
         landing.receipt_files(),
         (vec!["A non-utf8-\u{fffd}.txt".into()], false)
@@ -1998,17 +1916,16 @@ fn adopt_receipt_uses_lossy_names_without_losing_non_utf8_files() {
 #[test]
 fn unmint_of_an_already_removed_copy_drops_only_its_branch() {
     let repo = git_repo();
-    let copy = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let copy = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("t-c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("t-c1"),
+    })
+    .unwrap();
     let removed = git_in(
         repo.path(),
         &[
@@ -2036,28 +1953,21 @@ fn unmint_of_an_already_removed_copy_drops_only_its_branch() {
     };
     assert!(branch(repo.path()), "the branch outlives a by-hand removal");
 
-    SystemVcs
-        .unmint(repo.path(), &copy.path, &digest_text("fixture"))
-        .unwrap();
+    unmint_copy(repo.path(), &copy.path, &digest_text("fixture")).unwrap();
     assert!(!branch(repo.path()), "unmint dropped the leftover branch");
-    SystemVcs
-        .unmint(repo.path(), &copy.path, &digest_text("fixture"))
-        .unwrap();
+    unmint_copy(repo.path(), &copy.path, &digest_text("fixture")).unwrap();
 
-    let live = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c2",
+    let live = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c2",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("t-c2"),
-        })
-        .unwrap();
-    SystemVcs
-        .unmint(repo.path(), &live.path, &digest_text("fixture"))
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("t-c2"),
+    })
+    .unwrap();
+    unmint_copy(repo.path(), &live.path, &digest_text("fixture")).unwrap();
     assert!(!live.path.exists());
     let listed = String::from_utf8(git_in(repo.path(), &["worktree", "list"]).stdout).unwrap();
     assert!(!listed.contains(live.path.to_str().unwrap()), "{listed}");
@@ -2070,29 +1980,27 @@ fn unmint_of_an_already_removed_copy_drops_only_its_branch() {
 #[test]
 fn the_next_mint_reclaims_an_orphaned_copy() {
     let repo = git_repo();
-    let orphan = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let orphan = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("t-c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("t-c1"),
+    })
+    .unwrap();
     std::fs::write(orphan.path.join("STALE.txt"), "never recorded\n").unwrap();
-    let reminted = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let reminted = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Snapshot,
-            base: None,
-            namespace: &fixture_namespace("t-c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Snapshot,
+        base: None,
+        namespace: &fixture_namespace("t-c1"),
+    })
+    .unwrap();
     assert_eq!(reminted.path, orphan.path);
     assert!(!reminted.path.join("STALE.txt").exists());
     assert!(
@@ -2118,21 +2026,18 @@ fn the_next_mint_reclaims_an_orphaned_copy() {
     );
 
     // A directory with no registration at all.
-    SystemVcs
-        .unmint(repo.path(), &reminted.path, &digest_text("fixture"))
-        .unwrap();
+    unmint_copy(repo.path(), &reminted.path, &digest_text("fixture")).unwrap();
     std::fs::create_dir_all(reminted.path.join("partial")).unwrap();
-    let fresh = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
+    let fresh = super::mint_worktree_from(&MintRequest {
+        launch: repo.path(),
+        agent_id: "c1",
 
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("t-c1"),
-        })
-        .unwrap();
+        parent_cwd: repo.path(),
+        mode: WorkspaceMode::Fork,
+        base: None,
+        namespace: &fixture_namespace("t-c1"),
+    })
+    .unwrap();
     assert!(!fresh.path.join("partial").exists());
     assert!(fresh.path.join("SEED.txt").is_file());
 }
@@ -2261,21 +2166,21 @@ fn system_presence_questions_answer_an_uninspectable_path_with_an_error() {
     let root = tempdir().unwrap();
     let launch = root.path().join("launch");
     std::fs::create_dir_all(&launch).unwrap();
-    assert!(SystemVcs.jj_copy_dirs(&launch).unwrap().is_empty());
+    assert!(jj_copy_dirs(&launch).unwrap().is_empty());
 
     let copies = launch.join(".plak/workspaces");
     std::fs::create_dir_all(copies.join("c1")).unwrap();
     assert_eq!(
-        SystemVcs.jj_copy_dirs(&launch).unwrap(),
+        jj_copy_dirs(&launch).unwrap(),
         std::collections::BTreeSet::from(["c1".to_owned()])
     );
-    assert!(SystemVcs.path_exists(&copies.join("c1")).unwrap());
-    assert!(!SystemVcs.path_exists(&copies.join("c2")).unwrap());
+    assert!(path_exists(&copies.join("c1")).unwrap());
+    assert!(!path_exists(&copies.join("c2")).unwrap());
 
     std::fs::set_permissions(&copies, std::fs::Permissions::from_mode(0o000)).unwrap();
     let searchable = std::fs::read_dir(&copies).is_ok();
-    let listed = SystemVcs.jj_copy_dirs(&launch);
-    let present = SystemVcs.path_exists(&copies.join("c1"));
+    let listed = jj_copy_dirs(&launch);
+    let present = path_exists(&copies.join("c1"));
     std::fs::set_permissions(&copies, std::fs::Permissions::from_mode(0o700)).unwrap();
     if searchable {
         // A process that ignores permissions cannot observe the refusal.

@@ -56,13 +56,24 @@ async fn retention_native_job_ack_keeps_running_and_consumes_terminal_once() {
         assert!(Instant::now() < until);
     }
     port.acknowledge_jobs(vec![number]).await.unwrap();
-    port.acknowledge_jobs(vec![number]).await.unwrap();
-    assert_eq!(port.jobs().await.unwrap(), Vec::new());
     let actual = lock(&service.inner.lines)
         .get(&("home".into(), owner.line().to_string()))
         .unwrap()
         .0
         .clone();
+    assert!(!actual.has_unreported_terminal_job());
+    assert_eq!(port.cached_jobs(), Vec::new());
+    port.acknowledge_jobs(vec![number]).await.unwrap();
+    // Ack consumes the notice immediately. Inventory keeps the terminal
+    // until the job monitor has joined its owner, even after the last poll.
+    while actual.active_session_ids().contains(&process) {
+        assert!(
+            Instant::now() < until,
+            "the job monitor did not retire the owner"
+        );
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(port.jobs().await.unwrap(), Vec::new());
     link.sever();
     service.shutdown().await;
     assert!(running_ack.is_err());

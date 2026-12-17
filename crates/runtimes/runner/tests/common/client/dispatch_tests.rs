@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::FileCallJournal;
+use crate::protocol::Operation;
 use std::io;
 
 mod job_terminal_tests;
@@ -46,7 +47,6 @@ fn connected(journal: &Arc<ClosingJournal>) -> (RunnerClient, mpsc::UnboundedRec
     let client = RunnerClient {
         inner: Arc::new(Inner {
             foreground: foreground::Calls::default(),
-            connected: tokio::sync::Notify::new(),
             timers_changed: tokio::sync::Notify::new(),
             foreground_reporter: Mutex::default(),
             bind: Bind {
@@ -56,7 +56,6 @@ fn connected(journal: &Arc<ClosingJournal>) -> (RunnerClient, mpsc::UnboundedRec
                 inspect: false,
             },
             windows: ClientWindows::default(),
-            home_local: false,
             qualification: false,
             journal: Some(journal.clone()),
             left: Mutex::default(),
@@ -79,7 +78,6 @@ fn connected(journal: &Arc<ClosingJournal>) -> (RunnerClient, mpsc::UnboundedRec
                 questions: HashMap::new(),
                 refusal: None,
                 streams: HashMap::new(),
-                operator_streams: HashMap::new(),
             }),
             transferred: Mutex::default(),
         }),

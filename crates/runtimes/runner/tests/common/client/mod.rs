@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::frame::FrameError;
 use crate::protocol::{
-    Bind, Hello, HostFrame, LineOwner, LineStatus, Operation, Refusal, Request, RequestClass,
-    RunnerFrame, StreamEvent, StreamFrame, TransferOwner, VersionTriple,
+    Bind, Hello, HostFrame, LineOwner, LineStatus, Refusal, Request, RequestClass, RunnerFrame,
+    StreamEvent, StreamFrame, TransferOwner, VersionTriple,
 };
 use plakous_model::CancellationToken;
 use plakous_tools::ToolPreempt;
 use plakous_tools::internal::runner::{
     RunnerCall, RunnerCallFuture, RunnerClass, RunnerFailure, RunnerLink, RunnerOpenFuture,
-    RunnerStreams, RunnerVerb, RunnerVerbFamily, encode_preempt,
+    RunnerStreams, RunnerVerb, encode_preempt,
 };
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -29,11 +29,7 @@ use crate::streams::{
     Credit, INITIAL_CREDIT, Outbound, StreamEnds, Window, receive_stream, send_stream,
 };
 
-mod operator;
-pub use operator::OperatorTerminalStream;
-mod wire;
-pub(crate) use wire::digest;
-use wire::wire_owner;
+use crate::wire::{request_answer, wire_owner};
 
 type ForegroundReporter = Arc<dyn Fn(&str, &crate::protocol::StoppedForeground) + Send + Sync>;
 
@@ -43,9 +39,7 @@ mod liveness;
 mod owner_transfer;
 mod probe;
 mod requests;
-use requests::{
-    Expiring, LINK_LOST, LOST_LINK_RECHECK, ends_connection, keyed, replayable, request_answer,
-};
+use requests::{Expiring, LINK_LOST, LOST_LINK_RECHECK, ends_connection, keyed, replayable};
 
 /// How long the host waits on its runner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,15 +117,11 @@ pub struct RunnerClient {
 
 struct Inner {
     foreground: foreground::Calls,
-    connected: tokio::sync::Notify,
     timers_changed: tokio::sync::Notify,
     foreground_reporter: Mutex<Option<ForegroundReporter>>,
     bind: Bind,
     qualification: bool,
     windows: ClientWindows,
-    /// Bound to this home's home-local runner (spec 01 §8.4): only
-    /// process-session calls are sent.
-    home_local: bool,
     /// Where keyed calls are recorded before they are sent.
     journal: Option<Arc<dyn CallJournal>>,
     /// The calls a previous host process left in the journal, until
@@ -177,7 +167,6 @@ struct State {
     /// host.
     refusal: Option<Refusal>,
     streams: HashMap<u64, StreamEnds>,
-    operator_streams: HashMap<u64, operator::OperatorInbound>,
 }
 
 struct Pending {
@@ -294,27 +283,7 @@ impl RunnerClient {
     where
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
-        Self::connect_with(stream, bind, windows, journal, false, false).await
-    }
-
-    /// [`Self::connect_journaled`] to this home's home-local runner: only
-    /// process-session calls are sent; any other call is refused here, with
-    /// no effect.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::connect_journaled`], with a runner of another protocol
-    /// version.
-    pub async fn connect_home_local<S>(
-        stream: S,
-        bind: Bind,
-        windows: ClientWindows,
-        journal: Option<Arc<dyn CallJournal>>,
-    ) -> Result<(Self, Hello), ConnectError>
-    where
-        S: AsyncRead + AsyncWrite + Send + 'static,
-    {
-        Self::connect_with(stream, bind, windows, journal, true, false).await
+        Self::connect_with(stream, bind, windows, journal, false).await
     }
 
     /// Opens paired read-only qualification without binding a host instance.
@@ -339,7 +308,7 @@ impl RunnerClient {
             version,
             inspect: false,
         };
-        Self::connect_with(stream, bind, windows, None, false, true).await
+        Self::connect_with(stream, bind, windows, None, true).await
     }
 
     async fn connect_with<S>(
@@ -347,7 +316,6 @@ impl RunnerClient {
         bind: Bind,
         windows: ClientWindows,
         journal: Option<Arc<dyn CallJournal>>,
-        home_local: bool,
         qualification: bool,
     ) -> Result<(Self, Hello), ConnectError>
     where
@@ -362,12 +330,10 @@ impl RunnerClient {
         let client = Self {
             inner: Arc::new(Inner {
                 foreground: foreground::Calls::default(),
-                connected: tokio::sync::Notify::new(),
                 timers_changed: tokio::sync::Notify::new(),
                 foreground_reporter: Mutex::default(),
                 bind,
                 windows,
-                home_local,
                 qualification,
                 journal,
                 left: Mutex::new(left),
@@ -390,7 +356,6 @@ impl RunnerClient {
                     questions: HashMap::new(),
                     refusal: None,
                     streams: HashMap::new(),
-                    operator_streams: HashMap::new(),
                 }),
                 transferred: Mutex::default(),
             }),
@@ -615,7 +580,7 @@ impl RunnerClient {
         }
         let (sender, frames) = mpsc::unbounded_channel();
         let closer = CancellationToken::new();
-        tokio::spawn(write_frames(writer, frames, closer.clone()));
+        tokio::spawn(write_frames(writer, frames, closer.clone(), |_| {}));
         let first = if self.inner.qualification {
             HostFrame::Qualify {
                 host_id: self.inner.bind.host_id.clone(),
@@ -675,7 +640,6 @@ impl RunnerClient {
         tokio::spawn(async move { inner.read(reader, connection, closer).await });
         let inner = Arc::clone(&self.inner);
         tokio::spawn(async move { inner.watch_link(connection).await });
-        self.inner.connected.notify_waiters();
         Ok(hello)
     }
 }
@@ -685,7 +649,6 @@ impl State {
     /// pending call `lost` selects as of unknown outcome.
     fn lose(&mut self, lost: impl Fn(&Request) -> bool, restarted: bool) {
         self.sent.clear();
-        self.operator_streams.clear();
         self.transfers.clear();
         self.questions.clear();
         for (_, mut stream) in self.streams.drain() {
@@ -720,21 +683,6 @@ impl State {
 }
 
 impl Inner {
-    async fn wait_connected(&self) -> Result<(), RunnerFailure> {
-        let connected = self.connected.notified();
-        tokio::pin!(connected);
-        connected.as_mut().enable();
-        let ready = {
-            let state = lock(&self.state);
-            state.sender.is_some() && !state.closer.is_cancelled()
-        };
-        if ready {
-            return Ok(());
-        }
-        tokio::time::timeout(self.windows.read, connected)
-            .await
-            .map_err(|_| RunnerFailure::NotSent("the runner did not reconnect".into()))
-    }
     async fn read<R: AsyncRead + Unpin>(
         &self,
         mut reader: FrameStream<R>,
@@ -788,9 +736,6 @@ impl Inner {
     }
 
     fn receive_stream(&self, frame: StreamFrame, connection: u64) {
-        if self.operator_frame(&frame, connection) {
-            return;
-        }
         // Receive outside the state lock: an abort can send a close frame.
         let stream = frame.stream;
         let mut ends = {
@@ -1066,52 +1011,7 @@ impl Inner {
     }
 
     fn request(&self, call: &RunnerCall, owner: Option<LineOwner>) -> Request {
-        let operation = Operation {
-            verb: call.verb().as_str().to_owned(),
-            payload: call.payload().clone(),
-        };
-        Request {
-            request_id: self.next_id("r"),
-            class: match call.class() {
-                RunnerClass::Effect {
-                    call_id,
-                    attempt_id,
-                } => RequestClass::EffectCall {
-                    call_id: call_id.to_string(),
-                    attempt_id: attempt_id.to_string(),
-                },
-                RunnerClass::Observation { job, cursor } => RequestClass::ProcessObservation {
-                    job: *job,
-                    cursor: *cursor,
-                },
-                RunnerClass::Control => RequestClass::OwnerControl {
-                    control_id: self.next_id("c"),
-                },
-                RunnerClass::RecordedControl(control_id) => RequestClass::OwnerControl {
-                    control_id: control_id.clone(),
-                },
-                RunnerClass::Tree {
-                    tree_id,
-                    operation_id,
-                } => RequestClass::TreeOperation {
-                    tree_id: tree_id.clone(),
-                    operation_id: operation_id.clone(),
-                },
-                RunnerClass::Unkeyed => RequestClass::BuildRead,
-            },
-            owner,
-            deadline_ms: call.budget().map(|deadline| {
-                deadline
-                    .seconds()
-                    .saturating_mul(1000)
-                    .saturating_add(u64::from(deadline.nanoseconds() / 1_000_000))
-                    .saturating_sub(plakous_model::now_unix_millis())
-            }),
-            digest: digest(&operation),
-            replay: false,
-            age_ms: None,
-            operation,
-        }
+        crate::wire::request(call, owner, |prefix| self.next_id(prefix))
     }
 
     async fn call(&self, call: RunnerCall) -> Result<Value, RunnerFailure> {
@@ -1131,14 +1031,6 @@ impl Inner {
             && let Some(owner) = call.owner()
         {
             self.cleanup_foreground(*owner).await?;
-        }
-        if self.home_local {
-            self.wait_connected().await?;
-        }
-        if self.home_local && call.verb().family() != RunnerVerbFamily::Sessions {
-            return Err(RunnerFailure::Unavailable(
-                "the home-local runner carries only process sessions".into(),
-            ));
         }
         let owner = call.owner().map(wire_owner);
         if let Some(owner) = &owner {
@@ -1480,3 +1372,41 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod dispatch_tests;
+
+impl RunnerClient {
+    /// Effective roots from this client's existing paired connection. No second bind.
+    ///
+    /// # Errors
+    /// Returns transport/protocol failure, never an empty synthetic catalog.
+    pub(crate) async fn workspace_options(&self) -> Result<crate::WorkspaceOptions, RunnerFailure> {
+        self.workspace_read(RunnerVerb::WorkspaceOptions, serde_json::json!({}))
+            .await
+    }
+
+    /// Validates on the runner, never on the host. The inner error is an
+    /// admission refusal; the outer error is a link/protocol failure.
+    ///
+    /// # Errors
+    /// Returns transport/protocol failure without admitting any effect.
+    pub(crate) async fn workspace_validate(
+        &self,
+        path: &str,
+        require_canonical: bool,
+    ) -> Result<Result<String, crate::WorkspaceRefusal>, RunnerFailure> {
+        self.workspace_read(
+            RunnerVerb::WorkspaceValidate,
+            serde_json::json!({ "path": path, "require_canonical": require_canonical }),
+        )
+        .await
+    }
+
+    async fn workspace_read<T: serde::de::DeserializeOwned>(
+        &self,
+        verb: RunnerVerb,
+        payload: Value,
+    ) -> Result<T, RunnerFailure> {
+        let value = self.call(RunnerCall::unkeyed(verb, payload)).await?;
+        serde_json::from_value(value)
+            .map_err(|_| RunnerFailure::Unavailable("invalid workspace response".into()))
+    }
+}

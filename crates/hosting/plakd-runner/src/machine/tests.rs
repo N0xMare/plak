@@ -3,6 +3,47 @@ use std::time::{Duration, Instant};
 use super::*;
 use std::path::Path;
 
+#[tokio::test]
+async fn ps_inspects_an_unpaired_daemon_only_on_the_same_protocol() {
+    let root = tempfile::tempdir().unwrap();
+    let service = RunnerService::new(
+        ExecutionEnvironment::host(
+            ExecutionEnvironmentScope::Run(uuid::Uuid::new_v4().try_into().unwrap()),
+            root.path(),
+            ".",
+            ExecutionEnvironmentConfig::default(),
+        )
+        .unwrap(),
+        RunnerIdentity {
+            runner_id: RunnerId::new("machine").unwrap(),
+            version: version(),
+            boot_id: "boot".into(),
+            binary_id: None,
+        },
+    )
+    .unwrap();
+    let mut bind = Bind {
+        host_id: "inspector".into(),
+        host_instance: "ps".into(),
+        version: version(),
+        inspect: true,
+    };
+    let inspect = |bind| async {
+        let (client, daemon) = tokio::net::UnixStream::pair().unwrap();
+        let (result, ()) = tokio::join!(list_lines(client, bind), service.serve_connection(daemon));
+        result
+    };
+    assert_eq!(inspect(bind.clone()).await.unwrap(), Vec::new());
+    bind.version.protocol += 1;
+    assert!(
+        inspect(bind)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("incompatible runner protocol")
+    );
+}
+
 #[test]
 fn managed_edge_daemon_is_a_separate_user_service_with_a_clean_environment() {
     let root = tempfile::tempdir().unwrap();
@@ -215,53 +256,6 @@ fn an_overlong_retention_endpoint_is_refused_before_a_daemon_starts() {
     assert!(daemon::check_socket_path(&home.run_directory().join("s.sock")).is_ok());
     let refused = checked_socket(&home).unwrap_err();
     assert!(refused.message().contains(&retention.display().to_string()));
-
-    let paths = padded(&daemon::retention_socket_path(
-        LocalRunnerHome::of(&probe, &version()).retention_directory(),
-    ));
-    let local = LocalRunnerHome::of(&paths, &version());
-    let retention = daemon::retention_socket_path(local.retention_directory());
-    assert_eq!(retention.as_os_str().len(), LIMIT);
-    assert!(daemon::check_socket_path(&local.socket_path()).is_ok());
-    let refused = checked_local_socket(&local).unwrap_err();
-    assert!(refused.message().contains(&retention.display().to_string()));
-}
-
-/// `connect --stdio`, which a host's ssh runs, bridges only to the machine
-/// runner; the home-local runner has a separate per-protocol namespace.
-#[test]
-fn connect_never_reaches_the_home_local_runner() {
-    let home = tempfile::tempdir().unwrap();
-    let paths = home.path().to_path_buf();
-    let bridged = checked_socket(&RunnerHome::of(&paths, &version())).unwrap();
-    let local = LocalRunnerHome::of(&paths, &version());
-    assert!(bridged.starts_with(home.path().join("runner").join("builds")));
-    assert!(!bridged.starts_with(home.path().join("host")));
-    assert_eq!(
-        local.socket_path(),
-        home.path()
-            .join("host/runner")
-            .join(daemon::protocol_key(&version()))
-            .join("run/r.sock")
-    );
-}
-
-#[test]
-fn a_symlinked_home_admits_the_local_runners_empty_workspace() {
-    let directory = tempfile::tempdir().unwrap();
-    let real_parent = directory.path().join("real");
-    std::fs::create_dir_all(real_parent.join("product")).unwrap();
-    let alias = directory.path().join("alias");
-    std::os::unix::fs::symlink(&real_parent, &alias).unwrap();
-    let paths = alias.join("product");
-    let home = LocalRunnerHome::of(&paths, &version());
-    home::private_below(&paths, home.root()).unwrap();
-    let empty = home.empty_directory();
-    home::private_below(&paths, &empty).unwrap();
-    let scope = ExecutionEnvironmentScope::Run(uuid::Uuid::new_v4().try_into().unwrap());
-    let environment = initial_environment(scope, &empty).unwrap();
-    assert_eq!(environment.root(), empty.canonicalize().unwrap());
-    assert_eq!(environment.cwd(), environment.root());
 }
 
 #[test]

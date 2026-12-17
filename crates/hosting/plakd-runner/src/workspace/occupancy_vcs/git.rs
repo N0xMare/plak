@@ -1,6 +1,6 @@
 //! Git CLI snapshots, adopts, excludes, and worktree registration.
 
-use std::io::{BufRead as _, BufReader, Read, Write};
+use std::io::{BufRead as _, BufReader, Read};
 use std::os::unix::ffi::OsStrExt as _;
 use std::process::{Command, Output};
 
@@ -28,76 +28,69 @@ pub(super) fn output_within(
     command: Command,
     timeout: std::time::Duration,
 ) -> std::io::Result<Output> {
-    output_within_reading(command, timeout, None)
+    capture_output(command, timeout, None, usize::MAX)
 }
 
-/// Like [`output_within`], reading `stdin_path` when one is given. The bytes
-/// are a file, not a pipe, so a child that outlives the wait cannot pin this
-/// process on an undrained stdin.
-fn output_within_reading(
-    command: Command,
-    timeout: std::time::Duration,
-    stdin_path: Option<&Path>,
-) -> std::io::Result<Output> {
-    capture_output(command, timeout, stdin_path, usize::MAX)
-}
-
+/// Files instead of pipes keep a surviving descendant from pinning the caller
+/// on stdin or an output drain. Bound both the wait and the final reads.
 pub(super) fn capture_output(
     mut command: Command,
     timeout: std::time::Duration,
-    stdin_path: Option<&Path>,
+    input: Option<&[u8]>,
     limit: usize,
 ) -> std::io::Result<Output> {
+    use std::fs::File;
+    use std::io::{Error, ErrorKind, Write as _};
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Stdio;
+
     let scratch = private_scratch()?;
-    let stdout_path = scratch.path().join("stdout");
-    let stderr_path = scratch.path().join("stderr");
-    let read = |path: &Path| {
-        if limit == usize::MAX {
-            return std::fs::read(path);
+    let stdout = scratch.path().join("stdout");
+    let stderr = scratch.path().join("stderr");
+    let stdin = if let Some(bytes) = input {
+        let path = scratch.path().join("stdin");
+        create_private(&path)?.write_all(bytes)?;
+        Stdio::from(File::open(path)?)
+    } else {
+        Stdio::null()
+    };
+    let mut child = command
+        .stdin(stdin)
+        .stdout(create_private(&stdout)?)
+        .stderr(create_private(&stderr)?)
+        .process_group(0)
+        .spawn()?;
+    let within_limit = || {
+        limit == usize::MAX
+            || [&stdout, &stderr]
+                .iter()
+                .all(|path| std::fs::metadata(path).is_ok_and(|meta| meta.len() <= limit as u64))
+    };
+    let exceeded = || Error::other("VCS output exceeds limit");
+    let Some(status) = wait_bounded_while(&mut child, timeout, within_limit)? else {
+        if !within_limit() {
+            return Err(exceeded());
         }
+        return Err(Error::new(
+            ErrorKind::TimedOut,
+            format!("VCS command exceeded {}s and was killed", timeout.as_secs()),
+        ));
+    };
+    let read = |path: &Path| {
         let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take((limit + 1) as u64)
+        File::open(path)?
+            .take(limit.saturating_add(1) as u64)
             .read_to_end(&mut bytes)?;
         if bytes.len() > limit {
-            return Err(std::io::Error::other("git inspection output exceeds limit"));
+            return Err(exceeded());
         }
         Ok(bytes)
     };
-    let captured = (|| {
-        let stdin = match stdin_path {
-            Some(path) => std::process::Stdio::from(std::fs::File::open(path)?),
-            None => std::process::Stdio::null(),
-        };
-        command
-            .stdin(stdin)
-            .stdout(create_private(&stdout_path)?)
-            .stderr(create_private(&stderr_path)?);
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command.spawn()?;
-        let within_limit = || {
-            limit == usize::MAX
-                || [&stdout_path, &stderr_path].iter().all(|path| {
-                    std::fs::metadata(path).is_ok_and(|meta| meta.len() <= limit as u64)
-                })
-        };
-        match wait_bounded_while(&mut child, timeout, within_limit)? {
-            Some(status) => Ok(Output {
-                status,
-                stdout: read(&stdout_path)?,
-                stderr: read(&stderr_path)?,
-            }),
-            None if !within_limit() => {
-                Err(std::io::Error::other("git inspection output exceeds limit"))
-            }
-            None => Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("git exceeded {}s and was killed", timeout.as_secs()),
-            )),
-        }
-    })();
-    drop(scratch);
-    captured
+    Ok(Output {
+        status,
+        stdout: read(&stdout)?,
+        stderr: read(&stderr)?,
+    })
 }
 
 /// Whether `git worktree list` still names `path`. Git records the real
@@ -712,12 +705,9 @@ pub(super) fn git_run(cwd: &Path, args: &[&str]) -> Result<Output, std::io::Erro
 }
 
 pub(super) fn git_run_stdin(cwd: &Path, args: &[&str], input: &[u8]) -> std::io::Result<Output> {
-    let scratch = private_scratch()?;
-    let path = scratch.path().join("stdin");
-    create_private(&path)?.write_all(input)?;
     let mut command = git_command(cwd);
     command.args(args);
-    output_within_reading(command, GIT_WRITE_TIMEOUT, Some(&path))
+    capture_output(command, GIT_WRITE_TIMEOUT, Some(input), usize::MAX)
 }
 
 /// A `git` read, bounded by [`GIT_QUERY_TIMEOUT`]. It takes no optional locks,
@@ -731,30 +721,17 @@ pub(super) fn git_query_stdin(
     args: &[&str],
     stdin: Option<&[u8]>,
 ) -> Result<Output, std::io::Error> {
-    let scratch = stdin.map(|_| private_scratch()).transpose()?;
-    let input_path = scratch.as_ref().map(|dir| dir.path().join("stdin"));
-    if let (Some(stdin), Some(path)) = (stdin, input_path.as_ref()) {
-        create_private(path)?.write_all(stdin)?;
-    }
     let mut command = git_command(cwd);
     command.args(args).env("GIT_OPTIONAL_LOCKS", "0");
-    let output = output_within_reading(command, GIT_QUERY_TIMEOUT, input_path.as_deref());
-    drop(scratch);
-    output
+    capture_output(command, GIT_QUERY_TIMEOUT, stdin, usize::MAX)
 }
 
 /// `git` with the snapshot's temp index bound. Every index-writing step of
 /// `snapshot` runs through here so the real index is never touched.
-fn git_run_indexed(cwd: &Path, index: &Path, args: &[&str]) -> Result<Output, std::io::Error> {
-    let mut command = git_command(cwd);
-    command.args(args).env("GIT_INDEX_FILE", index);
-    output_within(command, GIT_WRITE_TIMEOUT)
-}
-
-fn git_run_indexed_os(
+fn git_run_indexed(
     cwd: &Path,
     index: &Path,
-    args: &[&std::ffi::OsStr],
+    args: &[impl AsRef<std::ffi::OsStr>],
 ) -> Result<Output, std::io::Error> {
     let mut command = git_command(cwd);
     command.args(args).env("GIT_INDEX_FILE", index);
@@ -1724,7 +1701,7 @@ fn unstage_secret_paths(child: &Path, index: &Path) -> Result<(), VcsError> {
             continue;
         }
         let path_os = OsStr::from_bytes(raw_path);
-        let reset = git_run_indexed_os(
+        let reset = git_run_indexed(
             child,
             index,
             &[
@@ -1739,7 +1716,7 @@ fn unstage_secret_paths(child: &Path, index: &Path) -> Result<(), VcsError> {
             continue;
         }
         // Unborn HEAD: there is nothing to reset the entry back to.
-        let removed = git_run_indexed_os(
+        let removed = git_run_indexed(
             child,
             index,
             &[

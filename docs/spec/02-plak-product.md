@@ -695,9 +695,10 @@ and dropped, so a host dials `<command> runner connect --stdio` the same way
 it dials `<command> connect --stdio`.
 
 - `serve` serves this machine's runner daemon in the foreground until it is
-  idle (section 2.1).
-- `connect --stdio` bridges standard streams to the daemon, starting it when
-  absent; this is what a host's SSH command runs. `connect --edge` runs the
+  idle. There is no separate home-local mode.
+- `connect --stdio [--no-start]` bridges standard streams to the daemon,
+  starting it when absent unless `--no-start` is set. This is what a host's
+  SSH command runs. `connect --edge` runs the
   outbound edge uplink to the relay; to a relay that asks, it reports the
   jobs running on its daemon's lines and the machine's load and memory once
   a minute, for presence only. Exactly one of the two is required.

@@ -1,7 +1,6 @@
-//! Native runner protocol (spec 01 §8.4). Paired and home-local binds both
+//! Native runner protocol (spec 01 §8.4). Paired binds
 //! match the [`VersionTriple`]'s protocol version regardless of revision or
-//! flavor. Older protocols get only minimal read-only `Lines`
-//! inspection, not pairing. Job retention uses a separate versioned endpoint
+//! flavor. Job retention uses a separate versioned endpoint
 //! ([`retention`]).
 //!
 //! A connection carries length-prefixed JSON frames ([`frame`]). The runner

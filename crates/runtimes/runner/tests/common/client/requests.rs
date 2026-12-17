@@ -1,65 +1,6 @@
 //! Request classification, response decoding and loss windows.
 
-use super::{
-    Duration, Refusal, Request, RequestClass, RunnerFailure, RunnerFrame, RunnerVerb, Value,
-};
-
-/// The request a runner frame answers, its answer, and whether the runner
-/// keeps that answer until it is acknowledged. `InProgress` (the answer
-/// still comes), `Pong` and frames without a request id answer nothing.
-pub(super) fn request_answer(
-    frame: RunnerFrame,
-) -> Option<(String, Result<Value, RunnerFailure>, bool)> {
-    Some(match frame {
-        RunnerFrame::Result {
-            request_id,
-            payload,
-        } => (request_id, Ok(payload), true),
-        RunnerFrame::Error { request_id, error } => {
-            (request_id, Err(RunnerFailure::Backend(error.error)), true)
-        }
-        RunnerFrame::NotSeen { request_id } => (
-            request_id,
-            Err(RunnerFailure::Unavailable(
-                "the runner never saw the call; nothing ran".into(),
-            )),
-            false,
-        ),
-        RunnerFrame::Spent { request_id } => (request_id, Err(RunnerFailure::Spent), false),
-        RunnerFrame::Expired { request_id } => (
-            request_id,
-            Err(RunnerFailure::OutcomeUnknown(
-                "the call is older than the runner keeps answers, so whether it ran is unknown"
-                    .into(),
-            )),
-            false,
-        ),
-        RunnerFrame::StaleRequest { request_id } => (
-            request_id,
-            Err(RunnerFailure::Refused(
-                "the runner holds another request under this call's key".into(),
-            )),
-            false,
-        ),
-        RunnerFrame::StaleOwner {
-            request_id: Some(request_id),
-            ..
-        } => (request_id, Err(RunnerFailure::StaleOwner), false),
-        RunnerFrame::Refused {
-            request_id: Some(request_id),
-            refusal,
-        } => (
-            request_id,
-            Err(match refusal {
-                Refusal::Unsupported { .. } => RunnerFailure::Unsupported,
-                Refusal::OwnerNotTransferred => RunnerFailure::NotHolder,
-                other => RunnerFailure::Refused(format!("{other:?}")),
-            }),
-            false,
-        ),
-        _ => return None,
-    })
-}
+use super::{Duration, Refusal, Request, RequestClass, RunnerFailure, RunnerVerb};
 
 /// Whether the runner refuses the connection itself with `refusal`, before
 /// any request of it ran.

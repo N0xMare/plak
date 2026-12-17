@@ -39,12 +39,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Serve this machine's runner daemon in the foreground until it is idle.
-    Serve {
-        /// Serve this home's home-local runner instead of the machine's
-        /// runner for paired hosts. Hidden: only a host starts it.
-        #[arg(long, hide = true, action = ArgAction::SetTrue)]
-        local: bool,
-    },
+    Serve,
     /// Bridge to the daemon (`--stdio`, what a host's ssh runs) or run the
     /// outbound edge uplink (`--edge`).
     Connect {
@@ -143,8 +138,7 @@ fn run(command: Command) -> plakd_runner::Result<()> {
             plakd_runner::Failure::new(format!("the runner runtime did not start: {error}"))
         })?;
     match command {
-        Command::Serve { local: false } => runtime.block_on(machine::serve(&machine)),
-        Command::Serve { local: true } => runtime.block_on(machine::serve_local(&machine)),
+        Command::Serve => runtime.block_on(machine::serve(&machine)),
         Command::Connect { edge: true, .. } => {
             runtime.block_on(plakd_runner::edge::uplink(&machine))
         }
@@ -220,7 +214,7 @@ mod tests {
                     no_start: false
                 }
             ));
-            assert!(matches!(with(&["serve"]), Command::Serve { local: false }));
+            assert!(matches!(with(&["serve"]), Command::Serve));
             assert!(matches!(
                 with(&[
                     "allow",
@@ -237,9 +231,11 @@ mod tests {
     }
 
     #[test]
-    fn connect_needs_exactly_one_transport() {
+    fn rejects_local_daemons_and_invalid_transport_combinations() {
         for words in [
-            &["connect"][..],
+            &["serve", "--local"][..],
+            &["connect", "--stdio", "--local"],
+            &["connect"],
             &["connect", "--stdio", "--edge"],
             &["connect", "--edge", "--no-start"],
         ] {
@@ -259,7 +255,7 @@ mod tests {
         assert!(matches!(
             Cli::try_parse_from(["plak-runner"].iter().chain(machine.serve_arguments)),
             Ok(Cli {
-                command: Command::Serve { local: false }
+                command: Command::Serve
             })
         ));
         assert!(machine.runner_home().root().starts_with("/plak/runner"));

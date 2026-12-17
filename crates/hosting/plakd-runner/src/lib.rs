@@ -24,7 +24,6 @@ mod environment;
 mod failure;
 pub mod home;
 pub mod machine;
-pub mod operator;
 pub mod remote_vcs;
 #[doc(hidden)]
 pub mod runner_reader;

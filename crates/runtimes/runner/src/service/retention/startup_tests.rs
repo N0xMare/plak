@@ -15,21 +15,10 @@ fn private_root() -> tempfile::TempDir {
     root
 }
 
-#[tokio::test]
-async fn retention_startup_same_triple_reloads_late_owner_floors_before_serving() {
-    late_floor(false).await;
-}
-
-#[tokio::test]
-async fn retention_startup_home_local_reloads_late_owner_floors_before_serving() {
-    late_floor(true).await;
-}
-
 fn replacement(
     root: &Path,
     path: &Path,
     version: crate::protocol::VersionTriple,
-    home_local: bool,
 ) -> (RunnerService, Arc<FileOwnerFloors>) {
     let floors = Arc::new(FileOwnerFloors::open(path).unwrap());
     let environment = ExecutionEnvironment::host(
@@ -51,7 +40,6 @@ fn replacement(
         },
         RunnerOptions {
             floors: Some(floors.clone()),
-            home_local: home_local.then(|| "home".into()),
             ..RunnerOptions::default()
         },
     )
@@ -59,32 +47,21 @@ fn replacement(
     (service, floors)
 }
 
-async fn late_floor(home_local: bool) {
+#[tokio::test]
+async fn retention_startup_same_triple_reloads_late_owner_floors_before_serving() {
     let root = private_root();
     let version = crate::protocol::VersionTriple::current("test", "debug");
     let build = root
         .path()
         .join("builds")
         .join(crate::daemon::protocol_key(&version));
-    let native = if home_local {
-        root.path()
-            .join("host/runner")
-            .join(format!("v{}", version.protocol))
-    } else {
-        build.clone()
-    };
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(&build)
+        .create(build.join("run"))
         .unwrap();
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(native.join("run"))
-        .unwrap();
-    let path = native.join("owners.json");
-    let socket = native.join("run/runner.sock");
+    let path = build.join("owners.json");
+    let socket = build.join("run/runner.sock");
     let incumbent_lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -110,7 +87,7 @@ async fn late_floor(home_local: bool) {
             },
         )
         .unwrap();
-    let (service, floors) = replacement(root.path(), &path, version, home_local);
+    let (service, floors) = replacement(root.path(), &path, version);
     let latest = Floor {
         owner: LineOwner { fence: 3, ..owner },
         holder: "destination".into(),
@@ -211,7 +188,6 @@ async fn retention_startup_unreadable_late_floors_refuse_both_endpoints() {
             root.path(),
             &path,
             crate::protocol::VersionTriple::current("test", "debug"),
-            false,
         );
         if missing {
             std::fs::remove_file(&path).unwrap();

@@ -1,9 +1,8 @@
 use super::*;
 use plakous::runner::protocol::{Bind, VersionTriple};
 use plakous::runner::{
-    ClientWindows, RunnerClient, RunnerIdentity, RunnerOptions, RunnerService, RunnerServices,
+    ClientWindows, Loopback, RunnerIdentity, RunnerOptions, RunnerService, RunnerServices,
 };
-use plakous::tools::runner::RunnerBackend;
 use plakous::tools::runner::{RunnerCall, RunnerFailure};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
@@ -15,7 +14,7 @@ fn runner_serving(
     runtime: &tokio::runtime::Runtime,
     workspace: &Path,
     login_home: Option<&Path>,
-) -> (RunnerServices, RunnerClient) {
+) -> (RunnerServices, Loopback) {
     let admitted = workspace.to_path_buf();
     let admits: Arc<dyn Fn(&Path) -> bool + Send + Sync> =
         Arc::new(move |path: &Path| path.is_absolute() && path.starts_with(&admitted));
@@ -45,11 +44,9 @@ fn runner_serving(
         },
     )
     .unwrap();
-    let (host, runner) = tokio::io::duplex(1 << 16);
-    runtime.spawn(async move { service.serve_connection(runner).await });
-    let (client, hello) = runtime
-        .block_on(RunnerClient::connect(
-            host,
+    let client = runtime
+        .block_on(Loopback::join(
+            service,
             Bind {
                 host_id: "host".into(),
                 host_instance: "instance".into(),
@@ -59,9 +56,8 @@ fn runner_serving(
             ClientWindows::default(),
         ))
         .unwrap();
-    let backend = Arc::new(RunnerBackend::new(hello.descriptor, Arc::new(client.clone())).unwrap());
     (
-        RunnerServices::new(backend, runtime.handle().clone()),
+        RunnerServices::new(client.backend(), runtime.handle().clone()),
         client,
     )
 }
@@ -119,5 +115,5 @@ fn remote_skills_raw_instruction_reads_refuse_escaping_links_and_non_root_paths(
             );
         }
     }
-    client.disconnect();
+    drop(client);
 }

@@ -1,6 +1,5 @@
 //! Version control on a runner (spec 01 §8.4, spec 03 §14): the runner side
-//! of the tree's [`VcsOps`] port, answered with the system port over the
-//! runner's own filesystem.
+//! of the tree’s VCS calls over this machine’s filesystem.
 //!
 //! Questions arrive as unkeyed reads (`vcs.read`). Effects (a mint, seal,
 //! adopt, unmint, hook, refresh or pin) arrive as `vcs.effect` steps keyed by
@@ -10,7 +9,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::workspace::occupancy_vcs::{AdoptFailure, AdoptLanding, SystemVcs, VcsError, VcsOps};
+use crate::workspace::occupancy_vcs::{
+    self as vcs, AdoptFailure, AdoptLanding, VcsError, transfer,
+};
 use plakd_wire_types::vcs::{RefreshPreparation, VcsCall};
 use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture, hex, unhex};
 use serde::Serialize;
@@ -64,17 +65,6 @@ impl RunnerExtension for VcsExtension {
         Some((request.child, skipped))
     }
 
-    fn reclamation_path(&self, verb: RunnerVerb, payload: &Value) -> Option<PathBuf> {
-        if !matches!(verb, RunnerVerb::VcsRead | RunnerVerb::VcsEffect) {
-            return None;
-        }
-        match serde_json::from_value::<VcsCall>(payload.clone()).ok()? {
-            VcsCall::CheckReclaimable { path, .. }
-            | VcsCall::Unmint { path, .. }
-            | VcsCall::TrimDisposableTarget { path } => Some(path),
-            _ => None,
-        }
-    }
     fn serve(&self, verb: RunnerVerb, payload: Value) -> ServeFuture {
         if !matches!(verb, RunnerVerb::VcsRead | RunnerVerb::VcsEffect) {
             return Box::pin(std::future::ready(Err(ServeFailure::Unsupported)));
@@ -110,7 +100,14 @@ impl RunnerExtension for VcsExtension {
             if let VcsCall::TransferRoot { runner_id, tree_id } = &call {
                 return answer(transfer_root(copies_root.as_deref(), runner_id, tree_id));
             }
-            serve(call).await
+            tokio::task::spawn_blocking(move || serve(call))
+                .await
+                .unwrap_or_else(|error| match error.try_into_panic() {
+                    Ok(panic) => std::panic::resume_unwind(panic),
+                    Err(_) => answer::<()>(Err(VcsError::mint_unavailable(
+                        "the VCS worker was cancelled with its runtime",
+                    ))),
+                })
         })
     }
 }
@@ -142,87 +139,84 @@ fn transfer_root(
 }
 
 /// Runs one admitted call through the system port.
-async fn serve(call: VcsCall) -> Result<Value, ServeFailure> {
-    let vcs = SystemVcs;
+fn serve(call: VcsCall) -> Result<Value, ServeFailure> {
     match call {
-        VcsCall::PathExists { path } => answer(vcs.path_exists(&path).await),
-        VcsCall::JjCopyDirs { launch } => answer(vcs.jj_copy_dirs(&launch).await),
-        VcsCall::Label { path } => answer::<Option<String>>(Ok(vcs.label(&path).await)),
-        VcsCall::Dirty { path } => answer::<bool>(Ok(vcs.dirty(&path).await)),
+        VcsCall::PathExists { path } => answer(vcs::path_exists(&path)),
+        VcsCall::JjCopyDirs { launch } => answer(vcs::jj_copy_dirs(&launch)),
+        VcsCall::Label { path } => answer::<Option<String>>(Ok(vcs::workspace_label(&path))),
+        VcsCall::Dirty { path } => answer::<bool>(Ok(vcs::copy_is_dirty(&path))),
         VcsCall::AheadBehind {
             child,
             parent,
             base,
-        } => answer::<Option<(u64, u64)>>(Ok(vcs
-            .ahead_behind(&child, &parent, base.as_deref())
-            .await)),
+        } => answer::<Option<(u64, u64)>>(Ok(vcs::ahead_behind(&child, &parent, base.as_deref()))),
         VcsCall::DivergedFromBase {
             path,
             base_change_id,
             base_commit,
-        } => answer(
-            vcs.diverged_from_base(&path, base_change_id.as_deref(), &base_commit)
-                .await,
-        ),
+        } => answer(vcs::jj_diverged_from_base(
+            &path,
+            base_change_id.as_deref(),
+            &base_commit,
+        )),
         VcsCall::CopyIsOverCandidate {
             launch,
             copy_id,
             candidate,
-        } => answer(
-            vcs.copy_is_over_candidate(&launch, &copy_id, &candidate)
-                .await,
-        ),
+        } => answer(vcs::jj_copy_is_over_candidate(
+            &launch, &copy_id, &candidate,
+        )),
         VcsCall::HistoryLeftBase { path, base, sealed } => {
-            answer(vcs.history_left_base(&path, &base, &sealed).await)
+            answer(vcs::history_left_base(&path, &base, &sealed))
         }
         VcsCall::CheckReclaimable { path, sealed } => {
-            answer(vcs.check_reclaimable(&path, sealed.as_ref()).await)
+            answer(vcs::maintenance::check_reclaimable(&path, sealed.as_ref()))
         }
-        VcsCall::PrepareRefresh { request } => answer(vcs.prepare_refresh(&request).await),
-        VcsCall::Mint { request } => answer(vcs.mint_from(&request.request()).await),
+        VcsCall::PrepareRefresh { request } => answer(vcs::refresh::prepare(&request)),
+        VcsCall::Mint { request } => answer(vcs::mint_worktree_from(&request.request())),
         VcsCall::Seal {
             child_path,
             namespace,
             candidate_id,
             base_commit,
-        } => answer(
-            vcs.seal(&child_path, &namespace, &candidate_id, &base_commit)
-                .await,
-        ),
+        } => answer(vcs::seal_candidate(
+            &child_path,
+            &namespace,
+            &candidate_id,
+            &base_commit,
+        )),
         VcsCall::Unpin {
             child_path,
             namespace,
             candidate_id,
-        } => answer(vcs.unpin(&child_path, &namespace, &candidate_id).await),
+        } => answer(vcs::unpin_candidate(&child_path, &namespace, &candidate_id)),
         VcsCall::RestoreCopyBase {
             path,
             namespace,
             agent,
             base,
-        } => answer(
-            vcs.restore_copy_base(&path, &namespace, &agent, &base)
-                .await,
-        ),
-        VcsCall::Adopt { request } => {
-            answer::<Result<AdoptLanding, AdoptFailure>>(Ok(vcs.adopt(&request.request()).await))
-        }
+        } => answer(vcs::restore_copy_base(&path, &namespace, &agent, &base)),
+        VcsCall::Adopt { request } => answer::<Result<AdoptLanding, AdoptFailure>>(Ok(
+            vcs::adopt_candidate(&request.request()),
+        )),
         VcsCall::MintHook { cwd, command, env } => {
-            answer(vcs.run_mint_hook(&cwd, &command, &env).await)
+            answer(vcs::run_mint_hook(&cwd, &command, &env).map_err(VcsError::hook_failed))
         }
         VcsCall::Unmint {
             launch,
             path,
             namespace,
-        } => answer(vcs.unmint(&launch, &path, &namespace).await),
-        VcsCall::ApplyRefresh { plan, recover } => answer(vcs.apply_refresh(&plan, recover).await),
-        VcsCall::TrimDisposableTarget { path } => answer(vcs.trim_disposable_target(&path).await),
-        transfer => serve_transfer(transfer).await,
+        } => answer(vcs::unmint_copy(&launch, &path, &namespace)),
+        VcsCall::ApplyRefresh { plan, recover } => answer(vcs::refresh::apply(&plan, recover)),
+        VcsCall::TrimDisposableTarget { path } => {
+            answer(vcs::maintenance::trim_disposable_target(&path))
+        }
+        transfer => serve_transfer(transfer),
     }
 }
 
 /// [`serve`] for the calls that carry copies between runners.
-async fn serve_transfer(call: VcsCall) -> Result<Value, ServeFailure> {
-    let vcs = SystemVcs;
+fn serve_transfer(call: VcsCall) -> Result<Value, ServeFailure> {
     match call {
         VcsCall::TransferRoot { .. } => answer::<PathBuf>(Err(VcsError::mint_unavailable(
             "this runner takes no copies from other runners",
@@ -231,30 +225,26 @@ async fn serve_transfer(call: VcsCall) -> Result<Value, ServeFailure> {
             parent_cwd,
             namespace,
             agent,
-        } => answer(vcs.snapshot_base(&parent_cwd, &namespace, &agent).await),
+        } => answer(transfer::snapshot_base(&parent_cwd, &namespace, &agent)),
         VcsCall::BundleCreate {
             repo,
             reference,
             exclude,
-        } => answer(vcs.bundle_create(&repo, &reference, &exclude).await),
+        } => answer(transfer::bundle_create(&repo, &reference, &exclude)),
         VcsCall::BundleRead {
             repo,
             id,
             offset,
             len,
-        } => answer(
-            vcs.bundle_read(&repo, &id, offset, len)
-                .await
-                .map(|bytes| hex(&bytes)),
-        ),
-        VcsCall::BundleDrop { repo, id } => answer(vcs.bundle_drop(&repo, &id).await),
+        } => answer(transfer::bundle_read(&repo, &id, offset, len).map(|bytes| hex(&bytes))),
+        VcsCall::BundleDrop { repo, id } => answer(transfer::bundle_drop(&repo, &id)),
         VcsCall::BundleWrite {
             repo,
             id,
             offset,
             bytes,
         } => match unhex(&bytes).ok() {
-            Some(bytes) => answer(vcs.bundle_write(&repo, &id, offset, &bytes).await),
+            Some(bytes) => answer(transfer::bundle_write(&repo, &id, offset, &bytes)),
             None => Err(ServeFailure::Unsupported),
         },
         VcsCall::BundleApply {
@@ -264,14 +254,14 @@ async fn serve_transfer(call: VcsCall) -> Result<Value, ServeFailure> {
             namespace,
             fetch,
             pins,
-        } => answer(
-            vcs.bundle_apply(&repo, &id, &digest, &namespace, &fetch, &pins)
-                .await,
-        ),
-        VcsCall::RefCommit { repo, reference } => answer(vcs.ref_commit(&repo, &reference).await),
-        VcsCall::SweepTransfers { repo, max_age_secs } => {
-            answer(vcs.sweep_transfers(&repo, max_age_secs).await)
-        }
+        } => answer(transfer::bundle_apply(
+            &repo, &id, &digest, &namespace, &fetch, &pins,
+        )),
+        VcsCall::RefCommit { repo, reference } => answer(transfer::ref_commit(&repo, &reference)),
+        VcsCall::SweepTransfers { repo, max_age_secs } => answer(transfer::sweep(
+            &repo,
+            std::time::Duration::from_secs(max_age_secs),
+        )),
         _ => Err(ServeFailure::Unsupported),
     }
 }

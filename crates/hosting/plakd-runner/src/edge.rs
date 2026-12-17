@@ -504,7 +504,7 @@ async fn forward(
     Ok(())
 }
 
-async fn read_first(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
+pub(crate) async fn read_first(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
     let mut prefix = [0; 4];
     stream.read_exact(&mut prefix).await?;
     let len = usize::try_from(u32::from_be_bytes(prefix)).map_err(|_| failed())?;

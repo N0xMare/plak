@@ -250,67 +250,6 @@ impl RunnerHome {
     }
 }
 
-/// This home's home-local runner (spec 02 §2.1), apart from the machine's
-/// runner for paired hosts. Native sockets, floors and call journals are
-/// isolated by exact triple; only retention can reach a previous build.
-#[derive(Clone, Debug)]
-pub struct LocalRunnerHome {
-    identity: PathBuf,
-    root: PathBuf,
-    retention: PathBuf,
-    version: VersionTriple,
-}
-
-impl LocalRunnerHome {
-    /// The local runner home under the product home `home`, as the build
-    /// `version` keys its state.
-    pub fn of(home: &Path, version: &VersionTriple) -> Self {
-        let key = plakous::runner::daemon::protocol_key(version);
-        let identity = home.join("host/runner");
-        Self {
-            root: identity.join(&key),
-            identity,
-            retention: home.join("builds").join(key),
-            version: version.clone(),
-        }
-    }
-
-    /// Creates this build's directory below the product home `home`.
-    pub fn prepare_build(&self, home: &Path) -> crate::Result<()> {
-        private_below(home, &self.root)?;
-        prepare_build(&self.root, &self.version)
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// Cross-build endpoint discovery is separate from protocol-local native state.
-    pub fn retention_directory(&self) -> &Path {
-        &self.retention
-    }
-
-    /// The native socket for this exact build.
-    pub fn socket_path(&self) -> PathBuf {
-        self.root.join("run").join("r.sock")
-    }
-
-    pub fn floors_path(&self) -> PathBuf {
-        self.root.join("owners.json")
-    }
-
-    /// Where a request that names no workspace is answered: an empty
-    /// directory.
-    pub fn empty_directory(&self) -> PathBuf {
-        self.root.join("empty")
-    }
-
-    /// The home-local runner's stable identity, created on first use.
-    pub fn runner_id(&self) -> crate::Result<String> {
-        read_or_create_id(&self.identity, "runner-id", "r-")
-    }
-}
-
 /// This home's stable host identity, created on first use: a runner pairs
 /// with it, and every process of the home presents it. Owner leases are per
 /// process instance.
@@ -414,30 +353,6 @@ pub fn private_directory(directory: &Path) -> crate::Result<()> {
     };
     builder.create(directory).map_err(failed)?;
     check_private_directory(directory)
-}
-
-/// Creates only descendants of an existing product home, never the home itself.
-pub fn private_below(home: &Path, directory: &Path) -> crate::Result<()> {
-    check_private_directory(home)?;
-    let relative = directory
-        .strip_prefix(home)
-        .map_err(|error| Failure::new(error.to_string()))?;
-    let mut current = home.to_path_buf();
-    for part in relative.components() {
-        if !matches!(part, std::path::Component::Normal(_)) {
-            return Err(Failure::new("a runner directory must be below its home"));
-        }
-        current.push(part);
-        let mut builder = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        match builder.create(&current) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(Failure::new(error.to_string())),
-        }
-        check_private_directory(&current)?;
-    }
-    Ok(())
 }
 
 fn check_private_directory(directory: &Path) -> crate::Result<()> {

@@ -80,7 +80,7 @@ impl Fixture {
             class: RequestClass::BuildRead,
             owner: None,
             deadline_ms: Some(1000),
-            digest: crate::client::digest(&operation),
+            digest: crate::wire::digest(&operation),
             replay: false,
             age_ms: None,
             operation,
@@ -170,7 +170,7 @@ async fn paired_qualification_reads_under_root_admission_without_persisting_any_
     );
     let mut outside = fixture.request(RunnerVerb::ProbeWorkspace);
     outside.operation.payload["path"] = json!(fixture.root.path().join("home"));
-    outside.digest = crate::client::digest(&outside.operation);
+    outside.digest = crate::wire::digest(&outside.operation);
     peer.send(HostFrame::Request(outside)).await;
     assert!(matches!(peer.next().await, RunnerFrame::Error { .. }));
     peer.send(HostFrame::Ping { nonce: 7 }).await;
@@ -204,7 +204,7 @@ async fn a_bound_paired_host_lists_directories_and_keeps_no_authority() {
     let request = |payload: Value| {
         let mut request = fixture.request(RunnerVerb::WorkspaceDirectories);
         request.operation.payload = payload;
-        request.digest = crate::client::digest(&request.operation);
+        request.digest = crate::wire::digest(&request.operation);
         HostFrame::Request(request)
     };
     let mut peer = Peer::connect(&fixture, bind("paired")).await;
@@ -356,6 +356,32 @@ async fn qualification_client_uses_only_workspace_reads_and_never_registers_a_ho
         .unwrap()
         .unwrap();
     fixture.untouched();
+}
+
+#[tokio::test]
+async fn paired_operator_controls_are_unsupported() {
+    let fixture = Fixture::new();
+    let bind = HostFrame::Bind(Bind {
+        host_id: "paired".into(),
+        host_instance: "instance".into(),
+        version: fixture.service.hello().version.clone(),
+        inspect: false,
+    });
+    let mut peer = Peer::connect(&fixture, bind).await;
+    let mut request = fixture.request(RunnerVerb::ProbeWorkspace);
+    request.class = RequestClass::OperatorControl {
+        namespace: crate::protocol::operator::OperatorNamespace {
+            state_key: "state".to_owned().try_into().unwrap(),
+            principal: "principal".to_owned().try_into().unwrap(),
+        },
+    };
+    request.operation.verb = "operator.terminal.open".into();
+    request.digest = crate::wire::digest(&request.operation);
+    peer.send(HostFrame::Request(request)).await;
+    assert!(matches!(peer.next().await,
+        RunnerFrame::Refused { refusal: Refusal::Unsupported { what }, .. }
+        if what == "operator.terminal.open"
+    ));
 }
 
 #[tokio::test]

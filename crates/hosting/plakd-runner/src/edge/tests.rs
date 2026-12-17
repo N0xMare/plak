@@ -277,7 +277,7 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
 #[tokio::test]
 async fn carrier_does_not_bypass_the_native_protocol_version() {
     use plakous::runner::protocol::{Hello, VersionTriple};
-    use plakous::runner::{ClientWindows, ConnectError, RunnerClient};
+    use plakous::runner::{ClientWindows, Loopback};
     let [host, runner] = two_keys();
     let route = relay("fixture-machine", HOME);
     let (a, b) = duplex(8192);
@@ -308,8 +308,8 @@ async fn carrier_does_not_bypass_the_native_protocol_version() {
     runner_tls.flush().await.unwrap();
     let mut bind = fixture_bind();
     bind.version = VersionTriple::current("fixture", "test");
-    let result = RunnerClient::connect(host_tls.unwrap(), bind, ClientWindows::default()).await;
-    assert!(matches!(result, Err(ConnectError::VersionMismatch { runner }) if runner == actual));
+    let result = Loopback::connect(host_tls.unwrap(), bind, ClientWindows::default()).await;
+    assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidData));
     assert!(read_first(&mut runner_tls).await.is_err());
 }
 
@@ -405,7 +405,7 @@ async fn forwards_the_real_host_frame_only_for_the_authenticated_home_with_conse
 #[tokio::test]
 async fn reconnect_preserves_and_reconciles_a_promoted_daemon_job() {
     use plakous::runner::protocol::VersionTriple;
-    use plakous::runner::{ClientWindows, RunnerClient, RunnerIdentity, RunnerService};
+    use plakous::runner::{ClientWindows, Loopback, RunnerIdentity, RunnerService};
     use plakous::tools::runner::RunnerSessions;
     use plakous::tools::{
         ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, JobStatus,
@@ -452,7 +452,7 @@ async fn reconnect_preserves_and_reconciles_a_promoted_daemon_job() {
     let (stream, uplink, serve) = connect().await;
     let mut bind = fixture_bind();
     bind.version = version;
-    let (client, hello) = RunnerClient::connect(stream, bind, ClientWindows::default())
+    let (client, hello) = Loopback::connect(stream, bind.clone(), ClientWindows::default())
         .await
         .unwrap();
     let owner = LineOwner::new(
@@ -461,7 +461,7 @@ async fn reconnect_preserves_and_reconciles_a_promoted_daemon_job() {
         "00000000-0000-0000-0000-0000000000b1".parse().unwrap(),
         1,
     );
-    let sessions = RunnerSessions::from_link(Arc::new(client.clone()), &environment, owner);
+    let sessions = RunnerSessions::from_link(client.backend().link(), &environment, owner);
     let operation = OperationContext::new(plakous::model::CancellationToken::new()).with_class(
         OperationClass::EffectCall {
             call_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
@@ -485,11 +485,11 @@ async fn reconnect_preserves_and_reconciles_a_promoted_daemon_job() {
     assert!(uplink.await.unwrap_err().is_cancelled());
     serve.await.unwrap();
     let (stream, uplink, serve) = connect().await;
-    assert_eq!(
-        client.reconnect(stream).await.unwrap().instance,
-        hello.instance
-    );
-    client.transfer_owner(&owner).await.unwrap();
+    let (client, resumed) = Loopback::connect(stream, bind, ClientWindows::default())
+        .await
+        .unwrap();
+    assert_eq!(resumed.instance, hello.instance);
+    let sessions = RunnerSessions::from_link(client.backend().link(), &environment, owner);
     let after = sessions.jobs().await.unwrap();
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].session_id, before[0].session_id);

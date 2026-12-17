@@ -18,7 +18,6 @@ package(=plakous-mcp-fake-server)
 (package(=plakous) & kind(lib) & test(/^(subscriptions|application)::/))
 
 # serial
-(package(=plakous-runner) & test(/operator::pty::/))
 package(=plakous-tools)
 (package(=plakous) & kind(lib) & test(/^packs::process::/))
 (package(=plakous-providers) & kind(lib) & test(/^transport::/))

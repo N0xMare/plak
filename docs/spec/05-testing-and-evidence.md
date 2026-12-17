@@ -765,10 +765,8 @@ revision/generation binding, exact bytes, honest omissions, guard release
 and budgets. Config cuts prove old-or-new bytes, and response/sync loss
 is not no-effect. Local defaults and remote Use now preserve provenance.
 
-Real PTY serial and durability tests distinguish queued input, execution,
-offsets, credits, pin, process identity, joined cleanup and acknowledged
-loss. Never replay ambiguous input or signal remembered IDs. Verify
-principal/residency even on receipt exhaustion. Retention exercises
+Pin the protocol 10 operator frames and verify that a paired runner refuses
+operator control as unsupported. Retention exercises
 current/previous codecs and exact original/receiver owners, no foreground
 adoption or double capacity; actual daemon loss resolves receipts without
 inventing death or resetting lifetime. Install owns restart, durability

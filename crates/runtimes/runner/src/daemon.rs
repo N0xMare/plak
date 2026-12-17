@@ -909,8 +909,7 @@ mod tests {
     }
 
     /// A socket directory another user owns is refused by name before
-    /// anything is written there, for the machine runner and the home-local
-    /// runner alike: both serve through `serve_socket`.
+    /// anything is written there.
     #[tokio::test]
     async fn a_socket_directory_of_another_user_is_refused() {
         // The sandbox may own its root; the system directory is foreign.

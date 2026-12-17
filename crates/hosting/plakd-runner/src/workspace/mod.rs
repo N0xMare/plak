@@ -3,8 +3,7 @@
 //! One copy per agent: detect the launch checkout's VCS, mint a worktree or
 //! workspace over a named base, seal what it changed as a candidate, land a
 //! candidate three-way onto a target, and unmint what is discarded. The
-//! [`occupancy_vcs::VcsOps`] port is the whole surface; [`occupancy_vcs::SystemVcs`]
-//! drives the `jj` CLI where `.jj/` exists and the Git CLI otherwise.
+//! runner drives the `jj` CLI where `.jj/` exists and the Git CLI otherwise.
 //!
 //! This crate is the product's VCS security surface: every `sh`, `git`, and
 //! `jj` step and model-facing fence is here, and

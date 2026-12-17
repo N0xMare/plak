@@ -12,9 +12,7 @@
 //! here touches `ProductAgentTree`, and nothing here names a topology type:
 //! failures are [`VcsError`], which the tree converts.
 //!
-//! [`VcsOps`] is the async port the tree drives; [`SystemVcs`] is the only
-//! production implementation, running its blocking work on blocking workers.
-//! A test doubles it with `FakeVcs`.
+//! The runner dispatches each admitted request on a blocking worker.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,8 +28,8 @@ mod names;
 mod namespace;
 mod ops;
 mod pins;
-mod refresh;
-mod transfer;
+pub(crate) mod refresh;
+pub(crate) mod transfer;
 
 pub use git::git_query;
 #[cfg(test)]
@@ -54,7 +52,7 @@ pub use mint::run_mint_hook;
 use mint::run_mint_hook_bounded;
 use mint::{mint_git_worktree, mint_jj_workspace};
 pub use names::{branch_of_copy_dir, copy_names};
-pub use ops::{SystemVcs, VcsFuture, VcsOps};
+pub(crate) use ops::{history_left_base, jj_copy_dirs, path_exists, restore_copy_base};
 pub use transfer::{BUNDLE_CHUNK_BYTES, transfer_ref};
 
 pub use plakd_wire_types::topology::ConflictPath;

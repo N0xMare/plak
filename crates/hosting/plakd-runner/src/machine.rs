@@ -12,14 +12,13 @@ use std::time::Duration;
 use plakous::runner::daemon;
 use plakous::runner::protocol::{Bind, LineStatus, VersionTriple};
 use plakous::runner::{
-    ClientWindows, FileOwnerFloors, RunnerClient, RunnerIdentity, RunnerLeaseClock, RunnerLimits,
-    RunnerOptions, RunnerService,
+    FileOwnerFloors, RunnerIdentity, RunnerLeaseClock, RunnerLimits, RunnerOptions, RunnerService,
 };
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
 
-use crate::home::{self, LocalRunnerHome, RunnerHome, RunnerToml, host_id, private_directory};
+use crate::home::{self, RunnerHome, RunnerToml, host_id, private_directory};
 use crate::{Failure, Result};
 
 /// How long `connect` waits for a daemon it started to listen.
@@ -48,11 +47,6 @@ impl Machine {
     /// This build's runner home.
     pub fn runner_home(&self) -> RunnerHome {
         RunnerHome::of(&self.home, &self.version)
-    }
-
-    /// This build's home-local runner home.
-    pub fn local_home(&self) -> LocalRunnerHome {
-        LocalRunnerHome::of(&self.home, &self.version)
     }
 
     /// This process's bind as `host_id`. Its `host_instance` names this
@@ -144,10 +138,6 @@ pub async fn serve(machine: &Machine) -> Result<()> {
         environment,
         machine.identity(home.runner_id()?)?,
         RunnerOptions {
-            operator_workspace: Some(crate::operator::workspace(
-                &machine.home,
-                Some(config.roots.iter().chain(&config.copies).cloned().collect()),
-            )?),
             lease_clock: (machine.lease_clock)(home.root()),
             machine_id: plakous::runner::machine_id().ok(),
             workspace_catalog: Some(Arc::new(workspace_catalog)),
@@ -162,7 +152,6 @@ pub async fn serve(machine: &Machine) -> Result<()> {
             floors: Some(Arc::new(floors)),
             path: crate::environment::inherited_path(),
             home: crate::environment::inherited_home(),
-            home_local: None,
         },
     )
     .map_err(|error| Failure::new(format!("the runner did not start: {error}")))?;
@@ -229,65 +218,6 @@ fn admitted_environment(
     host_environment(scope, root, cwd)
 }
 
-/// `runner serve --local`: the product home's home-local runner (spec 01
-/// §8.4), in the foreground, until it is idle. It serves this home's exact
-/// build socket and only this home's host, carries only process sessions,
-/// and starts each process in the context its host sends; it serves any
-/// workspace outside the product home, as the local runner does.
-pub async fn serve_local(machine: &Machine) -> Result<()> {
-    let home = machine.local_home();
-    let socket = checked_local_socket(&home)?;
-    home.prepare_build(&machine.home)?;
-    let empty = home.empty_directory();
-    home::private_below(&machine.home, &empty)?;
-    let scope = || -> Result<ExecutionEnvironmentScope> {
-        Ok(ExecutionEnvironmentScope::Run(
-            plakous::model::RunId::try_from(uuid::Uuid::new_v4())
-                .map_err(|error| Failure::new(error.to_string()))?,
-        ))
-    };
-    let environment = host_environment(scope()?, &empty, &empty)
-        .map_err(|error| Failure::new(format!("{}: {error}", empty.display())))?;
-    let workspace_scope = scope()?;
-    let excluded = machine.home.clone();
-    let workspaces = Arc::new(move |root: &Path, cwd: &Path| {
-        if !root.is_absolute() || home::overlaps_home(root, &excluded) {
-            return Err(plakous::tools::runner::workspace_refusal());
-        }
-        host_environment(workspace_scope, root, cwd)
-    });
-    let floors = FileOwnerFloors::open(home.floors_path())
-        .map_err(|error| Failure::new(error.to_string()))?;
-    let host = host_id(&machine.home)?;
-    let service = RunnerService::with_options(
-        environment,
-        machine.identity(home.runner_id()?)?,
-        RunnerOptions {
-            lease_clock: (machine.lease_clock)(home.root()),
-            machine_id: plakous::runner::machine_id().ok(),
-            workspace_catalog: None,
-            operator_workspace: Some(crate::operator::workspace(&machine.home, None)?),
-            workspaces: Some(workspaces),
-            local_host: Some(host.clone()),
-            floors: Some(Arc::new(floors)),
-            home_local: Some(host),
-            ..RunnerOptions::default()
-        },
-    )
-    .map_err(|error| Failure::new(format!("the home-local runner did not start: {error}")))?;
-    let idle = RunnerToml::default().idle_exit();
-    let retention = home.retention_directory();
-    home::private_below(&machine.home, retention)?;
-    match daemon::serve_socket_with_retention(service, &socket, retention, idle).await {
-        Ok(()) => Ok(()),
-        Err(daemon::DaemonError::AlreadyServing(_)) => {
-            eprintln!("runner: the local socket lock is still held");
-            Ok(())
-        }
-        Err(error) => Err(Failure::new(error.to_string())),
-    }
-}
-
 /// Refuses a root or copies root that is relative, or lies inside or
 /// around the product home: it would hand a host this machine's own files,
 /// the runner's allowlist and floors, and every secret and credential the
@@ -349,18 +279,6 @@ pub fn checked_socket(home: &RunnerHome) -> Result<PathBuf> {
     for path in [
         &socket,
         &daemon::retention_socket_path(&home.build_directory()),
-    ] {
-        daemon::check_socket_path(path).map_err(|error| Failure::new(error.to_string()))?;
-    }
-    Ok(socket)
-}
-
-/// The home-local runner's socket, refused by name like [`checked_socket`].
-pub fn checked_local_socket(home: &LocalRunnerHome) -> Result<PathBuf> {
-    let socket = home.socket_path();
-    for path in [
-        &socket,
-        &daemon::retention_socket_path(home.retention_directory()),
     ] {
         daemon::check_socket_path(path).map_err(|error| Failure::new(error.to_string()))?;
     }
@@ -665,14 +583,52 @@ pub async fn held_lines(machine: &Machine) -> Result<Option<Vec<LineStatus>>> {
         return Ok(None);
     };
     let bind = machine.bind(host_id(&machine.home)?, true);
-    let (client, _) = RunnerClient::connect(stream, bind, ClientWindows::default())
+    tokio::time::timeout(Duration::from_secs(30), list_lines(stream, bind))
         .await
-        .map_err(|error| Failure::new(format!("the runner: {error}")))?;
-    client
-        .lines()
-        .await
+        .map_err(|_| Failure::new("the runner: inspection timed out"))?
         .map(Some)
-        .map_err(|error| Failure::new(format!("the runner: {error:?}")))
+        .map_err(|error| Failure::new(format!("the runner: {error}")))
+}
+
+async fn list_lines(
+    mut stream: tokio::net::UnixStream,
+    bind: Bind,
+) -> std::io::Result<Vec<LineStatus>> {
+    use plakous::runner::protocol::{HostFrame, RunnerFrame, frame};
+    use std::io::Error;
+    use tokio::io::AsyncWriteExt as _;
+
+    async fn read(stream: &mut tokio::net::UnixStream) -> std::io::Result<RunnerFrame> {
+        let bytes = crate::edge::read_first(stream).await?;
+        frame::decode(&bytes[4..]).map_err(Error::other)
+    }
+
+    let RunnerFrame::Hello(hello) = read(&mut stream).await? else {
+        return Err(Error::other("expected a runner hello"));
+    };
+    if hello.version.protocol != bind.version.protocol {
+        return Err(Error::other(format!(
+            "incompatible runner protocol {}",
+            hello.version.protocol
+        )));
+    }
+    for request in [
+        HostFrame::Bind(bind),
+        HostFrame::Lines {
+            request_id: "ps".into(),
+        },
+    ] {
+        stream
+            .write_all(&frame::encode(&request).map_err(Error::other)?)
+            .await?;
+    }
+    match read(&mut stream).await? {
+        RunnerFrame::Lines { request_id, lines } if request_id == "ps" => Ok(lines),
+        RunnerFrame::Refused { refusal, .. } => {
+            Err(Error::other(format!("inspection refused: {refusal:?}")))
+        }
+        _ => Err(Error::other("unexpected runner inspection response")),
+    }
 }
 
 /// One line per line a runner holds, with its host and job count.

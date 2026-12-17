@@ -2740,106 +2740,21 @@ invalidates that witness even after the later connection disconnects. Host-side
 continuous-loss timers can therefore reset without interpreting missing traffic
 as process death or relying on polling to observe every transient live link.
 
-**Operator terminals.** The ownerless `OperatorControl` class is distinct
-from model tools, tree operations, jobs, promoted processes and line
-controls. The paired connection supplies host and process generation;
-namespace adds state key and principal; terminal identity adds session,
-node and client terminal ID. Inspection has no operator authority. The
-typed operation must match its verb. The runner advertises operator PTYs
-only with explicit runner workspace policy and a successful session
-isolation probe. Wire schema and bounds are in
-`crates/runtimes/runner/src/protocol/operator.rs`.
+**Operator controls.** Protocol 10 reserves the `OperatorControl` class and
+its namespace. The runner does not advertise operator terminals. On a paired
+bind it refuses these requests as `Unsupported` without executing them.
 
-Open admits a canonical workspace under runner roots without overlap with
-product home or XDG application state. It takes dimensions, never a command or
-browser environment. The service reserves identity and digest before spawn.
-Ambiguous open resolves only from the same instance's matching reservation; no
-replacement shell is spawned. Recovery is explicit; lost requests are not
-automatically replayed. Attach uses an instance-qualified cursor, never spawns,
-and owns one input/resize controller. A second attach is busy unless it
-explicitly takes over within the same reconciled namespace; replacement adds no
-quota slot and replays no input. Resize coalesces the latest valid dimensions.
-Host-local placement uses the same service and policy. The home-local allowlist
-admits this class, not general file or VCS verbs.
-
-The service keeps namespaces, reservations and controllers in memory,
-outside the effect journal. Starting, closing and unknown shells count
-against quota; refused opens retain exact outcomes without taking terminal
-slots. Retries preserve the refusal; digest changes conflict. Evicted
-completed IDs report loss, never respawn. Closed or superseded scopes retain
-generation fences after their pins end. Fence saturation refuses new
-reservations or generations rather than forgetting identity.
-`crates/runtimes/runner/src/operator/table.rs` and
-`crates/runtimes/runner/src/operator/collection.rs` own retention and
-quotas, including the bound on controllers viewing exited shells.
-
-Output is a bounded merged raw ring that drains without credit and is never
-spooled. A slow viewer receives a gap before replay at the oldest retained
-cursor. Exited shells without controllers retain receipts, not output. The
-client registers an Attach answer before granting credit. Streams use gap-free
-directional sequences, bounded strict base64 data, credit, bounded awake-clock
-input/output rates and queues. Input acceptance means queue admission, not
-execution; ambiguous input never replays. Acceptance, gaps, idle warnings and
-exits are distinct terminal events, not agent observations. Results use the
-control channel, ahead of bulk; stalled writes are bounded. The read gate
-reserves bulk capacity per controller and margin before consuming another
-frame, without extending the read deadline. Input/refusal/close replies cannot
-be dropped after advancing sequence. Output reserves capacity before advancing
-cursor or sequence. `crates/runtimes/runner/src/operator/stream.rs` owns the
-stream mechanics.
-
-Chapter 04 Section 2.9 owns operator cleanup proofs, the Exited versus Lost
-distinction and cross-generation reconciliation. A runner lifecycle worker
-enforces awake input-idle, detached and renewal deadlines without a
-connection; output, resize and credit do not refresh input idle. Renew/list
-reconcile the same generation before new input. A new generation closes old
-namespaces, never adopts them. A successor's Renew is busy until all
-old-generation pins for its host/state scope end. Only a successful Renew on
-the same runner instance proves the barrier. Generation override is
-close-only: the current renewed generation may target an older superseded
-terminal of its paired home and principal. A stale connection cannot close its
-successor, nor may anyone create, attach, resize or input to old terminals.
-Omission targets the current generation. Closed/expired scopes still admit
-list and resolution. Ordinary close may re-prove unknown cleanup, as may a
-low-frequency worker. Re-proof needs two fresh complete scans of the old SID
-and tracked escaped PID/start identities; never signal after unpinning the
-unreaped anchor. Explicit acknowledgement of unknown work releases pins, quota
-and idle accounting without killing escaped processes. This is not death
-proof; the row and exit event report surviving identities. Live or unknown
-terminals block both daemon idle exits.
-
-Paired recovery inventory is bounded pin metadata for the authenticated
-host/state key, with original namespaces, generations, workspaces and
-state, never output or a client listing. Reconcile fences and begins
-cleanup before returning inventory, without creating a namespace,
-consuming quota, imposing a terminal deadline or reopening an expired
-scope. The host inventories before first-bind reclaim and mirrors only
-in memory. A revision witness alone cannot skip reconciliation.
-
-Reclaim holds canonical workspace exclusion through actual removal or
-trim, in either admission order, covering aliases and descendants.
-The connection-scoped lease accepts only Close; bad traffic, drop and
-disconnect release it. It prevents idle exit while held. VCS removal,
-reclamations and disposable trims use `reclamation_path`, which refuses
-any workspace or descendant pinned by a live or unknown terminal; local
-removals take the same guard. A call whose `quiet_workspace` names a
-workspace is not served while a job or process session runs on a line
+A call whose `quiet_workspace` names a workspace is not served while a
+job or process session runs on a line
 rooted at or under it; the runner answers the extension's busy value
 instead (refresh preparation, chapter 03 Section 14.4).
-`workspace_pinned` is residency/delete/handoff evidence, not authority to
-close another principal's shell.
-When operator PTYs are disabled inventory is empty and reclaim needs
-no stream. State remains process-local; product protocol residency
-and client streams belong to chapter 02 Section 4.4. The operator
-implementation in `crates/runtimes/runner/src/operator/` owns deadlines
-and control payloads.
 
 **Runner protocol v10.** `plakous_runner::protocol` owns native framing and
 wire types; `crates/runtimes/runner/src/protocol/mod.rs` owns the version
-and bind triple. The published-internal package implements both ends over
-an `ExecutionEnvironment` with `native`; official hosting uses the hidden
+and bind triple. With `native`, the package serves an `ExecutionEnvironment`
+on the runner. Official hosting uses the hidden
 `plakous::runner` seam. Native includes a private-socket daemon and the
-stdio bridge (chapter 02 Section 3.1). Conformance exercises the direct
+stdio bridge (chapter 02 Section 3.4). Conformance exercises the direct
 backend, loopback and child daemon. The independently versioned edge
 carrier wraps the same frame stream in authenticated records (chapter 04
 §2.9); its version and protocol label bind the handshake. Retention v1
@@ -2850,8 +2765,7 @@ after the host commits its observation.
 Its bounded number list is duplicate-free and nonzero; any running job
 refuses the request atomically, and absent numbers are idempotent no-ops.
 A snapshot read alone never authorizes consumption. `OwnerFloors` and
-`JobTerminals` are bounded reads; operator control and paired qualification
-have independent authority.
+`JobTerminals` are bounded reads outside paired qualification.
 
 An unavailable remote root-identity probe refuses a new effect as proven
 no-effect I/O, not identity drift, and never checks the host filesystem.
@@ -2891,7 +2805,7 @@ resets backoff, not the serving host's intrinsic daemon requirement. Old
 results clear requirements only on Ready without fresh debt, and cannot
 replace newer snapshots.
 
-Remote and home-local daemon passes capture the connection revision before
+Remote daemon passes capture the connection revision before
 reconciliation and re-adoption. Under the registry entries write lock, publish
 Ready only while connected on that revision and with no invalidating debt.
 Even loss after the last reply and before link watching blocks publication.
@@ -2980,12 +2894,11 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
 - The runner speaks first. Hello names the version triple (protocol, source
   revision and build flavor), binary ID, runner, fresh process instance, boot
   and machine identities, descriptor, capabilities and environment facts.
-  Paired and home-local binds match on the protocol version; the source
+  Paired binds match on the protocol version; the source
   revision, flavor and binary ID are diagnostic and audit evidence, never
   compared. Authentication stays with the pinned raw-key carrier and the
   runner and machine pin. An unset source revision is `unknown`. The
-  runner descriptor is never `local`; the home-local client instead presents
-  its own local descriptor and run-stable facts. The runner refuses pre-bind
+  runner descriptor is never `local`. The runner refuses pre-bind
   traffic other than qualification, the wrong version and an unpaired host.
   The host refuses the wrong version before requests. Rebinding one host
   instance ends its older connection and redirects pending answers to the new
@@ -3271,24 +3184,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   without waiting for stdin. Serve, connect and ps refuse overlong paths before
   setup, naming the path. Permissions, timing and platform path limits live in
   `crates/runtimes/runner/src/daemon.rs` and the runner command.
-- A home-local daemon started with `RunnerOptions::home_local` or
-  `plakd runner serve --local` carries processes across host loss
-  (chapter 02 Section 2.1). It binds only its own home's host ID,
-  including inspection, regardless of allowlist; it accepts any build
-  of its protocol version. Its environment verbs are process-session
-  verbs only; the client refuses other environment verbs before send,
-  so files, VCS and services stay with the host and only process calls
-  are journaled. Operator control is independent, as above. A start
-  must carry exactly the host process context: PATH and HOME, the
-  required PATH prefix and captured device/inode, and the repository
-  discovery ceiling. It accepts no other or delegated variable, and
-  the runner revalidates the prefix. Other runners reject that context
-  and use their own environment. Product builds select the protocol's
-  socket, so a newer build of the same protocol binds the incumbent
-  daemon until it exits; those layouts do not change the encodings or
-  holder rules.
-
-  Because binds cross builds, any change to shared native payloads or
+- Because binds cross builds, any change to shared native payloads or
   semantics, including holder, fence, key, refusal, journal, floors or
   frame meaning, bumps `PROTOCOL_VERSION`. An independently advertised
   capability can add a frame or a verb without a bump. `CarryLines` requires
@@ -3354,15 +3250,8 @@ The at-most-once law depends on which process restarted.
   stopping or reporting them; an embedded instance never sweeps, and re-adopts
   a session's line only by opening that session, whose first runner request
   transfers the line to the session's newer owner, so its exit never stops a
-  line it did not open. `plakd host` runs
-  `plakd::hosted::runner_adoption::readopt_lines` before recovering its
-  home-local runner journal or serving clients. The host binds every control and
-  optional web endpoint before starting daemon probes, so an endpoint refusal
-  cannot spawn a detached daemon. It never stops a pre-existing daemon on a
-  startup refusal. Only process verbs reach
-  that journal; the sweep reconciles starts before recovery settles their
-  answered keys. A
-  host re-adopts its lines by opening each line's head store (Section 5.1),
+  line it did not open. A host re-adopts its lines by opening each line's
+  head store (Section 5.1),
   transferring the line to that head's `(generation, fence)` and recording the
   terminals of the line's ended jobs into its line terminal table; the head's
   next turn folds them in (`plakd::hosted::runner_adoption`).

@@ -29,11 +29,6 @@ impl RunnerService {
                 runner: self.inner.hello.version.clone(),
             });
         }
-        if self.inner.home_local.is_some() {
-            return Some(Refusal::Unsupported {
-                what: "home-local qualification".into(),
-            });
-        }
         let paired = self
             .inner
             .hosts_allowed
@@ -85,7 +80,7 @@ pub(crate) fn request_allowed(request: &Request) -> bool {
         && request.owner.is_none()
         && !request.replay
         && request.age_ms.is_none()
-        && request.digest == crate::client::digest(&request.operation)
+        && request.digest == crate::wire::digest(&request.operation)
         && RunnerVerb::parse(&request.operation.verb).is_some_and(|verb| {
             matches!(
                 verb,

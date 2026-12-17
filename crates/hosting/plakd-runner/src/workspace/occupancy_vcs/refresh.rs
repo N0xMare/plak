@@ -22,7 +22,7 @@ fn query_bytes(path: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, VcsErro
     Ok(output.stdout)
 }
 
-pub(super) fn prepare(request: &RefreshRequest) -> Result<RefreshPreparation, VcsError> {
+pub(crate) fn prepare(request: &RefreshRequest) -> Result<RefreshPreparation, VcsError> {
     if SessionVcs::of_copy(&request.child)? != SessionVcs::Git {
         return Ok(RefreshPreparation::Skipped(
             "refresh is not yet available for jj copies".into(),
@@ -173,7 +173,7 @@ fn recovery(plan: &RefreshPlan, reason: &str) -> VcsError {
     )
 }
 
-pub(super) fn apply(plan: &RefreshPlan, recover: bool) -> Result<RefreshApplied, VcsError> {
+pub(crate) fn apply(plan: &RefreshPlan, recover: bool) -> Result<RefreshApplied, VcsError> {
     let request = &plan.request;
     let _guard = namespace::reserve(&pins::common(&request.child)?, &request.namespace)?;
     let attached = query(&request.child, &["symbolic-ref", "--quiet", "HEAD"]).ok();
