@@ -663,7 +663,7 @@ pub(crate) async fn recover(
             return ModelJournalRecovery::Unknown;
         }
         let code = status.as_u16();
-        let mut error = errors::route_error(spec, code, &headers, &bytes)
+        let mut error = errors::route_error(spec, model, code, &headers, &bytes)
             .unwrap_or_else(|| errors::status_error(codec, code, &bytes));
         attach_route_context(spec, model, &mut error, Some(code));
         return ModelJournalRecovery::Failure(Box::new(error), None);
@@ -763,7 +763,13 @@ async fn error_response(
         status
     };
     if classified == status
-        && let Some(mut error) = errors::route_error(dispatch.spec, status, &head.headers, &bytes)
+        && let Some(mut error) = errors::route_error(
+            dispatch.spec,
+            &dispatch.model,
+            status,
+            &head.headers,
+            &bytes,
+        )
     {
         dispatch.attach_context(&mut error, Some(status));
         return End::Fail(error);

@@ -89,7 +89,7 @@ pub const OPENAI_API: RouteSpec = RouteSpec {
             stream_headers(cx.spec, headers)?;
             project_header(headers, cx.wire_identity)
         },
-        classify_error: Some(|status, _, body| usage_error(status, body, false)),
+        classify_error: Some(|_, status, _, body| usage_error(status, body, false)),
         finalize_body: None,
         wrapped_overload: false,
         untyped_stream: true,

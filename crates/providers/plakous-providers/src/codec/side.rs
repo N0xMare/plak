@@ -648,6 +648,7 @@ const fn transient(error: SideError) -> Attempt {
 
 /// One logical exchange's fixed inputs.
 struct Exchange<'a> {
+    model: &'a str,
     path: &'a str,
     accept: &'static str,
     body: &'a [u8],
@@ -752,6 +753,7 @@ impl SideRoute {
                 f(&mut body).map_err(invalid_request)?;
             }
             let spec = Exchange {
+                model: &request.model,
                 path,
                 accept,
                 body: &body,
@@ -804,6 +806,7 @@ impl SideRoute {
         let start = || Collector::Document(Vec::new(), MAX_IMAGE_RESPONSE_BYTES);
         let (path, accept) = (request.path(), "application/json");
         let spec = Exchange {
+            model: &request.model,
             path,
             accept,
             body: &body,
@@ -945,7 +948,7 @@ impl SideRoute {
             if cancellation.is_cancelled() {
                 return cancelled().into();
             }
-            return self.refusal(status, &headers, &body, retry_after, spec.image, settled);
+            return self.refusal(spec, status, &headers, &body, retry_after, settled);
         }
         let mut collector = (spec.start)();
         let mut body = response.body;
@@ -1020,16 +1023,17 @@ impl SideRoute {
     /// statuses, then a 401 that claims the call's one refresh.
     fn refusal(
         &self,
+        spec: &Exchange<'_>,
         status: u16,
         headers: &Headers,
         body: &[u8],
         retry_after: Option<Duration>,
-        image: bool,
         settled: Settled,
     ) -> Attempt {
+        let image = spec.image;
         if !matches!(status, 401 | 403)
             && let Some(classify) = self.spec.hooks.classify_error
-            && let Some(error) = classify(status, headers, body)
+            && let Some(error) = classify(spec.model, status, headers, body)
         {
             return rejected(error.message()).with_status(status).into();
         }

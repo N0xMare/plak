@@ -129,3 +129,31 @@ fn anything_short_of_an_exact_rejected_window_claim_establishes_nothing() {
     }
     assert!(notice(&[REJECTED, WEEKLY, overage("rejected")]).is_some());
 }
+
+/// The overage claim names Fable 5.1's included window only: on that model a
+/// 429 ends as exhausted quota, on any other it stays a retryable rate limit.
+#[test]
+fn the_overage_claim_is_a_fable_limit_only_on_fable_5_1() {
+    let mut headers = HeaderMap::new();
+    headers.append(
+        HeaderName::from_static(CLAIM),
+        HeaderValue::from_static("seven_day_overage_included"),
+    );
+    let headers = Headers::from_host(headers);
+    let body = envelope("rate limited", "rate_limit_error");
+    let error = classify_error("claude-fable-5-1", 429, &headers, &body);
+    assert_eq!(
+        error.as_ref().map(ModelError::kind),
+        Some(plakous_model::ModelErrorKind::QuotaExceeded)
+    );
+    assert_eq!(
+        error.as_ref().map(ModelError::message),
+        Some("You've reached your Fable limit.")
+    );
+    for model in ["claude-fable-5-2", "claude-sonnet-5"] {
+        assert!(
+            classify_error(model, 429, &headers, &body).is_none(),
+            "{model}"
+        );
+    }
+}

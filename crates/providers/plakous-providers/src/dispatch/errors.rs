@@ -19,13 +19,14 @@ use crate::transport::{ErrorKind, Failure, Headers, TransmissionFact};
 #[must_use]
 pub fn route_error(
     spec: &RouteSpec,
+    model: &str,
     status: u16,
     headers: &Headers,
     body: &[u8],
 ) -> Option<ModelError> {
     spec.hooks
         .classify_error
-        .and_then(|classify| classify(status, headers, body))
+        .and_then(|classify| classify(model, status, headers, body))
 }
 
 /// The error for a non-success response the route did not classify, from

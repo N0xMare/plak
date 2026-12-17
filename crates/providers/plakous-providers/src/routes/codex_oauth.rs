@@ -79,7 +79,7 @@ pub const CODEX_OAUTH: RouteSpec = RouteSpec {
     compat: Compat::Responses(compat::CODEX),
     hooks: RouteHooks {
         headers,
-        classify_error: Some(|status, _, body| usage_error(status, body, true)),
+        classify_error: Some(|_, status, _, body| usage_error(status, body, true)),
         finalize_body: None,
         wrapped_overload: true,
         untyped_stream: true,

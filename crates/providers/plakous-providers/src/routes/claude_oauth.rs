@@ -267,7 +267,7 @@ fn finalize_body(cx: &RequestCx<'_>, body: Vec<u8>) -> Result<Vec<u8>, LowerErro
 
 /// A 400 naming one of this build's betas as unknown is compatibility drift,
 /// never retried.
-fn classify_error(status: u16, headers: &Headers, body: &[u8]) -> Option<ModelError> {
+fn classify_error(model: &str, status: u16, headers: &Headers, body: &[u8]) -> Option<ModelError> {
     if unknown_beta(status, body) {
         return Some(crate::dispatch::errors::compatibility_drift(
             &CompatibilityDrift::UnknownBeta,
@@ -285,8 +285,11 @@ fn classify_error(status: u16, headers: &Headers, body: &[u8]) -> Option<ModelEr
     }
     let pairs = headers.iter().collect::<Vec<_>>();
     // Only Fable 5.1's included window is named by this claim; it attests
-    // exhausted quota, not a transient rate limit.
-    let notice = if single(&pairs, CLAIM) == Some(b"seven_day_overage_included") {
+    // exhausted quota, not a transient rate limit. On another model it
+    // establishes nothing and the 429 stays a rate limit.
+    let notice = if model == FABLE_INCLUDED_MODEL
+        && single(&pairs, CLAIM) == Some(b"seven_day_overage_included")
+    {
         "You've reached your Fable limit.".to_owned()
     } else {
         subscription_limit_notice(&pairs)?
@@ -298,6 +301,8 @@ fn classify_error(status: u16, headers: &Headers, body: &[u8]) -> Option<ModelEr
 }
 
 const CLAIM: &str = "anthropic-ratelimit-unified-representative-claim";
+/// The one model whose included weekly window the overage claim names.
+const FABLE_INCLUDED_MODEL: &str = "claude-fable-5-1";
 /// Keeps provider-controlled timestamps inside the HTTP-date formatter's range.
 const MAX_RESET_SECONDS: u64 = 253_402_300_799;
 

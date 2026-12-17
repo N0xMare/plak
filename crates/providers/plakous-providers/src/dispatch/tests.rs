@@ -205,7 +205,7 @@ impl StreamDecoder for TestDecoder {
 }
 
 /// The `SuperGrok` shape: a 426 naming the client version is drift.
-fn version_gate(status: u16, _: &Headers, body: &[u8]) -> Option<ModelError> {
+fn version_gate(_: &str, status: u16, _: &Headers, body: &[u8]) -> Option<ModelError> {
     (status == 426 && body.windows(14).any(|window| window == b"client_version"))
         .then(|| errors::compatibility_drift(&CompatibilityDrift::VersionGate, "SuperGrok"))
 }
@@ -1217,7 +1217,7 @@ fn an_xai_usage_refusal_is_policy_only_on_the_xai_routes() {
         br#"{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}"#;
     let blocked = br#"{"code":"permission-denied:team-blocked","error":"blocked"}"#;
     let kind = |spec: &'static RouteSpec, body: &[u8]| {
-        errors::route_error(spec, 403, &Headers::from_host(HeaderMap::new()), body)
+        errors::route_error(spec, "m", 403, &Headers::from_host(HeaderMap::new()), body)
             .unwrap_or_else(|| {
                 errors::status_error(crate::codec::for_api(spec.api).unwrap(), 403, body)
             })

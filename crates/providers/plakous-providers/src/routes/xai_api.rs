@@ -81,7 +81,7 @@ fn headers(cx: &RequestCx<'_>, list: &mut HeaderList) -> Result<(), LowerError> 
 /// xAI's usage-guideline check answers HTTP 403 with exactly the code
 /// `permission-denied` before any generation; a credential failure carries
 /// another code. That refusal ends the call as a policy refusal.
-pub(super) fn refusal(status: u16, _: &Headers, body: &[u8]) -> Option<ModelError> {
+pub(super) fn refusal(_: &str, status: u16, _: &Headers, body: &[u8]) -> Option<ModelError> {
     let codec = crate::codec::for_api(Api::Responses)?;
     (status == 403
         && codec.provider_error(status, body).code.as_deref() == Some("permission-denied"))

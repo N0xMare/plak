@@ -389,8 +389,9 @@ impl HeaderList {
 pub type HeadersHook = fn(&RequestCx<'_>, &mut HeaderList) -> Result<(), LowerError>;
 /// Rewrites the sealed body once before it is digested (Claude `cch`).
 pub type FinalizeBodyHook = fn(&RequestCx<'_>, Vec<u8>) -> Result<Vec<u8>, LowerError>;
-/// Classifies an error response before the shared mapping (`SuperGrok` 426).
-pub type ClassifyErrorHook = fn(u16, &Headers, &[u8]) -> Option<ModelError>;
+/// Classifies an error response to a request for the named wire model
+/// before the shared mapping (`SuperGrok` 426).
+pub type ClassifyErrorHook = fn(&str, u16, &Headers, &[u8]) -> Option<ModelError>;
 
 /// The code that is unique to one route. Everything else is data.
 #[derive(Clone, Copy, Debug)]
