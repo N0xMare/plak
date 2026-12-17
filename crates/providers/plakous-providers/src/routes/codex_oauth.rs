@@ -83,6 +83,7 @@ pub const CODEX_OAUTH: RouteSpec = RouteSpec {
         finalize_body: None,
         wrapped_overload: true,
         untyped_stream: true,
+        input_tokens: Some(input_tokens),
     },
     record: RecordSpec {
         projection_revision: "responses-canonical-projection-v4",
@@ -99,6 +100,31 @@ static LITE: RouteSpec = RouteSpec {
     }),
     ..CODEX_OAUTH
 };
+
+/// The reference client's complete-input count: ceil(bytes / 4), with each
+/// encrypted reasoning or compaction item counted as Codex's
+/// `estimate_reasoning_length` does, its base64-decoded length less 650.
+fn input_tokens(body: &[u8]) -> Option<u64> {
+    let mut bytes = u64::try_from(body.len()).ok()?;
+    let value = serde_json::from_slice::<serde_json::Value>(body).ok();
+    for item in value
+        .iter()
+        .filter_map(|value| value["input"].as_array())
+        .flatten()
+    {
+        let (Some("compaction" | "reasoning"), Some(encrypted)) =
+            (item["type"].as_str(), item["encrypted_content"].as_str())
+        else {
+            continue;
+        };
+        let encoded = u64::try_from(serde_json::to_vec(item).ok()?.len()).ok()?;
+        let decoded = u64::try_from(encrypted.len()).ok()?.checked_mul(3)? / 4;
+        bytes = bytes
+            .checked_sub(encoded)?
+            .checked_add(decoded.saturating_sub(650))?;
+    }
+    Some(bytes.div_ceil(4))
+}
 
 fn base_headers(headers: &mut HeaderList) -> Result<(), LowerError> {
     headers.push(&CODEX_OAUTH, "originator", "plak")?;
@@ -141,4 +167,23 @@ fn headers(cx: &RequestCx<'_>, headers: &mut HeaderList) -> Result<(), LowerErro
         headers.push(cx.spec, "x-openai-internal-codex-responses-lite", "true")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// An encrypted item counts its base64-decoded length less 650, as Codex's
+    /// `estimate_reasoning_length` does, never its ciphertext bytes.
+    #[test]
+    fn an_encrypted_item_counts_its_decoded_length() {
+        let item = format!(
+            r#"{{"encrypted_content":"{}","type":"reasoning"}}"#,
+            "A".repeat(4000)
+        );
+        let body = format!(r#"{{"input":[{item},{{"role":"user","content":"hi"}}]}}"#);
+        let expected = (body.len() - item.len() + 4000 * 3 / 4 - 650).div_ceil(4);
+        assert_eq!(
+            super::input_tokens(body.as_bytes()),
+            u64::try_from(expected).ok()
+        );
+    }
 }

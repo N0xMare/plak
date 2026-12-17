@@ -407,6 +407,9 @@ pub struct RouteHooks {
     /// The upstream may omit `Content-Type` on its event stream, so a 2xx
     /// without one is read as the stream. Any other media type still fails.
     pub untyped_stream: bool,
+    /// Counts the sealed body's input tokens as the route's measurement
+    /// certificate defines them; `None` counts one token per body byte.
+    pub input_tokens: Option<InputTokensHook>,
 }
 
 impl RouteHooks {
@@ -417,8 +420,12 @@ impl RouteHooks {
         classify_error: None,
         wrapped_overload: false,
         untyped_stream: false,
+        input_tokens: None,
     };
 }
+
+/// Counts a sealed body's input tokens (Codex's reference count).
+pub type InputTokensHook = fn(&[u8]) -> Option<u64>;
 
 #[allow(
     clippy::unnecessary_wraps,

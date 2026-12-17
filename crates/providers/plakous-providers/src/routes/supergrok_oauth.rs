@@ -251,6 +251,7 @@ pub static SPEC: RouteSpec = RouteSpec {
         classify_error: Some(classify_error),
         wrapped_overload: false,
         untyped_stream: false,
+        input_tokens: None,
     },
     record: RecordSpec {
         family: "responses-family",

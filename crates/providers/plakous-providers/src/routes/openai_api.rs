@@ -93,6 +93,7 @@ pub const OPENAI_API: RouteSpec = RouteSpec {
         finalize_body: None,
         wrapped_overload: false,
         untyped_stream: true,
+        input_tokens: None,
     },
     record: RecordSpec {
         family: "responses-family",

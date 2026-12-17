@@ -140,10 +140,20 @@ impl RouteModel {
             .descriptor
             .context_contract()
             .and_then(|contract| contract.measurements().first());
+        let measured = self
+            .spec
+            .hooks
+            .input_tokens
+            .map_or(Some(size), |count| count(body))
+            .ok_or_else(|| invalid("the request's input count is not representable"))?;
         let observation = match (measurement, record.missing_measurement) {
             (Some(measurement), _) => Some(
-                CountObservation::new(measurement.certificate_id(), measurement.revision(), size)
-                    .map_err(|error| invalid(&error.to_string()))?,
+                CountObservation::new(
+                    measurement.certificate_id(),
+                    measurement.revision(),
+                    measured,
+                )
+                .map_err(|error| invalid(&error.to_string()))?,
             ),
             (None, Some(message)) => return Err(invalid(message)),
             (None, None) => None,

@@ -248,6 +248,7 @@ static SUPERGROK: RouteSpec = route(RouteHooks {
     classify_error: Some(version_gate),
     wrapped_overload: false,
     untyped_stream: false,
+    input_tokens: None,
 });
 
 // ------------------------------------------------------------------- peer

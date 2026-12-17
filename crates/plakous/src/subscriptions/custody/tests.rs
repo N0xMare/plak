@@ -898,3 +898,92 @@ async fn a_codex_session_asks_the_gateway_once_per_setup_and_not_again_per_round
     assert_eq!(rounds, [(0, 0), (0, 0)]);
     Ok(())
 }
+
+/// A Codex fold certifies the reference client's ceil(bytes / 4) count, so a
+/// summary request of 300 KB, past the window counted one token per byte,
+/// still fits when no usage anchor covers its freshly rendered items.
+#[tokio::test]
+async fn an_unanchored_codex_fold_is_bounded_by_the_reference_client_count() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
+    seed(&paths, super::super::unix_now()?)?;
+    let upstream = upstream().await?;
+    let mut direct = NativeSubscriptions::new(paths.clone());
+    direct.codex_test_transport = Some((
+        plakous_providers::transport::Client::new_http1(
+            plakous_providers::transport::Limits::default(),
+        )?
+        .with_test_dial_override(
+            plakous_providers::transport::Origin::parse(CHATGPT)?,
+            upstream.origin.clone(),
+            upstream.client.clone(),
+        ),
+        plakous_providers::openai::EndpointOrigin::parse(CHATGPT)?,
+    ));
+    let provider = direct
+        .resolve_turn_scoped_provider(selection()?, limits()?, SessionLineage::Root)
+        .await?;
+    let authority = provider.initial_authority().clone();
+    let observed = authority.observed_at();
+    let configured = provider.configured_model();
+    let request = ModelRequest::builder(
+        configured.configuration().selected_identity(),
+        configured.configuration().effective_identity(),
+        ConversationView::from_items(vec![ConversationItem::new(
+            EntryId::try_from(Uuid::from_u128(6))?,
+            Actor::User,
+            vec![ContentBlock::Text(TextBlock::new(
+                "x".repeat(300_000),
+                None,
+            )?)],
+            Provenance::UserInput,
+        )?])?,
+        RequestMetadata::for_turn(
+            RunId::try_from(Uuid::from_u128(1))?,
+            TurnId::try_from(Uuid::from_u128(2))?,
+            AttemptId::try_from(Uuid::from_u128(3))?,
+            observed,
+        ),
+    )
+    .resolved_harness_plan_identity(plakous_model::Digest::sha256(
+        plakous_model::DigestDomain::ResolvedHarnessPlan,
+        1,
+        &[b"fixture-harness-plan"],
+    )?)
+    .build()?;
+    let descriptor = provider.model.descriptor();
+    let plan = descriptor.validate_request(request, ValidationMode::Strict)?;
+    let model = provider.model();
+    let _root = Arc::clone(&model).begin_operation_root(ModelOperationRoot::Turn(
+        TurnId::try_from(Uuid::from_u128(2))?,
+    ))?;
+    let call = Arc::clone(&model)
+        .prepare_call(
+            plan.clone(),
+            ModelPreparationContext::new(authority, observed)
+                .with_required_input_bound()
+                .with_cache_affinity(ModelCacheAffinity::from_runtime_entropy(
+                    SessionId::try_from(Uuid::from_u128(4))?,
+                    BranchId::try_from(Uuid::from_u128(5))?,
+                    1,
+                    [7; 32],
+                )?),
+        )
+        .map_err(|error| format!("prepare: {error}"))?;
+    let projection = call.record().projection();
+    let tokens = projection.token_projection();
+    assert!(tokens.wire_size() > 300_000);
+    assert_eq!(
+        tokens
+            .observation()
+            .map(plakous_model::CountObservation::tokens),
+        Some(tokens.wire_size().div_ceil(4))
+    );
+    let status = call.record().context_status(descriptor, &plan, observed)?;
+    assert!(
+        matches!(status.kind(), plakous_model::ContextStatusKind::Fits { .. }),
+        "{:?}",
+        status.kind()
+    );
+    Ok(())
+}
