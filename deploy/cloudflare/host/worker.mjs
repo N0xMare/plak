@@ -19,6 +19,8 @@ export { Home } from "./src/home.mjs";
 const FORGET = "plak:forget";
 const FORGET_RETRY_MS = 2_000;
 const FORGOTTEN = Object.freeze({ kind: "forgotten" });
+const EPOCH_41 = Object.freeze({ kind: "epoch_41",
+    reason: "this line's session store is epoch 41, which no build reads in place; export its settled sessions and import them" });
 // The KV record of a directory revision Home has not acknowledged and when
 // the alarm publishes it again.
 const OWED = "plak:publication_owed";
@@ -583,6 +585,7 @@ export class Line extends DurableObject {
                     return { admission: { kind: "retry_later", revision: reply.revision,
                         supportedRevision: reply.supported_revision } };
                 }
+                if (reply.epoch_41) return { admission: EPOCH_41 };
                 const object = reply.take();
                 this.#object = object;
                 object.wake();
@@ -595,13 +598,17 @@ export class Line extends DurableObject {
     }
 
     // Runs one call over the current activation, admitting one after a
-    // release. No activation is released while a call is in flight.
-    async #call(work) {
+    // release. No activation is released while a call is in flight. An
+    // epoch-41 store refuses every call but those that answer it: a
+    // delivery is fenced, and `forget` erases it.
+    async #call(work, answersEpoch41 = false) {
         // An erased line admits nothing again in this activation.
         if (this.#forgotten) return work({ admission: FORGOTTEN });
         this.#calls++;
         try {
-            return await work(await (this.#active ??= this.#admit()));
+            const active = await (this.#active ??= this.#admit());
+            if (active.admission === EPOCH_41 && !answersEpoch41) throw new Error(EPOCH_41.reason);
+            return await work(active);
         } finally {
             this.#calls--;
             queueMicrotask(() => this.#release());
@@ -768,9 +775,12 @@ export class Line extends DurableObject {
      */
     deliver(stream, batch, ack = 0) {
         return this.#call(({ object, admission }) => {
-            if (!object) return admission;
+            if (!object && admission !== EPOCH_41) return admission;
             if (stream?.dst !== this.#id || !Number.isSafeInteger(ack) || ack < 0) {
                 throw new Error("misrouted line stream");
+            }
+            if (!object) {
+                return batch.map(envelope => JSON.parse(LineObject.epoch_41_delivery(JSON.stringify(envelope))));
             }
             const deliveries = [];
             for (const envelope of batch) {
@@ -789,7 +799,7 @@ export class Line extends DurableObject {
                 if (batch.some(envelope => envelope.body?.op === undefined)) this.#queueChanged(object);
             }
             return deliveries;
-        });
+        }, true);
     }
 
     /** @param {Stream} stream @param {number} ack */
@@ -810,18 +820,19 @@ export class Line extends DurableObject {
 
     /**
      * Its tree's session was deleted: once the line ended, clears its alarm
-     * and erases its storage. A closing line answers `busy`.
+     * and erases its storage. A closing line answers `busy`. An epoch-41
+     * store, which never admits, is erased as it is.
      */
     forget() {
         return this.#call(async ({ object, admission }) => {
-            if (!object) return admission;
-            if (!object.ended()) return { kind: "busy" };
+            if (!object && admission !== EPOCH_41) return admission;
+            if (object && !object.ended()) return { kind: "busy" };
             this.#forgotten = true;
             this.#free();
             await this.ctx.storage.deleteAlarm();
             await this.ctx.storage.deleteAll();
             return { kind: "forgotten" };
-        });
+        }, true);
     }
 
     /**

@@ -634,7 +634,8 @@ pub struct LineObject {
     runtime: Arc<WasmRuntime>,
 }
 
-/// Activation reply: an object, or the stored revision this build cannot read.
+/// Activation reply: an object, the stored revision this build cannot read,
+/// or the refusal of an epoch-41 store, which only erasing ends.
 #[wasm_bindgen]
 pub struct LineAdmission {
     object: Option<LineObject>,
@@ -642,6 +643,8 @@ pub struct LineAdmission {
     pub revision: Option<u64>,
     #[wasm_bindgen(readonly)]
     pub supported_revision: Option<u64>,
+    #[wasm_bindgen(readonly)]
+    pub epoch_41: bool,
 }
 
 #[wasm_bindgen]
@@ -692,6 +695,15 @@ impl LineObject {
                     object: None,
                     revision: Some(stored),
                     supported_revision: Some(readable),
+                    epoch_41: false,
+                });
+            }
+            Err(ObjectError::Protocol(line::EPOCH_41_REFUSAL)) => {
+                return Ok(LineAdmission {
+                    object: None,
+                    revision: None,
+                    supported_revision: None,
+                    epoch_41: true,
                 });
             }
             Err(error) => return Err(js_error(error)),
@@ -736,6 +748,7 @@ impl LineObject {
             object: Some(Self { actor, runtime }),
             revision: None,
             supported_revision: None,
+            epoch_41: false,
         })
     }
 
@@ -760,6 +773,13 @@ impl LineObject {
 
     /// Applies one envelope and returns the delivery JSON. Committed work
     /// is driven in the background.
+    /// The fenced receipt a line whose store is epoch 41 answers
+    /// `envelope` with.
+    pub fn epoch_41_delivery(envelope: &str) -> Result<String, JsError> {
+        let envelope: Envelope = serde_json::from_str(envelope).map_err(js_error)?;
+        serde_json::to_string(&line::epoch_41_delivery(&envelope)).map_err(js_error)
+    }
+
     pub fn receive(&self, envelope: &str, ack: f64) -> Result<String, JsError> {
         let envelope: Envelope = serde_json::from_str(envelope).map_err(js_error)?;
         #[expect(

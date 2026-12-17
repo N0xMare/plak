@@ -641,6 +641,26 @@ pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
 const EPOCH_41_TABLES: &str = "'session_sql_proof', 'runtime_writer', 'runtime_objects',
     'runtime_object_bytes', 'runtime_object_chunks'";
 
+/// The refusal of a line whose session store is epoch 41. Such a line
+/// serves nothing, but its tree may still erase it.
+pub const EPOCH_41_REFUSAL: &str = "this line's session store is epoch 41, which no build reads in \
+                                    place; export its settled sessions and import them";
+
+/// What a line whose store is epoch 41 answers each delivery, having
+/// written nothing: fenced, so its sender settles the message as refused
+/// instead of retrying it forever, and a deleted session's tree can erase it.
+#[must_use]
+pub fn epoch_41_delivery(envelope: &Envelope) -> Delivery {
+    Delivery::Receipt(Receipt {
+        proto: LINE_REVISION.min(envelope.proto),
+        admitted_revision: LINE_REVISION,
+        stream: envelope.stream.clone(),
+        seq: envelope.seq,
+        msg_id: envelope.msg_id.clone(),
+        settlement: Settlement::Fenced,
+    })
+}
+
 /// Refuses an object whose session store is epoch 41 before admission
 /// changes anything: the store's own refusal comes only after the line was
 /// admitted, its timers rebuilt and its cells swept. Reads only.
@@ -654,10 +674,7 @@ fn refuse_legacy_runtime<S: Sql>(tx: &S) -> Result<()> {
         |_| Ok(()),
     )?;
     if legacy.is_some() {
-        return Err(Error::Protocol(
-            "this line's session store is epoch 41, which no build reads in place; \
-             export its settled sessions and import them",
-        ));
+        return Err(Error::Protocol(EPOCH_41_REFUSAL));
     }
     Ok(())
 }

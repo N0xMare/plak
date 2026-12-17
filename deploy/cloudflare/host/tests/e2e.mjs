@@ -44,6 +44,17 @@ export class Line extends WorkerLine {
 
     stored() { return stored(this.ctx); }
 
+    /** Leaves an epoch-41 table in this line's store; true once it holds one. */
+    async testPlantEpoch41() {
+        this.ctx.storage.sql.exec("CREATE TABLE runtime_writer(x)");
+        await this.ctx.storage.sync();
+        return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM sqlite_schema WHERE name='runtime_writer'")
+            .one().count === 1;
+    }
+
+    /** Resets the object, so the next call admits its store again. */
+    testReset() { this.ctx.abort("e2e line reset"); }
+
     /**
      * Makes a backed-off configure and the drive due now and runs the
      * alarm, as the line would once its backoff elapsed. Returns the
@@ -1413,6 +1424,49 @@ export const refused = {
         check(deleted.ok?.answer === "deleted", "the refused session is deleted", deleted);
         client.socket.close(1000);
         console.log("e2e: a refused root line failed its turn visibly and its session was deleted");
+    },
+};
+
+// A session whose root line's store is epoch 41, which no build admits,
+// still deletes: the line fences what its tree sends it, so the tree's
+// close settles, and erases its storage on the tree's `forget`.
+export const legacy = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const put = await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
+            new Response(JSON.stringify(SETTINGS)).body);
+        check(put.status === 204, "settings pushed", put.status);
+        check((await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
+            new Response(JSON.stringify(pin)).body)).status === 204, "runner pin staged");
+        const client = wireClient(await openSocket(home));
+        client.hello();
+        await client.read(frame => frame.frame === "welcome", "welcome");
+        client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
+            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+        const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
+        check(created?.answer === "created", "session created", created);
+        for (const end = Date.now() + 10_000; lineNames.size === 0 && Date.now() < end;) await sleep(50);
+        check(lineNames.size === 1, "the root line started", [...lineNames]);
+        const [name] = lineNames;
+        check(await objectStub(env.LINE, name).testPlantEpoch41(), "the line holds an epoch-41 store");
+        await objectStub(env.LINE, name).testReset().catch(() => { /* The reset breaks this call. */ });
+        // An object that cannot answer reads as unanswered, not as a hang.
+        const read = stub => Promise.race([stub.stored().catch(error => ({ error: String(error) })),
+            sleep(5_000).then(() => ({ error: "no answer" }))]);
+
+        client.req(2, { op: "delete_session", session: created.session });
+        check((await client.read(frame => frame.id === 2, "delete receipt")).outcome.ok?.answer === "deleted",
+            "the session is deleted");
+        const tree = objectStub(env.TREE, "tree:" + created.node.tree_id);
+        const empty = ({ tables, keys, alarm }) => tables === 0 && keys === 0 && alarm === null;
+        let left;
+        for (const end = Date.now() + 30_000; ; await sleep(250)) {
+            left = { tree: await read(tree), line: await read(objectStub(env.LINE, name)) };
+            if (Object.values(left).every(empty) || Date.now() > end) break;
+        }
+        check(Object.values(left).every(empty), "a deleted epoch-41 session's objects hold no storage", left);
+        client.socket.close(1000);
+        console.log("e2e: a session whose line is epoch 41 deleted and erased its Tree and Line");
     },
 };
 

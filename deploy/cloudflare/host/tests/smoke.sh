@@ -87,6 +87,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:bu
 # A root line whose configure is refused fails its prompt visibly and deletes.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:refused"
+# A session whose root line's store is epoch 41 still deletes and erases.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:legacy"
 # A gateway outage longer than the refusal bound holds root prompts visibly.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:outage"
