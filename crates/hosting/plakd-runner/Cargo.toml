@@ -49,12 +49,12 @@ webpki-roots.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
 tokio = { workspace = true, features = ["test-util"] }
 tungstenite.workspace = true
 
 [features]
-# Real-`git`/`jj` repository fixtures for the crates whose tests drive a copy,
-# and the runner edge carrier for the hosted carrier's interop test.
+# The runner edge carrier for the hosted carrier's interop test.
 test-support = []
 
 [lints]

@@ -14,13 +14,13 @@ use std::task::Poll;
 use futures_channel::mpsc;
 use futures_util::StreamExt as _;
 use plakd_runner::remote_vcs::vcs_runner_extension;
-use plakd_runner::workspace::vcs_fixtures::git_repo;
 use plakous::runner::protocol::VersionTriple;
 use plakous::runner::{RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
+use plakous_test_support::vcs::git_repo;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -1588,7 +1588,7 @@ fn a_restarted_runner_recovers_a_refresh_from_the_copys_state() {
 /// on the copy's old base.
 #[test]
 fn a_jj_copy_reports_its_refresh_skipped() {
-    use plakd_runner::workspace::vcs_fixtures::{jj_available, jj_repo};
+    use plakous_test_support::vcs::{jj_available, jj_repo};
     assert!(
         jj_available(),
         "workspace tests need jj (PLAK_TEST_JJ or PATH)"

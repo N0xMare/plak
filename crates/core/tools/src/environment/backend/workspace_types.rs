@@ -1,6 +1,7 @@
 //! Validated workspace request and response values.
 
 use plakous_model::{Digest, DigestDomain};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use super::{
 };
 
 /// Immutable identity of one complete regular-file content state.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 pub struct WorkspaceContentIdentity {
     pub(super) byte_len: u64,
     pub(super) digest: Digest,
@@ -70,8 +71,21 @@ impl WorkspaceContentIdentity {
     }
 }
 
+impl<'de> Deserialize<'de> for WorkspaceContentIdentity {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            byte_len: u64,
+            digest: Digest,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        Self::new(fields.byte_len, fields.digest).map_err(D::Error::custom)
+    }
+}
+
 /// Cursor bound to one normalized path and immutable content state.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WorkspaceReadCursor {
     pub(super) path: PathBuf,
     pub(super) content: WorkspaceContentIdentity,
@@ -117,7 +131,7 @@ impl WorkspaceReadCursor {
 }
 
 /// One bounded, version-bound regular-file read.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WorkspaceReadSliceRequest {
     pub(super) path: PathBuf,
     pub(super) expected: Option<WorkspaceContentIdentity>,
@@ -193,10 +207,11 @@ impl WorkspaceReadSliceRequest {
 }
 
 /// Exact bounded bytes plus a continuation bound to the same content.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq, Serialize)]
 pub struct WorkspaceReadSlice {
     pub(super) content: WorkspaceContentIdentity,
     pub(super) offset: u64,
+    #[serde(with = "super::hex")]
     pub(super) bytes: Arc<[u8]>,
     pub(super) next: Option<WorkspaceReadCursor>,
 }
@@ -409,7 +424,8 @@ impl WorkspaceMutationTransaction {
 }
 
 /// Typed disposition of one successfully published mutation item.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum WorkspaceMutationDisposition {
     /// A missing file was created.
@@ -423,7 +439,8 @@ pub enum WorkspaceMutationDisposition {
 }
 
 /// One bounded mutation-result item.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceMutationResultItem {
     pub(super) path: PathBuf,
     pub(super) disposition: WorkspaceMutationDisposition,
@@ -454,7 +471,8 @@ impl fmt::Debug for WorkspaceMutationResultItem {
 }
 
 /// Bounded ordered result of one successful workspace transaction.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceMutationTransactionResult {
     pub(super) items: Arc<[WorkspaceMutationResultItem]>,
 }
@@ -468,7 +486,8 @@ impl WorkspaceMutationTransactionResult {
 }
 
 /// Repository literal matching mode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RepositoryMatchCase {
     /// Matches literal bytes exactly.
     Sensitive,
@@ -477,7 +496,7 @@ pub enum RepositoryMatchCase {
 }
 
 /// Complete independently bounded repository-query resources.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[allow(
     clippy::struct_field_names,
     reason = "the max prefix makes every independent authority bound explicit"
@@ -537,10 +556,42 @@ impl RepositoryQueryLimits {
     }
 }
 
+impl<'de> Deserialize<'de> for RepositoryQueryLimits {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(
+            clippy::struct_field_names,
+            reason = "mirrors the limits field for field"
+        )]
+        struct Fields {
+            max_files: usize,
+            max_tree_entries: usize,
+            max_file_bytes: u64,
+            max_total_bytes: u64,
+            max_matches: usize,
+            max_match_bytes: usize,
+            max_result_bytes: usize,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        Self::new(
+            fields.max_files,
+            fields.max_tree_entries,
+            fields.max_file_bytes,
+            fields.max_total_bytes,
+            fields.max_matches,
+            fields.max_match_bytes,
+            fields.max_result_bytes,
+        )
+        .map_err(D::Error::custom)
+    }
+}
+
 /// One canonical bounded literal repository query.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct RepositoryQuery {
     pub(super) root: PathBuf,
+    #[serde(with = "super::hex")]
     pub(super) literal: Arc<[u8]>,
     pub(super) match_case: RepositoryMatchCase,
     pub(super) limits: RepositoryQueryLimits,
@@ -727,13 +778,15 @@ pub(super) fn compile_query_regex(
 }
 
 /// One deterministic repository match.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RepositoryQueryMatch {
     pub(super) is_directory: bool,
     pub(super) entry_size: u64,
     pub(super) path: PathBuf,
     pub(super) line: u64,
     pub(super) column: u64,
+    #[serde(with = "super::hex")]
     pub(super) bytes: Arc<[u8]>,
     pub(super) truncated: bool,
     pub(super) content: WorkspaceContentIdentity,
@@ -786,7 +839,8 @@ impl RepositoryQueryMatch {
 }
 
 /// Resource bound that stopped a repository query.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RepositoryQueryStopReason {
     /// Directory traversal reached its entry bound.
     TreeEntries,
@@ -801,7 +855,8 @@ pub enum RepositoryQueryStopReason {
 }
 
 /// Bounded deterministic repository-query result.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RepositoryQueryResult {
     pub(super) matches: Arc<[RepositoryQueryMatch]>,
     pub(super) files_considered: usize,

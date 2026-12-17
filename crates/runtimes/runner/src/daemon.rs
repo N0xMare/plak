@@ -87,12 +87,6 @@ pub fn protocol_key(version: &VersionTriple) -> String {
     name
 }
 
-/// Native protocol from a triple-keyed build directory; not a retention codec version.
-#[must_use]
-pub fn build_protocol(key: &str) -> Option<u32> {
-    crate::retention::NativeBuild::parse(key).map(|build| build.protocol)
-}
-
 /// Whether the home owns jobs or unconsumed terminals on old native protocols.
 /// Reads only the frozen job-retention endpoint, and never adopts a line.
 pub async fn obsolete_retained_jobs(

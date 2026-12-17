@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use plakous::runner::protocol::{HostFrame, RunnerFrame, frame};
+use plakous::runner::protocol::{HostFrame, frame};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream};
@@ -110,25 +110,6 @@ pub struct EdgeEndpoint {
     pub peer: String,
 }
 
-/// The edge keys a host pinned when it paired with a runner.
-#[derive(Clone, Eq, PartialEq, serde::Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SavedPin {
-    relay: String,
-    runner_key: String,
-    host_key: String,
-}
-
-impl EdgeEndpoint {
-    pub fn pin(&self) -> io::Result<SavedPin> {
-        Ok(SavedPin {
-            relay: self.relay.url.to_string(),
-            runner_key: self.peer.clone(),
-            host_key: keys::public(&self.key_file)?,
-        })
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UplinkConfig {
@@ -178,6 +159,9 @@ pub fn private_path(path: &Path) -> bool {
 
 #[derive(Clone, Copy)]
 enum Role {
+    /// The host end, which only the hosted Durable Object runs; here it is
+    /// the peer the runner end is tested against.
+    #[cfg(test)]
     Host,
     Runner,
 }
@@ -185,6 +169,7 @@ enum Role {
 impl Role {
     fn name(self) -> &'static str {
         match self {
+            #[cfg(test)]
             Self::Host => "host",
             Self::Runner => "runner",
         }
@@ -216,85 +201,6 @@ pub async fn runner_carrier<S: AsyncRead + AsyncWrite + Unpin>(
     host_key: Vec<u8>,
 ) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
     carrier::authenticate(wire, &Relay::parse(relay_url)?, Role::Runner, key, host_key).await
-}
-
-/// What a host's edge link is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum HostMode {
-    Bind,
-    Inspect,
-    Qualify,
-}
-
-/// A host's authenticated edge link to a runner. `paired` is the runner id
-/// and machine id the host pinned when it paired, when it has.
-pub async fn host_link(
-    endpoint: &EdgeEndpoint,
-    home_id: &str,
-    paired: Option<(&str, &str)>,
-    host_key: &SavedPin,
-    mode: HostMode,
-    admitted: impl Fn() -> bool + Clone + Send + 'static,
-) -> io::Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static> {
-    if home_id != endpoint.relay.home {
-        return Err(failed());
-    }
-    let key = keys::load(&endpoint.key_file)?;
-    let pinned_ours = public_key(&host_key.host_key)?;
-    if key
-        .cert
-        .first()
-        .is_none_or(|ours| ours.as_ref() != pinned_ours)
-    {
-        return Err(failed());
-    }
-    let mut stream = tokio::time::timeout(HANDSHAKE_WAIT, async {
-        let wire = relay::open(
-            &endpoint.relay,
-            Role::Host,
-            &endpoint.token_file,
-            mode != HostMode::Bind,
-            admitted.clone(),
-        )
-        .await?;
-        carrier::authenticate(
-            wire,
-            &endpoint.relay,
-            Role::Host,
-            key,
-            public_key(&endpoint.peer)?,
-        )
-        .await
-    })
-    .await
-    .map_err(|_| failed())??;
-    let intent = match mode {
-        HostMode::Bind | HostMode::Inspect => Intent::Bind,
-        HostMode::Qualify => Intent::Qualify,
-    };
-    let first = tokio::time::timeout(START_WAIT + HANDSHAKE_WAIT, async {
-        stream.write_u8(intent as u8).await?;
-        stream.flush().await?;
-        read_first(&mut stream).await
-    })
-    .await
-    .map_err(|_| failed())??;
-    let RunnerFrame::Hello(hello) = frame::decode(&first[4..]).map_err(|_| failed())? else {
-        return Err(failed());
-    };
-    if !admitted()
-        || !hello
-            .machine_id
-            .as_deref()
-            .is_some_and(|machine| endpoint.relay.matches_machine(machine))
-        || paired.is_some_and(|(runner_id, machine_id)| {
-            runner_id != hello.runner_id || Some(machine_id) != hello.machine_id.as_deref()
-        })
-    {
-        return Err(failed());
-    }
-    let (read, write) = tokio::io::split(stream);
-    Ok(tokio::io::join(io::Cursor::new(first).chain(read), write))
 }
 
 /// The relay URL `runner.toml`'s `[edge]` names, when it is configured and

@@ -12,12 +12,8 @@ use plakous::prompts::instructions::{
     DirectoryAnswer, DirectoryRefusal, InstructionChainEntry, InstructionSourceReader,
     LocalInstructionSourceReader, SourceEntryKind, SourceFile, SourceResolution,
 };
-use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture};
+use plakous::tools::runner::{self, RunnerExtension, RunnerVerb, ServeFailure, ServeFuture, hex};
 use serde_json::{Value, json};
-
-#[cfg(any(test, feature = "test-support"))]
-#[allow(clippy::unwrap_used, reason = "workspace-only test fixture")]
-pub mod test_kit;
 
 #[cfg(test)]
 mod tests;
@@ -26,24 +22,8 @@ fn bytes(path: &Path) -> String {
     hex(path.as_os_str().as_bytes())
 }
 
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
-}
-
 fn unhex(value: Option<&Value>) -> Option<Vec<u8>> {
-    let text = value?.as_str()?;
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
-        .collect()
+    runner::unhex(value?.as_str()?).ok()
 }
 
 fn path_of(value: Option<&Value>) -> Option<PathBuf> {
@@ -120,11 +100,9 @@ impl RunnerExtension for NodeRunnerExtension {
         }
         match verb {
             RunnerVerb::VcsRead | RunnerVerb::VcsEffect => self.vcs.serve(verb, payload),
-            _ => Box::pin(std::future::ready(Err(
-                plakous::tools::runner::environment_failure(
-                    &plakous::tools::runner::workspace_refusal(),
-                ),
-            ))),
+            _ => Box::pin(std::future::ready(Err(runner::environment_failure(
+                &runner::workspace_refusal(),
+            )))),
         }
     }
 }
@@ -181,9 +159,7 @@ fn answer_node(
         })
         || (!path.starts_with(&root) && !path.starts_with(&canonical_root))
     {
-        return Err(plakous::tools::runner::environment_failure(
-            &plakous::tools::runner::workspace_refusal(),
-        ));
+        return Err(runner::environment_failure(&runner::workspace_refusal()));
     }
     // Canonicalization may report an escaping target so discovery can give
     // the same diagnostic as local discovery, but it never reads that target.

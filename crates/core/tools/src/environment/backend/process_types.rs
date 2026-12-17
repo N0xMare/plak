@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fmt, fs};
 
+use serde::{Deserialize, Serialize};
+
 use super::{
     ExecutionBackendError, ExecutionBackendErrorKind,
     JOINED_PROCESS_SHELL_PROFILE_SEMANTIC_REVISION, MAX_ENVIRONMENT_OUTPUT_BYTES,
@@ -38,7 +40,8 @@ impl fmt::Debug for JoinedProcessSessionId {
 }
 
 /// Process terminal transport requested at start.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum JoinedProcessTerminalMode {
     /// Separate ordered stdout and stderr pipe records.
@@ -417,7 +420,8 @@ pub enum JoinedProcessInputDisposition {
 }
 
 /// Stream associated with one ordered output record.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum JoinedProcessOutputStream {
     /// Standard output.
     Stdout,
@@ -428,11 +432,13 @@ pub enum JoinedProcessOutputStream {
 }
 
 /// One ordered, bounded output record.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct JoinedProcessOutputRecord {
     pub(super) sequence: u64,
     pub(super) cursor: u64,
     pub(super) stream: JoinedProcessOutputStream,
+    #[serde(with = "super::hex")]
     pub(super) bytes: Arc<[u8]>,
 }
 
@@ -578,7 +584,7 @@ impl JoinedProcessPollResult {
 }
 
 /// Declared process effects inspected by environment policy and audit.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct LiteralProcessIntent {
     pub(super) destructive: bool,
     pub(super) network: bool,
@@ -608,12 +614,14 @@ impl LiteralProcessIntent {
 }
 
 /// Literal executable plus separately retained argv/stdin data.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq, Serialize)]
 pub struct LiteralProcessRequest {
     pub(super) program: Arc<str>,
     pub(super) arguments: Arc<[String]>,
     pub(super) cwd: PathBuf,
+    #[serde(with = "super::hex")]
     pub(super) stdin: Arc<[u8]>,
+    #[serde(flatten)]
     pub(super) intent: LiteralProcessIntent,
 }
 
@@ -709,10 +717,12 @@ impl fmt::Debug for LiteralProcessRequest {
 }
 
 /// Terminal literal process result with bounded raw streams.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq, Serialize)]
 pub struct LiteralProcessResult {
     pub(super) exit_code: Option<i32>,
+    #[serde(with = "super::hex")]
     pub(super) stdout: Arc<[u8]>,
+    #[serde(with = "super::hex")]
     pub(super) stderr: Arc<[u8]>,
 }
 

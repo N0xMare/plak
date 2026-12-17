@@ -82,16 +82,6 @@ fn channel_id(text: &str) -> Option<String> {
     .then(|| id.to_owned())
 }
 
-pub(super) async fn open(
-    url: &Relay,
-    role: Role,
-    token_path: &Path,
-    no_replace: bool,
-    allowed: impl Fn() -> bool + Send + 'static,
-) -> io::Result<DuplexStream> {
-    open_leg(url, role, token_path, no_replace, None, None, None, allowed).await
-}
-
 /// Opens a leg. A runner's primary leg forwards hosted channel requests to
 /// `channels` and, while it waits for them, sends each new `load` sample to a
 /// relay that asks for it; a runner channel leg names the `channel` it

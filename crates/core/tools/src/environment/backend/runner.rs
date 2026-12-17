@@ -20,6 +20,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
+pub use super::hex::{hex, unhex};
 pub(in crate::environment) use local::LocalDaemon;
 pub use local::{LocalDaemonBackend, local_daemon_environment};
 use plakous_model::{AttemptId, CallId, CancellationToken, Digest, Timestamp};
@@ -31,7 +32,6 @@ pub use service::{
     service_spawned, terminated_service,
 };
 pub use services::{PlacementGate, RunnerServices};
-pub use wire::{hex, unhex};
 
 /// `request` naming `secrets` (variable, secret name) for the runner that
 /// spawns it to resolve from its own store. A local backend refuses such a
@@ -889,7 +889,7 @@ impl ExecutionBackend for RunnerBackend {
         self.call(
             RunnerVerb::ReadWorkspace,
             &workspace,
-            wire::encode_read_request(&request),
+            wire::to_value(&request),
             &control,
             wire::decode_read_slice,
         )
@@ -904,9 +904,9 @@ impl ExecutionBackend for RunnerBackend {
         self.call(
             RunnerVerb::QueryRepository,
             &workspace,
-            wire::encode_query(&query),
+            wire::to_value(&query),
             &control,
-            wire::decode_query_result,
+            wire::from_value,
         )
     }
 
@@ -921,7 +921,7 @@ impl ExecutionBackend for RunnerBackend {
             &workspace,
             wire::encode_transaction(&transaction),
             &control,
-            wire::decode_transaction_result,
+            wire::from_value,
         )
     }
 
@@ -937,7 +937,7 @@ impl ExecutionBackend for RunnerBackend {
         self.call(
             RunnerVerb::ExecuteLiteralProcess,
             &workspace,
-            wire::encode_process_request(request.request()),
+            wire::to_value(request.request()),
             &control,
             wire::decode_process_result,
         )
@@ -1154,44 +1154,37 @@ pub fn serve(
     };
     let environment = environment.clone();
     Box::pin(async move {
-        let answer = match verb {
-            RunnerVerb::WorkspaceChanges => match wire::decode_changes_request(request) {
-                Ok(request) => environment
-                    .workspace_changes(request, control)
-                    .await
-                    .and_then(|answer| wire::encode_changes_answer(&answer)),
-                Err(error) => Err(error),
-            },
-            RunnerVerb::ReadWorkspace => match wire::decode_read_request(request) {
-                Ok(request) => environment
-                    .read_workspace(request, control)
-                    .await
-                    .and_then(|slice| wire::encode_read_slice(&slice)),
-                Err(error) => Err(error),
-            },
-            RunnerVerb::QueryRepository => match wire::decode_query(request) {
-                Ok(query) => environment
-                    .query_repository(query, control)
-                    .await
-                    .and_then(|result| wire::encode_query_result(&result)),
-                Err(error) => Err(error),
-            },
-            RunnerVerb::MutateWorkspace => match wire::decode_transaction(request) {
-                Ok(transaction) => environment
-                    .mutate_workspace(transaction, control)
-                    .await
-                    .and_then(|result| wire::encode_transaction_result(&result)),
-                Err(error) => Err(error),
-            },
-            _ => match wire::decode_process_request(request) {
-                Ok(request) => environment
-                    .execute_literal_process(request, control)
-                    .await
-                    .and_then(|result| wire::encode_process_result(&result)),
-                Err(error) => Err(error),
-            },
+        let answer = async {
+            match verb {
+                RunnerVerb::WorkspaceChanges => {
+                    let request = wire::decode_changes_request(request)?;
+                    wire::encode_changes_answer(
+                        &environment.workspace_changes(request, control).await?,
+                    )
+                }
+                RunnerVerb::ReadWorkspace => {
+                    let request = wire::decode_read_request(request)?;
+                    wire::to_value(&environment.read_workspace(request, control).await?)
+                }
+                RunnerVerb::QueryRepository => {
+                    let query = wire::decode_query(&request)?;
+                    wire::to_value(&environment.query_repository(query, control).await?)
+                }
+                RunnerVerb::MutateWorkspace => {
+                    let transaction = wire::decode_transaction(request)?;
+                    wire::to_value(&environment.mutate_workspace(transaction, control).await?)
+                }
+                _ => {
+                    let request = wire::decode_process_request(request)?;
+                    wire::to_value(
+                        &environment
+                            .execute_literal_process(request, control)
+                            .await?,
+                    )
+                }
+            }
         };
-        answer.map_err(|error| backend_failure(&error))
+        answer.await.map_err(|error| backend_failure(&error))
     })
 }
 

@@ -12,10 +12,9 @@ use serde_json::{Value, json};
 
 use super::super::{
     ExecutionBackendError, JoinedProcessCommand, JoinedProcessCursorPollResult,
-    JoinedProcessOutputCursor, JoinedProcessOutputRecord, JoinedProcessOutputStream,
-    JoinedProcessSessionId, JoinedProcessShellProfile, JoinedProcessStartRequest,
-    JoinedProcessStatus, JoinedProcessTerminalMode, MAX_EXECUTION_VALUE_BYTES, PrefixFact,
-    ProcessFacts,
+    JoinedProcessOutputCursor, JoinedProcessOutputRecord, JoinedProcessSessionId,
+    JoinedProcessShellProfile, JoinedProcessStartRequest, JoinedProcessStatus,
+    JoinedProcessTerminalMode, MAX_EXECUTION_VALUE_BYTES, ProcessFacts,
 };
 use super::wire::{from_value, hex, malformed, path_text, to_value, unhex};
 use crate::{JobStatus, JobStopReason, JobView};
@@ -42,7 +41,7 @@ struct StartWire {
     cwd: String,
     stdin: String,
     keep_stdin_open: bool,
-    terminal: String,
+    terminal: JoinedProcessTerminalMode,
     output_spool_threshold: Option<usize>,
     /// The lowest number the session may take: past every number the host
     /// has seen on the line, so a restarted runner never reuses one.
@@ -50,83 +49,23 @@ struct StartWire {
     /// The process environment the host resolved, sent only to a home-local
     /// runner, which starts the process in it rather than in its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    process: Option<ProcessWire>,
+    process: Option<ProcessFacts>,
 }
 
-/// [`ProcessFacts`] on the wire: the `PATH` text, the prefix with its
-/// captured identity, and the `HOME` and ceiling paths; no other variable.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ProcessWire {
-    path: String,
-    prefix: Option<PrefixWire>,
-    home: Option<String>,
-    ceiling: Option<String>,
-}
-
-/// The required prefix's path and the identity the host captured for it.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PrefixWire {
-    path: String,
-    device: u64,
-    inode: u64,
-}
-
-impl ProcessWire {
-    fn encode(facts: &ProcessFacts) -> Result<Self, ExecutionBackendError> {
-        Ok(Self {
-            path: facts.path.clone(),
-            prefix: facts
-                .prefix
-                .as_ref()
-                .map(|prefix| {
-                    Ok::<_, ExecutionBackendError>(PrefixWire {
-                        path: path_text(&prefix.path)?,
-                        device: prefix.device,
-                        inode: prefix.inode,
-                    })
-                })
-                .transpose()?,
-            home: facts.home.as_deref().map(path_text).transpose()?,
-            ceiling: facts.ceiling.as_deref().map(path_text).transpose()?,
-        })
+/// Refuses process facts a host would not resolve: an empty or unbounded
+/// `PATH`, or a prefix, `HOME` or ceiling path that is not absolute.
+fn checked(facts: ProcessFacts) -> Result<ProcessFacts, ExecutionBackendError> {
+    let absolute =
+        |path: &PathBuf| path.is_absolute() && !path.as_os_str().as_encoded_bytes().contains(&0);
+    let paths = facts.prefix.as_ref().map(|prefix| &prefix.path).into_iter();
+    if facts.path.is_empty()
+        || facts.path.len() > MAX_EXECUTION_VALUE_BYTES
+        || facts.path.contains('\0')
+        || !paths.chain(&facts.home).chain(&facts.ceiling).all(absolute)
+    {
+        return Err(malformed());
     }
-
-    fn decode(self) -> Result<ProcessFacts, ExecutionBackendError> {
-        let absolute = |text: Option<String>| -> Result<Option<PathBuf>, ExecutionBackendError> {
-            text.map(|text| {
-                let path = PathBuf::from(text);
-                if path.is_absolute() && !path.as_os_str().as_encoded_bytes().contains(&0) {
-                    Ok(path)
-                } else {
-                    Err(malformed())
-                }
-            })
-            .transpose()
-        };
-        if self.path.is_empty()
-            || self.path.len() > MAX_EXECUTION_VALUE_BYTES
-            || self.path.contains('\0')
-        {
-            return Err(malformed());
-        }
-        Ok(ProcessFacts {
-            path: self.path,
-            prefix: self
-                .prefix
-                .map(|prefix| {
-                    Ok::<_, ExecutionBackendError>(PrefixFact {
-                        path: absolute(Some(prefix.path))?.ok_or_else(malformed)?,
-                        device: prefix.device,
-                        inode: prefix.inode,
-                    })
-                })
-                .transpose()?,
-            home: absolute(self.home)?,
-            ceiling: absolute(self.ceiling)?,
-        })
-    }
+    Ok(facts)
 }
 
 pub(super) fn encode_start(
@@ -153,14 +92,10 @@ pub(super) fn encode_start(
         cwd: path_text(&request.cwd)?,
         stdin: hex(&request.stdin),
         keep_stdin_open: request.keep_stdin_open,
-        terminal: match request.terminal_mode {
-            JoinedProcessTerminalMode::Pipes => "pipes",
-            JoinedProcessTerminalMode::UnixPty => "unix_pty",
-        }
-        .to_owned(),
+        terminal: request.terminal_mode,
         output_spool_threshold: request.output_spool_threshold,
         next_number,
-        process: process.map(ProcessWire::encode).transpose()?,
+        process: process.cloned(),
     })
 }
 
@@ -184,20 +119,15 @@ pub(super) fn decode_start(
             command,
         )?,
     };
-    let terminal = match wire.terminal.as_str() {
-        "pipes" => JoinedProcessTerminalMode::Pipes,
-        "unix_pty" => JoinedProcessTerminalMode::UnixPty,
-        _ => return Err(malformed()),
-    };
     let mut request = JoinedProcessStartRequest::new(
         command,
         PathBuf::from(wire.cwd),
         unhex(&wire.stdin)?,
         wire.keep_stdin_open,
-        terminal,
+        wire.terminal,
     )?;
     request.output_spool_threshold = wire.output_spool_threshold;
-    let process = wire.process.map(ProcessWire::decode).transpose()?;
+    let process = wire.process.map(checked).transpose()?;
     Ok((request, wire.next_number, process))
 }
 
@@ -268,17 +198,8 @@ pub(super) struct PollWire {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct RecordWire {
-    sequence: u64,
-    cursor: u64,
-    stream: String,
-    bytes: String,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct PolledWire {
-    records: Vec<RecordWire>,
+    records: Arc<[JoinedProcessOutputRecord]>,
     status: Value,
     next_cursor: u64,
     more_output: bool,
@@ -289,21 +210,7 @@ pub(super) fn encode_polled(
     result: &JoinedProcessCursorPollResult,
 ) -> Result<Value, ExecutionBackendError> {
     to_value(&PolledWire {
-        records: result
-            .records()
-            .iter()
-            .map(|record| RecordWire {
-                sequence: record.sequence,
-                cursor: record.cursor,
-                stream: match record.stream {
-                    JoinedProcessOutputStream::Stdout => "stdout",
-                    JoinedProcessOutputStream::Stderr => "stderr",
-                    JoinedProcessOutputStream::Terminal => "terminal",
-                }
-                .to_owned(),
-                bytes: hex(&record.bytes),
-            })
-            .collect(),
+        records: Arc::clone(&result.records),
         status: encode_status(result.status),
         next_cursor: result.next_cursor.0,
         more_output: result.more_output,
@@ -315,25 +222,8 @@ pub(super) fn decode_polled(
     value: Value,
 ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
     let wire: PolledWire = from_value(value)?;
-    let records = wire
-        .records
-        .into_iter()
-        .map(|record| {
-            Ok(JoinedProcessOutputRecord {
-                sequence: record.sequence,
-                cursor: record.cursor,
-                stream: match record.stream.as_str() {
-                    "stdout" => JoinedProcessOutputStream::Stdout,
-                    "stderr" => JoinedProcessOutputStream::Stderr,
-                    "terminal" => JoinedProcessOutputStream::Terminal,
-                    _ => return Err(malformed()),
-                },
-                bytes: Arc::from(unhex(&record.bytes)?),
-            })
-        })
-        .collect::<Result<Vec<_>, ExecutionBackendError>>()?;
     Ok(JoinedProcessCursorPollResult {
-        records: records.into(),
+        records: wire.records,
         status: decode_status(&wire.status)?,
         next_cursor: JoinedProcessOutputCursor(wire.next_cursor),
         more_output: wire.more_output,

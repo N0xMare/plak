@@ -15,11 +15,12 @@ use plakous_model::Timestamp;
 use plakous_runner::protocol::PROTOCOL_VERSION;
 use serde_json::Value;
 
+use super::super::super::process::PrefixFact;
 use super::super::super::{
     JoinedProcessCommand, JoinedProcessCursorPollResult, JoinedProcessOutputCursor,
     JoinedProcessOutputRecord, JoinedProcessOutputStream, JoinedProcessSessionId,
     JoinedProcessShellProfile, JoinedProcessStartRequest, JoinedProcessStatus,
-    JoinedProcessTerminalMode, PrefixFact, ProcessFacts,
+    JoinedProcessTerminalMode, ProcessFacts,
 };
 use super::{
     AckWire, PollWire, SessionWire, StartedWire, StopWire, WriteWire, encode_polled, encode_reason,

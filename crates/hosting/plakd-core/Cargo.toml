@@ -41,8 +41,9 @@ uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 plakous = { workspace = true, features = ["runner", "test-support"] }
-# The runner's VCS, for the hosted tree's stages against real git.
-plakd-runner = { workspace = true, features = ["test-support"] }
+# The runner's VCS and its real-git fixtures, for the hosted tree's stages.
+plakd-runner.workspace = true
+plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
 plakd-wire-types = { workspace = true, features = ["test-support"] }
 plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash" }
 proptest = { workspace = true, features = ["std"] }

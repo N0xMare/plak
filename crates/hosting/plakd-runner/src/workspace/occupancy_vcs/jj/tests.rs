@@ -7,7 +7,7 @@ use crate::workspace::occupancy_vcs::{
     AdoptFailure, AdoptLanding, AdoptRequest, ConflictPin, MintRequest, MintedCopy, VcsError,
     VcsErrorKind, VcsSnapshot, candidate_ref, copy_base_ref, copy_names, digest_text,
 };
-use crate::workspace::vcs_fixtures::{jj_available, jj_in, jj_repo};
+use plakous_test_support::vcs::{jj_available, jj_in, jj_repo};
 
 fn namespace() -> String {
     digest_text("cli-fixture")

@@ -680,7 +680,6 @@ pub struct ExecutionEnvironment {
     /// is not the local runner. Process-local, like the line owner.
     pub(super) runner_link: Option<Arc<dyn crate::environment::runner::RunnerLink>>,
     pub(super) runner_runtime: Option<tokio::runtime::Handle>,
-    pub(super) private_service_home: Option<Arc<PathBuf>>,
     /// The embedding product's host names. Process-local live policy, absent
     /// from the descriptor digest.
     pub(super) product_paths: Arc<super::ProductPaths>,
@@ -896,7 +895,6 @@ impl ExecutionEnvironment {
             line_owner: None,
             runner_link: None,
             runner_runtime: None,
-            private_service_home: None,
             product_paths: Arc::default(),
             local_daemon: None,
         })

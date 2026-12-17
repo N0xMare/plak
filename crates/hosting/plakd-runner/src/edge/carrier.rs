@@ -3,10 +3,9 @@ use std::sync::Arc;
 
 use rustls::client::{AlwaysResolvesClientRawPublicKeys, Resumption};
 use rustls::pki_types::ServerName;
-use rustls::server::AlwaysResolvesServerRawPublicKeys;
 use rustls::sign::CertifiedKey;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
+use tokio_rustls::{TlsConnector, TlsStream};
 
 use super::policy::{Pin, SERVER_NAME, alpn};
 use super::{Relay, Role, failed};
@@ -42,16 +41,19 @@ pub(super) async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
                 .map_err(|_| failed())?
                 .into()
         }
+        #[cfg(test)]
         Role::Host => {
             let mut config = rustls::ServerConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .map_err(|_| failed())?
                 .with_client_cert_verifier(pin)
-                .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(key)));
+                .with_cert_resolver(Arc::new(
+                    rustls::server::AlwaysResolvesServerRawPublicKeys::new(key),
+                ));
             config.alpn_protocols = vec![alpn.clone()];
             config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
             config.send_tls13_tickets = 0;
-            TlsAcceptor::from(Arc::new(config))
+            tokio_rustls::TlsAcceptor::from(Arc::new(config))
                 .accept(wire)
                 .await
                 .map_err(|_| failed())?

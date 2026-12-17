@@ -35,13 +35,3 @@ pub mod occupancy_vcs;
     reason = "retain the checkout facts module layout"
 )]
 pub mod workspace;
-
-/// Real-`git`/`jj` repository fixtures for the crates whose tests drive a copy.
-/// Behind `test-support`; never compiled into the product.
-#[cfg(any(test, feature = "test-support"))]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test fixtures panic on a broken repository rather than typing an error"
-)]
-pub mod vcs_fixtures;

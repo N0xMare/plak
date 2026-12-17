@@ -80,7 +80,6 @@ fn connected(journal: &Arc<ClosingJournal>) -> (RunnerClient, mpsc::UnboundedRec
                 refusal: None,
                 streams: HashMap::new(),
                 operator_streams: HashMap::new(),
-                reclamation_streams: HashSet::new(),
             }),
             transferred: Mutex::default(),
         }),

@@ -12,28 +12,9 @@ use std::sync::Arc;
 
 use crate::workspace::occupancy_vcs::{AdoptFailure, AdoptLanding, SystemVcs, VcsError, VcsOps};
 use plakd_wire_types::vcs::{RefreshPreparation, VcsCall};
-use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture};
+use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture, hex, unhex};
 use serde::Serialize;
 use serde_json::Value;
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
-        .collect()
-}
 
 /// Which workspace paths the runner side answers about.
 pub type VcsPathAdmission = dyn Fn(&Path) -> bool + Send + Sync;
@@ -272,7 +253,7 @@ async fn serve_transfer(call: VcsCall) -> Result<Value, ServeFailure> {
             id,
             offset,
             bytes,
-        } => match unhex(&bytes) {
+        } => match unhex(&bytes).ok() {
             Some(bytes) => answer(vcs.bundle_write(&repo, &id, offset, &bytes).await),
             None => Err(ServeFailure::Unsupported),
         },

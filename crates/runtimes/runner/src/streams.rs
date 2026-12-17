@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::protocol::{StreamEvent, StreamFrame};
+use plakous_tools::internal::runner::{hex, unhex};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc};
@@ -237,7 +238,7 @@ impl StreamEnds {
         self.expected += 1;
         match frame.event {
             StreamEvent::Data { payload } => {
-                let Some(bytes) = payload.as_str().and_then(unhex) else {
+                let Some(bytes) = payload.as_str().and_then(|text| unhex(text).ok()) else {
                     return self.abort("the stream carried undecodable data");
                 };
                 if !self
@@ -279,26 +280,4 @@ impl StreamEnds {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|index| {
-            text.get(index..index + 2)
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-        })
-        .collect()
 }

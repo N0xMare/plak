@@ -367,7 +367,7 @@ fn jj_shim_immutability_and_secret_auto_track() {
     if !jj_available() {
         return;
     }
-    let launch = crate::workspace::vcs_fixtures::jj_repo();
+    let launch = plakous_test_support::vcs::jj_repo();
     let mint = |agent_id| {
         crate::workspace::occupancy_vcs::SystemVcs
             .mint_from(&crate::workspace::occupancy_vcs::MintRequest {

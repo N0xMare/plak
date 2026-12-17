@@ -118,12 +118,6 @@ impl RunnerServices {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(request));
     }
 
-    /// Whether a built/open node still retains these services.
-    #[must_use]
-    pub fn has_node_users(&self) -> bool {
-        Arc::strong_count(&self.backend) > 1
-    }
-
     /// Workspace probe of this runner, never the host filesystem.
     #[must_use]
     pub fn workspace_probe(&self) -> Arc<dyn WorkspaceProbe> {

@@ -847,20 +847,6 @@ impl crate::RunnerClient {
         .await
     }
 
-    /// Cached bounded checkout discovery on the selected runner.
-    ///
-    /// # Errors
-    /// Returns transport/protocol failure independently of other runners.
-    pub async fn workspace_discover(
-        &self,
-    ) -> Result<WorkspaceDiscovery, plakous_tools::internal::runner::RunnerFailure> {
-        self.workspace_read(
-            plakous_tools::internal::runner::RunnerVerb::WorkspaceDiscover,
-            serde_json::json!({}),
-        )
-        .await
-    }
-
     /// Validates on the runner, never on the host. The inner error is an
     /// admission refusal; the outer error is a link/protocol failure.
     ///

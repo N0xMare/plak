@@ -31,7 +31,6 @@ impl State {
                 .values()
                 .any(crate::streams::StreamEnds::active)
             || !self.operator_streams.is_empty()
-            || !self.reclamation_streams.is_empty()
     }
 }
 

@@ -1,6 +1,7 @@
 //! Sealed execution backends and bounded provider-neutral operations.
 
 pub(crate) mod changes;
+mod hex;
 mod process_types;
 pub use process_types::{
     JoinedProcessCommand, JoinedProcessCursorPollResult, JoinedProcessInputDisposition,
@@ -68,7 +69,7 @@ pub(super) use process::host_execution_backend;
 mod process;
 #[cfg(unix)]
 use process::execute_host_literal_process;
-pub(super) use process::{HostProcessContext, JoinedProcessServiceCache, PrefixFact, ProcessFacts};
+pub(super) use process::{HostProcessContext, JoinedProcessServiceCache, ProcessFacts};
 pub use process::{JoinedProcessHostCapacity, JoinedProcessSessions};
 use process::{validate_absolute_program, validate_process_value, validate_process_values};
 #[cfg(any(unix, test, feature = "test-support"))]
@@ -140,7 +141,8 @@ pub type ExecutionBackendFuture<T> =
     Pin<Box<dyn Future<Output = Result<T, ExecutionBackendError>> + Send + 'static>>;
 
 /// Stable category for one bounded execution-backend failure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ExecutionBackendErrorKind {
     /// The live backend authority no longer matches its environment.
@@ -338,8 +340,6 @@ impl fmt::Debug for EnvironmentVariableValue {
 #[derive(Clone)]
 pub struct ExecutionWorkspace {
     #[cfg(unix)]
-    private_service_home: Option<Arc<PathBuf>>,
-    #[cfg(unix)]
     product_paths: Arc<super::ProductPaths>,
     root: Arc<PathBuf>,
     cwd: Arc<PathBuf>,
@@ -358,8 +358,6 @@ pub struct ExecutionWorkspace {
 impl ExecutionWorkspace {
     fn from_environment(environment: &ExecutionEnvironment) -> Self {
         Self {
-            #[cfg(unix)]
-            private_service_home: environment.private_service_home.clone(),
             #[cfg(unix)]
             product_paths: Arc::clone(&environment.product_paths),
             root: Arc::new(environment.root().to_path_buf()),
@@ -716,15 +714,6 @@ impl ExecutionEnvironment {
             }
             Ok(service)
         })
-    }
-
-    /// Gives each host-placed service a fresh empty private cwd, excluding
-    /// the product home and the user's home. This live policy is not identity
-    /// material and must only be used for host services of nonlocal nodes.
-    #[must_use]
-    pub fn with_private_service_cwd(mut self, product_home: PathBuf) -> Self {
-        self.private_service_home = Some(Arc::new(product_home));
-        self
     }
 
     /// Names the embedding product's home variable, its home and state

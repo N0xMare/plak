@@ -8,6 +8,7 @@ mod conformance;
 mod model;
 mod store;
 mod tool;
+pub mod vcs;
 
 pub use conformance::{recover_model_operation, run_model_operation};
 pub use model::{

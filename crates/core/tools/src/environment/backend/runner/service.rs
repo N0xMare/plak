@@ -71,7 +71,7 @@ pub(in crate::environment::backend) struct RunnerServiceOwner {
 }
 
 impl RunnerServiceOwner {
-    pub(in crate::environment::backend) fn link_is_closed(&self) -> bool {
+    fn link_is_closed(&self) -> bool {
         self.link_closed.is_cancelled()
     }
 

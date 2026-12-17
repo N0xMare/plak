@@ -1,9 +1,18 @@
-//! Real-VCS fixtures for the `agent_tree` unit tests: every helper here
-//! shells to `git` or `jj`. Only tests that are explicitly VCS-backed (a
-//! candidate seal, an adopt landing, a mint hook in a real copy) import this
-//! module; everything else runs on `FakeVcs` and a plain temp dir.
+//! Real-`git`/`jj` repository fixtures for the runner workspace and hosted
+//! tree tests: every helper here shells to `git` or `jj`. Only tests that are
+//! explicitly VCS-backed (a candidate seal, an adopt landing, a mint hook in a
+//! real copy) import this module; everything else runs on `FakeVcs` and a
+//! plain temp dir. Fixtures panic on a broken repository rather than typing
+//! an error.
 
-#[cfg(any(test, feature = "test-support"))]
+#![allow(
+    clippy::expect_used,
+    clippy::map_unwrap_or,
+    clippy::missing_panics_doc,
+    clippy::unwrap_used,
+    reason = "test fixtures"
+)]
+
 use std::path::Path;
 
 pub use std::process::Command;
@@ -83,7 +92,6 @@ pub fn jj_available() -> bool {
 /// Runs a jj command in `path` the way a human at the parent checkout
 /// would: enough to stale every other workspace in the repo.
 /// Runs `jj` in `path` and asserts it succeeded.
-#[cfg(any(test, feature = "test-support"))]
 pub fn jj_in(path: &Path, args: &[&str]) {
     assert!(
         jj_command()

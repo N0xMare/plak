@@ -30,7 +30,7 @@ use crate::streams::{
 };
 
 mod operator;
-pub use operator::{OperatorReclamationGuard, OperatorTerminalStream};
+pub use operator::OperatorTerminalStream;
 mod wire;
 pub(crate) use wire::digest;
 use wire::wire_owner;
@@ -121,33 +121,6 @@ pub struct RunnerClient {
     inner: Arc<Inner>,
 }
 
-/// Connection captured before a readiness pass; a rebind invalidates the pass.
-pub struct RunnerConnectionRevision {
-    pub(crate) client: RunnerClient,
-    connection: u64,
-}
-
-impl RunnerConnectionRevision {
-    /// Whether this is still the latest connection but it is no longer bound.
-    /// A later rebind makes this false even if that later connection also drops.
-    #[must_use]
-    pub fn is_unbound(&self) -> bool {
-        let state = lock(&self.client.inner.state);
-        state.connection == self.connection
-            && (state.sender.is_none() || state.refusal.is_some() || state.closer.is_cancelled())
-    }
-
-    /// Whether the captured connection still owns this client's live link.
-    #[must_use]
-    pub fn is_current(&self) -> bool {
-        let state = lock(&self.client.inner.state);
-        state.connection == self.connection
-            && state.sender.is_some()
-            && state.refusal.is_none()
-            && !state.closer.is_cancelled()
-    }
-}
-
 struct Inner {
     foreground: foreground::Calls,
     connected: tokio::sync::Notify,
@@ -205,7 +178,6 @@ struct State {
     refusal: Option<Refusal>,
     streams: HashMap<u64, StreamEnds>,
     operator_streams: HashMap<u64, operator::OperatorInbound>,
-    reclamation_streams: HashSet<u64>,
 }
 
 struct Pending {
@@ -249,22 +221,6 @@ struct LineTransfer {
 }
 
 impl RunnerClient {
-    /// Captures the connection before reconciliation for readiness publication.
-    #[must_use]
-    pub fn connection_revision(&self) -> RunnerConnectionRevision {
-        RunnerConnectionRevision {
-            client: self.clone(),
-            connection: lock(&self.inner.state).connection,
-        }
-    }
-
-    /// Whether `other` is this client: one host's link to one runner,
-    /// whatever connection it is bound on now.
-    #[must_use]
-    pub fn same_client(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
-    }
-
     /// Latest link state, not a continuous reachability promise.
     #[must_use]
     pub fn is_connected(&self) -> bool {
@@ -272,12 +228,6 @@ impl RunnerClient {
         state.sender.is_some() && state.refusal.is_none() && !state.closer.is_cancelled()
     }
 
-    /// Unsettled calls/journal entries require reconnection even without a
-    /// currently attached node.
-    #[must_use]
-    pub fn has_pending_calls(&self) -> bool {
-        !lock(&self.inner.state).pending.is_empty() || !lock(&self.inner.left).is_empty()
-    }
     /// Ends the wait of every model call whose link is lost: its placement
     /// was refused, removed or replaced, so no rebinding will replay it
     /// here. Effects end of unknown outcome and keep their journal claim;
@@ -441,7 +391,6 @@ impl RunnerClient {
                     refusal: None,
                     streams: HashMap::new(),
                     operator_streams: HashMap::new(),
-                    reclamation_streams: HashSet::new(),
                 }),
                 transferred: Mutex::default(),
             }),
@@ -737,7 +686,6 @@ impl State {
     fn lose(&mut self, lost: impl Fn(&Request) -> bool, restarted: bool) {
         self.sent.clear();
         self.operator_streams.clear();
-        self.reclamation_streams.clear();
         self.transfers.clear();
         self.questions.clear();
         for (_, mut stream) in self.streams.drain() {

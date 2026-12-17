@@ -53,8 +53,7 @@ pub use workspace::{
 
 #[cfg(feature = "native")]
 pub use client::{
-    ClientWindows, ConnectError, OperatorReclamationGuard, OperatorTerminalStream, RecoveredCall,
-    RunnerClient, RunnerConnectionRevision,
+    ClientWindows, ConnectError, OperatorTerminalStream, RecoveredCall, RunnerClient,
 };
 #[cfg(feature = "native")]
 pub use floors::{FileOwnerFloors, Floor, OwnerFloors};

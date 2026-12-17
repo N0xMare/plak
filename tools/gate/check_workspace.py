@@ -291,7 +291,6 @@ ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd-runner", "src/workspace/git_redirect_fence.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/mint.rs"),
-    ("plakd-runner", "src/workspace/vcs_fixtures.rs"),
 }
 LAUNCH_DIRECTORY_NAMES = frozenset({"Services", "Home", "launch_directory"})
 PROCESS_SITES: set[SourceKey] = {
@@ -300,7 +299,6 @@ PROCESS_SITES: set[SourceKey] = {
     ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/jj.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/mint.rs"),
-    ("plakd-runner", "src/workspace/vcs_fixtures.rs"),
 }
 NON_LAUNCH_PROCESS_SITES: set[SourceKey] = {
     ("plak", "src/main.rs"),

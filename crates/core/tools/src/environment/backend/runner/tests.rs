@@ -374,8 +374,7 @@ async fn the_runner_side_refuses_another_workspace_and_unknown_verbs() {
     let workspace = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
     let runner = ExecutionEnvironment::host(scope(), workspace.path(), ".", config()).unwrap();
-    let request =
-        wire::encode_read_request(&WorkspaceReadSliceRequest::start("a", 1).unwrap()).unwrap();
+    let request = wire::to_value(&WorkspaceReadSliceRequest::start("a", 1).unwrap()).unwrap();
     let payload = json!({
         "root": other.path().canonicalize().unwrap().to_str().unwrap(),
         "cwd": other.path().canonicalize().unwrap().to_str().unwrap(),
@@ -417,16 +416,16 @@ fn every_verb_has_one_wire_name() {
 
 #[test]
 fn wire_values_refuse_what_no_constructor_produces() {
-    let query = wire::encode_query(
+    let query = wire::to_value(
         &RepositoryQuery::new(".", "x", RepositoryMatchCase::Sensitive, limits()).unwrap(),
     )
     .unwrap();
     let mut listed = query.clone();
     listed["list_only"] = json!(true);
-    assert!(wire::decode_query(listed).is_err());
+    assert!(wire::decode_query(&listed).is_err());
     let mut traversal = query;
     traversal["root"] = json!("../outside");
-    assert!(wire::decode_query(traversal).is_err());
+    assert!(wire::decode_query(&traversal).is_err());
     assert!(
         wire::decode_read_request(
             json!({"path": "a", "expected": null, "offset": 3, "max_bytes": 1})

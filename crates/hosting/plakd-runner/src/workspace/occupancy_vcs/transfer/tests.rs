@@ -1,5 +1,5 @@
 use super::{bundle_apply, bundle_write, sweep};
-use crate::workspace::vcs_fixtures::git_repo;
+use plakous_test_support::vcs::git_repo;
 
 fn uploads(repo: &std::path::Path) -> Vec<std::path::PathBuf> {
     std::fs::read_dir(repo.join(".git/plak-transfer/uploads"))

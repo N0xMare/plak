@@ -25,13 +25,6 @@ pub struct OperatorTerminalStream {
     received: mpsc::Receiver<StreamFrame>,
 }
 
-/// Runner-owned exclusion for one host-local destructive future; no byte stream.
-pub struct OperatorReclamationGuard {
-    client: RunnerClient,
-    connection: u64,
-    stream: Option<u64>,
-}
-
 #[derive(Clone)]
 pub(super) struct OperatorInbound {
     sender: mpsc::Sender<StreamFrame>,
@@ -39,51 +32,6 @@ pub(super) struct OperatorInbound {
 }
 
 impl RunnerClient {
-    /// Acquires workspace exclusion without an agent effect or keyboard stream.
-    /// An ambiguous answer resets the link so an unnamed lease cannot outlive it.
-    ///
-    /// # Errors
-    /// The workspace is pinned, the runner is unavailable, or admission is unknown.
-    pub async fn operator_reclaim(
-        &self,
-        namespace: OperatorNamespace,
-        workspace: String,
-    ) -> Result<OperatorReclamationGuard, RunnerFailure> {
-        let connection = lock(&self.inner.state).connection;
-        let answer = self
-            .operator_control(namespace, OperatorOperation::Reclaim { workspace })
-            .await;
-        let answer = match answer {
-            Ok(answer) => answer,
-            Err(error) => {
-                if matches!(
-                    &error,
-                    RunnerFailure::OutcomeUnknown(_) | RunnerFailure::Unavailable(_)
-                ) {
-                    self.disconnect();
-                }
-                return Err(error);
-            }
-        };
-        let OperatorAnswer::Reclamation { stream } = answer else {
-            return Err(RunnerFailure::Refused("workspace remains pinned".into()));
-        };
-        let mut state = lock(&self.inner.state);
-        if state.connection != connection || state.closer.is_cancelled() {
-            return Err(RunnerFailure::OutcomeUnknown(
-                "reclamation link changed".into(),
-            ));
-        }
-        if let Some(stream) = stream {
-            self.inner.start_work(&mut state);
-            state.reclamation_streams.insert(stream);
-        }
-        Ok(OperatorReclamationGuard {
-            client: self.clone(),
-            connection,
-            stream,
-        })
-    }
     /// Sends one operator request without an agent owner, journal or automatic retry.
     /// Retry an ambiguous open only with the same terminal id and runner instance.
     ///
@@ -94,32 +42,13 @@ impl RunnerClient {
         namespace: OperatorNamespace,
         operation: OperatorOperation,
     ) -> Result<OperatorAnswer, RunnerFailure> {
-        self.operator_request(namespace, operation, false).await
-    }
-
-    /// Resolves a lost open answer from a retained reservation only. A missing
-    /// receipt, including on a restarted runner, never creates a replacement shell.
-    ///
-    /// # Errors
-    /// The operation is not Open, or its reconciliation answer is unavailable.
-    pub async fn operator_recover_open(
-        &self,
-        namespace: OperatorNamespace,
-        operation: OperatorOperation,
-    ) -> Result<OperatorAnswer, RunnerFailure> {
-        if !matches!(operation, OperatorOperation::Open { .. }) {
-            return Err(RunnerFailure::NotSent(
-                "open recovery requires an open operation".into(),
-            ));
-        }
-        self.operator_request(namespace, operation, true).await
+        self.operator_request(namespace, operation).await
     }
 
     async fn operator_request(
         &self,
         namespace: OperatorNamespace,
         operation: OperatorOperation,
-        replay: bool,
     ) -> Result<OperatorAnswer, RunnerFailure> {
         let operation = Operation {
             verb: operation.verb().into(),
@@ -132,7 +61,7 @@ impl RunnerClient {
             owner: None,
             deadline_ms: None,
             digest: digest(&operation),
-            replay,
+            replay: false,
             age_ms: None,
             operation,
         };
@@ -304,25 +233,6 @@ impl Drop for OperatorTerminalStream {
         let mut state = lock(&self.client.inner.state);
         if state.connection == self.connection {
             state.operator_streams.remove(&self.stream);
-        }
-    }
-}
-
-impl Drop for OperatorReclamationGuard {
-    fn drop(&mut self) {
-        let Some(stream) = self.stream else {
-            return;
-        };
-        let mut state = lock(&self.client.inner.state);
-        if state.connection == self.connection {
-            state.reclamation_streams.remove(&stream);
-            if let Some(sender) = &state.sender {
-                let _ = sender.send(HostFrame::Stream(StreamFrame {
-                    stream,
-                    seq: 0,
-                    event: StreamEvent::Close { reason: None },
-                }));
-            }
         }
     }
 }
