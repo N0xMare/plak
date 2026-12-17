@@ -51,7 +51,7 @@ refused at every level.
 | `subagents` | bool | Whether lines are told they may delegate. |
 | `max_model_rounds` | 1 to 1024 | Model rounds allowed in one turn. |
 | `compaction_enabled` | bool | Whether hosted lines compact automatically. A client can also compact an idle session with the wire `compact` intent. |
-| `compaction_trigger_percent` | 1 to 100 or `null` | Validated and stored. Hosted lines compact at the agent's default threshold. |
+| `compaction_trigger_percent` | 1 to 100 or `null` | The share of the input window at which a hosted line compacts automatically. `null` uses the agent's default threshold. |
 | `openai_compat` | endpoint, optional | The home's OpenAI-compatible Chat endpoint; see [`openai_compat`](#openai_compat). Leave the key out when the home has none. |
 | `api` | `{"full_window": bool}`, optional | `full_window: true` binds `openai`, `anthropic` and `xai-api` templates to the model's full input window instead of its long-context price threshold. `false` when left out. |
 | `orchestration` | object, optional | Tree bounds a new session freezes: `max_depth` 1 to 4 (default 1), `max_children` 1 to 64 (8), `max_nodes` 1 to 65 (32), `workspace_idle_seconds` 1 to 65535 (600) and `workspace_budget_mib` 1 to 65535 (4096). The budget is stored but not yet enforced. |
@@ -89,7 +89,7 @@ range, and refuse the rest when the line is built.
 | `delegation` | `explicit` or `proactive` | How the prompt states when to delegate. |
 | `cost_tier` | 0 to 255 or `null` | Shown on the template card. |
 | `max_turns` | positive integer or `null` | Recorded on the frozen card. `0` is refused. |
-| `compaction_trigger_percent` | 1 to 100 or `null` | Validated and stored, like the document's. |
+| `compaction_trigger_percent` | 1 to 100 or `null` | Overrides the document's trigger for lines of this template. `null` inherits it. |
 | `requires_native_mint` | bool | A child whose template sets it is refused. |
 | `show_model` | bool | Shows the model on the template card. |
 | `display_name`, `summary`, `tags` | optional | Human text for a client to show; see [Human metadata](#human-metadata). |
