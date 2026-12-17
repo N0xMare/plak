@@ -78,7 +78,7 @@ cp "$artifacts/manifest.json" "$release_out/plak-$release-$triple-manifest.json"
 schema="$(mktemp)"
 trap 'rm -f "$schema"' EXIT
 (unset CARGO_BUILD_TARGET CARGO_ENCODED_RUSTFLAGS
-  cargo run --locked --quiet -p plakd-wire-types --bin plak-wire-schema >"$schema")
+  cargo run --locked --quiet -p plakd-wire-types --features schema --bin plak-wire-schema >"$schema")
 chmod 0644 "$schema"
 mv "$schema" "$release_out/plak-$release-$triple-wire-schema.json"
 python3 tools/release/release_tarball.py --version "$release" --triple "$triple" \

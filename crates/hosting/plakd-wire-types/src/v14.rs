@@ -3,14 +3,15 @@
 use crate::observation::ObservationClass;
 use crate::views::transcript::{RowKey, TranscriptScope};
 use crate::wire::{AttachmentId, ClientDraftId, NodeAddress, RequestId, RunnerLabel};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::lifecycle::HostLifecycleTarget;
 
 mod directory;
 pub use directory::*;
+#[cfg(feature = "schema")]
 mod schema;
+#[cfg(feature = "schema")]
 pub use schema::schema;
 mod service_tier;
 pub use service_tier::*;
@@ -25,31 +26,37 @@ pub use usage::*;
 
 /// The exact client and host handshake version.
 pub use crate::wire::WIRE_VERSION;
+/// The reviewed schema served by `plak wire schema` without the generator.
+pub const PINNED_SCHEMA: &str = include_str!("../tests/fixtures/protocol-14-wire-schema.json");
 pub const PAGE_TARGET_BYTES: usize = 256 * 1024;
 pub const SESSION_PREVIEW_BYTES: usize = 160;
 pub const ATTACHMENT_STATUS_INTERVAL_SECONDS: u64 = 10;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum ClientFrame {
     Draft(ClientFrameV14),
     Shared(Box<SharedClientFrame>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "frame", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientFrameV14 {
     Request { id: RequestId, op: Box<Op> },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Op {
     Draft(OpV14),
     Shared(Box<SharedOp>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpV14 {
     Attach {
@@ -73,14 +80,16 @@ pub enum OpV14 {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum HostFrame {
     Draft(Box<HostFrameV14>),
     Shared(Box<SharedHostFrame>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "frame", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostFrameV14 {
     Response {
@@ -153,14 +162,14 @@ pub enum HostFrameV14 {
         seconds_remaining: u64,
         /// Optional wall-clock deadline (RFC 3339 UTC); for display only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("format" = "date-time"))]
+        #[cfg_attr(feature = "schema", schemars(extend("format" = "date-time")))]
         deadline_at: Option<String>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
             deserialize_with = "retry_hint"
         )]
-        #[schemars(range(max = 30000))]
+        #[cfg_attr(feature = "schema", schemars(range(max = 30000)))]
         retry_after_ms: Option<u32>,
     },
 }
@@ -173,7 +182,8 @@ fn retry_hint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::
     Ok(value)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum HostLifecyclePhase {
     Starting,
@@ -183,7 +193,8 @@ pub enum HostLifecyclePhase {
     Running,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum HostLifecycleReason {
     Startup,
@@ -192,7 +203,8 @@ pub enum HostLifecycleReason {
     Shutdown,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BlobRefusal {
     Malformed,
@@ -201,21 +213,24 @@ pub enum BlobRefusal {
     Discarded,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Ok(Box<Answer>),
     Refused(Box<RequestRefusal>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Answer {
     Draft(AnswerV14),
     Shared(Box<SharedAnswer>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnswerV14 {
     Attached {
@@ -239,14 +254,16 @@ pub enum AnswerV14 {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum RequestRefusal {
     Draft(RequestRefusalV14),
     Shared(SharedRefusal),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "refusal", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RequestRefusalV14 {
     /// Prune, line-head rebind, or a cursor outside the attachment's scope.
@@ -257,14 +274,16 @@ pub enum RequestRefusalV14 {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Observation {
     Draft(ObservationV14),
     Shared(Box<SharedObservation>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "body",

@@ -5,7 +5,8 @@ use crate::lifecycle::{HostLifecyclePhase, HostLifecycleReason, HostLifecycleTar
 use serde::{Deserialize, Serialize};
 
 /// Advisory lifecycle envelope.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HostLifecycle {
     /// This process's generation, also carried by welcome.
@@ -23,7 +24,7 @@ pub struct HostLifecycle {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "retry"
     )]
-    #[schemars(range(max = 30000))]
+    #[cfg_attr(feature = "schema", schemars(range(max = 30000)))]
     pub retry_after_ms: Option<u32>,
 }
 
@@ -48,7 +49,8 @@ pub(super) fn retry<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32
 }
 
 /// Closed transport-discovery reasons, shared by every exact-version handshake.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BridgeUnavailableReason {
     /// No live socket or held host lock was found.

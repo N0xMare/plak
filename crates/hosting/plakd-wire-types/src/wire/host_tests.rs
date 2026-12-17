@@ -44,8 +44,12 @@ fn host_slots_are_uninhabited_and_the_welcome_extension_is_required_and_null() {
     assert!(serde_json::from_value::<Welcome>(inhabited).is_err());
     value.as_object_mut().unwrap().remove("extension");
     assert!(serde_json::from_value::<Welcome>(value).is_err());
+}
 
-    let schema = serde_json::to_value(schemars::schema_for!(Welcome)).unwrap();
+#[cfg(feature = "schema")]
+#[test]
+fn welcome_schema_requires_a_null_extension() {
+    let schema = schemars::schema_for!(Welcome).to_value();
     assert!(
         schema["required"]
             .as_array()
@@ -63,7 +67,7 @@ fn host_slots_are_uninhabited_and_the_welcome_extension_is_required_and_null() {
 }
 
 #[test]
-fn protocol_thirteen_rejects_both_adjacent_versions_without_negotiation() {
+fn protocol_fourteen_rejects_both_adjacent_versions_without_negotiation() {
     assert_eq!(WIRE_VERSION, 14);
     for proto in [WIRE_VERSION - 1, WIRE_VERSION + 1] {
         let hello = Hello {

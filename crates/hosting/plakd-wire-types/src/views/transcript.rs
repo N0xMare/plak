@@ -26,7 +26,8 @@ pub use patch::{
 pub use revision::TranscriptRevision;
 
 /// One transcript row.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TranscriptRow {
     /// Muted first row: the session id and, for a carried session, its source.
@@ -142,18 +143,6 @@ impl TranscriptRow {
         self
     }
 
-    /// Retain an originating failure's optional remedy during notice composition.
-    #[must_use]
-    pub fn with_optional_remedy(
-        mut self,
-        remedy: Option<&crate::notice_remedy::NoticeRemedy>,
-    ) -> Self {
-        if let Self::Notice(notice) = &mut self {
-            notice.remedy = remedy.cloned();
-        }
-        self
-    }
-
     /// Whether this row closes the current tool group (spec 02 §5.4). Tool,
     /// process, retry and item-scoped notices stay inside it.
     #[must_use]
@@ -205,15 +194,6 @@ impl TranscriptRow {
         }
     }
 
-    /// The thinking row this row carries.
-    #[must_use]
-    pub fn as_thinking(&self) -> Option<&ThinkingRow> {
-        match self {
-            Self::Thinking(thinking) => Some(thinking),
-            _ => None,
-        }
-    }
-
     /// Whether this row is an error the operator must see even when an
     /// observation queue coalesces.
     #[must_use]
@@ -223,7 +203,8 @@ impl TranscriptRow {
 }
 
 /// The source of a carried session.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CarriedFrom {
     /// Source product session id, under the source state key.
@@ -233,7 +214,8 @@ pub struct CarriedFrom {
 }
 
 /// A sealed thinking row.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ThinkingRow {
     /// Opaque per-turn reasoning location.
@@ -248,12 +230,13 @@ pub struct ThinkingRow {
 /// One tool call as the transcript shows it. Written in place by call id as
 /// the call progresses; the host sets its activity kind, which the renderer
 /// never re-derives from `name`.
-#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolItem {
     /// Host-supplied operation on a decoded wire row; never stored or exported.
     #[serde(skip)]
-    #[schemars(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     pub wire_operation: Option<super::ToolOperation>,
     /// Stable call id.
     pub call_id: String,
@@ -369,7 +352,8 @@ impl ToolItem {
 }
 
 /// What a wait asked for and what ended it.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WaitFacts {
     /// Requested timeout, when the call named one.
@@ -387,7 +371,8 @@ pub struct WaitFacts {
 }
 
 /// A background process notice, an item inside the group.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProcessNotice {
     /// Product job id.
@@ -403,7 +388,8 @@ pub struct ProcessNotice {
 }
 
 /// How a background process ended.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProcessOutcome {
     /// The process exited on its own, with its code when known.
@@ -416,7 +402,8 @@ pub enum ProcessOutcome {
 }
 
 /// One announced model-request replay: `retry 2/4 · cause`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RetryItem {
     /// The 1-based physical request about to be sent.
@@ -428,7 +415,8 @@ pub struct RetryItem {
 }
 
 /// A child-agent lifecycle row.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentMilestone {
     /// Tree-scoped agent id, e.g. `c23`.
@@ -457,7 +445,8 @@ pub struct AgentMilestone {
 }
 
 /// Child lifecycle events that render as rows.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MilestoneEvent {
     /// `◆ spawned c23 · template · brief`.
@@ -479,7 +468,8 @@ pub enum MilestoneEvent {
 }
 
 /// A wake batch an earlier build recorded; never shown.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AutoContinue {
     /// Children whose settled results woke the root.
@@ -492,7 +482,8 @@ pub struct AutoContinue {
 }
 
 /// A classified operator notice.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NoticeRow {
     /// What the notice is about; decides where it renders.
@@ -516,7 +507,8 @@ impl NoticeRow {
 
 /// Every host and product notice producer names one scope. The scope alone
 /// decides placement, so a new producer is classified when it is written.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeScope {
     /// A model-request retry cause or output-limit retry inside a turn.
@@ -592,9 +584,8 @@ impl NoticeScope {
 }
 
 /// Where a notice renders.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum NoticePlacement {
     /// An item inside the current tool group.
@@ -606,7 +597,8 @@ pub enum NoticePlacement {
 }
 
 /// Notice severity.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeTone {
     /// Informational.

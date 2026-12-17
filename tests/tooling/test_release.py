@@ -790,7 +790,10 @@ esac""",
                     self.assertIn(f"cargo build --locked -p {name} --profile release ", line)
                 # The schema emitter runs for the host, without the shipping target or flags.
                 (emitter,) = [line for line in calls if line.startswith("cargo run")]
-                self.assertIn("-p plakd-wire-types --bin plak-wire-schema target= flags= ", emitter)
+                self.assertIn(
+                    "-p plakd-wire-types --features schema --bin plak-wire-schema target= flags= ",
+                    emitter,
+                )
                 with tarfile.open(tarball) as archive:
                     for name in EXECUTABLES:
                         packed = archive.extractfile(f"plak-{VERSION}-{triple}/{name}").read()

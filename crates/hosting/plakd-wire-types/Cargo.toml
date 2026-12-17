@@ -17,12 +17,14 @@ layer = "host"
 class = "repository-only"
 neutral = false
 
+[[bin]]
+name = "plak-wire-schema"
+required-features = ["schema"]
+
 [dependencies]
 base64.workspace = true
+schemars = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
-# `JsonSchema` on every wire type: `plak-wire-schema` emits the machine-readable
-# wire schema of the exact build.
-schemars.workspace = true
 serde_json.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }
 zeroize.workspace = true
@@ -36,6 +38,7 @@ regex = { workspace = true, features = ["perf", "unicode"] }
 
 [features]
 default = []
+schema = ["dep:schemars"]
 test-support = []
 
 [lints]

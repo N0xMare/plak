@@ -6,7 +6,8 @@ use super::RunnerLabel;
 use crate::views::{ProfilesView, ReadyCatalog, TemplateRow};
 
 /// Exact remote compatibility triple, independent of platform binary hash.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunnerVersion {
     /// Runner transport protocol, not client protocol.
@@ -18,7 +19,8 @@ pub struct RunnerVersion {
 }
 
 /// The phase whose bounded probe failed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RunnerPhase {
     /// Strict SSH connection.
@@ -50,7 +52,8 @@ pub enum RunnerPhase {
 }
 
 /// Latest readiness verdict, not continuous reachability.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunnerStatus {
     /// No probe completed in this host generation.
@@ -65,7 +68,8 @@ pub enum RunnerStatus {
 }
 
 /// Why placement cannot be admitted; shared by statuses and refusals.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PlacementReason {
     /// No configured alias still refers to the saved machine.
@@ -119,7 +123,8 @@ pub enum PlacementReason {
 }
 
 /// Workspace checks are runner-owned, including canonical spelling.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceRefusalKind {
     /// Not an absolute UTF-8 path without parent traversal.
@@ -139,7 +144,8 @@ pub enum WorkspaceRefusalKind {
 }
 
 /// Binding resolution failures are not runner-health failures.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BindingRefusalKind {
     /// Profile absent or invalid.
@@ -155,7 +161,8 @@ pub enum BindingRefusalKind {
 }
 
 /// Explicit advanced root-only model override.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreationModel {
     /// Exact product account reference.
@@ -165,7 +172,8 @@ pub struct CreationModel {
 }
 
 /// Candidate workspace on one runner.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceProbe {
     /// Selected pinned identity.
@@ -175,7 +183,8 @@ pub struct WorkspaceProbe {
 }
 
 /// Committed last use, bounded to 20 distinct workspaces per runner.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RecentWorkspace {
     /// Canonical runner-owned path.
@@ -185,7 +194,8 @@ pub struct RecentWorkspace {
 }
 
 /// Repository HEAD states; unavailable is not detached.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RepositoryHead {
     /// Named branch with a commit.
@@ -205,7 +215,8 @@ pub enum RepositoryHead {
 }
 
 /// Display-only bounded Git metadata; no remote URLs.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryMetadata {
     /// Checkout basename.
@@ -217,7 +228,8 @@ pub struct RepositoryMetadata {
 }
 
 /// Bounded discovery result on the selected runner.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DiscoveredWorkspace {
     /// Canonical checkout path.
@@ -227,7 +239,8 @@ pub struct DiscoveredWorkspace {
 }
 
 /// One canonical runner entry in the creation picker.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunnerOptions {
     /// Canonical alias and pinned identity.
@@ -245,17 +258,18 @@ pub struct RunnerOptions {
     /// First root, or local startup workspace.
     pub default_workspace: Option<String>,
     /// Newest 20 distinct committed workspaces.
-    #[schemars(length(max = 20))]
+    #[cfg_attr(feature = "schema", schemars(length(max = 20)))]
     pub recent_workspaces: Vec<RecentWorkspace>,
     /// At most 200 checkout paths.
-    #[schemars(length(max = 200))]
+    #[cfg_attr(feature = "schema", schemars(length(max = 200)))]
     pub discovered_workspaces: Vec<DiscoveredWorkspace>,
     /// Discovery reached its bounded limit.
     pub discovery_truncated: bool,
 }
 
 /// Optional workspace-specific validation and choices.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged, deny_unknown_fields)]
 pub enum WorkspaceOptions {
     /// Validated; local trusted overlays may specialize choices.
@@ -277,7 +291,8 @@ pub enum WorkspaceOptions {
 }
 
 /// Final bounded picker response after request-scoped progress.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionOptions {
     /// One canonical entry per pinned id.

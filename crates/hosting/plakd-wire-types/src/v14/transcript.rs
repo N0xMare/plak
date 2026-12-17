@@ -1,16 +1,17 @@
 use crate::views::transcript::{RowKey, TranscriptScope};
 use crate::wire::{AttachmentId, FramedTranscriptRow};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Opaque stable position before a whole turn, scoped to session and line
 /// head. Appends and same-key re-exec do not invalidate it; prune does.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct HistoryCursor(pub String);
 
 /// A retained viewport, never valid across host generations or nodes.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RetainedRevision {
     pub host_generation: u64,
@@ -19,7 +20,8 @@ pub struct RetainedRevision {
     pub token: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AttachTranscript {
     /// Replace from a full newest page even if a retained revision was sent.
@@ -31,7 +33,8 @@ pub enum AttachTranscript {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Baseline {
     pub attachment: AttachmentId,
@@ -52,7 +55,8 @@ pub struct Baseline {
     pub live_rows: Vec<LiveRowLength>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PageItem {
     pub key: RowKey,
@@ -62,7 +66,8 @@ pub struct PageItem {
     pub truncated_bytes: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiveRowLength {
     pub row: RowKey,
@@ -70,7 +75,8 @@ pub struct LiveRowLength {
 }
 
 /// Assistant or reasoning text at a stable row in this attachment's scope.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TranscriptStream {
     pub row: RowKey,

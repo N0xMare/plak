@@ -21,26 +21,17 @@ impl Default for ClientDraftId {
     }
 }
 
+#[cfg(feature = "schema")]
 impl schemars::JsonSchema for ClientDraftId {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "ClientDraftId".into()
     }
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        serde_json::Map::from_iter([
-            (
-                "type".to_owned(),
-                serde_json::Value::String("string".to_owned()),
-            ),
-            (
-                "pattern".to_owned(),
-                serde_json::Value::String(
-                    "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-                        .to_owned(),
-                ),
-            ),
-        ])
-        .into()
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        })
     }
 }
 

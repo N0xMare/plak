@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 /// A configured label and its pinned identity; only identity is authority.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunnerLabel {
     /// Canonical configured alias, or saved id when no alias remains.
@@ -52,7 +53,12 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<RunnerLabel>(invalid).is_err());
         }
-        let schema = serde_json::to_value(schemars::schema_for!(RunnerLabel)).unwrap();
+    }
+
+    #[cfg(feature = "schema")]
+    #[test]
+    fn runner_label_schema_requires_both_fields_and_no_others() {
+        let schema = schemars::schema_for!(RunnerLabel).to_value();
         assert_eq!(schema["required"], serde_json::json!(["name", "runner_id"]));
         assert_eq!(schema["additionalProperties"], false);
     }

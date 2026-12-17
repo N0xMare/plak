@@ -121,7 +121,8 @@ pub type RequestId = u64;
 pub type AttachmentId = u64;
 
 /// The node an attachment targets: the root or a child of a tree.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NodeAddress {
     /// The tree.
@@ -131,7 +132,8 @@ pub struct NodeAddress {
 }
 
 /// The client's first frame.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
     /// The client's [`WIRE_VERSION`].
@@ -143,13 +145,16 @@ pub struct Hello {
 }
 
 /// The host's answer to an admitted [`Hello`].
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Welcome {
     /// Product capabilities for this connection; required even when null.
-    #[serde(deserialize_with = "required_extension")]
-    #[schemars(required)]
-    #[schemars(schema_with = "welcome_extension_schema")]
+    #[serde(deserialize_with = "crate::required")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::nullable::<Never>")
+    )]
     pub extension: Option<Never>,
     /// The host's [`WIRE_VERSION`].
     pub proto: u32,
@@ -168,18 +173,9 @@ pub struct Welcome {
     pub session: Option<WelcomeSession>,
 }
 
-fn required_extension<'de, D: serde::Deserializer<'de>, T: DeserializeOwned>(
-    deserializer: D,
-) -> Result<T, D::Error> {
-    T::deserialize(deserializer)
-}
-
-fn welcome_extension_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    <Option<Never> as schemars::JsonSchema>::json_schema(generator)
-}
-
 /// The one session a connection serves, as its welcome names it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WelcomeSession {
     /// The durable session id.
@@ -192,7 +188,8 @@ pub struct WelcomeSession {
 }
 
 /// Why the host refused a handshake.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HandshakeRefusal {
     /// The bridge verified hello but could not reach a suitable host.
@@ -205,7 +202,7 @@ pub enum HandshakeRefusal {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "host_lifecycle::retry"
         )]
-        #[schemars(range(max = 30000))]
+        #[cfg_attr(feature = "schema", schemars(range(max = 30000)))]
         retry_after_ms: Option<u32>,
     },
     /// The versions differ; neither side adapts.
@@ -246,7 +243,8 @@ pub fn admit_hello(hello: &Hello, welcome: Welcome) -> Result<Welcome, Handshake
 }
 
 /// One request a client sends.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     /// Attachment-free product operation, routed outside session admission.
@@ -381,9 +379,11 @@ pub enum Op {
         /// Full product session id.
         session: String,
         /// Null reveals the generated title again.
-        #[serde(deserialize_with = "required_nullable_title")]
-        #[schemars(required)]
-        #[schemars(schema_with = "nullable_title_schema")]
+        #[serde(deserialize_with = "crate::required")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(required, schema_with = "nullable_title_schema")
+        )]
         title: Option<String>,
     },
     /// Reversible product visibility/read-only state, not runtime-history archival.
@@ -415,17 +415,12 @@ pub enum Op {
     },
 }
 
+#[cfg(feature = "schema")]
 fn nullable_title_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let mut schema = <Option<String> as schemars::JsonSchema>::json_schema(generator);
+    let mut schema = crate::nullable::<String>(generator);
     schema.insert("minLength".into(), 1.into());
     schema.insert("maxLength".into(), 128.into());
     schema
-}
-
-fn required_nullable_title<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    Option::<String>::deserialize(deserializer)
 }
 
 impl Op {
@@ -456,7 +451,8 @@ impl Op {
 }
 
 /// The answer to an admitted request.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Answer {
     /// Private attachment-free product response.
@@ -546,7 +542,8 @@ pub enum Answer {
 }
 
 /// Why a request was refused. Nothing it asked for happened.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "refusal", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RequestRefusal {
     /// This connection cannot use the requested product console capability.
@@ -676,7 +673,8 @@ pub enum RequestRefusal {
 }
 
 /// Closed attachment-free console read capabilities.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ConsoleCapability {
     /// Confirmed operator shell authority, independent of agent tools.
@@ -694,7 +692,8 @@ pub enum ConsoleCapability {
 }
 
 /// A request's outcome.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// Done.
@@ -704,7 +703,8 @@ pub enum Outcome {
 }
 
 /// One part of a blob.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BlobChunk {
     /// The blob, named by the frame that references it.
@@ -719,7 +719,8 @@ pub struct BlobChunk {
 
 /// One page of an attachment's presentation snapshot. The pages of one
 /// revision arrive in order; the last one completes the snapshot.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotPage {
     /// The attachment.
@@ -737,14 +738,15 @@ pub struct SnapshotPage {
         serialize_with = "tool_rows::serialize_items",
         deserialize_with = "tool_rows::deserialize_items"
     )]
-    #[schemars(with = "tool_rows::ItemsSchema")]
+    #[cfg_attr(feature = "schema", schemars(with = "tool_rows::ItemsSchema"))]
     pub items: Vec<TranscriptItem>,
     /// Whether this is the last page.
     pub last: bool,
 }
 
 /// Frames a client sends.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "frame", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientFrame {
     /// The handshake.
@@ -767,7 +769,8 @@ pub enum ClientFrame {
     clippy::large_enum_variant,
     reason = "an event carries one observation by value"
 )]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "frame", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostFrame {
     /// Advisory product lifecycle; never an acknowledgement of a client request.
@@ -787,7 +790,7 @@ pub enum HostFrame {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "host_lifecycle::retry"
         )]
-        #[schemars(range(max = 30000))]
+        #[cfg_attr(feature = "schema", schemars(range(max = 30000)))]
         retry_after_ms: Option<u32>,
     },
     /// Private operator output, with an independent gap-free stream sequence.
@@ -826,7 +829,7 @@ pub enum HostFrame {
             serialize_with = "tool_rows::serialize_observation",
             deserialize_with = "tool_rows::deserialize_observation"
         )]
-        #[schemars(with = "tool_rows::ObservationSchema")]
+        #[cfg_attr(feature = "schema", schemars(with = "tool_rows::ObservationSchema"))]
         observation: SessionObservation,
         /// Process-local wire origin of accepted/rejected/restored drafts;
         /// never inserted in their shared bodies or stored rows.
@@ -1212,12 +1215,6 @@ impl BlobAssembler {
     pub fn discard(&mut self) {
         self.partial.clear();
         self.complete.clear();
-    }
-
-    /// Drops all staged bytes for a part the dispatcher refused before assembly.
-    pub fn discard_id(&mut self, id: &str) {
-        self.partial.remove(id);
-        self.complete.remove(id);
     }
 
     /// Drops staged blobs and reports each discarded id exactly once.

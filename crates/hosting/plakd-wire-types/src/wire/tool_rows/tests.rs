@@ -278,6 +278,7 @@ fn snapshots_patches_rows_and_streams_all_carry_the_host_operation() {
     }
 }
 
+#[cfg(feature = "schema")]
 #[test]
 fn wire_schema_requires_operation_but_shared_tool_schema_does_not() {
     fn check_rows(value: &Value, count: &mut usize) {
@@ -314,7 +315,7 @@ fn wire_schema_requires_operation_but_shared_tool_schema_does_not() {
             _ => {}
         }
     }
-    let schema = serde_json::to_value(schemars::schema_for!(HostFrame)).unwrap();
+    let schema = schemars::schema_for!(HostFrame).to_value();
     let wire = &schema["$defs"]["WireToolItem"];
     assert!(
         wire["required"]
@@ -327,6 +328,6 @@ fn wire_schema_requires_operation_but_shared_tool_schema_does_not() {
     let mut rows = 0;
     check_rows(&schema, &mut rows);
     assert!(rows > 0);
-    let stored = serde_json::to_value(schemars::schema_for!(ToolItem)).unwrap();
+    let stored = schemars::schema_for!(ToolItem).to_value();
     assert!(stored["properties"].get("operation").is_none());
 }

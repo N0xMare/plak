@@ -1,13 +1,13 @@
 # Protocol 14 client contract
 
-`plak-wire-schema` (`cargo run -p plakd-wire-types --bin plak-wire-schema`)
+`plak-wire-schema` (`cargo run -p plakd-wire-types --features schema --bin plak-wire-schema`)
 prints the served schema; the [schema
 fixture](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-wire-schema.json)
 and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-client.jsonl)
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`4082b39fce0920a2c107b6ab4e168496cd979609d10d39c329624cf4eb501b71`.
+`ecd10d72775cf0630448f5d1f1a40d6b948c5811fea7e455d8231f12a5fdad14`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both

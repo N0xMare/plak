@@ -17,18 +17,11 @@ impl fmt::Debug for Failure {
 }
 
 fn main() -> Result<(), Failure> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if !matches!(
-        arguments
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice(),
-        [] | ["wire", "schema"]
-    ) {
+    let mut arguments = std::env::args().skip(1).peekable();
+    if arguments.peek().is_some() && !arguments.eq(["wire", "schema"]) {
         return Err(Failure("usage: plak-wire-schema [wire schema]".to_owned()));
     }
-    let document = serde_json::to_string_pretty(&plakd_wire_types::v14::schema(None))
+    let document = serde_json::to_string_pretty(&plakd_wire_types::v14::schema())
         .map_err(|error| Failure(error.to_string()))?;
     writeln!(std::io::stdout().lock(), "{document}")
         .map_err(|error| Failure(format!("stdout: {error}")))

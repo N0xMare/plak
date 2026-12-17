@@ -247,8 +247,9 @@ overrides live in the authority registry and scripted parser, never
 substitute test windows for production semantics. Paired-machine
 suspend, awake time and loss require independent acceptance.
 
-Protocol fixtures pin exact closed frames and schema. A served wire bump
-regenerates the normalized current pin with `just regenerate wire`, checks
+Protocol fixtures pin exact closed frames and schema. The hosted wasm
+dependency tree excludes wire schema generation, including its derive
+macros. A served wire bump regenerates the current pin from the wire types, checks
 both directions' examples against it, and tests the previous Hello's typed
 refusal. Draft acceptance
 is distinct from pending, effect, delivery and outcome unknown; generation

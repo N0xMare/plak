@@ -19,6 +19,7 @@ pub struct FramedObservation(
     pub SessionObservation,
 );
 
+#[cfg(feature = "schema")]
 impl schemars::JsonSchema for FramedObservation {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "FramedObservation".into()
@@ -54,6 +55,7 @@ impl<'de> Deserialize<'de> for FramedTranscriptRow {
     }
 }
 
+#[cfg(feature = "schema")]
 impl schemars::JsonSchema for FramedTranscriptRow {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "WireTranscriptRow".into()
@@ -261,6 +263,7 @@ pub(super) fn deserialize_items<'de, D: serde::Deserializer<'de>>(
     Ok(decoded)
 }
 
+#[cfg(feature = "schema")]
 fn replace_reference(value: &mut Value, from: &Value, to: &Value) {
     match value {
         Value::Object(object) => {
@@ -280,6 +283,7 @@ fn replace_reference(value: &mut Value, from: &Value, to: &Value) {
     }
 }
 
+#[cfg(feature = "schema")]
 fn project_inline_tool_schema(value: &mut Value, operation: &Value) {
     match value {
         Value::Object(object) => {
@@ -313,6 +317,7 @@ fn project_inline_tool_schema(value: &mut Value, operation: &Value) {
     }
 }
 
+#[cfg(feature = "schema")]
 fn schema<T: schemars::JsonSchema>(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let mut schema = T::json_schema(generator);
     let stored = generator.subschema_for::<ToolItem>();
@@ -333,8 +338,10 @@ fn schema<T: schemars::JsonSchema>(generator: &mut schemars::SchemaGenerator) ->
     schema
 }
 
+#[cfg(feature = "schema")]
 pub(super) struct ObservationSchema;
 
+#[cfg(feature = "schema")]
 impl schemars::JsonSchema for ObservationSchema {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "WireSessionObservation".into()
@@ -344,8 +351,10 @@ impl schemars::JsonSchema for ObservationSchema {
     }
 }
 
+#[cfg(feature = "schema")]
 pub(super) struct ItemsSchema;
 
+#[cfg(feature = "schema")]
 impl schemars::JsonSchema for ItemsSchema {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "WireTranscriptItems".into()

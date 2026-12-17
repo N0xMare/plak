@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::NodeAddress;
 
 /// One session as the directory shows it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionRow {
     /// The durable session id.
@@ -55,7 +56,8 @@ pub struct SessionRow {
 }
 
 /// Whether the host holds a session (spec 02 §4.4, residency in a host).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionResidency {
     /// Released: no lease, no actor, no custody.
@@ -69,7 +71,8 @@ pub enum SessionResidency {
 }
 
 /// What a session is doing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionActivity {
     /// Nothing runs.
@@ -87,9 +90,8 @@ pub enum SessionActivity {
 
 /// The work a session holds. A dormant session has no children or
 /// processes running.
-#[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiveWork {
     /// Its live sub-agents, including pending, parked and sealing work.
@@ -101,7 +103,8 @@ pub struct LiveWork {
 }
 
 /// The environment a session's tools run with.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionEnvironment {
     /// The host process's own: a session it serves, or would open.
@@ -112,7 +115,8 @@ pub enum SessionEnvironment {
 }
 
 /// The host process that holds a session's tree.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HostedElsewhere {
     /// The machine it runs on.
@@ -126,7 +130,8 @@ pub struct HostedElsewhere {
 
 /// What keeps a session resident after `release_session` detached its
 /// attachments.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ResidentReason {
     /// An operator terminal retains a residency hold until cleanup or acknowledged loss.

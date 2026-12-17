@@ -24,7 +24,12 @@ fn wire_operation_is_process_local_and_does_not_change_exported_row_bytes_or_equ
         restored.operation(),
         ToolOperation::classify("unknown", None, ActivityKind::Tool, None, None)
     );
-    let schema = serde_json::to_value(schemars::schema_for!(ToolItem)).unwrap();
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn exported_tool_item_schema_omits_operations() {
+    let schema = schemars::schema_for!(ToolItem).to_value();
     assert!(schema["properties"].get("wire_operation").is_none());
     assert!(schema["properties"].get("operation").is_none());
 }

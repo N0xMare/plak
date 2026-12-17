@@ -1,22 +1,17 @@
-#![allow(
-    unused_qualifications,
-    reason = "schemars qualifies nullable schema helpers in generated code"
-)]
-
 use crate::views::ReadyCatalog;
 use crate::wire::{
     DiscoveredWorkspace, HostedElsewhere, KindAccounts, NodeAddress, RecentWorkspace, RunnerLabel,
     SessionActivity, SessionEnvironment, SessionResidency,
 };
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{nullable, required};
+use crate::required;
 
 use super::shared::SharedPlacementReason;
 use super::{ProfileDifference, ProfilesView, SESSION_PREVIEW_BYTES, TemplateRow};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionRow {
     pub session: String,
@@ -36,7 +31,10 @@ pub struct SessionRow {
     pub activity_seq: u64,
     pub archived: bool,
     #[serde(deserialize_with = "required")]
-    #[schemars(required, schema_with = "nullable::<String>")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::nullable::<String>")
+    )]
     pub superseded_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
@@ -52,10 +50,11 @@ pub struct SessionRow {
 }
 
 /// A one-line plain-text preview of at most 160 UTF-8 bytes.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String")]
-#[schemars(!try_from)]
-pub struct SessionPreview(#[schemars(length(max = 160))] String);
+#[cfg_attr(feature = "schema", schemars(!try_from))]
+pub struct SessionPreview(#[cfg_attr(feature = "schema", schemars(length(max = 160)))] String);
 
 impl SessionPreview {
     #[must_use]
@@ -79,7 +78,8 @@ impl TryFrom<String> for SessionPreview {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Cost {
     Unknown,
@@ -89,7 +89,8 @@ pub enum Cost {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TreeCost {
     pub cost: Cost,
@@ -98,7 +99,8 @@ pub struct TreeCost {
 }
 
 /// Times are whole Unix seconds, from the host's UTC wall clock.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AttentionReason {
     ApprovalNeeded {
@@ -129,7 +131,8 @@ pub enum AttentionReason {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiveWork {
     /// Descendants that are pending, running or sealing, not parked.
@@ -140,7 +143,8 @@ pub struct LiveWork {
     pub held_children: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunnerPhase {
     Ssh,
@@ -155,7 +159,8 @@ pub enum RunnerPhase {
     LinkLost,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ReconcileSubphase {
     Store,
@@ -166,20 +171,23 @@ pub enum ReconcileSubphase {
     Foreground,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum PlacementReason {
     Draft(PlacementReasonV14),
     Shared(SharedPlacementReason),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PlacementReasonV14 {
     RunnerUnreachable { phase: RunnerPhase, timed_out: bool },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunnerStatus {
     Unknown,
@@ -187,7 +195,8 @@ pub enum RunnerStatus {
     Blocked { reason: PlacementReason },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunnerOptions {
     pub runner: RunnerLabel,
@@ -197,14 +206,15 @@ pub struct RunnerOptions {
     pub blocked_since: Option<u64>,
     pub roots: Option<Vec<String>>,
     pub default_workspace: Option<String>,
-    #[schemars(length(max = 20))]
+    #[cfg_attr(feature = "schema", schemars(length(max = 20)))]
     pub recent_workspaces: Vec<RecentWorkspace>,
-    #[schemars(length(max = 200))]
+    #[cfg_attr(feature = "schema", schemars(length(max = 200)))]
     pub discovered_workspaces: Vec<DiscoveredWorkspace>,
     pub discovery_truncated: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged, deny_unknown_fields)]
 pub enum WorkspaceOptions {
     Valid {
@@ -218,7 +228,8 @@ pub enum WorkspaceOptions {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionOptions {
     pub runners: Vec<RunnerOptions>,

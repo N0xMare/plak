@@ -1,9 +1,8 @@
 //! Observational background-process rows; identifiers are not process authority.
 
 /// A live or recently finished background process.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProcessView {
     /// Host-local opaque identity, stable across same-branch reopen.
@@ -23,9 +22,8 @@ pub struct ProcessView {
 }
 
 /// Process-local outcome, never durable runtime authority.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessStatus {
     /// Still running.

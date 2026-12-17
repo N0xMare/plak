@@ -10,6 +10,16 @@ pub struct NamedAccount {
 }
 
 impl NamedAccount {
+    const VERTICALS: [&str; 7] = [
+        "claude",
+        "codex",
+        "grok",
+        "anthropic",
+        "openai",
+        "xai-api",
+        "openrouter",
+    ];
+
     /// Canonical `<vertical>/<name>` spelling.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -23,10 +33,8 @@ impl std::str::FromStr for NamedAccount {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let invalid = "named account must be canonical <vertical>/<name>";
         let (vertical, name) = value.split_once('/').ok_or(invalid)?;
-        if !matches!(
-            vertical,
-            "claude" | "codex" | "grok" | "anthropic" | "openai" | "xai-api" | "openrouter"
-        ) || !(1..=32).contains(&name.len())
+        if !Self::VERTICALS.contains(&vertical)
+            || !(1..=32).contains(&name.len())
             || name == "default"
             || !name.as_bytes()[0].is_ascii_lowercase()
             || !name
@@ -58,35 +66,25 @@ impl<'de> Deserialize<'de> for NamedAccount {
     }
 }
 
+#[cfg(feature = "schema")]
 impl schemars::JsonSchema for NamedAccount {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "NamedAccount".into()
     }
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        use serde_json::{Map, Value};
-        let forbidden = [
-            "claude",
-            "codex",
-            "grok",
-            "anthropic",
-            "openai",
-            "xai-api",
-            "openrouter",
-        ]
-        .into_iter()
-        .map(|vertical| Value::String(format!("{vertical}/default")))
-        .collect();
-        Map::from_iter([
-            ("type".to_owned(), Value::String("string".to_owned())),
-            ("pattern".to_owned(), Value::String("^(claude|codex|grok|anthropic|openai|xai-api|openrouter)/[a-z][a-z0-9-]{0,31}$".to_owned())),
-            ("not".to_owned(), Value::Object(Map::from_iter([("enum".to_owned(), Value::Array(forbidden))]))),
-        ]).into()
+        let kinds = Self::VERTICALS.join("|");
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": format!("^({kinds})/[a-z][a-z0-9-]{{0,31}}$"),
+            "not": {"enum": Self::VERTICALS.map(|kind| format!("{kind}/default"))},
+        })
     }
 }
 
 /// Account whose native login needs attention; unspecified is an explicit placeholder.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AccountTarget {
     /// Codex native account.
@@ -183,7 +181,8 @@ mod named_tests {
 }
 
 /// Why a saved credential cannot be used.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialCondition {
     /// A previous profile/build wrote the login.
@@ -197,7 +196,8 @@ pub enum CredentialCondition {
 }
 
 /// Exact saved product session identity, validated as a UUID on decode.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct ProductSessionId(uuid::Uuid);
 
@@ -208,14 +208,6 @@ impl std::str::FromStr for ProductSessionId {
     }
 }
 
-impl ProductSessionId {
-    /// Preserve an already-validated session UUID without text parsing.
-    #[must_use]
-    pub const fn from_uuid(id: uuid::Uuid) -> Self {
-        Self(id)
-    }
-}
-
 impl std::fmt::Display for ProductSessionId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
@@ -223,7 +215,8 @@ impl std::fmt::Display for ProductSessionId {
 }
 
 /// The continue an account switch published without its root-start.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AccountContinuation {
     /// Full account reference the session continued on.
@@ -233,7 +226,8 @@ pub struct AccountContinuation {
 }
 
 /// One semantic remedy; compound cases name alternatives, never arbitrary command lists.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NoticeRemedy {
     /// Recover unresolved child sessions only.

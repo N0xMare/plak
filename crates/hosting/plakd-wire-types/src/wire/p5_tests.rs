@@ -3,9 +3,10 @@ use super::*;
 type Client = ClientFrame;
 type Host = HostFrame;
 
+#[cfg(feature = "schema")]
 #[test]
 fn rename_title_schema_requires_a_nullable_bounded_string() {
-    let schema = serde_json::to_value(schemars::schema_for!(Client)).unwrap();
+    let schema = schemars::schema_for!(Client).to_value();
     let rename = schema["$defs"]["Op"]["oneOf"]
         .as_array()
         .unwrap()
@@ -46,10 +47,12 @@ fn attached_session_info_requires_runner() {
     );
     value.as_object_mut().unwrap().remove("runner");
     assert!(serde_json::from_value::<crate::views::presentation::SessionInfoView>(value).is_err());
-    let schema = serde_json::to_value(schemars::schema_for!(
-        crate::views::presentation::SessionInfoView
-    ))
-    .unwrap();
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn attached_session_info_schema_requires_runner() {
+    let schema = schemars::schema_for!(crate::views::presentation::SessionInfoView).to_value();
     assert!(
         schema["required"]
             .as_array()

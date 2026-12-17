@@ -6,11 +6,13 @@ use std::fmt;
 /// attachment-free host request and response, the terminal stream event and
 /// the welcome extension).
 // The pinned protocol 14 schema carries this description verbatim.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-#[schemars(description = "Uninhabited: the [`Core`] protocol has no extension payload.")]
+#[cfg_attr(
+    feature = "schema",
+    schemars(description = "Uninhabited: the [`Core`] protocol has no extension payload.")
+)]
 pub enum Never {}
 
 /// Typed intents a driver sends to the hosted session (today the client, the
@@ -19,7 +21,8 @@ pub enum Never {}
 /// The closed protocol is every variant but [`Self::Extension`]; that slot
 /// carries the driver's own product traffic (settings, overlays) through the
 /// same bounded mailbox without the protocol interpreting it.
-#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "body",
@@ -310,9 +313,8 @@ impl fmt::Debug for SessionIntent {
 ///
 /// A string converts to a text-only draft. The host validates the images
 /// again at admission; the protocol only carries them.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Default, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Draft {
     /// Prompt text as the operator wrote it.
@@ -361,7 +363,8 @@ impl From<&str> for Draft {
 }
 
 /// One image attached to a [`Draft`].
-#[derive(serde::Serialize, serde::Deserialize, Clone, Eq, PartialEq, schemars::JsonSchema)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DraftImage {
     /// File name the operator attached, for display only; never sent to the model.
@@ -370,7 +373,7 @@ pub struct DraftImage {
     pub media_type: String,
     /// The encoded image as it is sent; base64 on the wire.
     #[serde(with = "base64_bytes")]
-    #[schemars(with = "String")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub bytes: Vec<u8>,
     /// The attached image's dimensions when Plak downscaled it to fit the
     /// bounds; `None` when it was attached at the dimensions sent. Display
@@ -434,9 +437,8 @@ impl fmt::Debug for DraftImage {
 }
 
 /// Closed operator decision for one pending effect approval.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalChoice {
     /// Authorize the exact pending invocation once.

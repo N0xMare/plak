@@ -7,7 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 /// One session's account for a provider kind.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AccountChoice {
     /// Provider kind id. A named account is not a kind.
@@ -17,7 +18,8 @@ pub struct AccountChoice {
 }
 
 /// Accounts of one kind a picker may offer.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KindAccounts {
     /// Provider kind id.
@@ -27,7 +29,8 @@ pub struct KindAccounts {
 }
 
 /// One account a picker row can name.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AccountOption {
     /// Full account reference.

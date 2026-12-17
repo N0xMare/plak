@@ -1,9 +1,8 @@
 //! Typed allowance-read repair facts, independent of product command grammar.
 
 /// Credential condition that prevented an allowance read.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum UsageCredentialState {
     /// A token refresh is required.
@@ -19,9 +18,8 @@ pub enum UsageCredentialState {
 }
 
 /// Which key source the operator must repair.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum KeySource {
     /// An explicitly selected environment key overrides the key file.
@@ -31,9 +29,8 @@ pub enum KeySource {
 }
 
 /// One semantic repair for an unavailable allowance read.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum UsageRepair {
     /// Native credential condition, with the account supplied by the vertical.

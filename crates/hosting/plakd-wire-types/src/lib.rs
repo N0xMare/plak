@@ -94,9 +94,8 @@ mod reload;
 pub use reload::{CarryCapacityProbe, ReloadProbe, ReloadRequest, ReloadTarget, ReopenProbe};
 
 /// Checkout facts, not a preformatted border label or session authority.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Default, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceChrome {
     pub path: std::path::PathBuf,
@@ -105,9 +104,8 @@ pub struct WorkspaceChrome {
 }
 
 /// Read-only MCP configuration and the session's frozen binding.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Default, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct McpOverview {
     pub config_readable: bool,
@@ -117,9 +115,8 @@ pub struct McpOverview {
     pub omitted: Vec<String>,
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct McpServerView {
     pub id: String,
@@ -127,9 +124,8 @@ pub struct McpServerView {
     pub binding: McpSessionBinding,
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct McpServerConfiguration {
     pub transport: String,
@@ -143,9 +139,8 @@ pub struct McpServerConfiguration {
     pub login: Option<String>,
 }
 
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum McpSessionBinding {
     NotBound,
@@ -156,9 +151,8 @@ pub enum McpSessionBinding {
 }
 
 /// Product-authoritative editable settings.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SettingsSnapshot {
     /// Default account for new sessions.
@@ -181,18 +175,16 @@ pub struct SettingsSnapshot {
 }
 
 /// Product settings and the independently owned terminal preferences edited together.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SettingsView {
     pub product: SettingsSnapshot,
 }
 
 /// Product-resolved availability for one exact composition choice and default binding.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SettingsCompositionOption {
     /// Closed selection represented by this option.
@@ -206,9 +198,8 @@ pub struct SettingsCompositionOption {
 pub use views::{ProfileDifference, ProfileRole, ProfileRow, ProfilesView};
 
 /// Where an applied profile takes effect.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileApply {
     /// Saved as the default profile brand-new sessions bind.
@@ -222,9 +213,8 @@ pub enum ProfileApply {
 }
 
 /// How an applied profile landed.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileOutcome {
     /// Saved as the default profile brand-new sessions bind.
@@ -248,17 +238,8 @@ pub type SettingsUpdate = SettingsView;
 ///
 /// An acknowledgement covers this attempt's attention label and end stamp,
 /// not every later time the same attempt needs the operator.
-#[derive(
-    serde::Serialize,
-    serde::Deserialize,
-    Clone,
-    Debug,
-    Eq,
-    PartialEq,
-    Ord,
-    PartialOrd,
-    schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentAcknowledgement {
     /// Exact agent id.
@@ -272,7 +253,8 @@ pub struct AgentAcknowledgement {
 }
 
 /// Product-owned intents the protocol carries for Plak's own surfaces.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Eq, PartialEq, schemars::JsonSchema)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceIntent {
     /// Open raw `config.toml` in `$EDITOR`.
@@ -372,13 +354,6 @@ pub enum SurfaceIntent {
 }
 
 impl SurfaceIntent {
-    /// Whether the intent asks for the usage view, which a node's attachment
-    /// reads as that node's ([`SessionIntent::ReadTopologyNodeUsage`]).
-    #[must_use]
-    pub const fn reads_usage(&self) -> bool {
-        matches!(self, Self::OpenUsage | Self::RereadUsage)
-    }
-
     /// Whether the intent is for a local face only: it execs or hands off
     /// the host's own build, or answers with the host machine's paths and
     /// its same-user channels (spec 04 §4.6). A connection whose transport
@@ -427,9 +402,8 @@ impl fmt::Debug for SurfaceIntent {
 }
 
 /// Product-owned observations the protocol carries for Plak's own surfaces.
-#[derive(
-    serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq, schemars::JsonSchema,
-)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceObservation {
     /// Replace and open the typed product settings pane.
@@ -573,35 +547,6 @@ impl SurfaceObservation {
                 | Self::LookupStatus { .. }
         )
     }
-
-    /// Content-free kind label for diagnostics.
-    #[must_use]
-    pub const fn kind_label(&self) -> &'static str {
-        match self {
-            Self::SettingsView(_) => "settings_view",
-            Self::SettingsViewApplied(_) => "settings_view_applied",
-            Self::SettingsLoadFailed(_) => "settings_load_failed",
-            Self::SettingsSaveFailed(_) => "settings_save_failed",
-            Self::OpenUsageOverlay => "usage_overlay",
-            Self::UsageRefreshAccounts(_) => "usage_refresh_accounts",
-            Self::UsageCredentialRefreshed { .. } => "usage_credential_refreshed",
-            Self::Profiles(_) => "profiles",
-            Self::SessionProfile(_) => "session_profile",
-            Self::AccountChoices { .. } => "account_choices",
-            Self::WorkspaceChrome(_) => "workspace_chrome",
-            Self::McpOverview(_) => "mcp_overview",
-            Self::ProfileApplied { .. } => "profile_applied",
-            Self::ProfileRefused { .. } => "profile_refused",
-            Self::AccountChoiceRefused(_) => "account_choice_refused",
-            Self::AgentAcknowledgements { .. } => "agent_acknowledgements",
-            Self::AgentAcknowledgementsUnavailable { .. } => "agent_acknowledgements_unavailable",
-            Self::BuildStatus { .. } => "build_status",
-            Self::ReloadRequested(_) => "reload_requested",
-            Self::ReloadProbed { .. } => "reload_probed",
-            Self::ReloadProbeFailed => "reload_probe_failed",
-            Self::LookupStatus { .. } => "lookup_status",
-        }
-    }
 }
 
 /// Deserializes a field that must be present, even when its value is null.
@@ -612,6 +557,7 @@ pub(crate) fn required<'de, D: serde::Deserializer<'de>, T: serde::de::Deseriali
 }
 
 /// The schema of a required field whose value may be null.
+#[cfg(feature = "schema")]
 pub(crate) fn nullable<T: schemars::JsonSchema>(
     generator: &mut schemars::SchemaGenerator,
 ) -> schemars::Schema {

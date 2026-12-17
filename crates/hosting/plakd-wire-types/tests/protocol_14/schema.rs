@@ -1,7 +1,8 @@
 use serde_json::Value;
 
 pub(super) fn validate(direction: &str, fixture: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let document = plakd_wire_types::v14::schema(None);
+    let document: Value = serde_json::from_str(super::PINNED_SCHEMA)?;
+    assert_eq!(document["binary_id"], Value::Null);
     let schema = &document[direction];
     for (index, line) in fixture.lines().enumerate() {
         let frame: Value = serde_json::from_str(line)?;

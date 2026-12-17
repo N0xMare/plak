@@ -1,9 +1,9 @@
 use crate::views::UsageRepair;
 use crate::views::presentation::{SessionLedgerView, UsageVertical};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UsageLimitsView {
     pub verticals: Vec<VerticalUsageView>,
@@ -13,7 +13,8 @@ pub struct UsageLimitsView {
 
 /// Recorded model usage of an attached session: its agents' totals and each
 /// agent's own. Presentation only, never admission or billing authority.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionUsageView {
     /// Every listed agent's usage summed.
@@ -22,7 +23,8 @@ pub struct SessionUsageView {
     pub agents: Vec<AgentUsage>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AgentUsage {
     pub agent_id: String,
@@ -35,7 +37,8 @@ pub struct AgentUsage {
 /// When each phase of one turn happened, by its line's clock. Presentation
 /// only, bounded to [`TurnTiming::MAX_MARKS`]: the first
 /// [`TurnTiming::KEPT_HEAD`] and the latest.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TurnTiming {
     pub marks: Vec<TurnMark>,
@@ -57,7 +60,8 @@ impl TurnTiming {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TurnMark {
     pub phase: TimingPhase,
@@ -68,7 +72,8 @@ pub struct TurnMark {
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TimingPhase {
     /// The line took the prompt.
@@ -97,7 +102,8 @@ pub enum TimingPhase {
 
 /// What the terminals of finished turns reported. Token counts are
 /// provider-reported subtotals.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UsageTotals {
     pub turns: u64,
@@ -136,7 +142,8 @@ impl UsageTotals {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct VerticalUsageView {
     pub repair: Option<UsageRepair>,
@@ -150,7 +157,8 @@ pub struct VerticalUsageView {
 
 /// Amounts in integer micro-units of the reported currency. Missing means
 /// unreported; zero stays a measurement. The display string is not parsed.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Money {
     pub currency: String,
@@ -163,7 +171,8 @@ pub struct Money {
     pub display: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum VerticalUsageState {
     Ready { meters: Vec<UsageMeterView> },
@@ -171,7 +180,8 @@ pub enum VerticalUsageState {
     Unavailable { reason: String },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UsageMeterView {
     pub label: String,
@@ -180,7 +190,8 @@ pub struct UsageMeterView {
     pub resets_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum UsageMeterReading {
     Percent {

@@ -2,6 +2,7 @@
 
 use crate::wire;
 use crate::{SessionObservation, views::transcript::TranscriptPatch};
+#[cfg(feature = "schema")]
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -58,6 +59,7 @@ impl<'de, T: Cases + DeserializeOwned> Deserialize<'de> for Shared<T> {
     }
 }
 
+#[cfg(feature = "schema")]
 impl<T: Cases + JsonSchema> JsonSchema for Shared<T> {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         T::NAME.into()

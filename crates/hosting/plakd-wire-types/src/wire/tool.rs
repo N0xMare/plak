@@ -5,7 +5,8 @@ use crate::views::{ToolOperation, presentation::ActivityKind};
 use serde::{Deserialize, Serialize};
 
 /// Protocol-5 tool row, used only at the wire boundary.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WireToolItem {
     /// Stable call id.

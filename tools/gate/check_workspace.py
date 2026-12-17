@@ -1780,6 +1780,10 @@ def closure_findings(package: str, resolution: str, nodes: list[_TreeNode]) -> l
     stack: list[tuple[int, str]] = []
     seen: set[str] = set()
     findings: list[str] = []
+    if package == "plakd-cloudflare":
+        # Schema generation is tooling only, including its host-side proc macro.
+        for name in sorted({node.name for node in nodes} & {"schemars", "schemars_derive"}):
+            findings.append(f"{package} [{resolution}]: unexpected schema dependency {name}")
     host_depth: int | None = None
     for node in nodes:
         if host_depth is not None and node.depth > host_depth:

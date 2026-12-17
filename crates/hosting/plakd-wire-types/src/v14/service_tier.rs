@@ -1,37 +1,35 @@
-#![allow(
-    unused_qualifications,
-    reason = "schemars qualifies nullable schema helpers in generated code"
-)]
-
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{nullable, required};
+use crate::required;
 
 use super::shared::SharedSurfaceObservation;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ServiceTier {
     Fast,
     Ultrafast,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum SurfaceObservation {
     Draft(SurfaceObservationV14),
     Shared(Box<SharedSurfaceObservation>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceObservationV14 {
     Profiles(ProfilesView),
     SessionProfile(Box<ProfileRow>),
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProfilesView {
     pub rows: Vec<ProfileRow>,
@@ -39,7 +37,8 @@ pub struct ProfilesView {
     pub diagnostics: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProfileRow {
     pub id: String,
@@ -51,23 +50,31 @@ pub struct ProfileRow {
     pub account_kinds: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProfileRole {
     pub label: String,
     #[serde(deserialize_with = "required")]
-    #[schemars(required, schema_with = "nullable::<String>")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::nullable::<String>")
+    )]
     pub template: Option<String>,
     pub account: String,
     pub model: String,
     pub effort: String,
     #[serde(deserialize_with = "required")]
-    #[schemars(required, schema_with = "nullable::<ServiceTier>")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::nullable::<ServiceTier>")
+    )]
     pub service_tier: Option<ServiceTier>,
     pub depth: usize,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileDifference {
     RootAccount {
@@ -84,7 +91,10 @@ pub enum ProfileDifference {
     },
     RootServiceTier {
         #[serde(deserialize_with = "required")]
-        #[schemars(required, schema_with = "nullable::<ServiceTier>")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(required, schema_with = "crate::nullable::<ServiceTier>")
+        )]
         session: Option<ServiceTier>,
     },
     WorkingSet,
@@ -92,7 +102,8 @@ pub enum ProfileDifference {
     Roster,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TemplateRow {
     pub name: String,
@@ -101,12 +112,16 @@ pub struct TemplateRow {
     pub effort: Option<String>,
     pub composition: String,
     #[serde(deserialize_with = "required")]
-    #[schemars(required, schema_with = "nullable::<ServiceTier>")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "crate::nullable::<ServiceTier>")
+    )]
     pub service_tier: Option<ServiceTier>,
     pub readiness: TemplateReadiness,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TemplateReadiness {
     NotEvaluated,

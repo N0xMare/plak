@@ -370,14 +370,16 @@ pub async fn settings(
     Ok(Exit::Completed)
 }
 
-pub fn schema(out: &Out) -> Exit {
-    let schema = plakd_wire_types::v14::schema(Some(crate::BINARY_ID));
+pub fn schema(out: &Out) -> Result<Exit, Failure> {
+    let mut schema: Value = serde_json::from_str(plakd_wire_types::v14::PINNED_SCHEMA)
+        .map_err(|error| Failure::new(Exit::TurnError, format!("embedded wire schema: {error}")))?;
+    schema["binary_id"] = crate::BINARY_ID.into();
     if out.json {
         out.object(&schema);
     } else {
         out.answer(&serde_json::to_string_pretty(&schema).unwrap_or_default());
     }
-    Exit::Completed
+    Ok(Exit::Completed)
 }
 
 pub fn skill(out: &Out) -> Exit {

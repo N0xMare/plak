@@ -48,7 +48,7 @@ upgrade.
 directions:
 
 ```sh
-cargo run -q -p plakd-wire-types --bin plak-wire-schema > wire-schema.json
+cargo run -q -p plakd-wire-types --features schema --bin plak-wire-schema > wire-schema.json
 ```
 
 It carries `binary_id: null`, so it is the same on every build of a source

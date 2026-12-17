@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_LIFECYCLE_IDS: usize = 100;
 
 /// Invalid operator-title input; titles are never silently trimmed or truncated.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum InvalidTitleKind {
     /// Empty or whitespace-only.
@@ -18,7 +19,8 @@ pub enum InvalidTitleKind {
 }
 
 /// Why a directory lifecycle mutation was refused.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LifecycleReason {
     /// No product record has that full id.
@@ -33,12 +35,12 @@ pub enum LifecycleReason {
         /// Root turn is busy.
         turn: bool,
         /// Bounded live child ids.
-        #[schemars(length(max = 100))]
+        #[cfg_attr(feature = "schema", schemars(length(max = 100)))]
         children: Vec<String>,
         /// Additional child ids were omitted.
         children_truncated: bool,
         /// Bounded running process/job ids.
-        #[schemars(length(max = 100))]
+        #[cfg_attr(feature = "schema", schemars(length(max = 100)))]
         processes: Vec<String>,
         /// Additional process ids were omitted.
         processes_truncated: bool,
@@ -50,7 +52,7 @@ pub enum LifecycleReason {
     /// A child is live or its runtime head is not quiescent.
     LiveTree {
         /// Bounded child ids.
-        #[schemars(length(max = 100))]
+        #[cfg_attr(feature = "schema", schemars(length(max = 100)))]
         children: Vec<String>,
         /// Additional ids were omitted.
         children_truncated: bool,
@@ -58,7 +60,7 @@ pub enum LifecycleReason {
     /// This tree requires explicit abandonment.
     RecoveryRequiredTree {
         /// Bounded child ids.
-        #[schemars(length(max = 100))]
+        #[cfg_attr(feature = "schema", schemars(length(max = 100)))]
         children: Vec<String>,
         /// Additional ids were omitted.
         children_truncated: bool,
@@ -66,7 +68,7 @@ pub enum LifecycleReason {
     /// Other sessions retain this history; never cascade-delete.
     ForkDependency {
         /// Bounded dependent session ids.
-        #[schemars(length(max = 100))]
+        #[cfg_attr(feature = "schema", schemars(length(max = 100)))]
         dependents: Vec<String>,
         /// Additional ids were omitted.
         dependents_truncated: bool,
@@ -74,7 +76,7 @@ pub enum LifecycleReason {
     /// Durable job rows have no terminal evidence. Stop them before delete.
     RunningJobs {
         /// Bounded process ids (`pN`).
-        #[schemars(length(max = 100))]
+        #[cfg_attr(feature = "schema", schemars(length(max = 100)))]
         processes: Vec<String>,
         /// Additional process ids were omitted.
         processes_truncated: bool,

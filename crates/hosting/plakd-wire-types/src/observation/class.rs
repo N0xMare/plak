@@ -24,17 +24,8 @@ use super::SessionObservation;
 use crate::views::transcript::TranscriptRow;
 
 /// Whether a broadcast event may be lost.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    PartialEq,
-    serde::Serialize,
-    serde::Deserialize,
-    schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
     /// Never dropped: an attachment that cannot take it is detached.
@@ -44,17 +35,8 @@ pub enum Delivery {
 }
 
 /// Who receives an observation.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    PartialEq,
-    serde::Serialize,
-    serde::Deserialize,
-    schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ObservationClass {
     /// Broadcast latest value, part of the attach snapshot.
@@ -66,21 +48,6 @@ pub enum ObservationClass {
 }
 
 impl SessionObservation {
-    /// Text preview which has no row key or byte offsets.
-    #[must_use]
-    pub const fn is_unkeyed_text_preview(&self) -> bool {
-        use crate::views::transcript::TranscriptStreamDelta as D;
-        matches!(
-            self,
-            Self::AssistantDelta(_)
-                | Self::ReasoningDelta { .. }
-                | Self::TranscriptStream {
-                    delta: D::Assistant(_) | D::Reasoning { .. } | D::AssistantDone,
-                    ..
-                }
-        )
-    }
-
     /// This observation's class (module docs).
     #[must_use]
     pub fn class(&self) -> ObservationClass {

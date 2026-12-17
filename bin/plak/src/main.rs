@@ -442,7 +442,7 @@ fn main() -> ExitCode {
             Command::Export(args) => admin::export(&out, host, args).await,
             Command::Import(args) => admin::import(&out, host, args).await,
             Command::Host(command) => directory::host_command(&out, command),
-            Command::Wire(catalog::WireCommand::Schema) => Ok(catalog::schema(&out)),
+            Command::Wire(catalog::WireCommand::Schema) => catalog::schema(&out),
             Command::Skill => Ok(catalog::skill(&out)),
             Command::Mcp => mcp::serve(host.map(str::to_owned)).await,
         }

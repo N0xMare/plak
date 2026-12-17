@@ -7,7 +7,8 @@ use crate::wire::KindAccounts;
 use serde::{Deserialize, Serialize};
 
 /// One session's account for a provider kind.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AccountChoice {
     /// Provider kind.
@@ -17,7 +18,8 @@ pub struct AccountChoice {
 }
 
 /// Why the host did not apply an account choice. Nothing changed.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "refusal", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AccountChoiceRefusal {
     /// These kinds have no explicit choice, no Ready default slot and not
@@ -43,7 +45,8 @@ pub enum AccountChoiceRefusal {
 }
 
 /// A provider kind an account belongs to.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Vertical {
     Claude,
