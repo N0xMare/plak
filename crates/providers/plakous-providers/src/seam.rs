@@ -47,6 +47,7 @@ pub struct RouteModel {
     credential_authority: Digest,
     wire_identity: BTreeMap<String, String>,
     extensions: Map<String, Value>,
+    endpoint: Option<(String, String)>,
 }
 
 impl RouteModel {
@@ -231,6 +232,7 @@ impl LanguageModel for RouteModel {
             model: self.model.clone(),
             account: Some(self.account_binding),
             decoder,
+            endpoint: self.endpoint.clone(),
         };
         Ok(PreparedModelCall::new(record, move |call| {
             dispatch::run(dispatch, call)
@@ -300,12 +302,34 @@ pub enum ConnectError {
     Configuration(#[from] ProviderConfigurationError),
 }
 
+/// Optional overrides for [`connect_with`].
+#[derive(Clone, Debug, Default)]
+pub struct ConnectOptions {
+    /// Dynamic `(origin, path)` override for routes without fixed URLs.
+    pub endpoint: Option<(String, String)>,
+    /// Register as a custom integration (`ConfiguredLanguageModel::custom`).
+    pub custom: bool,
+}
+
 /// Configures the route `request` names over its custodian.
 ///
 /// # Errors
 /// Refuses an unknown route, a missing codec, and a credential that is not
 /// ready.
 pub async fn connect(request: ConnectRequest) -> Result<Connected, ConnectError> {
+    connect_with(request, ConnectOptions::default()).await
+}
+
+/// Configures the route `request` names over its custodian with optional
+/// endpoint and integration-class overrides.
+///
+/// # Errors
+/// Refuses an unknown route, a missing codec, and a credential that is not
+/// ready.
+pub async fn connect_with(
+    request: ConnectRequest,
+    options: ConnectOptions,
+) -> Result<Connected, ConnectError> {
     let spec = registry::route(&request.route).ok_or(ConnectError::UnknownRoute)?;
     if spec.compat.api() != spec.api {
         return Err(ConnectError::CompatMismatch);
@@ -322,7 +346,7 @@ pub async fn connect(request: ConnectRequest) -> Result<Connected, ConnectError>
         request.credential_authority,
         request.clock.now(),
     )?;
-    let model = RouteModel {
+    let model = Arc::new(RouteModel {
         spec,
         codec,
         guard,
@@ -335,12 +359,17 @@ pub async fn connect(request: ConnectRequest) -> Result<Connected, ConnectError>
         credential_authority: request.credential_authority,
         wire_identity: facts.wire_identity,
         extensions: request.extensions,
+        endpoint: options.endpoint,
+    });
+    let model = if options.custom {
+        ConfiguredLanguageModel::custom(model, request.configuration, authority)?
+    } else {
+        ConfiguredLanguageModel::new(
+            &StandardIntegrationAuthority::release_owned(),
+            model,
+            request.configuration,
+            authority,
+        )?
     };
-    let model = ConfiguredLanguageModel::new(
-        &StandardIntegrationAuthority::release_owned(),
-        Arc::new(model),
-        request.configuration,
-        authority,
-    )?;
     Ok(Connected { model })
 }

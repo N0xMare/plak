@@ -304,13 +304,19 @@ const RESERVED_HEADERS: &[&str] = &[
 
 /// Ordered non-secret request headers a route adds.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct HeaderList(Vec<(HeaderName, HeaderValue)>);
+pub struct HeaderList {
+    headers: Vec<(HeaderName, HeaderValue)>,
+    credentials_at: Option<usize>,
+}
 
 impl HeaderList {
     /// No headers.
     #[must_use]
     pub const fn new() -> Self {
-        Self(Vec::new())
+        Self {
+            headers: Vec::new(),
+            credentials_at: None,
+        }
     }
 
     /// Appends `name: value`.
@@ -336,25 +342,37 @@ impl HeaderList {
             .map_err(|_| LowerError::invalid("a route header name is invalid"))?;
         let value = HeaderValue::from_str(value)
             .map_err(|_| LowerError::invalid("a route header value is invalid"))?;
-        self.0.push((name, value));
+        self.headers.push((name, value));
         Ok(())
+    }
+
+    /// Marks where dispatch inserts the custodian's credential headers.
+    /// Without this call, credentials are appended after all route headers.
+    pub fn credentials_here(&mut self) {
+        self.credentials_at = Some(self.headers.len());
+    }
+
+    /// Where dispatch inserts credential headers, if positioned explicitly.
+    #[must_use]
+    pub const fn credentials_position(&self) -> Option<usize> {
+        self.credentials_at
     }
 
     /// The headers in order.
     pub fn iter(&self) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
-        self.0.iter().map(|(name, value)| (name, value))
+        self.headers.iter().map(|(name, value)| (name, value))
     }
 
     /// The number of headers.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.headers.len()
     }
 
     /// Whether no headers were added.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.headers.is_empty()
     }
 }
 

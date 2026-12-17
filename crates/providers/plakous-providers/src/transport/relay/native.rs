@@ -143,7 +143,10 @@ impl crate::transport::RouteTransport {
     /// Through the credential gateway `relay` serves.
     #[must_use]
     pub fn relayed(relay: Arc<RelayClient>) -> Self {
-        Self(Some(relay))
+        Self {
+            relay: Some(relay),
+            custom_client: None,
+        }
     }
 }
 

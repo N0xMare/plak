@@ -73,16 +73,24 @@ pub struct Dispatch {
     pub account: Option<Digest>,
     /// Call-bound decoder factory from [`WireCodec::lower_with_decoder`].
     pub decoder: Option<DecoderFactory>,
+    /// Optional dynamic `(origin, path)` override for routes without fixed URLs.
+    pub endpoint: Option<(String, String)>,
 }
 
 /// Runs one logical call: the attempt loop over `dispatch`. The request URL
-/// is the row's exact origin and path, and only a pinned one is sent.
+/// is the row's exact origin and path (or dynamic endpoint), and only a pinned
+/// URL is sent when the route defines pins.
 pub fn run(dispatch: Dispatch, call: ModelCallContext) -> StartModelCall {
     Box::pin(async move {
         let spec = dispatch.spec;
-        let origin = spec.origin.trim_end_matches('/');
-        let pinned = spec.pins.is_empty() || pinned(spec.pins, "POST", origin, spec.path).is_some();
-        let origin = Origin::parse(spec.origin)
+        let (origin_str, path_str) = match &dispatch.endpoint {
+            Some((origin, path)) => (origin.as_str(), path.as_str()),
+            None => (spec.origin, spec.path),
+        };
+        let origin_trimmed = origin_str.trim_end_matches('/');
+        let pinned =
+            spec.pins.is_empty() || pinned(spec.pins, "POST", origin_trimmed, path_str).is_some();
+        let origin = Origin::parse(origin_str)
             .ok()
             .filter(|_| pinned)
             .ok_or_else(|| {
@@ -328,30 +336,61 @@ async fn attempt(
 /// credential fields as sensitive header values.
 fn request(dispatch: &Dispatch, call: &Call, fields: CredentialFields) -> Option<Request> {
     let mut headers = HeaderMap::new();
-    let content = [
-        ("content-type", "application/json"),
-        ("accept", "text/event-stream"),
-    ];
-    for (name, value) in content {
+    let has_content_type = dispatch
+        .headers
+        .iter()
+        .any(|(name, _)| name.as_str() == "content-type");
+    let has_accept = dispatch
+        .headers
+        .iter()
+        .any(|(name, _)| name.as_str() == "accept");
+    if !has_content_type {
         headers.insert(
-            HeaderName::from_static(name),
-            HeaderValue::from_static(value),
+            HeaderName::from_static("content-type"),
+            HeaderValue::from_static("application/json"),
         );
     }
-    for (name, value) in dispatch.headers.iter() {
-        headers.append(name.clone(), value.clone());
+    if !has_accept {
+        headers.insert(
+            HeaderName::from_static("accept"),
+            HeaderValue::from_static("text/event-stream"),
+        );
     }
+    let mut cred_pairs = Vec::with_capacity(fields.len());
     for (name, field) in fields {
         let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
         let value = sensitive_header_value(SensitiveBytes::new(field.into_header_bytes())).ok()?;
-        headers.append(name, value);
+        cred_pairs.push((name, value));
+    }
+    let cred_pos = dispatch
+        .headers
+        .credentials_position()
+        .unwrap_or(dispatch.headers.len());
+    let mut inserted_creds = false;
+    for (idx, (name, value)) in dispatch.headers.iter().enumerate() {
+        if idx == cred_pos {
+            for (cn, cv) in cred_pairs.drain(..) {
+                headers.append(cn, cv);
+            }
+            inserted_creds = true;
+        }
+        headers.append(name.clone(), value.clone());
+    }
+    if !inserted_creds {
+        for (cn, cv) in cred_pairs {
+            headers.append(cn, cv);
+        }
     }
     let limits = Limits::for_streaming_inference();
     let body = call.body.clone();
+    let path = dispatch
+        .endpoint
+        .as_ref()
+        .map_or(dispatch.spec.path, |(_, path)| path.as_str());
     Request::new(
         call.origin.clone(),
         Method::POST,
-        dispatch.spec.path,
+        path,
         headers,
         body,
         &limits,
@@ -570,6 +609,9 @@ type Body = crate::transport::ResponseBody;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn upstream(transport: &RouteTransport) -> Result<Upstream, ModelError> {
+    if let Some(client) = transport.custom_client() {
+        return Ok(transport.client(client.clone()));
+    }
     let client =
         crate::transport::Client::new(Limits::for_streaming_inference()).map_err(|_| {
             let message = "the HTTP client could not be configured";

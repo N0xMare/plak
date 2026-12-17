@@ -964,7 +964,6 @@ version = "0.0.7"
 dependencies = [
  "djs-core",
  "djs-prelude",
- "futures-channel",
  "futures-core",
  "futures-util",
  "getrandom 0.4.3",

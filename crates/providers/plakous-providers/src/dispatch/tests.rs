@@ -389,6 +389,7 @@ impl Case {
             model: "m".to_owned(),
             account: None,
             decoder: None,
+            endpoint: None,
         };
         let call = ModelCallContext::new(
             AttemptId::try_from(uuid::Uuid::from_u128(7)).unwrap(),
