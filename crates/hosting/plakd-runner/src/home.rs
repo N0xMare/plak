@@ -157,9 +157,31 @@ impl RunnerHome {
     }
 }
 
+/// A `runner.toml` that does not parse, located by line and column. The
+/// parser's own message is left out: it can quote the line, and the file
+/// can hold an edge key.
+fn invalid_config(text: &str, span: Option<std::ops::Range<usize>>) -> Failure {
+    let Some(start) = span.map(|span| span.start.min(text.len())) else {
+        return Failure::new("runner.toml is invalid");
+    };
+    let before = &text.as_bytes()[..start];
+    let line_start = before
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    let line = before.split(|byte| *byte == b'\n').count();
+    let column = text
+        .get(line_start..start)
+        .map_or(start - line_start, |prefix| prefix.chars().count())
+        + 1;
+    Failure::new(format!(
+        "runner.toml is invalid at line {line}, column {column}"
+    ))
+}
+
 fn parse_config(text: &str) -> crate::Result<RunnerToml> {
     let config: RunnerToml =
-        toml::from_str(text).map_err(|_| Failure::new("runner.toml is invalid"))?;
+        toml::from_str(text).map_err(|error| invalid_config(text, error.span()))?;
     for root in &config.roots {
         if !root.is_absolute() {
             return Err(Failure::new(format!(
@@ -212,7 +234,7 @@ impl RunnerHome {
         };
         let mut document: toml_edit::DocumentMut = text
             .parse()
-            .map_err(|_| Failure::new("runner.toml is invalid"))?;
+            .map_err(|error: toml_edit::TomlError| invalid_config(&text, error.span()))?;
         let hosts = document
             .entry("hosts")
             .or_insert_with(|| toml_edit::value(toml_edit::Array::new()))

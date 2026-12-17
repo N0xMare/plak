@@ -97,3 +97,21 @@ fn another_users_directory_is_never_private() {
         refused.message()
     );
 }
+
+#[test]
+fn an_invalid_runner_toml_names_where_without_echoing_the_line() {
+    for (text, at) in [
+        (
+            "roots = [\"/work\"]\n\nhosts = \"sk-secret-value\"\n",
+            "line 3, column 9",
+        ),
+        (
+            "roots = [\"/work\"]\npath = \"sk-secret-value\n",
+            "line 2, column ",
+        ),
+    ] {
+        let message = parse_config(text).unwrap_err().message().to_owned();
+        assert!(message.contains(at), "{message}");
+        assert!(!message.contains("sk-secret"), "{message}");
+    }
+}
