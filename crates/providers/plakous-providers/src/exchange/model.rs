@@ -9,11 +9,6 @@
     )
 ))]
 pub(crate) mod canonical;
-#[cfg(all(
-    any(not(target_arch = "wasm32"), feature = "gateway-client"),
-    any(feature = "openrouter", feature = "openai-compat")
-))]
-pub(crate) mod stream;
 
 use plakous_model::{
     CountObservation, Digest, ModelPreparationContext, ModelPreparationError,

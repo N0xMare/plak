@@ -16,22 +16,22 @@ use plakous_model::{
     ConversationView, CountCertificateKind, Digest, DigestDomain, EvidenceFreshness,
     GenerationLimits, LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId,
     ModelCallContext, ModelError, ModelErrorKind, ModelEvent, ModelPreparationContext,
-    ModelPreparationErrorKind, ModelRequest, OutputBoundDisposition, OutputPolicy,
-    ParallelToolDisposition, ProtocolId, Provenance, ProviderBehaviorConfiguration,
-    ProviderProfileRevisionId, ProviderStorageDisposition, ReasoningEffortDisposition,
-    ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata,
-    ResponseStateDisposition, RetentionDisposition, RunId, RuntimeModelAuthority,
-    SequenceIdGenerator, TextBlock, Timestamp, ToolCallBlock, ToolCallState, ToolCallerLineage,
-    ToolChoice, ToolCorrelation, ToolExecutionOwner, ToolName, ToolPresentationMode,
-    ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, ValidationMode,
+    ModelRequest, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId,
+    Provenance, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
+    ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata, ResponseStateDisposition,
+    RetentionDisposition, RunId, RuntimeModelAuthority, SequenceIdGenerator, TextBlock, Timestamp,
+    ToolCallBlock, ToolCallState, ToolCallerLineage, ToolChoice, ToolCorrelation,
+    ToolExecutionOwner, ToolName, ToolPresentationMode, ToolResultBlock, ToolResultKind,
+    ToolResultPart, TurnId, ValidationMode,
 };
 use plakous_providers::openrouter::{
-    ApiKey, CHAT_COMPLETIONS_FAMILY_ID, MESSAGES_FAMILY_ID, OPENROUTER_CHAT_COMPLETIONS_PATH,
-    OPENROUTER_MESSAGES_PATH, OPENROUTER_RESPONSES_PATH, OpenRouterChatDiscoveryConfig,
-    OpenRouterChatLanguageModel, OpenRouterChatRoute, OpenRouterMessagesLanguageModel,
-    OpenRouterOrigin, OpenRouterResponsesLanguageModel, StaticOpenRouterKeySource,
+    self, ApiKey, CHAT_COMPLETIONS_FAMILY_ID, MESSAGES_FAMILY_ID, OPENROUTER_CHAT_COMPLETIONS_PATH,
+    OPENROUTER_MESSAGES_PATH, OPENROUTER_RESPONSES_PATH, OpenRouterChatModelEvidence,
+    OpenRouterKeySource, OpenRouterRetentionPolicy, OpenRouterRoute, StaticOpenRouterKeySource,
 };
-use plakous_providers::transport::{Client, Limits, TlsConfigIdentity};
+use plakous_providers::registry::Api;
+use plakous_providers::transport::{Client, Limits, Origin, RouteTransport, TlsConfigIdentity};
 use plakous_tools::{ToolRegistryBuilder, ToolRuntimeErrorKind, WorkspacePolicy};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -81,38 +81,25 @@ fn pre_dispatch_deadline_excludes_even_the_shortest_jittered_retry() -> TestResu
 #[tokio::test]
 async fn key_usage_distinguishes_invalid_key_from_forbidden_access() -> TestResult {
     for (status, unauthorized) in [("401 Unauthorized", true), ("403 Forbidden", false)] {
-        let (client, origin, peer) = loopback_with_status(
+        let (client, peer) = loopback_with_status(
             b"key-usage-status",
             vec![(status, "application/json", "{}".to_owned(), "")],
         )
         .await?;
-        let source = Arc::new(
-            plakous_providers::openrouter::static_openrouter_api_key_source(
-                ApiKey::new("offline-status-fixture")?,
-                "offline-account",
-                "offline-authority",
-            )?,
-        );
-        let route = OpenRouterChatRoute::new_local_fixture_with_retention(
-            source,
-            OpenRouterOrigin::new(origin)?,
-            plakous_providers::openrouter::OpenRouterRetentionPolicy::strict(),
-        )?
-        .with_clock(Arc::new(review_clock()));
-        let error = route
-            .key_usage(&client)
+        let source = Arc::new(openrouter::static_openrouter_api_key_source(
+            ApiKey::new("offline-status-fixture")?,
+            "offline-account",
+            "offline-authority",
+        )?);
+        let route = strict_route(source)?;
+        let error = openrouter::key_usage(&route, &client)
             .await
             .err()
             .ok_or_else(|| io::Error::other("status refuses usage"))?;
         assert!(matches!(
             (&error, unauthorized),
-            (
-                plakous_providers::openrouter::OpenRouterKeyUsageError::Unauthorized,
-                true
-            ) | (
-                plakous_providers::openrouter::OpenRouterKeyUsageError::Forbidden,
-                false
-            )
+            (openrouter::OpenRouterKeyUsageError::Unauthorized, true)
+                | (openrouter::OpenRouterKeyUsageError::Forbidden, false)
         ));
         assert!(!error.to_string().contains("offline-status-fixture"));
         let requests = peer.await??;
@@ -120,6 +107,42 @@ async fn key_usage_distinguishes_invalid_key_from_forbidden_access() -> TestResu
         assert!(std::str::from_utf8(&requests[0])?.starts_with("GET /api/v1/key "));
     }
     Ok(())
+}
+
+/// The production route under the strict policy, on the review clock.
+fn strict_route(source: Arc<OpenRouterKeySource>) -> TestResult<OpenRouterRoute> {
+    Ok(
+        OpenRouterRoute::new(source, Some(OpenRouterRetentionPolicy::strict()))?
+            .with_clock(Arc::new(review_clock())),
+    )
+}
+
+/// `client` with the exact `OpenRouter` origin dialed at the loopback `origin`.
+fn dialing_openrouter(client: &Client, origin: &str) -> TestResult<Client> {
+    Ok(client.with_test_dial_override(
+        Origin::parse("https://openrouter.ai")?,
+        Origin::parse(origin)?,
+        client.clone(),
+    ))
+}
+
+/// Configures `api` over the discovered model, sending through `client`.
+fn configured(
+    api: Api,
+    route: &OpenRouterRoute,
+    evidence: &OpenRouterChatModelEvidence,
+    contract: ContextContract,
+    behavior: &ProviderBehaviorConfiguration,
+    client: Client,
+) -> TestResult<plakous_model::ConfiguredLanguageModel> {
+    Ok(openrouter::configure(
+        route,
+        evidence,
+        api,
+        contract,
+        behavior,
+        RouteTransport::with_client(client),
+    )?)
 }
 
 fn with_imported_reference(request: &ModelRequest) -> TestResult<ModelRequest> {
@@ -182,7 +205,7 @@ fn behavior(profile: &str, revision: &str) -> TestResult<ProviderBehaviorConfigu
 }
 
 fn context(
-    route: &OpenRouterChatRoute,
+    route: &OpenRouterRoute,
     family: &str,
     accounting: &str,
     projection: &str,
@@ -488,7 +511,7 @@ async fn read_request(stream: &mut TlsStream<TcpStream>) -> io::Result<Vec<u8>> 
 async fn loopback(
     identity: &[u8],
     replies: Vec<(&'static str, String, &'static str)>,
-) -> TestResult<(Client, String, JoinHandle<io::Result<Vec<Vec<u8>>>>)> {
+) -> TestResult<(Client, JoinHandle<io::Result<Vec<Vec<u8>>>>)> {
     let replies = replies
         .into_iter()
         .map(|(content_type, body, headers)| ("200 OK", content_type, body, headers))
@@ -515,7 +538,7 @@ struct HoldOneReply {
 async fn loopback_with_status(
     identity: &[u8],
     replies: Vec<(&'static str, &'static str, String, &'static str)>,
-) -> TestResult<(Client, String, JoinHandle<io::Result<Vec<Vec<u8>>>>)> {
+) -> TestResult<(Client, JoinHandle<io::Result<Vec<Vec<u8>>>>)> {
     loopback_with_status_holding(identity, replies, None, None).await
 }
 
@@ -524,7 +547,7 @@ async fn loopback_with_status_holding(
     replies: Vec<(&'static str, &'static str, String, &'static str)>,
     hold: Option<HoldOneReply>,
     connections: Option<Arc<std::sync::atomic::AtomicUsize>>,
-) -> TestResult<(Client, String, JoinHandle<io::Result<Vec<Vec<u8>>>>)> {
+) -> TestResult<(Client, JoinHandle<io::Result<Vec<Vec<u8>>>>)> {
     let CertifiedKey { cert, signing_key } =
         generate_simple_self_signed(vec!["127.0.0.1".to_owned()])?;
     let certificate = cert.der().clone();
@@ -590,7 +613,7 @@ async fn loopback_with_status_holding(
         }
         Ok::<_, io::Error>(requests)
     });
-    Ok((client, origin, peer))
+    Ok((dialing_openrouter(&client, &origin)?, peer))
 }
 
 /// The exact discovery pair every loopback chat lane consumes first.
@@ -658,26 +681,15 @@ async fn catalog_drift_preserves_all_wire_bindings_and_refuses_changed_facts() -
             "x-request-id: drift-messages\r\n",
         ),
     ]);
-    let (client, origin, peer) = loopback(b"catalog-drift", replies).await?;
-    let route = OpenRouterChatRoute::new_local_fixture_with_retention(
-        Arc::new(
-            plakous_providers::openrouter::static_openrouter_api_key_source(
-                ApiKey::new("offline-drift-key")?,
-                "offline-account",
-                "offline-authority",
-            )?,
-        ),
-        OpenRouterOrigin::new(origin)?,
-        plakous_providers::openrouter::OpenRouterRetentionPolicy::strict(),
-    )?
-    .with_clock(Arc::new(review_clock()));
+    let (client, peer) = loopback(b"catalog-drift", replies).await?;
+    let route = strict_route(Arc::new(openrouter::static_openrouter_api_key_source(
+        ApiKey::new("offline-drift-key")?,
+        "offline-account",
+        "offline-authority",
+    )?))?;
     let mut catalogs = Vec::new();
     for _ in 0..3 {
-        catalogs.push(
-            route
-                .discover_chat_model(&client, MODEL, OpenRouterChatDiscoveryConfig::default())
-                .await?,
-        );
+        catalogs.push(openrouter::discover(&route, &client, MODEL).await?);
     }
     for (wire, family, accounting, projection, profile, revision) in [
         (
@@ -705,58 +717,20 @@ async fn catalog_drift_preserves_all_wire_bindings_and_refuses_changed_facts() -
             "openrouter-messages-integration-v1",
         ),
     ] {
+        let api = [Api::Chat, Api::Responses, Api::Messages][usize::try_from(wire)?];
         let mut configurations = Vec::new();
-        let mut targets = Vec::new();
         for evidence in &catalogs {
             let contract = context(&route, family, accounting, projection)?;
-            targets.push(match wire {
-                0 => plakous_providers::openrouter::OpenRouterChatTarget::gateway_managed(
-                    route.clone(),
-                    evidence.clone(),
-                    contract.clone(),
-                )?
-                .target_identity(),
-                1 => plakous_providers::openrouter::OpenRouterResponsesTarget::gateway_managed(
-                    route.clone(),
-                    evidence.clone(),
-                    contract.clone(),
-                )?
-                .target_identity(),
-                _ => plakous_providers::openrouter::OpenRouterMessagesTarget::gateway_managed(
-                    route.clone(),
-                    evidence.clone(),
-                    contract.clone(),
-                )?
-                .target_identity(),
-            });
             let behavior = behavior(profile, revision)?;
-            let configured = match wire {
-                0 => OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
-                    route.clone(),
-                    evidence.clone(),
-                    contract,
-                    behavior,
-                    client.clone(),
-                )?,
-                1 => OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(
-                    route.clone(),
-                    evidence.clone(),
-                    contract,
-                    behavior,
-                    client.clone(),
-                )?,
-                _ => OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(
-                    route.clone(),
-                    evidence.clone(),
-                    contract,
-                    behavior,
-                    client.clone(),
-                )?,
-            };
-            configurations.push(configured);
+            configurations.push(configured(
+                api,
+                &route,
+                &evidence.clone(),
+                contract,
+                &behavior,
+                client.clone(),
+            )?);
         }
-        assert_eq!(targets[0], targets[1], "target wire {wire}");
-        assert_ne!(targets[0], targets[2], "target wire {wire}");
         assert_eq!(
             configurations[0].configuration().effective_identity(),
             configurations[1].configuration().effective_identity(),
@@ -823,11 +797,14 @@ fn chat_sse() -> String {
 fn responses_sse() -> String {
     format!(
         concat!(
-            "data: {{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{{\"id\":\"resp-exact\",\"model\":\"{}\",\"status\":\"in_progress\",\"output\":[]}}}}\n\n",
-            "data: {{\"type\":\"response.done\",\"sequence_number\":1,\"response\":{{\"id\":\"resp-exact\",\"model\":\"{}\",\"object\":\"response\",\"status\":\"completed\",\"output\":[],\"usage\":{{\"input_tokens\":4,\"output_tokens\":1,\"total_tokens\":5}},\"incomplete_details\":null,\"error\":null}}}}\n\n",
+            "data: {{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{{\"id\":\"resp-exact\",\"model\":\"{model}\",\"status\":\"in_progress\",\"output\":[]}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{{\"id\":\"msg-exact\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"sequence_number\":2,\"output_index\":0,\"item\":{{{item}}}}}\n\n",
+            "data: {{\"type\":\"response.done\",\"sequence_number\":3,\"response\":{{\"id\":\"resp-exact\",\"model\":\"{model}\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{{{item}}}],\"usage\":{{\"input_tokens\":4,\"output_tokens\":1,\"total_tokens\":5}},\"incomplete_details\":null,\"error\":null}}}}\n\n",
             "data: [DONE]\n\n"
         ),
-        MODEL, MODEL
+        model = MODEL,
+        item = r#""id":"msg-exact","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"responses","annotations":[]}]"#,
     )
 }
 
@@ -890,16 +867,19 @@ impl TerminalCase {
     /// Every case is definite: none of them can have started a hosted
     /// effect. A refusal the gateway named keeps its own kind; a malformed
     /// stream, an in-band `403` or a disconnect is a failure the client had to
-    /// infer, and reads as the break it was.
+    /// infer, and reads as the break it was. An unreachable gateway is ridden
+    /// out until the call's deadline, which then ends it.
     const fn expected_kind(self) -> ModelErrorKind {
         match self {
-            Self::AcceptedMalformedSse | Self::ChatStreamForbidden | Self::ChatHttpForbidden => {
-                ModelErrorKind::Protocol
-            }
-            Self::AcceptedDisconnect | Self::PreDispatchFailure => ModelErrorKind::Transport,
+            Self::AcceptedMalformedSse => ModelErrorKind::InvalidEvent,
+            Self::ChatStreamForbidden => ModelErrorKind::Protocol,
+            Self::ChatHttpForbidden => ModelErrorKind::Authorization,
+            Self::AcceptedDisconnect => ModelErrorKind::Transport,
             Self::ChatStreamRateLimit | Self::ChatHttpRateLimit => ModelErrorKind::RateLimited,
             Self::ChatHttpServerFailure => ModelErrorKind::Unavailable,
-            Self::ChatBodyDeadline | Self::MessagesBodyDeadline => ModelErrorKind::Timeout,
+            Self::PreDispatchFailure | Self::ChatBodyDeadline | Self::MessagesBodyDeadline => {
+                ModelErrorKind::Timeout
+            }
             Self::Cancellation => ModelErrorKind::Cancelled,
         }
     }
@@ -949,7 +929,7 @@ async fn physical_terminal_case(case: TerminalCase, ordinal: u128) -> TestResult
         )?,
     )?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("https://{}", listener.local_addr()?);
+    let client = dialing_openrouter(&client, &format!("https://{}", listener.local_addr()?))?;
     let acceptor = TlsAcceptor::from(Arc::new(server_config));
     let models = format!(
         "{{\"data\":[{{\"id\":\"{MODEL}\",\"canonical_slug\":\"{MODEL}\",\"context_length\":4096,\"supported_parameters\":[\"tools\",\"tool_choice\"]}}],\"links\":{{}},\"total_count\":1}}"
@@ -1087,30 +1067,13 @@ async fn physical_terminal_case(case: TerminalCase, ordinal: u128) -> TestResult
         Ok::<_, io::Error>(requests)
     });
 
-    let source = Arc::new(
-        plakous_providers::openrouter::static_openrouter_api_key_source(
-            ApiKey::new("offline-terminal-key")?,
-            "offline-terminal-account",
-            "offline-terminal-authority",
-        )?,
-    );
-    let route = OpenRouterChatRoute::new_local_fixture_with_retention(
-        source,
-        OpenRouterOrigin::new(origin)?,
-        plakous_providers::openrouter::OpenRouterRetentionPolicy::strict(),
-    )?
-    .with_clock(Arc::new(review_clock()));
-    let evidence = route
-        .discover_chat_model(
-            &client,
-            MODEL,
-            OpenRouterChatDiscoveryConfig {
-                operation_timeout: Duration::from_secs(5),
-                maximum_body_bytes: 64 * 1_024,
-                evidence_ttl: Duration::from_secs(60),
-            },
-        )
-        .await?;
+    let source = Arc::new(openrouter::static_openrouter_api_key_source(
+        ApiKey::new("offline-terminal-key")?,
+        "offline-terminal-account",
+        "offline-terminal-authority",
+    )?);
+    let route = strict_route(source)?;
+    let evidence = openrouter::discover(&route, &client, MODEL).await?;
     let messages = if matches!(
         case,
         TerminalCase::ChatHttpForbidden
@@ -1120,29 +1083,31 @@ async fn physical_terminal_case(case: TerminalCase, ordinal: u128) -> TestResult
             | TerminalCase::ChatHttpServerFailure
             | TerminalCase::ChatBodyDeadline
     ) {
-        OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
-            route.clone(),
-            evidence,
+        configured(
+            Api::Chat,
+            &route,
+            &evidence,
             context(
                 &route,
                 CHAT_COMPLETIONS_FAMILY_ID,
                 "openrouter-chat-custom-accounting-v1",
                 "openrouter-chat-canonical-v1",
             )?,
-            behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?,
+            &behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?,
             client,
         )?
     } else {
-        OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(
-            route.clone(),
-            evidence,
+        configured(
+            Api::Messages,
+            &route,
+            &evidence,
             context(
                 &route,
                 MESSAGES_FAMILY_ID,
                 "openrouter-messages-wire-v1",
                 "openrouter-messages-canonical-v2",
             )?,
-            behavior(
+            &behavior(
                 "openrouter.messages.dynamic-custom-v1",
                 "openrouter-messages-integration-v1",
             )?,
@@ -1193,12 +1158,17 @@ async fn physical_terminal_case(case: TerminalCase, ordinal: u128) -> TestResult
         .filter_map(|event| event.as_ref().err())
         .collect::<Vec<_>>();
     assert_eq!(errors.len(), 1, "{case:?}: {events:?}");
-    assert_eq!(errors[0].kind(), case.expected_kind(), "{case:?}");
-    if matches!(
-        case,
-        TerminalCase::ChatHttpRateLimit | TerminalCase::ChatHttpForbidden
-    ) {
-        assert!(errors[0].to_string().contains("rejected-before-acceptance"));
+    assert_eq!(
+        errors[0].kind(),
+        case.expected_kind(),
+        "{case:?}: {}",
+        errors[0]
+    );
+    if case == TerminalCase::ChatHttpRateLimit {
+        assert!(errors[0].to_string().contains("HTTP 429"), "{}", errors[0]);
+    }
+    if case == TerminalCase::ChatHttpForbidden {
+        assert!(errors[0].to_string().contains("HTTP 403"), "{}", errors[0]);
     }
     if case == TerminalCase::ChatHttpServerFailure {
         assert!(errors[0].to_string().contains("HTTP 502"));
@@ -1289,74 +1259,60 @@ async fn configured_lanes_case(attributed: bool) -> TestResult {
             "x-request-id: req-messages\r\n",
         ),
     ]);
-    let (client, origin, peer) = loopback(b"openrouter-multi-wire-loopback-v1", replies).await?;
+    let (client, peer) = loopback(b"openrouter-multi-wire-loopback-v1", replies).await?;
 
-    let source = Arc::new(
-        plakous_providers::openrouter::static_openrouter_api_key_source(
-            ApiKey::new("offline-loopback-key")?,
-            "offline-account",
-            "offline-authority",
-        )?,
-    );
-    let route = OpenRouterChatRoute::new_local_fixture_with_retention(
-        source,
-        OpenRouterOrigin::new(origin)?,
-        plakous_providers::openrouter::OpenRouterRetentionPolicy::strict(),
-    )?
-    .with_clock(Arc::new(review_clock()));
+    let source = Arc::new(openrouter::static_openrouter_api_key_source(
+        ApiKey::new("offline-loopback-key")?,
+        "offline-account",
+        "offline-authority",
+    )?);
+    let route = strict_route(source)?;
     let route = if attributed {
         route.with_plak_attribution()?
     } else {
         route
     };
-    let evidence = route
-        .discover_chat_model(
-            &client,
-            MODEL,
-            OpenRouterChatDiscoveryConfig {
-                operation_timeout: Duration::from_secs(5),
-                maximum_body_bytes: 64 * 1_024,
-                evidence_ttl: Duration::from_secs(60),
-            },
-        )
-        .await?;
-    let chat = OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
-        route.clone(),
-        evidence.clone(),
+    let evidence = openrouter::discover(&route, &client, MODEL).await?;
+    let chat = configured(
+        Api::Chat,
+        &route,
+        &evidence.clone(),
         context(
             &route,
             CHAT_COMPLETIONS_FAMILY_ID,
             "openrouter-chat-custom-accounting-v1",
             "openrouter-chat-canonical-v1",
         )?,
-        behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?,
+        &behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?,
         client.clone(),
     )?;
-    let responses = OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(
-        route.clone(),
-        evidence.clone(),
+    let responses = configured(
+        Api::Responses,
+        &route,
+        &evidence.clone(),
         context(
             &route,
             "responses-family",
             "responses-wire-bytes-openrouter-v1",
             "responses-canonical-openrouter-v1",
         )?,
-        behavior(
+        &behavior(
             "openrouter.responses.dynamic-custom-v1",
             "openrouter-responses-integration-v1",
         )?,
         client.clone(),
     )?;
-    let messages = OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(
-        route.clone(),
-        evidence,
+    let messages = configured(
+        Api::Messages,
+        &route,
+        &evidence,
         context(
             &route,
             MESSAGES_FAMILY_ID,
             "openrouter-messages-wire-v1",
             "openrouter-messages-canonical-v2",
         )?,
-        behavior(
+        &behavior(
             "openrouter.messages.dynamic-custom-v1",
             "openrouter-messages-integration-v1",
         )?,
@@ -1390,7 +1346,8 @@ async fn configured_lanes_case(attributed: bool) -> TestResult {
                 .iter()
                 .filter(|event| matches!(event, ModelEvent::ResponseCompleted(_)))
                 .count(),
-            1
+            1,
+            "{events:?}"
         );
     }
 
@@ -1507,13 +1464,9 @@ async fn configured_lanes_case(attributed: bool) -> TestResult {
     Ok(())
 }
 
-async fn chat_agent(
-    client: Client,
-    origin: String,
-) -> TestResult<(tempfile::TempDir, AgentBuilder)> {
+async fn chat_agent(client: Client) -> TestResult<(tempfile::TempDir, AgentBuilder)> {
     let chat = discovered_chat_model_with(
         client,
-        origin,
         MODEL,
         behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?,
     )
@@ -1536,48 +1489,29 @@ async fn chat_agent(
 
 async fn discovered_chat_model_with(
     client: Client,
-    origin: String,
     model: &str,
     behavior: ProviderBehaviorConfiguration,
 ) -> TestResult<plakous_model::ConfiguredLanguageModel> {
-    let source = Arc::new(
-        plakous_providers::openrouter::static_openrouter_api_key_source(
-            ApiKey::new("offline-loopback-key")?,
-            "offline-account",
-            "offline-authority",
-        )?,
-    );
-    let route = OpenRouterChatRoute::new_local_fixture_with_retention(
-        source,
-        OpenRouterOrigin::new(origin)?,
-        plakous_providers::openrouter::OpenRouterRetentionPolicy::strict(),
-    )?
-    .with_clock(Arc::new(review_clock()));
-    let evidence = route
-        .discover_chat_model(
-            &client,
-            model,
-            OpenRouterChatDiscoveryConfig {
-                operation_timeout: Duration::from_secs(5),
-                maximum_body_bytes: 64 * 1_024,
-                evidence_ttl: Duration::from_secs(60),
-            },
-        )
-        .await?;
+    let source = Arc::new(openrouter::static_openrouter_api_key_source(
+        ApiKey::new("offline-loopback-key")?,
+        "offline-account",
+        "offline-authority",
+    )?);
+    let route = strict_route(source)?;
+    let evidence = openrouter::discover(&route, &client, model).await?;
     let chat_context = context(
         &route,
         CHAT_COMPLETIONS_FAMILY_ID,
         "openrouter-chat-custom-accounting-v1",
         "openrouter-chat-canonical-v1",
     )?;
-    Ok(
-        OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
-            route,
-            evidence,
-            chat_context,
-            behavior,
-            client,
-        )?,
+    configured(
+        Api::Chat,
+        &route,
+        &evidence,
+        chat_context,
+        &behavior,
+        client,
     )
 }
 
@@ -1622,8 +1556,8 @@ async fn unadvertised_chat_tool_call_becomes_an_unknown_tool_result_and_the_turn
             "x-request-id: req-close\r\n",
         ),
     ]);
-    let (client, origin, peer) = loopback(b"openrouter-unadvertised-tool-v1", replies).await?;
-    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let (client, peer) = loopback(b"openrouter-unadvertised-tool-v1", replies).await?;
+    let (_workspace, builder) = chat_agent(client).await?;
     let agent = builder.build()?;
 
     let mut turn = agent.prompt("read my notes").await?;
@@ -1728,7 +1662,7 @@ async fn an_in_band_gateway_overload_is_replayed_for_the_turn() -> TestResult {
             .into_iter()
             .map(|(content_type, body, headers)| ("200 OK", content_type, body, headers))
             .collect();
-        let (client, origin, peer) = loopback_with_status_holding(
+        let (client, peer) = loopback_with_status_holding(
             b"openrouter-in-band-refusal-v1",
             replies,
             Some(HoldOneReply {
@@ -1740,7 +1674,7 @@ async fn an_in_band_gateway_overload_is_replayed_for_the_turn() -> TestResult {
             None,
         )
         .await?;
-        let (_workspace, builder) = chat_agent(client, origin).await?;
+        let (_workspace, builder) = chat_agent(client).await?;
         let agent = builder.build()?;
 
         let result =
@@ -1831,8 +1765,8 @@ async fn a_stream_cut_after_a_local_tool_call_delta_is_replayed() -> TestResult 
         chat_sse(),
         "x-request-id: req-replay\r\n",
     ));
-    let (client, origin, peer) = loopback(b"openrouter-tool-delta-cut-v1", replies).await?;
-    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let (client, peer) = loopback(b"openrouter-tool-delta-cut-v1", replies).await?;
+    let (_workspace, builder) = chat_agent(client).await?;
     let agent = builder.build()?;
 
     let result = agent.prompt("hello").await?.result().await?;
@@ -1883,7 +1817,7 @@ async fn chat_replay_wait_gets_a_fresh_generation_head_budget() -> TestResult {
         .into_iter()
         .map(|(content_type, body, headers)| ("200 OK", content_type, body, headers))
         .collect();
-    let (client, origin, peer) = loopback_with_status_holding(
+    let (client, peer) = loopback_with_status_holding(
         b"openrouter-tool-delta-cut-v1",
         replies,
         Some(HoldOneReply {
@@ -1896,7 +1830,7 @@ async fn chat_replay_wait_gets_a_fresh_generation_head_budget() -> TestResult {
         None,
     )
     .await?;
-    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let (_workspace, builder) = chat_agent(client).await?;
     let agent = builder
         .config(plakous_agent::AgentConfig::default().with_model_operation_timeout(HEAD_BUDGET))
         .build()?;
@@ -1962,8 +1896,8 @@ async fn an_in_band_401_is_post_acceptance_and_never_redispatched() -> TestResul
         chat_sse_framing_then_in_band_error(401),
         "x-request-id: req-inband\r\n",
     ));
-    let (client, origin, peer) = loopback(b"openrouter-in-band-401-v1", replies).await?;
-    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let (client, peer) = loopback(b"openrouter-in-band-401-v1", replies).await?;
+    let (_workspace, builder) = chat_agent(client).await?;
     let agent = builder.build()?;
 
     let result = agent.prompt("hello").await?.result().await?;
@@ -1996,27 +1930,20 @@ async fn an_in_band_401_is_post_acceptance_and_never_redispatched() -> TestResul
 /// It is the provider's timeout, read like that status before acceptance:
 /// typed `Timeout` with its status on the error context, and the operator
 /// text names the provider's error rather than a stream validation failure.
-/// One replay is allowed; the second deadline ends the turn as Timeout.
+/// It replays like any in-band refusal until the turn's physical budget is
+/// spent, and the last deadline ends the turn as Timeout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_in_band_504_is_the_providers_timeout_with_its_status() -> TestResult {
     let stream = format!(
         ": OPENROUTER PROCESSING\n\n: OPENROUTER PROCESSING\n\ndata: {{\"id\":\"gen-inband\",\"object\":\"chat.completion.chunk\",\"created\":1787623695,\"model\":\"{MODEL}\",\"provider\":\"Upstream\",\"choices\":[],\"error\":{{\"code\":504,\"message\":\"error code: 504\",\"metadata\":{{\"provider_name\":\"Upstream\"}}}}}}\n\n"
     );
     let mut replies = discovery_replies();
-    replies.extend([
-        (
-            "text/event-stream",
-            stream.clone(),
-            "x-request-id: req-inband\r\n",
-        ),
-        (
-            "text/event-stream",
-            stream,
-            "x-request-id: req-inband-2\r\n",
-        ),
-    ]);
-    let (client, origin, peer) = loopback(b"openrouter-in-band-504-v1", replies).await?;
-    let (_workspace, builder) = chat_agent(client, origin).await?;
+    replies.extend(
+        std::iter::repeat_n(stream, 4)
+            .map(|stream| ("text/event-stream", stream, "x-request-id: req-inband\r\n")),
+    );
+    let (client, peer) = loopback(b"openrouter-in-band-504-v1", replies).await?;
+    let (_workspace, builder) = chat_agent(client).await?;
     let agent = builder.build()?;
 
     // A liveness bound only: generous, so load never trips it.
@@ -2040,13 +1967,13 @@ async fn an_in_band_504_is_the_providers_timeout_with_its_status() -> TestResult
     );
     assert_eq!(
         error.message(),
-        "OpenRouter Chat operation failed: OpenRouter returned an in-band error after \
-         accepting the request: HTTP 504 (timeout) from Upstream [2 requests; last: timeout; retry declined: budget]"
+        "Chat provider returned an in-band error after accepting the request: \
+         HTTP 504 from Upstream: error code: 504"
     );
 
     agent.shutdown().await?;
     let requests = timeout(Duration::from_secs(30), peer).await???;
-    assert_eq!(requests.len(), 4, "two discovery calls and two inferences");
+    assert_eq!(requests.len(), 6, "two discovery calls and four inferences");
     Ok(())
 }
 
@@ -2067,9 +1994,8 @@ async fn a_replay_ending_on_a_400_is_not_summarized_as_the_earlier_rate_limit() 
         "{\"error\":{\"code\":400,\"message\":\"Invalid request\"}}".to_owned(),
         "x-request-id: req-invalid\r\n",
     ));
-    let (client, origin, peer) =
-        loopback_with_status(b"openrouter-replay-ends-400-v1", replies).await?;
-    let (_workspace, builder) = chat_agent(client, origin).await?;
+    let (client, peer) = loopback_with_status(b"openrouter-replay-ends-400-v1", replies).await?;
+    let (_workspace, builder) = chat_agent(client).await?;
     let agent = builder.build()?;
 
     let result = agent.prompt("hello").await?.result().await?;
@@ -2087,7 +2013,7 @@ async fn a_replay_ending_on_a_400_is_not_summarized_as_the_earlier_rate_limit() 
         Some(400)
     );
     assert!(
-        error.message().ends_with("[2 requests; last: after send]"),
+        error.message().contains("HTTP 400") && !error.message().contains("429"),
         "{}",
         error.message()
     );
@@ -2131,9 +2057,9 @@ async fn a_pre_stream_gateway_refusal_is_definite_and_keeps_the_session() -> Tes
             chat_sse(),
             "x-request-id: req-after\r\n",
         )]);
-        let (client, origin, peer) =
+        let (client, peer) =
             loopback_with_status(b"openrouter-pre-stream-refusal-v1", replies).await?;
-        let (_workspace, builder) = chat_agent(client, origin).await?;
+        let (_workspace, builder) = chat_agent(client).await?;
         let agent = builder.build()?;
 
         let result = agent.prompt("hello").await?.result().await?;
@@ -2187,14 +2113,17 @@ async fn chat_terminal_retry_advice_and_quota_bodies_never_replay() -> TestResul
             format!(r#"{{"error":{{"code":"{code}","message":"fixture refusal"}}}}"#),
             headers,
         ));
-        let (client, origin, peer) = loopback_with_status(b"chat-terminal-quota", replies).await?;
-        let (_workspace, builder) = chat_agent(client, origin).await?;
+        let (client, peer) = loopback_with_status(b"chat-terminal-quota", replies).await?;
+        let (_workspace, builder) = chat_agent(client).await?;
         let agent = builder.build()?;
         let mut turn = agent.prompt("hello").await?;
         let mut events = turn.take_events()?;
         while let Ok(event) = events.recv().await {
             assert!(
-                !matches!(event.kind().model_event(), Some(ModelEvent::Retry(_))),
+                !matches!(
+                    event.kind().model_event(),
+                    Some(ModelEvent::Retry(retry)) if retry.loss().declined_reason.is_none()
+                ),
                 "{code} must be terminal"
             );
             if matches!(
@@ -2228,8 +2157,8 @@ async fn chat_terminal_retry_advice_and_quota_on_success_heads_suppress_stream_r
     ] {
         let mut replies = discovery_replies();
         replies.push(("text/event-stream", stream, headers));
-        let (client, origin, peer) = loopback(b"chat-terminal-stream", replies).await?;
-        let (_workspace, builder) = chat_agent(client, origin).await?;
+        let (client, peer) = loopback(b"chat-terminal-stream", replies).await?;
+        let (_workspace, builder) = chat_agent(client).await?;
         let agent = builder.build()?;
         let mut turn = agent.prompt("hello").await?;
         let mut events = turn.take_events()?;
@@ -2263,20 +2192,18 @@ struct RotatingKeySource {
 
 impl
     plakous_providers::auth::api_key::ApiKeySource<
-        plakous_providers::openrouter::OpenRouterCredentialRequest<'_>,
-        plakous_providers::openrouter::OpenRouterCredentialBinding,
+        openrouter::OpenRouterCredentialRequest<'_>,
+        openrouter::OpenRouterCredentialBinding,
     > for RotatingKeySource
 {
-    fn authority(&self) -> &plakous_providers::openrouter::OpenRouterCredentialBinding {
+    fn authority(&self) -> &openrouter::OpenRouterCredentialBinding {
         self.inner.authority()
     }
     fn generation_grant(
         &self,
         request: &dyn plakous_providers::auth::api_key::ApiKeyRequest,
-    ) -> Result<
-        plakous_providers::openrouter::OpenRouterKeyGeneration,
-        plakous_providers::auth::api_key::ApiKeyError,
-    > {
+    ) -> Result<openrouter::OpenRouterKeyGeneration, plakous_providers::auth::api_key::ApiKeyError>
+    {
         let rotate_on = self
             .rotate_on_lookup
             .load(std::sync::atomic::Ordering::SeqCst);
@@ -2301,14 +2228,14 @@ impl
     }
     fn api_key(
         &self,
-        request: &plakous_providers::openrouter::OpenRouterCredentialRequest<'_>,
-        _expected: &plakous_providers::openrouter::OpenRouterKeyGeneration,
+        request: &openrouter::OpenRouterCredentialRequest<'_>,
+        _expected: &openrouter::OpenRouterKeyGeneration,
     ) -> Result<ApiKey, plakous_providers::auth::api_key::ApiKeyError> {
         if matches!(
             request.purpose(),
-            plakous_providers::openrouter::OpenRouterCredentialPurpose::Chat
-                | plakous_providers::openrouter::OpenRouterCredentialPurpose::Messages
-                | plakous_providers::openrouter::OpenRouterCredentialPurpose::Responses
+            openrouter::OpenRouterCredentialPurpose::Chat
+                | openrouter::OpenRouterCredentialPurpose::Messages
+                | openrouter::OpenRouterCredentialPurpose::Responses
         ) {
             self.physical_keys
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2329,15 +2256,12 @@ enum RotationWire {
     Responses,
 }
 
-/// Where a rotated generation was refused. Chat and Messages must name the
-/// check: the revalidation read fails `prepare_call`, and a later read before
-/// the bearer fails with the dispatch diagnostic. The route fence's
-/// authentication refusal is a different lookup and must not satisfy either.
+/// How a rotated key generation ended one call. Dispatch admission adopts
+/// the generation it reads; a rotation after it is refused before the bearer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RotationRefusal {
-    Prepare,
-    Dispatch,
-    RouteFence,
+enum RotationOutcome {
+    Adopted,
+    Refused,
 }
 
 async fn rotation_fixture(
@@ -2363,7 +2287,7 @@ async fn rotation_fixture(
         .into_iter()
         .map(|(kind, body, headers)| ("200 OK", kind, body, headers))
         .collect();
-    let (client, origin, peer) = loopback_with_status_holding(
+    let (client, peer) = loopback_with_status_holding(
         b"dispatch-key-rotation",
         replies,
         None,
@@ -2371,7 +2295,7 @@ async fn rotation_fixture(
     )
     .await?;
     let source = Arc::new(RotatingKeySource {
-        inner: plakous_providers::openrouter::static_openrouter_api_key_source(
+        inner: openrouter::static_openrouter_api_key_source(
             ApiKey::new("offline-loopback-key")?,
             "offline-account",
             "offline-authority",
@@ -2381,62 +2305,54 @@ async fn rotation_fixture(
         post_admission_lookups: std::sync::atomic::AtomicUsize::new(0),
         physical_keys: std::sync::atomic::AtomicUsize::new(0),
     });
-    let route = OpenRouterChatRoute::new_local_fixture_with_retention(
-        source.clone(),
-        OpenRouterOrigin::new(origin)?,
-        plakous_providers::openrouter::OpenRouterRetentionPolicy::strict(),
-    )?
-    .with_clock(Arc::new(review_clock()));
-    let evidence = route
-        .discover_chat_model(&client, MODEL, OpenRouterChatDiscoveryConfig::default())
-        .await?;
+    let route = strict_route(source.clone())?;
+    let evidence = openrouter::discover(&route, &client, MODEL).await?;
     let model = match wire {
-        RotationWire::Responses => {
-            OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(
-                route.clone(),
-                evidence,
-                context(
-                    &route,
-                    "responses-family",
-                    "responses-wire-bytes-openrouter-v1",
-                    "responses-canonical-openrouter-v1",
-                )?,
-                behavior(
-                    "openrouter.responses.dynamic-custom-v1",
-                    "openrouter-responses-integration-v1",
-                )?,
-                client,
-            )?
-        }
-        RotationWire::Chat => OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
-            route.clone(),
-            evidence,
+        RotationWire::Responses => configured(
+            Api::Responses,
+            &route,
+            &evidence,
+            context(
+                &route,
+                "responses-family",
+                "responses-wire-bytes-openrouter-v1",
+                "responses-canonical-openrouter-v1",
+            )?,
+            &behavior(
+                "openrouter.responses.dynamic-custom-v1",
+                "openrouter-responses-integration-v1",
+            )?,
+            client,
+        )?,
+        RotationWire::Chat => configured(
+            Api::Chat,
+            &route,
+            &evidence,
             context(
                 &route,
                 CHAT_COMPLETIONS_FAMILY_ID,
                 "openrouter-chat-custom-accounting-v1",
                 "openrouter-chat-canonical-v1",
             )?,
-            behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?,
+            &behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?,
             client,
         )?,
-        RotationWire::Messages => {
-            OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(
-                route.clone(),
-                evidence,
-                context(
-                    &route,
-                    MESSAGES_FAMILY_ID,
-                    "openrouter-messages-wire-v1",
-                    "openrouter-messages-canonical-v2",
-                )?,
-                behavior(
-                    "openrouter.messages.dynamic-custom-v1",
-                    "openrouter-messages-integration-v1",
-                )?,
-                client,
-            )?
-        }
+        RotationWire::Messages => configured(
+            Api::Messages,
+            &route,
+            &evidence,
+            context(
+                &route,
+                MESSAGES_FAMILY_ID,
+                "openrouter-messages-wire-v1",
+                "openrouter-messages-canonical-v2",
+            )?,
+            &behavior(
+                "openrouter.messages.dynamic-custom-v1",
+                "openrouter-messages-integration-v1",
+            )?,
+            client,
+        )?,
     };
     Ok((model, source, connections, peer))
 }
@@ -2466,37 +2382,10 @@ fn assert_refused_before_bearer(
     );
 }
 
-fn prepare_generation_refusal(wire: RotationWire, lookup: usize, error: &str) -> RotationRefusal {
-    assert!(
-        error.contains("credential generation changed"),
-        "{wire:?}, lookup={lookup} left prepare_call without the generation refusal: {error}"
-    );
-    assert!(
-        !error.contains("authentication failed"),
-        "{wire:?}, lookup={lookup} prepare_call hit the route fence: {error}"
-    );
-    RotationRefusal::Prepare
-}
-
-fn dispatch_generation_refusal(wire: RotationWire, lookup: usize, detail: &str) -> RotationRefusal {
-    if detail.contains("dispatch credential changed") {
-        assert!(
-            !detail.contains("authentication failed"),
-            "{wire:?}, lookup={lookup} dispatch compare fell through to the route fence: {detail}"
-        );
-        return RotationRefusal::Dispatch;
-    }
-    assert!(
-        detail.contains("authentication failed") || detail.contains("fence-authentication"),
-        "{wire:?}, lookup={lookup} refused without the dispatch compare or the route fence: {detail}"
-    );
-    RotationRefusal::RouteFence
-}
-
 async fn assert_rotation_boundary(
     wire: RotationWire,
     lookup: usize,
-) -> TestResult<Option<RotationRefusal>> {
+) -> TestResult<Option<RotationOutcome>> {
     let (configured, source, connections, peer) = rotation_fixture(wire).await?;
     let request = request_rooted(&configured, 1, true)?;
     let attempt = request.metadata().attempt_id();
@@ -2521,20 +2410,8 @@ async fn assert_rotation_boundary(
         Err(error) => {
             peer.abort();
             let _ = peer.await;
-            let detail = error.to_string();
-            assert_refused_before_bearer(&source, &connections, wire, lookup, &detail);
-            assert_eq!(
-                error.rejection_kind(),
-                Some(ModelPreparationErrorKind::InvalidConfiguration),
-                "{wire:?}, lookup={lookup}, {detail}"
-            );
-            // A rotation on the revalidation read is this error, before start.
-            // Chat and Messages name it; Responses has no prepare-time generation
-            // compare and must not invent one.
-            if matches!(wire, RotationWire::Chat | RotationWire::Messages) {
-                prepare_generation_refusal(wire, lookup, &detail);
-            }
-            return Ok(Some(RotationRefusal::Prepare));
+            assert_refused_before_bearer(&source, &connections, wire, lookup, &error.to_string());
+            return Ok(Some(RotationOutcome::Refused));
         }
     };
     let outcome = timeout(
@@ -2571,65 +2448,56 @@ async fn assert_rotation_boundary(
     peer.abort();
     let _ = peer.await;
     let rotated = source.rotated.load(std::sync::atomic::Ordering::SeqCst);
-    if !rotated {
+    if !rotated || completed {
         assert!(
             completed && !rejected,
-            "unrotated control failed: {wire:?}, lookup={lookup}, errors={diagnostics:?}"
+            "{wire:?}, lookup={lookup}, rotated={rotated}, errors={diagnostics:?}"
         );
-        return Ok(None);
+        return Ok(rotated.then_some(RotationOutcome::Adopted));
     }
-    assert!(
-        rejected && !completed,
-        "{wire:?}, lookup={lookup}, errors={diagnostics:?}"
-    );
     let detail = format!("{diagnostics:?}");
+    assert!(rejected, "{wire:?}, lookup={lookup}, {detail}");
     assert_refused_before_bearer(&source, &connections, wire, lookup, &detail);
-    Ok(Some(match wire {
-        RotationWire::Chat | RotationWire::Messages => {
-            dispatch_generation_refusal(wire, lookup, &detail)
-        }
-        RotationWire::Responses => RotationRefusal::RouteFence,
-    }))
+    Ok(Some(RotationOutcome::Refused))
 }
 
+/// Dispatch admission adopts the key generation it reads, and every rotation
+/// after it is refused before the rotated bearer leaves, on every wire.
 #[tokio::test]
-async fn generation_rotation_before_revalidation_refuses_every_wire_before_bearer() -> TestResult {
+async fn generation_rotation_after_admission_refuses_every_wire_before_bearer() -> TestResult {
     for wire in [
         RotationWire::Chat,
         RotationWire::Messages,
         RotationWire::Responses,
     ] {
-        let mut fenced = 0;
-        let mut prepared = 0;
-        let mut dispatched = 0;
+        let mut outcomes = Vec::new();
         // Sweep every generation read from revalidation through dispatch until
         // the unrotated control completes. No exact internal read count is
-        // part of the test. Chat and Messages must each fail prepare_call on
-        // the revalidation read and name a later read as the dispatch compare;
-        // either site disappearing means the route fence masked it.
+        // part of the test.
         for lookup in 1..=32 {
             match assert_rotation_boundary(wire, lookup).await? {
                 None => break,
-                Some(RotationRefusal::Prepare) => prepared += 1,
-                Some(RotationRefusal::Dispatch) => dispatched += 1,
-                Some(RotationRefusal::RouteFence) => {}
+                Some(outcome) => outcomes.push(outcome),
             }
-            fenced += 1;
         }
         assert!(
-            fenced > 0 && fenced < 32,
+            !outcomes.is_empty() && outcomes.len() < 32,
             "rotation sweep was not bounded: {wire:?}"
         );
-        if matches!(wire, RotationWire::Chat | RotationWire::Messages) {
-            assert!(
-                prepared > 0,
-                "{wire:?}: a rotation on the revalidation read did not fail prepare_call"
-            );
-            assert!(
-                dispatched > 0,
-                "{wire:?}: a rotation between prepare and dispatch did not report the dispatch credential change"
-            );
-        }
+        // Reads up to admission adopt; every later read refuses, so the
+        // sweep is adoptions followed by at least one refusal.
+        let adopted = outcomes
+            .iter()
+            .take_while(|outcome| **outcome == RotationOutcome::Adopted)
+            .count();
+        assert!(
+            adopted > 0
+                && adopted < outcomes.len()
+                && outcomes[adopted..]
+                    .iter()
+                    .all(|outcome| *outcome == RotationOutcome::Refused),
+            "{wire:?}: {outcomes:?}"
+        );
     }
     Ok(())
 }
@@ -2638,7 +2506,7 @@ async fn generation_rotation_before_revalidation_refuses_every_wire_before_beare
 fn review_clock() -> plakous_model::FixedClock {
     plakous_model::FixedClock::new(
         Timestamp::new(
-            plakous_providers::openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT - 90 * 86_400 + 60,
+            openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT - 90 * 86_400 + 60,
             0,
         )
         .expect("review time"),

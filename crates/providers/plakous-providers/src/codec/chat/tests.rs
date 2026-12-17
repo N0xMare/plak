@@ -129,7 +129,7 @@ impl Route {
     }
 
     fn compatible() -> TestResult<Self> {
-        Self::new("openai_compat", COMPAT_MODEL, compatible(false))
+        Self::new("openai_compat", COMPAT_MODEL, compatible(false, true))
     }
 
     fn lower_cx(&self) -> LowerCx<'_> {
@@ -878,7 +878,7 @@ fn replay_safety_and_extensions_are_allowlisted() -> TestResult {
         .insert("web_search_options".to_owned(), json!({}));
     route.compat = Compat::Chat(ChatCompat {
         output_limit_field: "max_completion_tokens",
-        ..compatible(false)
+        ..compatible(false, true)
     });
     let lowered = CHAT.lower(&plan, &route.lower_cx())?;
     let body: Value = serde_json::from_slice(&lowered.body)?;

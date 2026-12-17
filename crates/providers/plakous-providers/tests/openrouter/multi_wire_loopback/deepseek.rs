@@ -104,11 +104,11 @@ async fn deepseek_streamed_tools_and_both_reasoning_aliases_round_trip_on_chat()
                 "x-request-id: req-deepseek-done\r\n",
             ),
         ]);
-        let (client, origin, peer) = loopback(b"deepseek-chat-tool-round-trip", replies).await?;
+        let (client, peer) = loopback(b"deepseek-chat-tool-round-trip", replies).await?;
         let mut selected = behavior("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1")?;
         selected.tools = vec![lookup()?];
         selected.tool_choice = ToolChoice::Auto;
-        let configured = discovered_chat_model_with(client, origin, DEEPSEEK, selected).await?;
+        let configured = discovered_chat_model_with(client, DEEPSEEK, selected).await?;
         let initial = request(&configured, 100)?;
         let mut input = initial.input().items().to_vec();
         let events = execute_request(

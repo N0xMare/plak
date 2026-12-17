@@ -1181,9 +1181,8 @@ impl MessagesDecoder {
             self.binding.plan,
         )
         .with_metadata(metadata);
-        self.terminal = Some(response.clone());
+        self.terminal = Some(response);
         self.state = State::Stopped;
-        out.push(ModelEvent::ResponseCompleted(response));
         Ok(())
     }
 

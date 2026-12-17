@@ -19,7 +19,7 @@ use crate::exchange::family::Client;
 use crate::registry::Api;
 use crate::registry::catalog::{CatalogError, Get, budget, credential_headers};
 use crate::registry::pins::{PathSegment, PinPath, PinQuery, UpstreamPin, pin};
-use crate::transport::Origin;
+use crate::transport::{HeaderMap, HeaderValue, Origin};
 
 /// The exact `OpenRouter` origin.
 pub const OPENROUTER_ORIGIN: &str = "https://openrouter.ai";
@@ -55,6 +55,12 @@ pub const OPENROUTER_CATALOG_PINS: &[UpstreamPin] = &[
     },
 ];
 
+const KEY_PATH: &str = "/api/v1/key";
+
+/// The key's own allowance read.
+pub const OPENROUTER_KEY_PIN: UpstreamPin =
+    pin(OPENROUTER_ORIGIN, "GET", KEY_PATH, PinQuery::None, KEY);
+
 /// Which `tool_choice` modes an endpoint honors; absent or null is unknown.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 pub struct ToolChoiceModes {
@@ -72,6 +78,32 @@ pub struct ReasoningFacts {
     pub default_enabled: Option<bool>,
     pub supports_max_tokens: Option<bool>,
     pub mandatory: Option<bool>,
+}
+
+impl ReasoningFacts {
+    /// The attested effort tokens, when the catalog enumerates them.
+    #[must_use]
+    pub fn supported_efforts(&self) -> Option<&[String]> {
+        self.supported_efforts.as_deref()
+    }
+
+    /// Whether the model reasons unless told not to.
+    #[must_use]
+    pub fn default_enabled(&self) -> bool {
+        self.default_enabled == Some(true)
+    }
+
+    /// Whether the model always reasons.
+    #[must_use]
+    pub fn mandatory(&self) -> bool {
+        self.mandatory == Some(true)
+    }
+
+    /// Whether the model takes a reasoning token budget.
+    #[must_use]
+    pub fn supports_max_tokens(&self) -> bool {
+        self.supports_max_tokens == Some(true)
+    }
 }
 
 /// One upstream endpoint serving the literal, by the tag strict routing names.
@@ -154,7 +186,7 @@ async fn list_from(
     dial: &Origin,
     fields: CredentialFields,
 ) -> Result<Vec<String>, CatalogError> {
-    let headers = credential_headers(KEY, fields)?;
+    let headers = key_headers(fields)?;
     let body = get(MODELS_PATH)
         .send(client, dial, headers, budget()?, true)
         .await?;
@@ -196,7 +228,7 @@ async fn discover_from(
     literal: &str,
 ) -> Result<ModelEvidence, CatalogError> {
     let (author, slug) = exact_literal(literal)?;
-    let headers = credential_headers(KEY, fields)?;
+    let headers = key_headers(fields)?;
     let budget = budget()?;
     let models = get(MODELS_PATH)
         .send(client, dial, headers.clone(), budget, true)
@@ -226,6 +258,33 @@ async fn discover_from(
         image_input,
         endpoints: unambiguous(data.endpoints)?,
     })
+}
+
+/// Reads the key's own allowance document with one `GET /api/v1/key`,
+/// which an ordinary inference key may call. Never dispatches inference.
+///
+/// # Errors
+/// Refuses unsent on mismatched fields; otherwise the lookup or status.
+pub async fn key_usage(client: &Client, fields: CredentialFields) -> Result<Vec<u8>, CatalogError> {
+    let dial = Origin::parse(OPENROUTER_ORIGIN).map_err(|_| CatalogError::Request)?;
+    let pins = [OPENROUTER_KEY_PIN];
+    let read = Get {
+        pins: &pins,
+        origin: OPENROUTER_ORIGIN,
+        path: KEY_PATH,
+    };
+    let headers = key_headers(fields)?;
+    read.send(client, &dial, headers, budget()?, true).await
+}
+
+/// `accept` then the key, the order every `OpenRouter` read sends.
+fn key_headers(fields: CredentialFields) -> Result<HeaderMap, CatalogError> {
+    let mut headers = HeaderMap::new();
+    headers.insert("accept", HeaderValue::from_static("application/json"));
+    for (name, value) in &credential_headers(KEY, fields)? {
+        headers.append(name.clone(), value.clone());
+    }
+    Ok(headers)
 }
 
 const fn get(path: &str) -> Get<'_> {

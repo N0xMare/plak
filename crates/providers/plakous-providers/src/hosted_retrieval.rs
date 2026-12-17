@@ -5,7 +5,7 @@ mod anthropic;
 #[path = "routes/openai_support.rs"]
 mod openai;
 #[cfg(not(feature = "openrouter"))]
-#[path = "openrouter/hosted_support.rs"]
+#[path = "routes/openrouter_support.rs"]
 mod openrouter;
 #[cfg(not(feature = "xai"))]
 #[path = "xai/hosted_support.rs"]
@@ -14,7 +14,7 @@ mod xai;
 #[cfg(feature = "anthropic")]
 pub use crate::anthropic::{ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL};
 #[cfg(feature = "openrouter")]
-pub use crate::openrouter::OPENROUTER_HOSTED_RETRIEVAL;
+pub use crate::routes::openrouter::OPENROUTER_HOSTED_RETRIEVAL;
 #[cfg(feature = "openai")]
 pub use crate::routes::{
     codex_oauth::CODEX_HOSTED_RETRIEVAL, openai_api::OPENAI_API_HOSTED_RETRIEVAL,

@@ -11,12 +11,13 @@ use std::sync::Arc;
 use plakous_model::{
     Actor, BlockCompleted, BlockStart, BlockStarted, CallId, Clock, ContentBlock, ConversationItem,
     DataClassification, EntryId, FinishDetails, FinishReason, IdGenerator, ModelError,
-    ModelErrorKind, ModelEvent, ModelProviderRequestId, ModelResponse, ModelResponseMetadata,
-    OutputLocation, Provenance, ReasoningBlock, ReasoningDelta, ReasoningVisibility,
-    ReplayEnvelope, ReplayKindId, ReplayScope, ResponseStarted, SafeDiagnostic, SemanticJsonError,
-    SemanticJsonV1, ServedBy, TextBlock, TextDelta, ToolCallBlock, ToolCallState,
-    ToolCallerLineage, ToolCorrelation, ToolExecutionOwner, ToolInputDelta, ToolName, Usage,
-    UsageUpdate,
+    ModelErrorContext, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelHttpStatus,
+    ModelProviderRequestId, ModelResponse, ModelResponseMetadata, ModelRetryRisk,
+    ModelRetryability, OutputLocation, Provenance, ReasoningBlock, ReasoningDelta,
+    ReasoningVisibility, ReplayEnvelope, ReplayKindId, ReplayScope, ResponseStarted,
+    SafeDiagnostic, SemanticJsonError, SemanticJsonV1, ServedBy, TextBlock, TextDelta,
+    ToolCallBlock, ToolCallState, ToolCallerLineage, ToolCorrelation, ToolExecutionOwner,
+    ToolInputDelta, ToolName, Usage, UsageUpdate,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -590,8 +591,10 @@ fn cost_micros(cost: Option<&Value>) -> Option<u64> {
     (usd.is_finite() && (0.0..=MAX_USD).contains(&usd)).then(|| (usd * 1_000_000.0).round() as u64)
 }
 
-/// An in-band provider error as the model error its status names.
-fn in_band_error(error: &Value, provider: Option<&Value>) -> DecodeError {
+/// An in-band provider error as the model error its status names. The
+/// request was already accepted, so an authentication or permission status
+/// is not a refusal of the credential.
+fn in_band_error(scope: &ChatScope, error: &Value, provider: Option<&Value>) -> DecodeError {
     let status = in_band_status(error);
     let message = match error {
         Value::String(text) => text.as_str(),
@@ -612,8 +615,6 @@ fn in_band_error(error: &Value, provider: Option<&Value>) -> DecodeError {
         ModelErrorKind::ContextLimit
     } else {
         match status {
-            Some(401) => ModelErrorKind::Authentication,
-            Some(403) => ModelErrorKind::Authorization,
             Some(408 | 504) => ModelErrorKind::Timeout,
             Some(429) => ModelErrorKind::RateLimited,
             Some(500..=599) => ModelErrorKind::Unavailable,
@@ -638,7 +639,22 @@ fn in_band_error(error: &Value, provider: Option<&Value>) -> DecodeError {
         let _ = write!(detail, ": {}", bounded(message, MAX_ERROR_DETAIL_CHARS));
     }
     let detail = SafeDiagnostic::new(detail).as_str().to_owned();
-    DecodeError::from(ModelError::new(kind, detail))
+    let mut error = ModelError::new(kind, detail);
+    if let Ok(mut context) = ModelErrorContext::new(
+        scope.target.protocol.clone(),
+        scope.route.clone(),
+        scope.target.requested_model.clone(),
+        ModelErrorPhase::Terminal,
+        ModelRetryability::Unsafe {
+            risk: ModelRetryRisk::DuplicateInferenceOrBilling,
+        },
+    ) {
+        if let Some(status) = status.and_then(|status| ModelHttpStatus::new(status).ok()) {
+            context = context.with_http_status(status);
+        }
+        let _ = error.attach_context(context);
+    }
+    DecodeError::from(error)
 }
 
 /// The status an in-band error names in `code` or `error code: NNN`.
@@ -694,7 +710,7 @@ impl StreamDecoder for ChatDecoder {
         let chunk: Chunk =
             serde_json::from_str(data).map_err(|_| invalid("a Chat chunk is not JSON"))?;
         if let Some(error) = &chunk.error {
-            return Err(in_band_error(error, chunk.provider.as_ref()));
+            return Err(in_band_error(&self.scope, error, chunk.provider.as_ref()));
         }
         self.start(&chunk, out)?;
         for choice in chunk.choices {

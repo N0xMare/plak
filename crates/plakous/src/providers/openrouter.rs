@@ -1,4 +1,4 @@
-pub use plakous_providers::openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT;
+pub use plakous_providers::routes::openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT;
 use std::fmt;
 use std::sync::Arc;
 
@@ -6,39 +6,43 @@ use plakous_model::{
     CapacityCertificate, CapacityRule, ConfiguredLanguageModel, ContextContract,
     ContextEvidenceSource, CountCertificateKind, Digest, DigestDomain, EvidenceFreshness,
     IntegrationClass, MeasurementCertificate, ProtocolId, ProviderBehaviorConfiguration,
-    RuntimeModelAuthority, SelectedProviderConfiguration, Timestamp,
+    RuntimeModelAuthority, Timestamp,
 };
 use plakous_providers::exchange::family::Client;
+use plakous_providers::registry::Api;
+use plakous_providers::routes::openrouter::{self as route, OpenRouterRoute};
 #[cfg(not(target_arch = "wasm32"))]
 use plakous_providers::transport::Limits;
+use plakous_providers::transport::RouteTransport;
 
 pub use crate::openrouter_retrieval::OpenRouterRetrievalPort;
-pub use plakous_providers::openrouter::OPENROUTER_HOSTED_RETRIEVAL;
-pub use plakous_providers::openrouter::OpenRouterRetrieval;
-pub use plakous_providers::openrouter::{
-    ApiKey, OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
-    OPENROUTER_RESPONSES_PROTOCOL_ID, OpenRouterApiKeySelection, OpenRouterAuthError,
-    OpenRouterChatBuildError, OpenRouterChatDiscoveryConfig, OpenRouterChatDiscoveryError,
-    OpenRouterChatEndpointCandidate, OpenRouterChatModelEvidence, OpenRouterChatProfile,
-    OpenRouterChatReasoningAlias, OpenRouterChatReasoningReplay, OpenRouterCredentialBinding,
-    OpenRouterCredentialPurpose, OpenRouterCredentialRequest, OpenRouterKeyGeneration,
-    OpenRouterKeySource, OpenRouterKeyUsage, OpenRouterKeyUsageError, OpenRouterMessagesBuildError,
-    OpenRouterReasoningFacts, OpenRouterResponsesBuildError, OpenRouterRetentionPolicy,
-    OpenRouterRouteError, OpenRouterToolChoiceModes, StaticOpenRouterKeySource,
-    decode_openrouter_key_usage, static_openrouter_api_key_source,
-    static_openrouter_api_key_source_with_generation_binding,
+pub use plakous_providers::routes::openrouter::{
+    ApiKey, OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_HOSTED_RETRIEVAL,
+    OPENROUTER_MESSAGES_PROTOCOL_ID, OPENROUTER_RESPONSES_PROTOCOL_ID, OpenRouterApiKeySelection,
+    OpenRouterAuthError, OpenRouterChatBuildError, OpenRouterChatDiscoveryConfig,
+    OpenRouterChatDiscoveryError, OpenRouterChatEndpointCandidate, OpenRouterChatModelEvidence,
+    OpenRouterChatProfile, OpenRouterChatReasoningAlias, OpenRouterChatReasoningReplay,
+    OpenRouterCredentialBinding, OpenRouterCredentialPurpose, OpenRouterCredentialRequest,
+    OpenRouterKeyGeneration, OpenRouterKeySource, OpenRouterKeyUsage, OpenRouterKeyUsageError,
+    OpenRouterMessagesBuildError, OpenRouterReasoningFacts, OpenRouterResponsesBuildError,
+    OpenRouterRetentionPolicy, OpenRouterRetrieval, OpenRouterRouteError,
+    OpenRouterToolChoiceModes, StaticOpenRouterKeySource, decode_openrouter_key_usage,
+    static_openrouter_api_key_source, static_openrouter_api_key_source_with_generation_binding,
 };
 
-/// A bounded OpenRouter Chat connection owning one exact route and HTTP client.
+/// A bounded OpenRouter connection owning one exact route and HTTP client.
 ///
 /// `Debug` never exposes the credential source or API key.
 pub struct OpenRouterChatClient {
-    route: plakous_providers::openrouter::OpenRouterChatRoute,
+    route: OpenRouterRoute,
     client: Client,
+    /// The gateway relay inference and retrieval send through.
+    #[cfg(target_arch = "wasm32")]
+    transport: RouteTransport,
 }
 
 impl OpenRouterChatClient {
-    /// Creates the exact production Chat route and a bounded WebPKI client.
+    /// Creates the exact production route and a bounded WebPKI client.
     ///
     /// # Errors
     ///
@@ -80,15 +84,15 @@ impl OpenRouterChatClient {
         key_source: Arc<OpenRouterKeySource>,
         retention: OpenRouterRetentionPolicy,
     ) -> Result<Self, OpenRouterChatConnectionError> {
-        let route = plakous_providers::openrouter::OpenRouterChatRoute::new_with_retention(
-            key_source, retention,
-        )?
-        .with_clock(clock);
-        let client = plakous_providers::openrouter::OpenRouterChatRoute::gateway_client(
-            &gateway.transport(),
-        )
-        .ok_or(OpenRouterChatConnectionError::HttpClientConfiguration)?;
-        Ok(Self { route, client })
+        let route = OpenRouterRoute::new(key_source, Some(retention))?.with_clock(clock);
+        let transport = gateway.transport();
+        let client = route::gateway_client(&transport)
+            .ok_or(OpenRouterChatConnectionError::HttpClientConfiguration)?;
+        Ok(Self {
+            route,
+            client,
+            transport,
+        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -97,16 +101,12 @@ impl OpenRouterChatClient {
         key_source: Arc<OpenRouterKeySource>,
         retention: Option<OpenRouterRetentionPolicy>,
     ) -> Result<Self, OpenRouterChatConnectionError> {
-        let route = match retention {
-            Some(policy) => plakous_providers::openrouter::OpenRouterChatRoute::new_with_retention(
-                key_source, policy,
-            )?,
-            None => plakous_providers::openrouter::OpenRouterChatRoute::new(key_source)?,
-        };
+        let route = OpenRouterRoute::new(key_source, retention)?;
         // OpenRouter's public gateway is qualified over one explicit
         // HTTP/1.1 transport profile. The request is never replayed as a
         // fallback across protocol versions after possible transmission.
-        let client = custody.transport().client(
+        let transport = custody.transport();
+        let client = transport.client(
             Client::new_http1(Limits::for_streaming_inference())
                 .map_err(|_| OpenRouterChatConnectionError::HttpClientConfiguration)?,
         );
@@ -142,9 +142,7 @@ impl OpenRouterChatClient {
     ///
     /// Returns a typed error for authentication, transport, bounds, or malformed catalog data.
     pub async fn list_models(&self) -> Result<Vec<String>, OpenRouterChatDiscoveryError> {
-        self.route
-            .list_models(&self.client, OpenRouterChatDiscoveryConfig::default())
-            .await
+        route::list_models(&self.route, &self.client).await
     }
 
     /// Authenticates and discovers exactly one literal model using bounded defaults.
@@ -157,24 +155,21 @@ impl OpenRouterChatClient {
         &self,
         literal: &str,
     ) -> Result<OpenRouterChatModelEvidence, OpenRouterChatDiscoveryError> {
-        self.discover_exact_with_config(literal, OpenRouterChatDiscoveryConfig::default())
-            .await
+        route::discover(&self.route, &self.client, literal).await
     }
 
-    /// Authenticates and discovers one literal model with explicit operation bounds.
+    /// Authenticates and discovers one literal model; discovery keeps the
+    /// catalog's own bounded budget.
     ///
     /// # Errors
     ///
-    /// Returns a typed discovery error for invalid policy, input,
-    /// authentication, transport, resource-limit, or evidence failures.
+    /// As [`Self::discover_exact`].
     pub async fn discover_exact_with_config(
         &self,
         literal: &str,
-        config: OpenRouterChatDiscoveryConfig,
+        _config: OpenRouterChatDiscoveryConfig,
     ) -> Result<OpenRouterChatModelEvidence, OpenRouterChatDiscoveryError> {
-        self.route
-            .discover_chat_model(&self.client, literal, config)
-            .await
+        self.discover_exact(literal).await
     }
 
     /// Reads this inference key's own allowance with one authenticated
@@ -189,7 +184,7 @@ impl OpenRouterChatClient {
     /// Returns a typed key-usage error for authentication, transport,
     /// status, media-type, or bounded-body failures.
     pub async fn key_usage(&self) -> Result<OpenRouterKeyUsage, OpenRouterKeyUsageError> {
-        self.route.key_usage(&self.client).await
+        route::key_usage(&self.route, &self.client).await
     }
 
     /// Binds a caller-owned conservative context envelope to this exact route.
@@ -332,31 +327,7 @@ impl OpenRouterChatClient {
         )?)
     }
 
-    /// Constructs a GatewayManaged Custom model from exact authenticated evidence.
-    ///
-    /// # Errors
-    ///
-    /// Returns a build error when evidence is stale or mismatched, or when the
-    /// selected configuration cannot be sealed exactly.
-    pub fn configured_gateway_managed(
-        &self,
-        evidence: OpenRouterChatModelEvidence,
-        context_contract: ContextContract,
-        selected: SelectedProviderConfiguration,
-    ) -> Result<ConfiguredLanguageModel, OpenRouterChatBuildError> {
-        plakous_providers::openrouter::OpenRouterChatLanguageModel::configured_gateway_managed(
-            self.route.clone(),
-            evidence,
-            context_contract,
-            selected,
-            self.inference_client("openrouter.chat"),
-        )
-    }
-
-    /// Constructs a GatewayManaged Custom model from complete behavior.
-    ///
-    /// The facade delegates exact route selection to the provider that owns
-    /// the hidden route identity.
+    /// Constructs a GatewayManaged Custom Chat model from complete behavior.
     ///
     /// # Errors
     ///
@@ -368,13 +339,7 @@ impl OpenRouterChatClient {
         context_contract: ContextContract,
         behavior: ProviderBehaviorConfiguration,
     ) -> Result<ConfiguredLanguageModel, OpenRouterChatBuildError> {
-        plakous_providers::openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
-            self.route.clone(),
-            evidence,
-            context_contract,
-            behavior,
-            self.inference_client("openrouter.chat"),
-        )
+        self.configure(evidence, Api::Chat, context_contract, behavior)
     }
 
     /// Constructs a GatewayManaged Custom Responses model from complete behavior.
@@ -389,13 +354,7 @@ impl OpenRouterChatClient {
         context_contract: ContextContract,
         behavior: ProviderBehaviorConfiguration,
     ) -> Result<ConfiguredLanguageModel, OpenRouterResponsesBuildError> {
-        plakous_providers::openrouter::OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(
-            self.route.clone(),
-            evidence,
-            context_contract,
-            behavior,
-            self.inference_client("openrouter.responses"),
-        )
+        self.configure(evidence, Api::Responses, context_contract, behavior)
     }
 
     /// Constructs a GatewayManaged Custom Messages model from complete behavior.
@@ -410,36 +369,22 @@ impl OpenRouterChatClient {
         context_contract: ContextContract,
         behavior: ProviderBehaviorConfiguration,
     ) -> Result<ConfiguredLanguageModel, OpenRouterMessagesBuildError> {
-        plakous_providers::openrouter::OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(
-            self.route.clone(),
-            evidence,
-            context_contract,
-            behavior,
-            self.inference_client("openrouter.messages"),
-        )
+        self.configure(evidence, Api::Messages, context_contract, behavior)
     }
 
-    /// Constructs a GatewayManaged Custom model with explicit Chat behavior.
-    ///
-    /// # Errors
-    ///
-    /// Returns a build error when evidence, profile, or selected configuration
-    /// cannot be validated and sealed exactly.
-    pub fn configured_gateway_managed_with_profile(
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the public facade keeps its by-value signatures until its callers move"
+    )]
+    fn configure(
         &self,
         evidence: OpenRouterChatModelEvidence,
-        context_contract: ContextContract,
-        profile: OpenRouterChatProfile,
-        selected: SelectedProviderConfiguration,
+        api: Api,
+        context: ContextContract,
+        behavior: ProviderBehaviorConfiguration,
     ) -> Result<ConfiguredLanguageModel, OpenRouterChatBuildError> {
-        plakous_providers::openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_with_profile(
-            self.route.clone(),
-            evidence,
-            context_contract,
-            profile,
-            selected,
-            self.inference_client("openrouter.chat"),
-        )
+        let transport = self.inference_transport();
+        route::configure(&self.route, &evidence, api, context, &behavior, transport)
     }
 
     /// Binds hosted web search side requests to this route and the
@@ -448,31 +393,42 @@ impl OpenRouterChatClient {
     /// # Errors
     ///
     /// Returns a build error when the evidence is stale or foreign to this
-    /// route, or the credential has no current generation.
+    /// route.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the public facade keeps its by-value signatures until its callers move"
+    )]
     pub fn retrieval(
         &self,
         evidence: OpenRouterChatModelEvidence,
     ) -> Result<OpenRouterRetrieval, OpenRouterChatBuildError> {
-        OpenRouterRetrieval::new(
-            self.route.clone(),
-            evidence,
-            self.inference_client("openrouter.chat"),
-        )
+        let transport = self.inference_transport();
+        OpenRouterRetrieval::new(&self.route, &evidence, self.inference_client(), &transport)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn inference_client(&self, route: &'static str) -> Client {
+    fn inference_client(&self) -> Client {
         let identity = self.route.identity();
         self.client.pooled().with_credential_scope(
-            route,
+            "openrouter",
             identity.account_binding().bytes(),
             identity.credential_authority_binding().bytes(),
         )
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn inference_client(&self, _route: &'static str) -> Client {
+    fn inference_client(&self) -> Client {
         self.client.clone()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn inference_transport(&self) -> RouteTransport {
+        RouteTransport::with_client(self.inference_client())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn inference_transport(&self) -> RouteTransport {
+        self.transport.clone()
     }
 
     /// Returns the immutable integration class of every model built by this lane.

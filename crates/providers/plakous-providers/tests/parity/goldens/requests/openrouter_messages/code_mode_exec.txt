@@ -13,4 +13,4 @@ host: <loopback>
 
 
 === outcome
-turn 1: refused at preparation: model preparation failed: OpenRouter Messages request lowering failed
+turn 1: refused at preparation: model preparation failed: Messages does not admit projected free-form local tools

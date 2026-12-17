@@ -1,46 +1,100 @@
-//! Operator-configured, stateless Chat Completions.
+//! An operator-configured, stateless Chat Completions endpoint: four rows,
+//! one per [`ChatProfile`], whose origin and path come from the validated
+//! [`Endpoint`] at connect. The bearer is optional and travels only as
+//! `authorization`.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-pub use crate::auth::api_key::ApiKey;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::auth::api_key::{CredentialProviderTag, ExposeApiKey};
-use crate::auth::custody::CredentialField;
-use crate::exchange::family::Client;
-use crate::transport::{HeaderValue, Limits, Origin, sensitive_header_value};
 #[cfg(not(target_arch = "wasm32"))]
 use plakous_model::SystemClock;
 use plakous_model::{
     CachePolicy, Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate,
-    CapacityRule, Clock, ConfiguredLanguageModel, ConfiguredTool, ContextAdmissionRequirement,
-    ContextContract, ContextEvidenceSource, CountCertificateKind, CredentialSelectionId, Digest,
-    DigestDomain, EvidenceFreshness, FactProvenance, FactSource, FeatureSupport,
-    LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId,
-    ModelId, ModelImplementationIdentity, NamespaceId, OutputBoundDisposition, OutputPolicy,
+    CapacityRule, Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, ConfiguredTool,
+    ContextAdmissionRequirement, ContextContract, ContextEvidenceSource, CountCertificateKind,
+    CredentialSelectionId, Digest, DigestDomain, EffectiveProviderConfiguration, EvidenceFreshness,
+    FactProvenance, FactSource, FamilyPolicyEnvelope, FeatureSupport, LocalDurabilityDisposition,
+    MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId, ModelId,
+    ModelImplementationIdentity, NamespaceId, OutputBoundDisposition, OutputPolicy,
     ParallelToolDisposition, ProcessingTierDisposition, ProtocolId, ProviderAuthorityClassId,
-    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderSemanticEvidence,
-    ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
-    ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
-    ResponseStateDisposition, RetentionDisposition, RouteId, Support, Timestamp, ToolChoice,
-    ToolPresentationMode,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
+    ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffortDisposition,
+    ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition,
+    ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStateDisposition,
+    RetentionDisposition, RouteId, RuntimeModelAuthority, SelectedProviderConfiguration, Support,
+    Timestamp, ToolChoice, ToolPresentationMode,
 };
 use thiserror::Error;
+use zeroize::Zeroizing;
 
-use plakous_model::{
-    CompiledProviderConfiguration, EffectiveProviderConfiguration, FamilyPolicyEnvelope,
-    ProviderRouteSelection, ResolvedProviderAuthorityBinding, RuntimeModelAuthority,
-    SelectedProviderConfiguration,
+use crate::auth::CredentialGeneration;
+pub use crate::auth::api_key::ApiKey;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::api_key::{CredentialProviderTag, ExposeApiKey};
+use crate::auth::custody::{
+    AccountFacts, CredentialCustodian, CredentialField, CredentialFields, CustodyFuture,
+    CustodySlot, CustodyStatus, ExpectedFence, IdentityDigest, RefreshRequest,
 };
-
-mod wire;
+use crate::codec::LowerError;
+use crate::codec::chat::compat::compatible;
+use crate::registry::{
+    Api, AuthSpec, Compat, HeaderList, RecordSpec, RequestCx, RouteHooks, RouteSpec,
+};
+use crate::seam::{ConnectOptions, ConnectRequest, connect_ready};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::{Client, Limits};
+use crate::transport::{Origin, RouteTransport};
 
 const PROFILE: &str = "openai-compat.chat.v1";
 const FAMILY: &str = "chat-completions-family";
 const ACCOUNTING: &str = "openai-compat-wire-bytes-v1";
 const LOWERING: &str = "openai-compat-chat-lowering-v1";
 const PROJECTION: &str = "openai-compat-chat-canonical-v1";
+
+const fn row(route: &'static str, strict: bool, reasoning: bool) -> RouteSpec {
+    RouteSpec {
+        route,
+        protocol: PROFILE,
+        account_kind: "openai-compat",
+        api: Api::Chat,
+        origin: "",
+        path: "",
+        auth: AuthSpec::OptionalBearer,
+        pins: &[],
+        compat: Compat::Chat(compatible(strict, reasoning)),
+        hooks: RouteHooks {
+            headers,
+            ..RouteHooks::NONE
+        },
+        record: RecordSpec {
+            family: FAMILY,
+            lowering_revision: LOWERING,
+            projection_revision: PROJECTION,
+            accounting_revision: ACCOUNTING,
+            wire_domain: LOWERING.as_bytes(),
+            output_field: "max_tokens",
+            image_maximum: None,
+            missing_measurement: Some("foreign compatible Chat request"),
+        },
+        review_due_unix: 0,
+    }
+}
+
+/// The rows, by `(strict_tool_schemas, reasoning_field)`.
+pub static OPENAI_COMPAT: [RouteSpec; 4] = [
+    row("openai-compat.chat", false, false),
+    row("openai-compat.chat.reasoning", false, true),
+    row("openai-compat.chat.strict", true, false),
+    row("openai-compat.chat.strict.reasoning", true, true),
+];
+
+fn headers(cx: &RequestCx<'_>, list: &mut HeaderList) -> Result<(), LowerError> {
+    list.push(cx.spec, "accept", "text/event-stream")?;
+    list.push(cx.spec, "content-type", "application/json")?;
+    list.credentials_here();
+    Ok(())
+}
 
 /// A validated base URL, sealed to its one Chat Completions resource.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -53,16 +107,16 @@ impl Endpoint {
     /// Canonical full URL, for an exact gateway pin.
     #[must_use]
     pub fn request_url(&self) -> String {
+        format!("{}{}", self.origin_url(), self.path)
+    }
+
+    fn origin_url(&self) -> String {
         let scheme = if self.origin.is_plain_http() {
             "http"
         } else {
             "https"
         };
-        format!(
-            "{scheme}://{}{}",
-            self.origin.binding_authority(),
-            self.path
-        )
+        format!("{scheme}://{}", self.origin.binding_authority())
     }
 
     /// Accepts HTTPS, or plain HTTP to a canonically spelled numeric address
@@ -169,52 +223,38 @@ pub struct ChatProfile {
 /// One exact connection; it cannot change endpoints or credentials.
 pub struct ChatClient {
     endpoint: Endpoint,
-    client: Client,
-    authorization: Option<HeaderValue>,
+    transport: RouteTransport,
+    authorization: Option<Zeroizing<Vec<u8>>>,
     generation: u64,
-    credential_binding: Option<CredentialBinding>,
+    credential_binding: Option<(&'static str, String)>,
     clock: Arc<dyn Clock>,
-}
-
-enum CredentialBinding {
-    #[cfg(not(target_arch = "wasm32"))]
-    Local(String),
-    Gateway(String),
 }
 
 impl ChatClient {
     /// Binds an optional caller-owned API key to a validated endpoint.
     ///
     /// # Errors
-    /// Returns an error for an invalid bearer header or HTTP client configuration.
+    /// Returns an error for an invalid HTTP client configuration.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(endpoint: Endpoint, key: Option<ApiKey>) -> Result<Self, BuildError> {
-        let (authorization, generation, credential_binding) = key
-            .map(|key| {
-                let exact = key.generation_grant(CredentialProviderTag::OpenAiCompat, ());
-                let bytes = exact.fingerprint();
-                let generation =
-                    u64::from_be_bytes(bytes.as_bytes().first_chunk().copied().unwrap_or_default())
-                        .max(1);
-                let field = CredentialField::bearer(key.expose_secret().as_bytes());
-                sensitive_header_value(field.into_header_bytes())
-                    .map(|header| {
-                        (
-                            Some(header),
-                            generation,
-                            Some(CredentialBinding::Local(bytes.to_hex())),
-                        )
-                    })
-                    .map_err(|_| BuildError::Credential)
-            })
-            .transpose()?
-            .unwrap_or((None, 1, None));
-        Self::connect_with(
+        let (authorization, generation, binding) = key.map_or((None, 1, None), |key| {
+            let exact = key.generation_grant(CredentialProviderTag::OpenAiCompat, ());
+            let bytes = exact.fingerprint();
+            let first = bytes.as_bytes().first_chunk().copied().unwrap_or_default();
+            let field = CredentialField::bearer(key.expose_secret().as_bytes());
+            let binding = ("local-bearer", bytes.to_hex());
+            (
+                Some(Zeroizing::new(field.into_header_bytes())),
+                u64::from_be_bytes(first).max(1),
+                Some(binding),
+            )
+        });
+        Self::bind(
             endpoint,
-            &crate::transport::RouteTransport::direct(),
+            &RouteTransport::direct(),
             authorization,
             generation,
-            credential_binding,
+            binding,
             Arc::new(SystemClock),
         )
     }
@@ -222,10 +262,10 @@ impl ChatClient {
     /// Binds a gateway's custodied authorization field without receiving the bearer value.
     ///
     /// # Errors
-    /// Rejects a direct transport, invalid header, or invalid client configuration.
+    /// Rejects a direct transport or invalid client configuration.
     pub fn connect_custodied(
         endpoint: Endpoint,
-        transport: &crate::transport::RouteTransport,
+        transport: &RouteTransport,
         field: CredentialField,
         generation: u64,
         custody_binding: String,
@@ -234,38 +274,38 @@ impl ChatClient {
         if transport.is_direct() || generation == 0 {
             return Err(BuildError::Credential);
         }
-        let authorization = sensitive_header_value(field.into_header_bytes())
-            .map_err(|_| BuildError::Credential)?;
-        Self::connect_with(
+        let authorization = Some(Zeroizing::new(field.into_header_bytes()));
+        let binding = Some(("gateway-bearer", custody_binding));
+        Self::bind(
             endpoint,
             transport,
-            Some(authorization),
+            authorization,
             generation,
-            Some(CredentialBinding::Gateway(custody_binding)),
+            binding,
             clock,
         )
     }
 
-    fn connect_with(
+    fn bind(
         endpoint: Endpoint,
-        transport: &crate::transport::RouteTransport,
-        authorization: Option<HeaderValue>,
+        transport: &RouteTransport,
+        authorization: Option<Zeroizing<Vec<u8>>>,
         generation: u64,
-        credential_binding: Option<CredentialBinding>,
+        credential_binding: Option<(&'static str, String)>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, BuildError> {
-        #[cfg(target_arch = "wasm32")]
-        let client = Client::relayed_route(transport, Limits::for_streaming_inference())
-            .ok_or(BuildError::Transport)?;
         #[cfg(not(target_arch = "wasm32"))]
-        let client = Client::new_http1(Limits::for_streaming_inference())
-            .map_err(|_| BuildError::Transport)?;
+        let transport = RouteTransport::with_client(
+            transport.client(
+                Client::new_http1(Limits::for_streaming_inference())
+                    .map_err(|_| BuildError::Transport)?,
+            ),
+        );
+        #[cfg(target_arch = "wasm32")]
+        let transport = transport.clone();
         Ok(Self {
             endpoint,
-            #[cfg(not(target_arch = "wasm32"))]
-            client: transport.client(client),
-            #[cfg(target_arch = "wasm32")]
-            client,
+            transport,
             authorization,
             generation,
             credential_binding,
@@ -293,9 +333,7 @@ impl ChatClient {
             .ok_or(BuildError::ContextWindow)?;
         let route_identity = self.endpoint.identity()?;
         let (auth, credential_binding) = match &self.credential_binding {
-            Some(CredentialBinding::Gateway(binding)) => ("gateway-bearer", Some(binding)),
-            #[cfg(not(target_arch = "wasm32"))]
-            Some(CredentialBinding::Local(binding)) => ("local-bearer", Some(binding)),
+            Some((auth, binding)) => (*auth, Some(binding)),
             None => ("unauthenticated", None),
         };
         let route_bytes = route_identity.identity_bytes();
@@ -306,28 +344,16 @@ impl ChatClient {
         let credential_authority = Digest::sha256(DigestDomain::ModelBinding, 1, &parts)?;
         let now = self.clock.now();
         let provenance = FactProvenance::new(FactSource::UserOverride, Timestamp::new(1, 0)?, None);
+        let native = || {
+            let constraints = CapabilityConstraints::new(None, None);
+            FeatureSupport::new(Support::Native, constraints, provenance)
+        };
         let mut capabilities = [Capability::Streaming, Capability::Tools]
             .into_iter()
-            .map(|capability| {
-                (
-                    capability,
-                    FeatureSupport::new(
-                        Support::Native,
-                        CapabilityConstraints::new(None, None),
-                        provenance,
-                    ),
-                )
-            })
+            .map(|capability| (capability, native()))
             .collect::<BTreeMap<_, _>>();
         if profile.reasoning_field {
-            capabilities.insert(
-                Capability::Reasoning,
-                FeatureSupport::new(
-                    Support::Native,
-                    CapabilityConstraints::new(None, None),
-                    provenance,
-                ),
-            );
+            capabilities.insert(Capability::Reasoning, native());
         }
         let descriptor = ResolvedModelDescriptor::new_custom(
             ProtocolId::new(PROFILE)?,
@@ -414,22 +440,87 @@ impl ChatClient {
             FamilyPolicyEnvelope::new(ModelFamilyId::new("openai-compat.chat")?, 1, 1, 1, dialect)?,
         )?;
         let configuration = CompiledProviderConfiguration::new(selected, effective)?;
-        let model = Arc::new(wire::ChatModel {
-            route: wire::Compat {
-                endpoint: self.endpoint.clone(),
-                authorization: self.authorization.clone(),
-                profile,
-            },
-            client: self.client.clone(),
-            authority: authority.clone(),
-            configuration: configuration.clone(),
-            clock: Arc::clone(&self.clock),
-        });
-        Ok(ConfiguredLanguageModel::custom(
-            model,
+        let index =
+            usize::from(profile.strict_tool_schemas) * 2 + usize::from(profile.reasoning_field);
+        let slot = CustodySlot::new("openai-compat").map_err(|_| BuildError::Credential)?;
+        let key = CompatKey {
+            authorization: self.authorization.clone(),
+            generation: CredentialGeneration::new(self.generation)
+                .map_err(|_| BuildError::Credential)?,
+            account: IdentityDigest::from_bytes(*route_identity.bytes()),
+            authority: IdentityDigest::from_bytes(*credential_authority.bytes()),
+        };
+        let facts = key.facts_now(&slot);
+        let request = ConnectRequest {
+            route: OPENAI_COMPAT[index].route.to_owned(),
+            model: model.to_owned(),
+            descriptor,
             configuration,
-            authority,
-        )?)
+            custodian: Arc::new(key),
+            slot,
+            gate: None,
+            transport: self.transport.clone(),
+            clock: Arc::clone(&self.clock),
+            account_binding: route_identity,
+            credential_authority,
+            max_output: max_output_tokens,
+            extensions: serde_json::Map::new(),
+        };
+        let options = ConnectOptions {
+            endpoint: Some((self.endpoint.origin_url(), self.endpoint.path.clone())),
+            custom: true,
+            ..ConnectOptions::default()
+        };
+        Ok(connect_ready(request, options, facts)?.model)
+    }
+}
+
+/// The optional bearer as a custodian: the endpoint is the account, the key
+/// the fixed generation, and no key means no credential field.
+struct CompatKey {
+    authorization: Option<Zeroizing<Vec<u8>>>,
+    generation: CredentialGeneration,
+    account: IdentityDigest,
+    authority: IdentityDigest,
+}
+
+impl CompatKey {
+    fn facts_now(&self, slot: &CustodySlot) -> AccountFacts {
+        let mut facts = AccountFacts::signed_out(slot.clone());
+        facts.status = CustodyStatus::Ready;
+        facts.generation = Some(self.generation);
+        facts.account_binding = Some(self.account);
+        facts.credential_authority = Some(self.authority);
+        facts
+    }
+}
+
+impl CredentialCustodian for CompatKey {
+    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
+        Box::pin(async move { Ok(self.facts_now(slot)) })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        slot: &'a CustodySlot,
+        _request: RefreshRequest,
+    ) -> CustodyFuture<'a, AccountFacts> {
+        self.facts(slot)
+    }
+
+    fn fields<'a>(
+        &'a self,
+        slot: &'a CustodySlot,
+        expected: &'a ExpectedFence,
+    ) -> CustodyFuture<'a, CredentialFields> {
+        Box::pin(async move {
+            self.facts_now(slot).check_fence(expected)?;
+            let mut fields = CredentialFields::new();
+            if let Some(bytes) = &self.authorization {
+                fields.push("authorization", CredentialField::exact(bytes.to_vec()));
+            }
+            Ok(fields)
+        })
     }
 }
 
@@ -500,6 +591,9 @@ pub enum BuildError {
     /// HTTP client construction failed.
     #[error("could not configure the Chat HTTP client")]
     Transport,
+    /// The route refused the configured model.
+    #[error(transparent)]
+    Connect(#[from] crate::seam::ConnectError),
     /// Neutral descriptor identity validation failed.
     #[error(transparent)]
     Identity(#[from] plakous_model::IdentityError),

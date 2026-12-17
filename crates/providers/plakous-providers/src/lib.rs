@@ -57,12 +57,18 @@ pub mod openai {
     any(not(target_arch = "wasm32"), feature = "gateway-client"),
     feature = "openai-compat"
 ))]
-pub mod openai_compat;
+pub mod openai_compat {
+    //! Temporary facade imports until the gateway cutover.
+    pub use crate::routes::openai_compat::*;
+}
 #[cfg(all(
     any(not(target_arch = "wasm32"), feature = "gateway-client"),
     feature = "openrouter"
 ))]
-pub mod openrouter;
+pub mod openrouter {
+    //! Temporary facade imports until the gateway cutover.
+    pub use crate::routes::openrouter::*;
+}
 #[cfg(all(
     feature = "auth",
     feature = "exchange",

@@ -52,6 +52,12 @@ pub struct RouteModel {
     pub(crate) endpoint: Option<(String, String)>,
     pub(crate) lineage: plakous_model::SessionLineage,
     pub(crate) authority_valid_for: Option<u64>,
+    /// The configuration identities every admitted plan must name, when the
+    /// route knows its configuration at connect time.
+    pub(crate) configuration: Option<(
+        plakous_model::SelectedProviderConfigurationId,
+        plakous_model::EffectiveProviderConfigurationId,
+    )>,
 }
 
 impl RouteModel {
@@ -230,6 +236,19 @@ impl LanguageModel for RouteModel {
         {
             return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
         }
+        let request = plan.request();
+        if self.configuration.is_some_and(|expected| {
+            expected
+                != (
+                    request.selected_provider_configuration_id(),
+                    request.effective_provider_configuration_id(),
+                )
+        }) {
+            return Err(ModelPreparationError::rejected(
+                ModelPreparationErrorKind::InvalidConfiguration,
+                "the request names another provider configuration",
+            ));
+        }
         let (mut lowered, decoder) = self.codec.lower_with_decoder(
             &plan,
             &LowerCx {
@@ -393,9 +412,27 @@ pub async fn connect_with(
     if spec.compat.api() != spec.api {
         return Err(ConnectError::CompatMismatch);
     }
+    codec::for_api(spec.api).ok_or(ConnectError::NoCodec)?;
+    let facts = request.custodian.facts(&request.slot).await;
+    connect_ready(request, options, facts.map_err(GuardError::from)?)
+}
+
+/// [`connect_with`] over `facts` the caller already read from the request's
+/// custodian, for a constructor that cannot await.
+///
+/// # Errors
+/// As [`connect_with`].
+pub fn connect_ready(
+    request: ConnectRequest,
+    options: ConnectOptions,
+    facts: AccountFacts,
+) -> Result<Connected, ConnectError> {
+    let spec = registry::route(&request.route).ok_or(ConnectError::UnknownRoute)?;
+    if spec.compat.api() != spec.api {
+        return Err(ConnectError::CompatMismatch);
+    }
     let codec = codec::for_api(spec.api).ok_or(ConnectError::NoCodec)?;
     let guard = DispatchGuard::new(request.custodian, request.slot, request.gate);
-    let facts = guard.facts().await?;
     let account = facts.account_binding.ok_or(GuardError::NotReady)?;
     let authority = authority_from(
         &request.descriptor,
@@ -424,6 +461,10 @@ pub async fn connect_with(
         endpoint: options.endpoint,
         lineage: options.lineage,
         authority_valid_for: options.authority_valid_for,
+        configuration: Some((
+            request.configuration.selected_identity(),
+            request.configuration.effective_identity(),
+        )),
     });
     let model = if options.custom {
         ConfiguredLanguageModel::custom(model, request.configuration, authority)?

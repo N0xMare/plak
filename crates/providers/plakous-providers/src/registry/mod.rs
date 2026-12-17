@@ -128,6 +128,9 @@ pub enum ReasoningField {
     ReasoningContent,
     /// Either; the first one seen binds the stream.
     Either,
+    /// None: the endpoint has no reasoning field, so reasoning deltas are
+    /// dropped.
+    None,
 }
 
 /// Messages wire flags that vary by route. Per-request facts come from the
@@ -205,6 +208,8 @@ pub struct ResponsesCompat {
     pub drop_unreplayable_reasoning: bool,
     /// Where system instructions go.
     pub instructions: Instructions,
+    /// Reports the transport's request id as the response's provider request id.
+    pub request_id: bool,
 }
 
 /// Chat Completions wire flags that vary by route.
@@ -463,6 +468,22 @@ pub static ROUTES: &[&RouteSpec] = &[
     &crate::routes::codex_oauth::CODEX_OAUTH,
     // xAI API and SuperGrok OAuth.
     // OpenRouter Chat, Responses and Messages; custom compatible endpoint.
+    #[cfg(feature = "openrouter")]
+    &crate::routes::openrouter::CHAT,
+    #[cfg(feature = "openrouter")]
+    &crate::routes::openrouter::CHAT_REASONING_OFF,
+    #[cfg(feature = "openrouter")]
+    &crate::routes::openrouter::RESPONSES,
+    #[cfg(feature = "openrouter")]
+    &crate::routes::openrouter::MESSAGES,
+    #[cfg(feature = "openai-compat")]
+    &crate::routes::openai_compat::OPENAI_COMPAT[0],
+    #[cfg(feature = "openai-compat")]
+    &crate::routes::openai_compat::OPENAI_COMPAT[1],
+    #[cfg(feature = "openai-compat")]
+    &crate::routes::openai_compat::OPENAI_COMPAT[2],
+    #[cfg(feature = "openai-compat")]
+    &crate::routes::openai_compat::OPENAI_COMPAT[3],
 ];
 
 /// The row with persisted route id `route`.

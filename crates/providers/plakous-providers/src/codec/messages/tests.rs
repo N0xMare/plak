@@ -170,7 +170,8 @@ fn decoder(binding: Binding, first_id: u128) -> MessagesDecoder {
     )
 }
 
-/// Feeds `source` to `decoder` in 7-byte chunks.
+/// Feeds `source` to `decoder` in 7-byte chunks and, as dispatch does,
+/// delivers the terminal as the last event.
 fn decode(
     mut decoder: MessagesDecoder,
     source: &str,
@@ -187,9 +188,11 @@ fn decode(
             .push(frame, events)
             .map_err(crate::codec::DecodeError::into_model_error)?;
     }
-    Box::new(decoder)
+    let response = Box::new(decoder)
         .finish()
-        .map_err(crate::codec::DecodeError::into_model_error)
+        .map_err(crate::codec::DecodeError::into_model_error)?;
+    events.push(ModelEvent::ResponseCompleted(response.clone()));
+    Ok(response)
 }
 
 /// The binding the oracle's stream parity decoded every fixture with.

@@ -13,4 +13,4 @@ host: <loopback>
 
 
 === outcome
-turn 1: refused at preparation: model preparation failed: OpenRouter Responses request lowering failed: Responses request serialization failed: unsupported canonical Responses request content: image input excluded by admitted route/model facts
+turn 1: refused at preparation: model preparation failed: unsupported Responses input block

@@ -42,10 +42,9 @@ use crate::transport::{
 
 #[cfg(target_arch = "wasm32")]
 use plakous_model::local_runtime::{Instant, sleep};
+// Tokio's clock, so deadlines agree with the transport's own timers.
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
-#[cfg(not(target_arch = "wasm32"))]
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 /// The most of an error body read for classification.
 const MAX_ERROR_BODY: usize = 64 * 1024;
@@ -112,16 +111,19 @@ pub fn run(dispatch: Dispatch, call: ModelCallContext) -> StartModelCall {
         let origin_trimmed = origin_str.trim_end_matches('/');
         let pinned =
             spec.pins.is_empty() || pinned(spec.pins, "POST", origin_trimmed, path_str).is_some();
-        let origin = Origin::parse(origin_str)
-            .ok()
-            .filter(|_| pinned)
-            .ok_or_else(|| {
-                errors::unsent(
-                    ModelErrorKind::InvalidConfiguration,
-                    Rejection::Binding,
-                    "the route's inference URL is not configured and pinned",
-                )
-            })?;
+        // An operator's compatible endpoint may be plain HTTP to a private
+        // address literal; every fixed row is HTTPS.
+        let origin = match origin_str.strip_prefix("http://") {
+            Some(authority) => Origin::private_http_authority(authority),
+            None => Origin::parse(origin_str),
+        };
+        let origin = origin.ok().filter(|_| pinned).ok_or_else(|| {
+            errors::unsent(
+                ModelErrorKind::InvalidConfiguration,
+                Rejection::Binding,
+                "the route's inference URL is not configured and pinned",
+            )
+        })?;
         let upstream = upstream(&dispatch.transport)?;
         if call.cancellation().is_cancelled() {
             return Err(ModelError::cancelled());
@@ -328,8 +330,13 @@ async fn attempt(
     let head_deadline = call
         .hard
         .map_or(head_deadline, |hard| hard.min(head_deadline));
+    #[cfg(not(target_arch = "wasm32"))]
+    let (head_deadline, body_deadline) =
+        (head_deadline.into_std(), call.hard.map(Instant::into_std));
+    #[cfg(target_arch = "wasm32")]
+    let body_deadline = call.hard;
     let control =
-        ExchangeControl::streaming(head_deadline, http.clone()).with_body_deadline(call.hard);
+        ExchangeControl::streaming(head_deadline, http.clone()).with_body_deadline(body_deadline);
     #[cfg(feature = "gateway-client")]
     let control = control
         .with_exact_fence()
@@ -355,7 +362,15 @@ async fn attempt(
     };
     let end = if (200..300).contains(&head.status) {
         let request_id = response_request_id(&head.headers);
-        stream(dispatch, call, head.body, request_id, &http, events).await
+        // Retry-disabled advice on an accepted head also covers the stream.
+        let disabled = retry::retry_disabled(&head.headers);
+        match stream(dispatch, call, head.body, request_id, &http, events).await {
+            End::Retry(error, failure) if disabled => End::Retry(
+                error,
+                failure.with_decline(ModelRetryDeclineReason::RetryDisabled),
+            ),
+            end => end,
+        }
     } else {
         error_response(dispatch, call, head, &http).await
     };
@@ -624,11 +639,13 @@ fn decode_failure(error: DecodeError, delivered: bool, loss: ModelRetryLoss) -> 
         ModelErrorKind::IncompleteResponse => ModelTransportFault::EndOfStream,
         ModelErrorKind::RateLimited => ModelTransportFault::RateLimited,
         ModelErrorKind::Unavailable => ModelTransportFault::Overloaded,
+        ModelErrorKind::Timeout => ModelTransportFault::Timeout,
         _ => return End::Fail(error),
     };
     let detail = match fault {
         ModelTransportFault::RateLimited => "in-band refusal (provider rate limited)",
         ModelTransportFault::Overloaded => "in-band refusal (provider overloaded)",
+        ModelTransportFault::Timeout => "in-band refusal (provider timed out)",
         _ => error.message(),
     }
     .to_owned();

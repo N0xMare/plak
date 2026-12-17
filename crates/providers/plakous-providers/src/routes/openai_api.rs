@@ -616,6 +616,7 @@ impl OpenAiPlatformModel {
             extensions: serde_json::Map::new(),
             lineage: plakous_model::SessionLineage::Root,
             authority_valid_for: None,
+            configuration: None,
         };
         Ok(Self {
             model: Arc::new(model),

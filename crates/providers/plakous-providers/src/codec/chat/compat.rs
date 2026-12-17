@@ -28,13 +28,17 @@ pub const OPENROUTER: ChatCompat = ChatCompat {
 };
 
 /// An operator's compatible endpoint; `strict` is its configured
-/// `strict_tool_schemas`.
+/// `strict_tool_schemas` and `reasoning` its `reasoning_field`.
 #[must_use]
-pub const fn compatible(strict: bool) -> ChatCompat {
+pub const fn compatible(strict: bool, reasoning: bool) -> ChatCompat {
     ChatCompat {
         output_limit_field: "max_tokens",
         exact_reasoning_replay: false,
-        reasoning_field: ReasoningField::Either,
+        reasoning_field: if reasoning {
+            ReasoningField::Either
+        } else {
+            ReasoningField::None
+        },
         disabled_reasoning_enabled_false: false,
         tool_choice_none_omits_tools: true,
         tool_choice_auto_uses_default: true,
@@ -69,7 +73,7 @@ impl Alias {
         match field {
             ReasoningField::Reasoning => Self::Reasoning,
             ReasoningField::ReasoningContent => Self::ReasoningContent,
-            ReasoningField::Either => Self::EitherBindFirst,
+            ReasoningField::Either | ReasoningField::None => Self::EitherBindFirst,
         }
     }
 

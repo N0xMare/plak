@@ -246,6 +246,12 @@ pub enum Hosted {
     OpenAi(Option<&'static str>),
     Xai(Option<&'static str>),
     CodexSearch(String),
+    /// `OpenRouter` Chat with the gateway `web` plugin: the route's
+    /// `reasoning` member and its `provider` restrictions.
+    OpenRouter {
+        reasoning: Option<Value>,
+        provider: Value,
+    },
 }
 
 /// One retrieval: the session's wire model id, the facility and the query.
@@ -323,6 +329,10 @@ impl RetrievalRequest {
                 ]);
             }
             Hosted::CodexSearch(id) => return self.codex_body(id),
+            Hosted::OpenRouter {
+                reasoning,
+                provider,
+            } => return self.openrouter_body(reasoning.as_ref(), provider),
             Hosted::OpenAi(effort) => (effort, false),
             Hosted::Xai(effort) => (effort, true),
         };
@@ -356,6 +366,31 @@ impl RetrievalRequest {
             "commands": {"search_query": [with_list(json!({"q": query}), "domains", allowed)]},
             "max_output_tokens": MAX_OUTPUT_TOKENS,
         }))
+    }
+
+    fn openrouter_body(
+        &self,
+        reasoning: Option<&Value>,
+        provider: &Value,
+    ) -> Result<Vec<u8>, SideError> {
+        let (Query::WebSearch { .. }, (allowed, blocked)) = (&self.query, self.query.domains())
+        else {
+            return Err(invalid_request("this route only searches the web"));
+        };
+        let plugin = json!({"id": "web", "engine": "exa", "max_results": 5});
+        let plugin = with_list(plugin, "include_domains", allowed);
+        let plugin = with_list(plugin, "exclude_domains", blocked);
+        let message = json!([{"role": "user", "content": self.query.prompt()}]);
+        encode(vec![
+            ("model", Some(json!(self.model))),
+            ("messages", Some(message)),
+            ("max_tokens", Some(json!(MAX_OUTPUT_TOKENS))),
+            ("reasoning", reasoning.cloned()),
+            ("provider", Some(provider.clone())),
+            ("plugins", Some(json!([plugin]))),
+            ("stream", Some(json!(true))),
+            ("stream_options", Some(json!({"include_usage": true}))),
+        ])
     }
 
     fn messages_tool(&self) -> Result<Value, SideError> {
@@ -428,6 +463,9 @@ impl RetrievalRequest {
         const SEARCH: &str = "type name allowed_callers max_uses allowed_domains blocked_domains";
         const FETCH: &str = "type name allowed_callers max_uses citations max_content_tokens";
         const WEB: &str = "type search_context_size filters allowed_domains excluded_domains";
+        const CHAT: &str =
+            "model messages max_tokens reasoning provider plugins stream stream_options";
+        const PLUGIN: &str = "id engine max_results include_domains exclude_domains";
         let Ok(body) = serde_json::from_slice::<Value>(body) else {
             return ReplaySafety::ServerEffect;
         };
@@ -455,6 +493,17 @@ impl RetrievalRequest {
                         .is_none_or(|v| only(v, "allowed_domains"))
             }
             Hosted::CodexSearch(_) => codex_pure(&body),
+            Hosted::OpenRouter { .. } => {
+                let plugins = body.get("plugins").and_then(Value::as_array);
+                let plugin = match plugins.map(Vec::as_slice) {
+                    Some([plugin]) => plugin,
+                    _ => &Value::Null,
+                };
+                only(&body, CHAT)
+                    && str_at(plugin, "/id") == "web"
+                    && str_at(plugin, "/engine") == "exa"
+                    && only(plugin, PLUGIN)
+            }
         };
         if pure {
             ReplaySafety::CostOnly
@@ -644,6 +693,7 @@ impl SideRoute {
                     ..MessagesStream::default()
                 }),
                 Hosted::OpenAi(_) | Hosted::Xai(_) => Grammar::Responses(None),
+                Hosted::OpenRouter { .. } => Grammar::Chat(ChatStream::default()),
             };
             Collector::Sse(SseDecoder::new(SSE_LIMITS), Box::new(grammar))
         };
@@ -668,6 +718,7 @@ impl SideRoute {
             let (stop, blocks, used) = match self.exchange(&mut guard, &spec, cancellation).await? {
                 Received::Terminal(terminal) => return assemble_responses(&terminal, call_item),
                 Received::Document(document) => return decode_codex_search(&document),
+                Received::Answer(retrieved) => return Ok(retrieved),
                 Received::Messages(stop, blocks, used) => (stop, blocks, used),
             };
             usage = SideUsage {
@@ -1057,6 +1108,8 @@ enum Received {
     Document(Vec<u8>),
     /// A Messages exchange's stop reason, content blocks and usage.
     Messages(String, Vec<Value>, SideUsage),
+    /// A Chat exchange's whole answer.
+    Answer(Retrieved),
 }
 
 /// One exchange's body reader.
@@ -1104,6 +1157,7 @@ impl Collector {
             Grammar::Responses(terminal) => terminal
                 .map(Received::Terminal)
                 .ok_or_else(|| ended("its terminal response")),
+            Grammar::Chat(stream) => stream.outcome().map(Received::Answer),
             Grammar::Messages(stream) if !stream.stopped || stream.open.is_some() => {
                 Err(ended("message_stop"))
             }
@@ -1120,6 +1174,7 @@ impl Collector {
 enum Grammar {
     Messages(MessagesStream),
     Responses(Option<Value>),
+    Chat(ChatStream),
 }
 
 impl Grammar {
@@ -1135,6 +1190,7 @@ impl Grammar {
         }
         match self {
             Self::Messages(stream) => stream.event(kind, &value),
+            Self::Chat(stream) => stream.event(&value),
             Self::Responses(Some(_)) => {
                 Err(invalid_response("side request event after its terminal response").into())
             }
@@ -1340,6 +1396,123 @@ impl MessagesStream {
         }
         self.blocks.push(block);
         Ok(())
+    }
+}
+
+/// The members one Chat side-request delta may carry; tool calls were not
+/// asked for.
+const CHAT_DELTA: &str =
+    "role content annotations refusal reasoning reasoning_content reasoning_details";
+
+/// The Chat side grammar: the answer text, `url_citation` sources, the
+/// first finish reason and the final usage.
+#[derive(Default)]
+struct ChatStream {
+    answer: Retrieved,
+    finish: Option<String>,
+}
+
+impl ChatStream {
+    fn event(&mut self, value: &Value) -> Result<(), Attempt> {
+        if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+            let code = error.get("code").and_then(Value::as_u64);
+            let detail = bounded_line(str_at(error, "/message"), 300);
+            let message = format!("the provider failed the side request mid-stream ({detail})");
+            return Err(if matches!(code, Some(429 | 500..=599)) {
+                transient(SideError::new(SideErrorKind::Unavailable, message))
+            } else {
+                rejected(message).into()
+            });
+        }
+        let choices = match value.get("choices") {
+            None | Some(Value::Null) => &[][..],
+            Some(Value::Array(choices)) => choices.as_slice(),
+            Some(_) => return Err(invalid_response("side request choices were not a list").into()),
+        };
+        for choice in choices {
+            if choice.get("index").and_then(Value::as_u64).unwrap_or(0) != 0 {
+                let error = invalid_response("side request returned more than one choice");
+                return Err(error.into());
+            }
+            match choice.get("delta") {
+                None | Some(Value::Null) => {}
+                Some(delta) if only(delta, CHAT_DELTA) => self.delta(delta)?,
+                Some(_) => {
+                    let error = invalid_response("side request carried an unexpected delta member");
+                    return Err(error.into());
+                }
+            }
+            if self.finish.is_none()
+                && let Some(finish) = choice.get("finish_reason").and_then(Value::as_str)
+            {
+                self.finish = Some(finish.to_owned());
+            }
+        }
+        if let Some(usage) = value.get("usage").filter(|usage| usage.is_object()) {
+            let used = &mut self.answer.usage;
+            used.input_tokens = u64_at(usage, "/prompt_tokens");
+            used.output_tokens = u64_at(usage, "/completion_tokens");
+            let searches = usage.pointer("/server_tool_use/web_search_requests");
+            if let Some(searches) = searches.and_then(Value::as_u64) {
+                used.hosted_requests = searches;
+            }
+        }
+        Ok(())
+    }
+
+    fn delta(&mut self, delta: &Value) -> Result<(), SideError> {
+        match delta.get("content") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(text)) => {
+                if self.answer.text.len().saturating_add(text.len()) > MAX_RETAINED_BYTES {
+                    return Err(invalid_response("side request answer exceeded its bound"));
+                }
+                self.answer.text.push_str(text);
+            }
+            Some(_) => return Err(invalid_response("side request content was not text")),
+        }
+        let annotations = match delta.get("annotations") {
+            None | Some(Value::Null) => return Ok(()),
+            Some(Value::Array(annotations)) => annotations,
+            Some(_) => return Err(invalid_response("side request annotations were not a list")),
+        };
+        for annotation in annotations {
+            let citation = annotation.get("url_citation").unwrap_or(&Value::Null);
+            if str_at(annotation, "/type") != "url_citation" || str_at(citation, "/url").is_empty()
+            {
+                return Err(invalid_response(
+                    "side request carried an annotation other than a url_citation",
+                ));
+            }
+            if self.answer.sources.len() >= MAX_ITEMS {
+                return Err(invalid_response(
+                    "side request cited more sources than its bound",
+                ));
+            }
+            self.answer.cite(citation);
+        }
+        Ok(())
+    }
+
+    fn outcome(mut self) -> Result<Retrieved, Attempt> {
+        match self.finish.as_deref() {
+            Some("stop" | "length") => {}
+            None => {
+                let message = "the side request stream ended before its finish reason";
+                return Err(transient(SideError::new(
+                    SideErrorKind::Unavailable,
+                    message,
+                )));
+            }
+            Some("content_filter") => {
+                return Err(rejected("the provider refused the side request").into());
+            }
+            Some(other) => return Err(unexpected("finish reason", other).into()),
+        }
+        let used = &mut self.answer.usage;
+        used.hosted_requests = used.hosted_requests.max(1);
+        self.answer.exchanges = 1;
+        Ok(self.answer)
     }
 }
 

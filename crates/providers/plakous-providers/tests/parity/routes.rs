@@ -448,19 +448,13 @@ impl Route {
         )?);
         // The production route, dialed at the peer: a fixture origin would
         // fold the loopback port into the route's account binding.
-        let route = openrouter::OpenRouterChatRoute::new_with_retention(
+        let route = openrouter::OpenRouterRoute::new(
             source,
-            openrouter::OpenRouterRetentionPolicy::strict(),
+            Some(openrouter::OpenRouterRetentionPolicy::strict()),
         )?
         .with_clock(Arc::new(FixedClock::new(self.now())));
         let client = peer.dialing(&["https://openrouter.ai/"])?;
-        let evidence = route
-            .discover_chat_model(
-                &client,
-                OPENROUTER_MODEL,
-                openrouter::OpenRouterChatDiscoveryConfig::default(),
-            )
-            .await?;
+        let evidence = openrouter::discover(&route, &client, OPENROUTER_MODEL).await?;
         let (family, accounting, projection, profile, revision) = match self {
             Self::OpenRouterChat => (
                 openrouter::CHAT_COMPLETIONS_FAMILY_ID,
@@ -498,21 +492,15 @@ impl Route {
             )?
         };
         let behavior = plan.behavior(&base)?;
-        Ok(match self {
-            Self::OpenRouterChat => {
-                openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
-                    route, evidence, contract, behavior, client,
-                )?
-            }
-            Self::OpenRouterResponses => {
-                openrouter::OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(
-                    route, evidence, contract, behavior, client,
-                )?
-            }
-            _ => openrouter::OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(
-                route, evidence, contract, behavior, client,
-            )?,
-        })
+        let api = match self {
+            Self::OpenRouterChat => plakous_providers::registry::Api::Chat,
+            Self::OpenRouterResponses => plakous_providers::registry::Api::Responses,
+            _ => plakous_providers::registry::Api::Messages,
+        };
+        let transport = plakous_providers::transport::RouteTransport::with_client(client);
+        Ok(openrouter::configure(
+            &route, &evidence, api, contract, &behavior, transport,
+        )?)
     }
 }
 
@@ -571,7 +559,7 @@ fn base_behavior_with_retention(
 }
 
 fn openrouter_context(
-    route: &plakous_providers::openrouter::OpenRouterChatRoute,
+    route: &plakous_providers::openrouter::OpenRouterRoute,
     family: &str,
     accounting: &str,
     projection: &str,

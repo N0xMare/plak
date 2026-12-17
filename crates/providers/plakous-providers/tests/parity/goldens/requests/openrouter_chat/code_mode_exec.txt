@@ -13,4 +13,4 @@ host: <loopback>
 
 
 === outcome
-turn 1: refused at preparation: model preparation failed: OpenRouter Chat request lowering failed: free-form tools are outside Chat V1
+turn 1: refused at preparation: model preparation failed: free-form tools are outside Chat V1

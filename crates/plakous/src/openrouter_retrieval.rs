@@ -3,7 +3,7 @@
 use crate::retrieval_outcome::{error_of, outcome};
 use std::sync::Arc;
 
-use plakous_providers::openrouter::OpenRouterRetrieval;
+use plakous_providers::routes::openrouter::OpenRouterRetrieval;
 use plakous_tools::{
     OperationContext, RetrievalError, RetrievalErrorKind, RetrievalFuture, RetrievalKind,
     RetrievalPort, RetrievalRequest,
@@ -55,20 +55,21 @@ impl RetrievalPort for OpenRouterRetrievalPort {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plakous_providers::openrouter::{
-        ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalOutcome,
+    use plakous_providers::exchange::side_request::{
+        RetrievalError as SideError, RetrievalErrorKind as SideKind, RetrievalOutcome,
+        RetrievalSource, RetrievalUsage,
     };
 
     #[test]
     fn outcomes_and_errors_map_onto_the_neutral_port() {
-        let mapped = outcome(ChatRetrievalOutcome {
+        let mapped = outcome(RetrievalOutcome {
             exchanges: 1,
             text: "answer".to_owned(),
-            sources: vec![plakous_providers::openrouter::ChatRetrievalSource {
+            sources: vec![RetrievalSource {
                 url: "https://example.com/".to_owned(),
                 title: None,
             }],
-            usage: plakous_providers::openrouter::ChatRetrievalUsage {
+            usage: RetrievalUsage {
                 input_tokens: 3,
                 output_tokens: 2,
                 hosted_requests: 1,
@@ -77,8 +78,8 @@ mod tests {
         assert_eq!(mapped.text, "answer");
         assert_eq!(mapped.sources[0].url, "https://example.com/");
         assert_eq!(mapped.usage.hosted_requests, 1);
-        let refused = error_of(&ChatRetrievalError::new(
-            ChatRetrievalErrorKind::Rejected,
+        let refused = error_of(&SideError::new(
+            SideKind::Rejected,
             "the provider refused the side request (HTTP 400)",
         ));
         assert_eq!(refused.kind(), RetrievalErrorKind::Rejected);

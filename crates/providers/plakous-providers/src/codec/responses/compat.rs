@@ -37,6 +37,7 @@ pub(crate) const OPENAI: ResponsesCompat = ResponsesCompat {
     reasoning_include_always: false,
     drop_unreplayable_reasoning: false,
     instructions: Instructions::TopLevel,
+    request_id: true,
 };
 
 pub(crate) const STORE_RESPONSES: ResponsesCompat = ResponsesCompat {
@@ -90,6 +91,7 @@ pub(crate) const OPENROUTER: ResponsesCompat = ResponsesCompat {
     reasoning_include: None,
     drop_unreplayable_reasoning: true,
     parallel_tool_calls_field: false,
+    request_id: false,
     ..XAI
 };
 

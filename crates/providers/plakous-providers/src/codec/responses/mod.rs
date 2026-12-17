@@ -62,9 +62,10 @@ impl WireCodec for ResponsesCodec {
         let bound = Responses::new(plan, cx.descriptor);
         let lowered = bound.lower(plan, cx)?;
         let factory: DecoderFactory = Arc::new(move |dcx, request_id| {
+            let reports = matches!(dcx.compat, Compat::Responses(c) if c.request_id);
             let codec = match request_id {
-                Some(id) => bound.clone().with_request_id(id),
-                None => bound.clone(),
+                Some(id) if reports => bound.clone().with_request_id(id),
+                _ => bound.clone(),
             };
             codec.decoder(dcx)
         });

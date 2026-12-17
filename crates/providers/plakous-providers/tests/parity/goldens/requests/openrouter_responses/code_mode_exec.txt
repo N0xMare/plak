@@ -13,4 +13,4 @@ host: <loopback>
 
 
 === outcome
-turn 1: refused at preparation: model preparation failed: OpenRouter canonical projection is invalid
+turn 1: refused at preparation: model preparation failed: custom tools are unavailable on this Responses route

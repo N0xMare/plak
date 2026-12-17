@@ -10,7 +10,7 @@
     reason = "WP12 wires the codec into the OpenRouter and compatible routes"
 )]
 
-mod compat;
+pub(crate) mod compat;
 mod lower;
 mod stream;
 
@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use plakous_model::{
     Clock, Digest, IdGenerator, ModelEvent, ModelProviderRequestId, ModelResponse, ReasoningPolicy,
-    SystemClock, SystemIdGenerator, ValidatedRequestPlan,
+    RouteId, SystemClock, SystemIdGenerator, ValidatedRequestPlan,
 };
 
 use compat::{Alias, ReplayTarget};
@@ -27,7 +27,7 @@ use crate::codec::{
     DecodeCx, DecodeError, LowerCx, LowerError, Lowered, ProviderErrorFacts, StreamDecoder,
     WireCodec,
 };
-use crate::registry::Api;
+use crate::registry::{Api, ReasoningField};
 use crate::transport::SseMessage;
 
 /// The Chat Completions codec.
@@ -45,10 +45,11 @@ impl ChatCodec {
         Ok(ChatScope {
             plan: plan.digest(),
             target: ReplayTarget::of(request, cx),
+            route: cx.descriptor.route().clone(),
             reasoning: request.reasoning(),
             alias: Alias::of(flags.reasoning_field),
             exact_details: flags.exact_reasoning_replay,
-            visible_reasoning: true,
+            visible_reasoning: !matches!(flags.reasoning_field, ReasoningField::None),
             clock: Arc::new(SystemClock),
             ids: Arc::new(SystemIdGenerator),
             request_id: None,
@@ -107,6 +108,7 @@ impl WireCodec for ChatCodec {
 pub struct ChatScope {
     plan: Digest,
     target: ReplayTarget,
+    route: RouteId,
     reasoning: ReasoningPolicy,
     alias: Alias,
     exact_details: bool,

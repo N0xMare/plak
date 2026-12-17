@@ -411,7 +411,7 @@ pub async fn openrouter_key_usage(
     client: &Client,
     custodian: &dyn CredentialCustodian,
     slot: &CustodySlot,
-) -> Result<crate::openrouter::OpenRouterKeyUsage, Reason> {
+) -> Result<crate::routes::openrouter::OpenRouterKeyUsage, Reason> {
     if slot.kind() != "openrouter" {
         return Err(Reason::Unqualified);
     }
@@ -442,7 +442,7 @@ pub async fn openrouter_key_usage(
     match reply.status {
         401 | 403 => Err(Reason::Unauthorized),
         429 => Err(Reason::RateLimited),
-        200 => crate::openrouter::decode_openrouter_key_usage(
+        200 => crate::routes::openrouter::decode_openrouter_key_usage(
             reply.json().map_err(|_| Reason::InvalidResponse)?,
             observed(),
         )

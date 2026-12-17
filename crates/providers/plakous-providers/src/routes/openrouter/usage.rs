@@ -1,31 +1,18 @@
-//! Bounded authenticated OpenRouter inference-key allowance read.
-//!
-//! Exactly one endpoint is a source: `GET https://openrouter.ai/api/v1/key`,
-//! which an ordinary inference key may call. The account Credits endpoint is
-//! **not** a source and is never requested: it requires a management key and
-//! answers an inference key with `403 Only management keys can perform this
-//! operation`. The deprecated `rate_limit` object in the `/api/v1/key` response
-//! is ignored, and `X-RateLimit-*` headers (429-only) are not a meter source.
+//! The inference key's own allowance: exactly one authenticated
+//! `GET https://openrouter.ai/api/v1/key`, which an ordinary inference key
+//! may call. The management-key Credits endpoint is never a source. The
+//! deprecated `rate_limit` object and `X-RateLimit-*` headers are ignored.
 
-use crate::exchange::{family::Client, time::Instant};
-use std::time::Duration;
-
-use crate::transport::{
-    ExchangeControl, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
-    StatusCode, sensitive_header_value,
-};
-use plakous_model::{Clock as _, Digest, DigestDomain, SystemClock, Timestamp};
+use plakous_model::{Clock as _, SystemClock, Timestamp};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::openrouter::{OpenRouterAuthError, OpenRouterChatRoute};
+use super::{OpenRouterAuthError, OpenRouterCredentialPurpose, OpenRouterRoute};
+use crate::exchange::family::Client;
+use crate::registry::catalog::CatalogError;
 
-/// The one authenticated allowance path an inference key may call.
-pub(in crate::openrouter) const OPENROUTER_KEY_USAGE_PATH: &str = "/api/v1/key";
 /// Maximum body accepted by the allowance decoder.
-pub(in crate::openrouter) const MAX_OPENROUTER_KEY_USAGE_BODY_BYTES: usize = 64 * 1024;
-/// Complete operation bound for the single allowance GET.
-pub(in crate::openrouter) const OPENROUTER_KEY_USAGE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_OPENROUTER_KEY_USAGE_BODY_BYTES: usize = 64 * 1024;
 
 /// One decoded observation of the inference key's own allowance.
 ///
@@ -128,9 +115,6 @@ impl OpenRouterKeyUsage {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum OpenRouterKeyUsageError {
-    /// The bounded read policy was invalid.
-    #[error("OpenRouter key usage policy is invalid")]
-    InvalidPolicy,
     /// The provider rejected an invalid or revoked inference key (HTTP 401).
     #[error("OpenRouter rejected the API key (HTTP 401: invalid or revoked)")]
     Unauthorized,
@@ -143,24 +127,29 @@ pub enum OpenRouterKeyUsageError {
     /// The provider answered with another non-success status.
     #[error("OpenRouter key usage returned an unexpected HTTP status")]
     UnexpectedStatus,
-    /// The provider answered with a non-JSON media type.
-    #[error("OpenRouter key usage returned an unexpected media type")]
-    UnexpectedMediaType,
     /// The body was empty, oversized, or not decodable at the documented shape.
     #[error("OpenRouter key usage returned an invalid bounded response")]
     InvalidResponse,
     /// Authentication failed without exposing credential material.
     #[error(transparent)]
     Authentication(#[from] OpenRouterAuthError),
-    /// HTTP request construction failed.
+    /// The read could not be sent or completed.
     #[error(transparent)]
-    Request(#[from] crate::transport::RequestError),
-    /// The bounded transport failed.
-    #[error(transparent)]
-    Transport(#[from] crate::transport::Failure),
-    /// Digest construction failed.
-    #[error(transparent)]
-    Digest(#[from] plakous_model::DigestError),
+    Read(CatalogError),
+}
+
+impl From<CatalogError> for OpenRouterKeyUsageError {
+    fn from(error: CatalogError) -> Self {
+        match error {
+            CatalogError::Status(401) => Self::Unauthorized,
+            CatalogError::Status(403) => Self::Forbidden,
+            CatalogError::Status(429) => Self::RateLimited,
+            CatalogError::Status(_) => Self::UnexpectedStatus,
+            CatalogError::Invalid(_) => Self::InvalidResponse,
+            CatalogError::Credential => Self::Authentication(OpenRouterAuthError::CredentialSource),
+            other => Self::Read(other),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -266,109 +255,34 @@ fn bounded_text(value: Option<String>) -> Option<String> {
         .filter(|value| !value.chars().any(char::is_control))
 }
 
-fn key_usage_headers() -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    headers.insert("accept", HeaderValue::from_static("application/json"));
-    headers
-}
-
+/// The reviewed key-info probe.
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-/// Builds the reviewed OpenRouter key-info probe.
+#[must_use]
 pub fn key_usage_probe() -> crate::auth::custody::ProbeRead {
-    crate::auth::custody::ProbeRead::new(
-        crate::openrouter::route::OPENROUTER_PLATFORM_ORIGIN,
-        OPENROUTER_KEY_USAGE_PATH,
-        key_usage_headers(),
-    )
+    let mut headers = crate::transport::HeaderMap::new();
+    headers.insert(
+        "accept",
+        crate::transport::HeaderValue::from_static("application/json"),
+    );
+    let pin = crate::registry::openrouter::OPENROUTER_KEY_PIN;
+    let crate::registry::pins::PinPath::Exact(path) = pin.path else {
+        unreachable!("the key pin is exact")
+    };
+    crate::auth::custody::ProbeRead::new(pin.origin, path, headers)
 }
 
-impl OpenRouterChatRoute {
-    /// Performs exactly one authenticated `GET /api/v1/key` allowance read.
-    ///
-    /// This is an on-demand control-plane read. It never dispatches inference,
-    /// never requests the management-key Credits endpoint, and never retries.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed failure for auth, transport, status, or body problems.
-    pub async fn key_usage(
-        &self,
-        client: &Client,
-    ) -> Result<OpenRouterKeyUsage, OpenRouterKeyUsageError> {
-        let operation = Digest::sha256(
-            DigestDomain::ProviderOperation,
-            1,
-            &[
-                b"plakous-openrouter/key-usage-v1",
-                self.identity().fingerprint().as_bytes(),
-                OPENROUTER_KEY_USAGE_PATH.as_bytes(),
-            ],
-        )?;
-        self.prepare_credential().await?;
-        let generation = self.current_credential_generation_grant()?;
-        let key = self.catalog_credential(&operation, &generation)?;
-        let deadline = Instant::now()
-            .checked_add(OPENROUTER_KEY_USAGE_TIMEOUT)
-            .ok_or(OpenRouterKeyUsageError::InvalidPolicy)?;
-        let origin = Origin::parse(self.identity().origin().as_str())
-            .map_err(|_| OpenRouterKeyUsageError::InvalidPolicy)?;
-        let mut headers = key_usage_headers();
-        headers.insert(
-            HeaderName::from_static("authorization"),
-            sensitive_header_value(key.into_header_bytes())
-                .map_err(|_| OpenRouterAuthError::CredentialSource)?,
-        );
-        let request = Request::new(
-            origin,
-            Method::GET,
-            OPENROUTER_KEY_USAGE_PATH,
-            headers,
-            SensitiveBytes::new(Vec::new()).into_bytes(),
-            client.limits(),
-        )?;
-        let response = client
-            .execute(request, ExchangeControl::new(deadline))
-            .await?;
-        let status = response.status();
-        if status != StatusCode::OK {
-            let _ = response.into_body().close().await;
-            return Err(match status {
-                StatusCode::UNAUTHORIZED => OpenRouterKeyUsageError::Unauthorized,
-                StatusCode::FORBIDDEN => OpenRouterKeyUsageError::Forbidden,
-                StatusCode::TOO_MANY_REQUESTS => OpenRouterKeyUsageError::RateLimited,
-                _ => OpenRouterKeyUsageError::UnexpectedStatus,
-            });
-        }
-        if !response
-            .headers()
-            .get(&HeaderName::from_static("content-type"))
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
-            })
-        {
-            let _ = response.into_body().close().await;
-            return Err(OpenRouterKeyUsageError::UnexpectedMediaType);
-        }
-        let mut body = response.into_body();
-        let mut retained = Vec::new();
-        while let Some(chunk) = body.next_chunk().await {
-            let chunk = chunk?;
-            if retained
-                .len()
-                .checked_add(chunk.len())
-                .is_none_or(|size| size > MAX_OPENROUTER_KEY_USAGE_BODY_BYTES)
-            {
-                let _ = body.close().await;
-                return Err(OpenRouterKeyUsageError::InvalidResponse);
-            }
-            retained.extend_from_slice(&chunk);
-        }
-        decode_openrouter_key_usage(&retained, SystemClock.now())
-    }
+/// Performs exactly one authenticated allowance read; never retried.
+///
+/// # Errors
+/// The credential, transport, status or body failure.
+pub async fn key_usage(
+    route: &OpenRouterRoute,
+    client: &Client,
+) -> Result<OpenRouterKeyUsage, OpenRouterKeyUsageError> {
+    let fields = route.fields(OpenRouterCredentialPurpose::Catalog).await;
+    let fields = fields.map_err(OpenRouterAuthError::from)?;
+    let body = crate::registry::openrouter::key_usage(client, fields).await?;
+    decode_openrouter_key_usage(&body, SystemClock.now())
 }
 
 #[cfg(test)]
@@ -454,18 +368,13 @@ mod tests {
         Ok(())
     }
 
-    /// Negative test: the management-key Credits endpoint is not a source, so
-    /// no request path in this crate may name it.
+    /// Negative test: the management-key Credits endpoint is not a source.
     #[test]
     fn the_management_key_credits_endpoint_is_never_requested() {
-        assert_eq!(OPENROUTER_KEY_USAGE_PATH, "/api/v1/key");
         for module in [
-            include_str!("key_usage.rs"),
-            include_str!("discovery.rs"),
-            include_str!("route.rs"),
-            include_str!("chat.rs"),
-            include_str!("messages.rs"),
-            include_str!("execution.rs"),
+            include_str!("usage.rs"),
+            include_str!("mod.rs"),
+            include_str!("../../registry/openrouter.rs"),
         ] {
             assert!(
                 !module.contains(concat!("/api/v1/", "credits")),

@@ -1,4 +1,6 @@
-pub use plakous_providers::openai_compat::{ApiKey, BuildError, ChatClient, ChatProfile, Endpoint};
+pub use plakous_providers::routes::openai_compat::{
+    ApiKey, BuildError, ChatClient, ChatProfile, Endpoint,
+};
 
 /// Connects to the endpoint a credential gateway pins for `account`.
 ///

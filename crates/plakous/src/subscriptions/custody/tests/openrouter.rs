@@ -5,7 +5,6 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use plakous_model::{
@@ -24,11 +23,11 @@ use plakous_providers::auth::custody::{
     LocalKeyStore,
 };
 use plakous_providers::openrouter::{
-    ApiKey, CHAT_COMPLETIONS_FAMILY_ID, OpenRouterChatDiscoveryConfig, OpenRouterChatLanguageModel,
-    OpenRouterChatRoute, OpenRouterCredentialBinding, OpenRouterKeySource,
-    OpenRouterRetentionPolicy,
+    self, ApiKey, CHAT_COMPLETIONS_FAMILY_ID, OpenRouterCredentialBinding, OpenRouterKeySource,
+    OpenRouterRetentionPolicy, OpenRouterRoute,
 };
-use plakous_providers::transport::{Client, Limits, Origin};
+use plakous_providers::registry::Api;
+use plakous_providers::transport::{Client, Limits, Origin, RouteTransport};
 
 use super::{Respond, TestResult, upstream_with};
 use crate::gateway::GatewayCustody;
@@ -55,7 +54,7 @@ impl LocalKeyStore for Keys {
 
 fn review_clock() -> TestResult<FixedClock> {
     Ok(FixedClock::new(Timestamp::new(
-        plakous_providers::openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT - 90 * 86_400 + 60,
+        openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT - 90 * 86_400 + 60,
         0,
     )?))
 }
@@ -128,7 +127,7 @@ fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
     })
 }
 
-fn context(route: &OpenRouterChatRoute) -> TestResult<ContextContract> {
+fn context(route: &OpenRouterRoute) -> TestResult<ContextContract> {
     let authority = RuntimeModelAuthority::authority_class_for(
         route.identity().account_binding(),
         route.identity().credential_authority_binding(),
@@ -182,30 +181,18 @@ async fn configured(
     client: Client,
 ) -> TestResult<ConfiguredLanguageModel> {
     source.prepare().await?;
-    let route =
-        OpenRouterChatRoute::new_with_retention(source, OpenRouterRetentionPolicy::strict())?
-            .with_clock(Arc::new(review_clock()?));
-    let evidence = route
-        .discover_chat_model(
-            &client,
-            MODEL,
-            OpenRouterChatDiscoveryConfig {
-                operation_timeout: Duration::from_secs(5),
-                maximum_body_bytes: 64 * 1_024,
-                evidence_ttl: Duration::from_secs(60),
-            },
-        )
-        .await?;
+    let route = OpenRouterRoute::new(source, Some(OpenRouterRetentionPolicy::strict()))?
+        .with_clock(Arc::new(review_clock()?));
+    let evidence = openrouter::discover(&route, &client, MODEL).await?;
     let context = context(&route)?;
-    Ok(
-        OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
-            route,
-            evidence,
-            context,
-            behavior()?,
-            client,
-        )?,
-    )
+    Ok(openrouter::configure(
+        &route,
+        &evidence,
+        Api::Chat,
+        context,
+        &behavior()?,
+        RouteTransport::with_client(client),
+    )?)
 }
 
 /// One Chat round.
@@ -228,13 +215,11 @@ async fn an_openrouter_chat_lane_relays_through_a_gateway_byte_for_byte() -> Tes
     let upstream = upstream_with(openrouter_replies()).await?;
 
     // The local key, its client dialing the production origin at the fixture.
-    let local: Arc<OpenRouterKeySource> = Arc::new(
-        plakous_providers::openrouter::static_openrouter_api_key_source(
-            ApiKey::new(KEY)?,
-            ACCOUNT,
-            AUTHORITY,
-        )?,
-    );
+    let local: Arc<OpenRouterKeySource> = Arc::new(openrouter::static_openrouter_api_key_source(
+        ApiKey::new(KEY)?,
+        ACCOUNT,
+        AUTHORITY,
+    )?);
     let direct = Client::new_http1(Limits::default())?.with_test_dial_override(
         Origin::parse(&format!("{ORIGIN}/"))?,
         upstream.origin.clone(),
