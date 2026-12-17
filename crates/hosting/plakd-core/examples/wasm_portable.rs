@@ -89,8 +89,7 @@ mod portable {
         );
         let _ = size_of::<(CommandEffect, EffectOutcome, SessionRow)>();
         let _ = ProductAgentTree::append_epoch;
-        let _ = ProductAgentTree::pending_mail;
-        let _ = ProductAgentTree::place_genesis_root;
+        let _ = ProductAgentTree::mail;
         let _ = CellAgentBudget::for_snapshot(&OrchestrationSnapshot::unpinned("tuple"));
     }
 
