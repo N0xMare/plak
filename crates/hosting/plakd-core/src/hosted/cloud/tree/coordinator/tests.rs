@@ -4570,3 +4570,81 @@ fn a_child_whose_line_is_refused_before_it_starts_fails_and_tells_its_parent() {
         "{failure:?}"
     );
 }
+
+#[test]
+fn a_result_a_full_mailbox_cannot_take_is_recorded_on_its_attempt() {
+    use crate::orchestration::protocol::{AttemptId, MAX_MAILBOX_RECORDS, SubmitResultRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let (child, start) = running(&tree, dir, 110, spawn());
+    let attempt = Some(AttemptId::new("c1", 1));
+    let call = |seq: i64, id: String, tool: TopologyTool| {
+        send(
+            &tree,
+            &child,
+            seq,
+            TreeRequest::Topology(TopologyCall {
+                call: id,
+                attempt: attempt.clone(),
+                tool,
+                nested: false,
+            }),
+            120,
+        )
+        .settlement
+    };
+    // c1 fills the root's mailbox with plain messages.
+    let mut seq = 1;
+    for n in 0..MAX_MAILBOX_RECORDS {
+        seq += 1;
+        call(
+            seq,
+            format!("note-{n}"),
+            TopologyTool::MessageAgent(mail_to(ID, "note")),
+        );
+    }
+    seq += 1;
+    call(
+        seq,
+        "submit".into(),
+        TopologyTool::SubmitResult(SubmitResultRequest { output: json!({}) }),
+    );
+    seq += 1;
+    send(
+        &tree,
+        &child,
+        seq,
+        facts(
+            "c1",
+            2,
+            vec![ended(&start.command.command_id, turn(1), completed())],
+        ),
+        130,
+    );
+    let failure = tree
+        .store
+        .load(ID)
+        .unwrap()
+        .unwrap()
+        .rows()
+        .attempt("c1")
+        .and_then(|attempt| attempt.failure.clone())
+        .map(|failure| failure.kind);
+    assert_eq!(failure.as_deref(), Some("result_undelivered"));
+    let listed = tool(
+        &tree,
+        2,
+        "list",
+        TopologyTool::ListAgents(serde_json::from_value(json!({})).unwrap()),
+    );
+    assert!(
+        matches!(&listed, Settlement::Applied(body)
+            if body["result"]["agents"].as_array().unwrap().iter()
+                .any(|row| row["agent_id"] == "c1" && row["failure"] == "result_undelivered")),
+        "{listed:?}"
+    );
+}

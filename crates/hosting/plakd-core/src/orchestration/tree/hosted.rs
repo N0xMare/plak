@@ -1280,6 +1280,22 @@ impl ProductAgentTree {
                 disposition: MailDisposition::Queued,
                 durable: MailDurableState::Accepted,
             });
+            return;
+        }
+        // The parent still reads the outcome from its wait and list_agents.
+        let attempt = self
+            .nodes
+            .get(node)
+            .and_then(|row| row.attempt_id.as_ref())
+            .and_then(|id| self.attempts.get_mut(id));
+        if let Some(attempt) = attempt
+            && attempt.failure.is_none()
+        {
+            attempt.failure = Some(super::AttemptFailure {
+                kind: "result_undelivered".to_owned(),
+                message: format!("the result was not delivered: {parent}'s mailbox is full"),
+            });
+            self.bump();
         }
     }
 }

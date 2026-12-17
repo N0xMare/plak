@@ -273,6 +273,9 @@ fn list_row(tree: &ProductAgentTree, id: &str, runners: HostedRunners<'_>) -> Va
     if let Some(attempt) = attempt {
         row["attempt_id"] = json!(attempt.attempt_id);
         row["attempt"] = json!(attempt.status);
+        if let Some(failure) = &attempt.failure {
+            row["failure"] = json!(failure.kind);
+        }
     }
     if tree.hosted_forked(id) {
         row["workspace"] = json!("fork");
