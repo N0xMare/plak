@@ -1493,9 +1493,18 @@ fn a_stalled_git_is_killed_at_its_ceiling() {
     use std::os::unix::fs::PermissionsExt as _;
     let bin = tempdir().unwrap();
     let fake = bin.path().join("git");
+    // The fake runs with only its own directory on PATH, so it names the
+    // `sleep` this test's PATH resolves.
+    let sleep = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|directory| directory.join("sleep"))
+        .find(|candidate| candidate.is_file())
+        .unwrap();
     std::fs::write(
         &fake,
-        "#!/bin/sh\nfor last; do :; done\n[ \"$last\" = slow ] && /bin/sleep 30\necho \"prompt=$GIT_TERMINAL_PROMPT askpass=[$GIT_ASKPASS] $*\"\n",
+        format!(
+            "#!/bin/sh\nfor last; do :; done\n[ \"$last\" = slow ] && {} 30\necho \"prompt=$GIT_TERMINAL_PROMPT askpass=[$GIT_ASKPASS] $*\"\n",
+            sleep.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();

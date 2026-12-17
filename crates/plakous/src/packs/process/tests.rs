@@ -657,16 +657,17 @@ async fn dropping_process_tool_does_not_repeat_the_runtime_cleanup_attempt()
 
 #[test]
 fn canonical_process_registration_rejects_shell_identity_drift() -> Result<(), ToolRuntimeError> {
-    let drifted = ["/usr/bin/sh", "/bin/bash"]
-        .into_iter()
-        .find(|path| Path::new(path).is_file() && *path != "/bin/sh")
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let drifted = std::env::split_paths(&path)
+        .flat_map(|directory| [directory.join("sh"), directory.join("bash")])
+        .find(|candidate| candidate.is_file() && candidate != Path::new("/bin/sh"))
         .ok_or_else(|| {
             ToolRuntimeError::new(
                 ToolRuntimeErrorKind::InvalidArguments,
                 "non-canonical shell executable is unavailable",
             )
         })?;
-    let shell = JoinedProcessShellProfile::new(drifted, [String::from("-c")])
+    let shell = JoinedProcessShellProfile::new(&drifted, [String::from("-c")])
         .map_err(backend_runtime_error)?;
     let login = JoinedProcessShellProfile::new(drifted, [String::from("-l"), String::from("-c")])
         .map_err(backend_runtime_error)?;

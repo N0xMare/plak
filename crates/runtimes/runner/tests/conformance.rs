@@ -2053,7 +2053,7 @@ async fn a_half_closed_stream_is_active_but_a_fully_closed_stream_is_idle() {
 async fn a_host_stream_gap_or_overrun_aborts_the_stream_and_ends_the_service() {
     let root = tempfile::tempdir().unwrap();
     let runner = service(root.path());
-    let sleeper = spawn_operation(&runner, root.path(), "/bin/sleep", &["30"]).await;
+    let sleeper = spawn_operation(&runner, root.path(), "sleep", &["30"]).await;
     let mut raw = Raw::bound(&runner, "instance-1").await;
 
     // A gap.

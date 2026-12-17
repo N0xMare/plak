@@ -52,6 +52,16 @@ mod retention;
 #[cfg(test)]
 mod workspace_restart_tests;
 
+/// A test program found on `PATH`, as the host backend resolves a bare
+/// name, since a literal joined command must name an absolute executable.
+#[cfg(test)]
+fn test_program(name: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("{name} is not on PATH"))
+}
+
 #[derive(Clone, Copy)]
 enum ReadOnly<'a> {
     Inspection(Option<&'a str>),

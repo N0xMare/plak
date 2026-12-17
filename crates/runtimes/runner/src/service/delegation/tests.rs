@@ -244,7 +244,8 @@ fn control(call: u128) -> OperationContext {
 
 fn command() -> JoinedProcessStartRequest {
     JoinedProcessStartRequest::new(
-        JoinedProcessCommand::literal("/bin/cat", Vec::<String>::new()).unwrap(),
+        JoinedProcessCommand::literal(crate::service::test_program("cat"), Vec::<String>::new())
+            .unwrap(),
         ".",
         Vec::new(),
         true,
@@ -466,7 +467,7 @@ async fn retention_controls_write_disown_and_consume_the_original_allocation() {
     let command = JoinedProcessStartRequest::new(
         JoinedProcessCommand::shell(
             plakous_tools::JoinedProcessShellProfile::new("/bin/sh", ["-c".to_owned()]).unwrap(),
-            "IFS= read -r msg; /bin/sleep 60 </dev/null >/dev/null 2>&1 & printf '%s %s\\n' \"$msg\" \"$!\"",
+            "IFS= read -r msg; sleep 60 </dev/null >/dev/null 2>&1 & printf '%s %s\\n' \"$msg\" \"$!\"",
         )
         .unwrap(),
         ".",

@@ -8,7 +8,12 @@ fn direct_pty_uses_revalidated_alias_as_literal_program_name() {
     // The direct host sees the enrolled alias; shell metacharacters in its
     // path are literal executable-name data, never launcher code.
     let alias = temporary.path().join("not mounted; $(exit 98)/sh");
-    let program = Path::new("/bin/bash").canonicalize().expect("bash");
+    let program = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|directory| directory.join("bash"))
+        .find(|candidate| candidate.is_file())
+        .expect("bash on PATH")
+        .canonicalize()
+        .expect("bash");
     fs::create_dir(alias.parent().expect("alias parent")).expect("alias directory");
     std::os::unix::fs::symlink(&program, &alias).expect("shell alias");
     let builder = joined_pty_command(

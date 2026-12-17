@@ -135,7 +135,11 @@ async fn consumed_unjoined_terminal_keeps_native_ack_and_retention_answers() {
     let process = sessions
         .start(
             JoinedProcessStartRequest::new(
-                JoinedProcessCommand::literal("/bin/cat", Vec::<String>::new()).unwrap(),
+                JoinedProcessCommand::literal(
+                    crate::service::test_program("cat"),
+                    Vec::<String>::new(),
+                )
+                .unwrap(),
                 ".",
                 Vec::new(),
                 true,
@@ -253,7 +257,11 @@ async fn jobs_watch_waits_while_running_job_only_advances_elapsed_ms() {
     let process = sessions
         .start(
             JoinedProcessStartRequest::new(
-                JoinedProcessCommand::literal("/bin/sleep", vec!["5".to_owned()]).unwrap(),
+                JoinedProcessCommand::literal(
+                    crate::service::test_program("sleep"),
+                    vec!["5".to_owned()],
+                )
+                .unwrap(),
                 ".",
                 Vec::new(),
                 true,

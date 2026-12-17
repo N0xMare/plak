@@ -469,7 +469,14 @@ async fn reconnect_preserves_and_reconciles_a_promoted_daemon_job() {
         },
     );
     let start = JoinedProcessStartRequest::new(
-        JoinedProcessCommand::literal("/bin/cat", Vec::<String>::new()).unwrap(),
+        JoinedProcessCommand::literal(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|directory| directory.join("cat"))
+                .find(|candidate| candidate.is_file())
+                .unwrap(),
+            Vec::<String>::new(),
+        )
+        .unwrap(),
         ".",
         Vec::new(),
         true,

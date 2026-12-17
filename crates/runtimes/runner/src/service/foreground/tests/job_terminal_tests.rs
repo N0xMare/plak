@@ -85,7 +85,11 @@ async fn add_live_job(sessions: &RunnerSessions, number: u32) {
     let id = sessions
         .start(
             JoinedProcessStartRequest::new(
-                JoinedProcessCommand::literal("/bin/cat", Vec::<String>::new()).unwrap(),
+                JoinedProcessCommand::literal(
+                    crate::service::test_program("cat"),
+                    Vec::<String>::new(),
+                )
+                .unwrap(),
                 ".",
                 Vec::new(),
                 true,

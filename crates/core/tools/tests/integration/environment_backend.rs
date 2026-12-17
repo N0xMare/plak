@@ -61,12 +61,16 @@ fn limits(
     )?)
 }
 
-fn unix_program(candidates: &'static [&'static str]) -> Result<&'static str, TestError> {
-    candidates
-        .iter()
-        .copied()
-        .find(|candidate| Path::new(candidate).is_file())
-        .ok_or_else(|| "required Unix test program is unavailable".into())
+/// A Unix test program found on `PATH`, as the host backend resolves a bare
+/// name, for requests that must name an absolute executable.
+fn unix_program(name: &str) -> Result<&'static str, TestError> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+        .and_then(|candidate| candidate.into_os_string().into_string().ok())
+        .map(String::leak)
+        .map(|program| &*program)
+        .ok_or_else(|| format!("{name} is not on PATH").into())
 }
 
 /// How long a wait for an eventual child-process event may take. The waits
@@ -450,7 +454,7 @@ async fn host_backend_preserves_constructor_and_is_truthful() -> Result<(), Test
 
     let process = environment
         .execute_literal_process(
-            literal_request("/bin/echo", [String::from("literal")])?,
+            literal_request("echo", [String::from("literal")])?,
             control(),
         )
         .await;
@@ -469,7 +473,7 @@ fn execution_environment_clones_share_one_joined_process_service() -> Result<(),
     let environment = host(workspace.path(), 39, limits(4096, 4096, 8192, 4096)?)?;
     let first = environment.joined_process_sessions()?;
     let second = environment.clone().joined_process_sessions()?;
-    let printf = unix_program(&["/usr/bin/printf", "/bin/printf"])?;
+    let printf = unix_program("printf")?;
     let id = first.start(
         joined_request(
             JoinedProcessCommand::literal(printf, [String::from("shared")])?,
@@ -501,7 +505,7 @@ async fn joined_process_shell_multicall_dispatch_preserves_enrolled_name() -> Re
 
     let workspace = tempfile::tempdir()?;
     let aliases = tempfile::tempdir()?;
-    let multicall = Path::new("/bin/bash").canonicalize()?;
+    let multicall = Path::new(unix_program("bash")?).canonicalize()?;
     let enrolled = aliases.path().join("sh");
     // Bash, like BusyBox, dispatches on the actual exec argv[0]: "sh" enables
     // POSIX mode. A shebang dispatcher would instead see the script path as $0
@@ -629,7 +633,7 @@ async fn joined_process_sessions_preserve_literal_and_explicit_shell_semantics()
         ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?),
     )?;
     let sessions = environment.joined_process_sessions()?;
-    let printf = unix_program(&["/usr/bin/printf", "/bin/printf"])?;
+    let printf = unix_program("printf")?;
     let literal = sessions.start(
         joined_request(
             JoinedProcessCommand::literal(printf, [String::from("$HOME;echo nope")])?,
@@ -642,7 +646,7 @@ async fn joined_process_sessions_preserve_literal_and_explicit_shell_semantics()
     assert_eq!(status, JoinedProcessStatus::Exited(Some(0)));
     sessions.terminate(literal)?;
 
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let profile = JoinedProcessShellProfile::new(shell, [String::from("-c")])?;
     let shell_session = sessions.start(
         joined_request(
@@ -669,7 +673,7 @@ async fn joined_process_sessions_write_poll_terminate_and_diagnose_stale_foreign
     let workspace = tempfile::tempdir()?;
     let environment = host(workspace.path(), 42, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
-    let cat = unix_program(&["/bin/cat", "/usr/bin/cat"])?;
+    let cat = unix_program("cat")?;
     let id = sessions.start(
         joined_request(JoinedProcessCommand::literal(cat, [])?, true)?,
         control(),
@@ -712,7 +716,7 @@ async fn a_finished_session_stays_live_until_it_is_retired() -> Result<(), TestE
     let workspace = tempfile::tempdir()?;
     let environment = host(workspace.path(), 52, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
-    let cat = unix_program(&["/bin/cat", "/usr/bin/cat"])?;
+    let cat = unix_program("cat")?;
     let id = sessions.start(
         joined_request(JoinedProcessCommand::literal(cat, [])?, true)?,
         control(),
@@ -758,7 +762,7 @@ async fn a_missing_or_file_parent_working_directory_is_refused_and_nothing_start
     fs::write(workspace.path().join("a-file"), b"contents")?;
     let environment = host(workspace.path(), 0x6d, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let start = |cwd: &str| -> Result<JoinedProcessStartRequest, TestError> {
         Ok(JoinedProcessStartRequest::new(
             JoinedProcessCommand::literal(
@@ -811,7 +815,7 @@ async fn joined_process_sessions_join_cancelled_group() -> Result<(), TestError>
     let pid_path = workspace.path().join("child.pid");
     let environment = host(workspace.path(), 44, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let command = format!("echo $$ > '{}'; sleep 30", pid_path.display());
     let id = sessions.start(
         joined_request(
@@ -860,7 +864,7 @@ async fn joined_process_pty_supports_initial_size_input_eof_and_contained_cwd()
         ExecutionEnvironmentConfig::new(limits(16_384, 16_384, 32_768, 4096)?),
     )?;
     let sessions = environment.joined_process_sessions()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let initial = sessions.start(
         terminal_request(
             JoinedProcessCommand::literal(shell, [String::from("-c"), String::from("stty size")])?,
@@ -947,7 +951,7 @@ async fn joined_process_pty_captures_output_written_immediately_before_leader_ex
         limits(131_072, 131_072, 262_144, 4096)?,
     )?;
     let sessions = environment.joined_process_sessions()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let chunk = "0123456789abcdef0123456789abcdef";
     let marker = "terminal-output-before-leader-exit";
     let script = format!(
@@ -980,7 +984,7 @@ async fn joined_process_pty_captures_output_written_immediately_before_leader_ex
 #[tokio::test]
 async fn joined_process_pty_terminate_and_drop_clean_descendants() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let environment = host(workspace.path(), 47, limits(4096, 4096, 8192, 4096)?)?;
     let first_pid_path = workspace.path().join("pty-child.pid");
     let sessions = environment.joined_process_sessions()?;
@@ -1032,7 +1036,7 @@ async fn joined_process_pty_terminate_and_drop_clean_descendants() -> Result<(),
 #[tokio::test]
 async fn joined_process_pty_cancellation_and_timeout_join_the_group() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let cancelled_pid_path = workspace.path().join("pty-cancelled.pid");
     let environment = host(workspace.path(), 49, limits(4096, 4096, 8192, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
@@ -1098,7 +1102,7 @@ async fn joined_process_sessions_keep_the_newest_output_window() -> Result<(), T
     let workspace = tempfile::tempdir()?;
     let environment = host(workspace.path(), 45, limits(4, 4, 8, 4096)?)?;
     let sessions = environment.joined_process_sessions()?;
-    let printf = unix_program(&["/usr/bin/printf", "/bin/printf"])?;
+    let printf = unix_program("printf")?;
     let id = sessions.start(
         joined_request(
             JoinedProcessCommand::literal(printf, [String::from("output-too-large")])?,
@@ -1769,9 +1773,9 @@ async fn workspace_mutation_rejects_duplicates_traversal_symlinks_and_limits()
 async fn host_process_uses_literal_argv_absolute_program_and_explicit_environment()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let printf = unix_program(&["/usr/bin/printf", "/bin/printf"])?;
-    let env_program = unix_program(&["/usr/bin/env", "/bin/env"])?;
-    let cat = unix_program(&["/usr/bin/cat", "/bin/cat"])?;
+    let printf = unix_program("printf")?;
+    let env_program = unix_program("env")?;
+    let cat = unix_program("cat")?;
     // The caps hold the full host PATH and the operator HOME.
     let environment = host(workspace.path(), 22, limits(65_536, 64, 65_600, 64)?)?;
     let literal_arguments = [
@@ -1863,7 +1867,7 @@ async fn host_process_exports_the_captured_home() -> Result<(), TestError> {
         return Ok(());
     };
     let workspace = tempfile::tempdir()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let environment = host(workspace.path(), 96, limits(65_536, 64, 65_600, 64)?)?;
     let home = environment
         .execute_literal_process(
@@ -1915,10 +1919,7 @@ async fn host_process_reaches_paths_outside_the_workspace() -> Result<(), TestEr
     let script = format!("cat '{0}' && printf written > '{0}.out'", marker.display());
     let outcome = environment
         .execute_literal_process(
-            literal_request(
-                unix_program(&["/bin/sh", "/usr/bin/sh"])?,
-                [String::from("-c"), script],
-            )?,
+            literal_request(unix_program("sh")?, [String::from("-c"), script])?,
             control(),
         )
         .await?;
@@ -1980,8 +1981,8 @@ fn file_tools_refuse_credentials_outside_the_workspace() -> Result<(), TestError
 #[tokio::test]
 async fn host_process_bounds_live_output_and_enforces_timeout() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let yes = unix_program(&["/usr/bin/yes", "/bin/yes"])?;
-    let sleep = unix_program(&["/usr/bin/sleep", "/bin/sleep"])?;
+    let yes = unix_program("yes")?;
+    let sleep = unix_program("sleep")?;
     let output_environment = host(
         workspace.path(),
         24,
@@ -2002,7 +2003,7 @@ async fn host_process_bounds_live_output_and_enforces_timeout() -> Result<(), Te
         Some(ExecutionBackendErrorKind::ResourceLimit)
     );
 
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let combined_environment = host(
         workspace.path(),
         27,
@@ -2057,7 +2058,7 @@ async fn host_process_bounds_live_output_and_enforces_timeout() -> Result<(), Te
 #[tokio::test]
 async fn host_cancel_and_future_drop_join_the_owned_process_group() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let environment = host(
         workspace.path(),
         26,
@@ -2139,7 +2140,7 @@ fn budget_at(unix_millis: u64) -> Result<plakous_model::Timestamp, TestError> {
 async fn host_budget_before_the_execution_limit_times_out_and_joins_the_group()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let execution_limit = Duration::from_secs(30);
     let environment = budget_environment(workspace.path(), execution_limit)?;
     let budget = plakous_model::now_unix_millis() + 2_000;
@@ -2183,7 +2184,7 @@ async fn host_budget_before_the_execution_limit_times_out_and_joins_the_group()
 #[tokio::test]
 async fn host_budget_already_elapsed_times_out_without_spawning() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let environment = budget_environment(workspace.path(), Duration::from_secs(30))?;
     let budget = plakous_model::now_unix_millis().saturating_sub(1_000);
     let error = environment
@@ -2207,8 +2208,8 @@ async fn host_budget_already_elapsed_times_out_without_spawning() -> Result<(), 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_future_drop_is_bounded_with_a_detached_continuous_writer() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
-    let setsid = unix_program(&["/usr/bin/setsid", "/bin/setsid"])?;
+    let shell = unix_program("sh")?;
+    let setsid = unix_program("setsid")?;
     let cleanup_duration = Duration::from_millis(100);
     let environment = ExecutionEnvironment::host(
         ExecutionEnvironmentScope::Run(run_id(28)?),
@@ -2401,7 +2402,7 @@ async fn host_process_path_prepends_required_workspace_prefix() -> Result<(), Te
     assert_eq!(result.exit_code(), Some(0));
     assert_eq!(result.stdout().as_ref(), b"FENCED");
     let sessions = environment.joined_process_sessions()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let modes = [
         JoinedProcessTerminalMode::Pipes,
         JoinedProcessTerminalMode::UnixPty,
@@ -2467,7 +2468,7 @@ async fn login_shell_process_restores_required_workspace_prefix() -> Result<(), 
         plakous_tools::HostProcessOptions::new(Some("process-bin".into()))?,
     )?;
     let sessions = environment.joined_process_sessions()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let shell = unix_program("sh")?;
     let modes = [
         JoinedProcessTerminalMode::Pipes,
         JoinedProcessTerminalMode::UnixPty,
@@ -2770,7 +2771,7 @@ async fn host_repository_discovery_ceiling_is_reconstructive_and_preserves_path(
         let result = environment
             .execute_literal_process(
                 LiteralProcessRequest::new(
-                    "/usr/bin/git",
+                    "git",
                     ["rev-parse".to_owned(), "--show-toplevel".to_owned()],
                     "sub",
                     [],
@@ -2795,7 +2796,7 @@ async fn host_repository_discovery_ceiling_is_reconstructive_and_preserves_path(
             ] {
                 let profile = JoinedProcessShellProfile::new("/bin/sh", [String::from("-c")])?;
                 let request = JoinedProcessStartRequest::new(
-                    JoinedProcessCommand::shell(profile, "/usr/bin/git rev-parse --show-toplevel")?,
+                    JoinedProcessCommand::shell(profile, "git rev-parse --show-toplevel")?,
                     "sub",
                     [],
                     false,

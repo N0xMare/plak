@@ -17,7 +17,7 @@ async fn retention_native_job_ack_keeps_running_and_consumes_terminal_once() {
             attempt_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
         });
     let request = JoinedProcessStartRequest::new(
-        JoinedProcessCommand::literal("/bin/cat", Vec::<String>::new()).unwrap(),
+        JoinedProcessCommand::literal(test_program("cat"), Vec::<String>::new()).unwrap(),
         ".",
         Vec::new(),
         true,

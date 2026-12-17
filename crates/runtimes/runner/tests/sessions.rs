@@ -379,14 +379,9 @@ async fn a_stale_owner_cannot_control_the_line_after_a_transfer() {
 
 /// Echoes a payload larger than the initial stream credit through `cat`.
 async fn echo(environment: &ExecutionEnvironment) -> Vec<u8> {
-    let request = ServiceProcessRequest::new(
-        "/bin/cat",
-        Vec::<String>::new(),
-        Vec::new(),
-        Vec::new(),
-        1024,
-    )
-    .unwrap();
+    let request =
+        ServiceProcessRequest::new("cat", Vec::<String>::new(), Vec::new(), Vec::new(), 1024)
+            .unwrap();
     let service = environment
         .spawn_service(request, OperationContext::new(CancellationToken::new()))
         .await
@@ -425,7 +420,7 @@ async fn a_service_streams_through_the_loopback_as_direct() {
     assert_eq!(echo(&environment).await, expected);
 
     let secret = ServiceProcessRequest::new(
-        "/bin/cat",
+        "cat",
         Vec::<String>::new(),
         Vec::new(),
         [(
