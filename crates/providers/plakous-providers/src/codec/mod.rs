@@ -21,9 +21,12 @@ pub use crate::dispatch::retry::ReplaySafety;
 use crate::registry::{Api, Compat};
 use crate::transport::SseMessage;
 
+#[cfg(feature = "chat-completions")]
+pub(crate) mod chat;
 #[cfg(feature = "messages")]
 pub(crate) mod messages;
 pub(crate) mod responses;
+pub(crate) mod side;
 
 /// One wire grammar.
 pub trait WireCodec: Send + Sync + 'static {
