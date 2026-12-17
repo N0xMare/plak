@@ -297,3 +297,46 @@ async fn a_connection_that_cannot_restore_full_refuses_further_work() -> TestRes
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn capacity_during_full_restore_parks_without_permanently_poisoning_the_actor() -> TestResult
+{
+    let directory = tempfile::tempdir()?;
+    let clock = Arc::new(StepClock(AtomicU64::new(100)));
+    let store = SqliteSessionStore::open_with_clock(
+        directory.path().join("runtime.sqlite3"),
+        clock.clone(),
+    )?;
+    let request = seed()?;
+    let genesis = request.initial().clone();
+    let created = store.create(request).await?;
+    store
+        .dispatch("arm_restore_capacity", |backend| {
+            backend.full_restore_fault = Some(SessionStoreError::StorageFull);
+            Ok(())
+        })
+        .await?;
+    clock.set(101);
+    assert_eq!(
+        store.renew(created.lease().clone()).await,
+        Err(SessionStoreError::StorageFull)
+    );
+    assert!(store.storage_unavailable());
+    let renewed = store.renew(created.lease().clone()).await?;
+    store
+        .dispatch("check_full_restored", |backend| {
+            let level: i64 = backend
+                .connection
+                .pragma_query_value(None, "synchronous", |row| row.get(0))
+                .map_err(map_sqlite)?;
+            assert_eq!(level, FULL);
+            Ok(())
+        })
+        .await?;
+    let receipt = store
+        .commit(successor(&renewed, created.branch(), &genesis)?)
+        .await?;
+    assert_eq!(receipt.previous(), created.branch());
+    assert!(!store.storage_unavailable());
+    Ok(())
+}

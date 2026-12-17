@@ -359,3 +359,65 @@ fn lost_ack_recovery_requires_exact_old_new_and_commit_identity() -> TestResult 
     ));
     Ok(())
 }
+
+#[test]
+fn provider_finalization_requires_exact_dispatch_rejection_proof() -> TestResult {
+    let prepared_call = Digest::sha256(
+        DigestDomain::ProviderOperation,
+        plakous_model::PROVIDER_OPERATION_SEMANTIC_REVISION,
+        &[b"prepared-call"],
+    )?;
+    let attempt_id = AttemptId::try_from(uuid::Uuid::from_u128(53))?;
+    let proof = plakous_model::ModelDispatchRejection::for_prepared_call(
+        plakous_model::ModelDispatchRejectionClass::Admission,
+        plakous_model::ModelDispatchRejectionPhase::Revalidation,
+        prepared_call,
+        attempt_id,
+    );
+    let terminal_state = |error: &AgentError, expected| -> Result<_, AgentError> {
+        let outcome = crate::runtime::operation_record::ProviderOutcome {
+            result: crate::runtime::operation_record::ProviderAttemptResult::Failure(
+                DurableAgentError::from_error(error)?,
+            ),
+            usage: None,
+            decision: crate::runtime::operation_record::RoundDecision::FailTurn(
+                crate::runtime::operation_record::FailTurnShape {
+                    failure: DurableAgentError::from_error(error)?,
+                    prompt_withheld: false,
+                    remedy: None,
+                },
+            ),
+            budgets: crate::runtime::operation_record::TurnBudgets::default(),
+            steering: Vec::new(),
+        };
+        crate::runtime::operation_record::provider_terminal_state(
+            Err(error),
+            &outcome,
+            true,
+            expected,
+        )
+    };
+    let exact = AgentError::from_model(
+        ModelError::new(ModelErrorKind::ResourceLimit, "admission rejected")
+            .with_dispatch_rejection(proof)?,
+    );
+    assert!(matches!(
+        terminal_state(&exact, Some((prepared_call, attempt_id)))?,
+        DurableOperationState::ProvenNotDispatched(_)
+    ));
+
+    let foreign_attempt = AttemptId::try_from(uuid::Uuid::from_u128(54))?;
+    assert!(matches!(
+        terminal_state(&exact, Some((prepared_call, foreign_attempt)))?,
+        DurableOperationState::OutcomeUnknown(_)
+    ));
+    let absent = AgentError::from_model(ModelError::new(
+        ModelErrorKind::ResourceLimit,
+        "unproven admission rejection",
+    ));
+    assert!(matches!(
+        terminal_state(&absent, Some((prepared_call, attempt_id)))?,
+        DurableOperationState::Completed(_)
+    ));
+    Ok(())
+}

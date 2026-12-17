@@ -35,6 +35,62 @@ fn removed_branch_transition_tags_are_unsupported() {
     }
 }
 
+#[test]
+fn missing_publication_base_or_root_leaves_sqlite_state_unchanged() -> TestResult {
+    use plakous_agent::internal::StoreIntegrityReason;
+    for reason in [
+        StoreIntegrityReason::MissingBase,
+        StoreIntegrityReason::MissingRoot,
+    ] {
+        let (base, next) = fixture::integrity_publication_pair()?;
+        let mut connection = Connection::open_in_memory()?;
+        connection.execute_batch(super::SCHEMA)?;
+        super::initialize_writer_epoch(&connection)?;
+        {
+            let transaction = connection.transaction()?;
+            super::insert_candidate(
+                &transaction,
+                &super::candidate(&base)?,
+                super::MemoryStoreLimits::default(),
+                plakous_agent::internal::StoreAdmission::Ordinary,
+            )?;
+            transaction.commit()?;
+        }
+        let before = super::read_stats(&connection)?;
+        let mut candidate = super::candidate(&next)?;
+        if reason == StoreIntegrityReason::MissingBase {
+            candidate.base = Some(candidate.reference.root());
+        } else {
+            candidate
+                .objects
+                .retain(|object| object.address() != candidate.reference.root());
+        }
+        {
+            let transaction = connection.transaction()?;
+            assert_eq!(
+                super::insert_candidate(
+                    &transaction,
+                    &candidate,
+                    super::MemoryStoreLimits::default(),
+                    plakous_agent::internal::StoreAdmission::Ordinary
+                )
+                .err(),
+                Some(SessionStoreError::Corrupt(reason)),
+            );
+            transaction.commit()?;
+        }
+        assert_eq!(super::read_stats(&connection)?, before);
+        assert_eq!(
+            super::checkpoint_row(&connection, base.checkpoint_id())?
+                .ok_or("base checkpoint")?
+                .reference,
+            super::bundle_ref(&base)
+        );
+        assert!(super::checkpoint_row(&connection, next.checkpoint_id())?.is_none());
+    }
+    Ok(())
+}
+
 /// Sealed references can outlive the decoder for their old payload.
 #[test]
 fn historical_address_decodes_without_a_payload_decoder() -> TestResult {

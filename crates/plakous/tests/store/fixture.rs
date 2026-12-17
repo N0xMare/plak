@@ -385,3 +385,23 @@ pub(crate) fn bundle(
 ) -> TestResult<CheckpointObjectBundle> {
     Ok(RuntimeCheckpointCodec::bundle(checkpoint, prior)?)
 }
+
+// Both backends use this same valid pair before damaging a private candidate.
+pub(crate) fn integrity_publication_pair()
+-> TestResult<(CheckpointObjectBundle, CheckpointObjectBundle)> {
+    let session = id(1)?;
+    let branch = id(2)?;
+    let base_id = id(3)?;
+    let base = checkpoint(
+        topology(session, branch, base_id, None, 0, None, 1)?,
+        1,
+        RuntimeDurability::Required,
+    )?;
+    let base = bundle(&base, None)?;
+    let next = checkpoint(
+        topology(session, branch, id(4)?, Some(base_id), 1, None, 1)?,
+        2,
+        RuntimeDurability::Required,
+    )?;
+    Ok((base.clone(), bundle(&next, Some(&base))?))
+}

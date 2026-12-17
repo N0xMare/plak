@@ -151,6 +151,48 @@ fn deletion_defers_objects_and_gc_steps_keep_exact_counters() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn reopen_resumes_a_pending_reclaim() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("runtime.sqlite3");
+    let request = seed(120_000)?;
+    let graph = request
+        .initial()
+        .supplied_objects()
+        .iter()
+        .map(|o| (o.address(), o.clone()))
+        .collect();
+    {
+        let mut b = backend(&path)?;
+        let created = create(&mut b, &request)?;
+        release(&mut b, created.lease())?;
+        let archived = archive(
+            &mut b,
+            ArchiveSession::new(created.session().session_id(), created.session().revision()),
+        )?;
+        delete(
+            &mut b,
+            DeleteSession::new(
+                archived.session().session_id(),
+                archived.session().revision(),
+            ),
+        )?;
+    }
+    let mut reopened = backend(&path)?;
+    assert!(
+        reopened.gc_pending,
+        "open did not schedule the queued reclaim"
+    );
+    oracle(&reopened, &graph, false)?;
+    while reopened.gc_pending {
+        assert!(reopened.background_step());
+    }
+    oracle(&reopened, &graph, true)?;
+    assert_eq!(read_stats(&reopened.connection)?.objects(), 0);
+    verify_database(&reopened.connection)?;
+    Ok(())
+}
+
 pub(super) struct Branch {
     pub(super) head: BranchHead,
     pub(super) lease: BranchLease,

@@ -213,3 +213,149 @@ async fn follow_up_admission_compacts_a_full_session_before_refusing() -> TestRe
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn provider_overflow_refreshes_expired_paid_fold_backoff() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let (builder, model) = placeholder_fixture(
+        workspace,
+        335_000,
+        40_000,
+        &[20_000, 60_000],
+        &[0, 1],
+        true,
+        LocalDurabilityDisposition::Ephemeral,
+    )?;
+    model.script_tool_rounds_around_compactions();
+    model
+        .fail_first_compaction_call
+        .store(true, Ordering::Release);
+    // Assistant continuations finish rounds without another tool fence, so
+    // only the provider overflow can re-arm paid folding.
+    *lock_mutex(&model.assistant_continuation_calls) = BTreeSet::from([3, 4]);
+    model.overflow_once_at_call.store(5, Ordering::Release);
+    let agent = builder.build()?;
+    let result = agent
+        .prompt("continue after a failed fold and later overflow")
+        .await?
+        .result()
+        .await?;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
+    assert_eq!(*lock_mutex(&model.paid_compaction_rounds), vec![2, 4]);
+    agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_turn_success_resets_backoff_but_preserves_the_failure_cap() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let mut bodies = vec![20_000];
+    bodies.extend([60_000; 20]);
+    bodies.push(2_000);
+    let (builder, model) = placeholder_fixture(
+        workspace,
+        337_000,
+        40_000,
+        &bodies,
+        &(0..bodies.len()).collect::<Vec<_>>(),
+        false,
+        LocalDurabilityDisposition::Ephemeral,
+    )?;
+    model.script_tool_rounds_around_compactions();
+    *lock_mutex(&model.fail_compaction_calls) = BTreeSet::from([1, 3, 4]);
+    let agent = builder.build()?;
+    let result = agent
+        .prompt("fail, commit, fail twice, then stop paying")
+        .await?
+        .result()
+        .await?;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
+    assert_eq!(result.tool_calls(), bodies.len());
+    assert_eq!(*lock_mutex(&model.paid_compaction_rounds), [2, 4, 5, 7]);
+    assert_eq!(model.paid_compaction_calls.load(Ordering::Acquire), 4);
+    let checkpoint = agent.checkpoint();
+    let failures = checkpoint
+        .manifest()
+        .ledger()
+        .operations()
+        .iter()
+        .filter(|record| {
+            let DurableOperationKind::Provider {
+                root: ModelOperationRoot::SessionWorkflow(workflow),
+                ..
+            } = record.kind()
+            else {
+                return false;
+            };
+            record.transitions().last().is_some_and(|transition| {
+                crate::runtime::compaction::record::compaction_checkpoint_id(*workflow, b"failed")
+                    .ok()
+                    == Some(transition.checkpoint_id())
+            })
+        })
+        .count();
+    assert_eq!(failures, 3);
+    agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_turn_failure_cap_starts_fresh_for_each_root_turn() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let mut bodies = vec![20_000];
+    bodies.extend([60_000; 20]);
+    bodies.push(2_000);
+    bodies.extend([60_000; 8]);
+    let mut rounds = (0..22).collect::<Vec<_>>();
+    rounds.extend(23..31);
+    let (builder, model) = placeholder_fixture(
+        workspace,
+        338_000,
+        40_000,
+        &bodies,
+        &rounds,
+        false,
+        LocalDurabilityDisposition::Ephemeral,
+    )?;
+    model.script_tool_rounds_around_compactions();
+    model.fail_compaction_call();
+    let agent = builder.build()?;
+    let first = agent.prompt("spend three failures").await?.result().await?;
+    assert!(
+        matches!(first.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        first.outcome()
+    );
+    assert_eq!(first.tool_calls(), 22);
+    assert_eq!(*lock_mutex(&model.paid_compaction_rounds), [2, 4, 8]);
+    let second = agent
+        .prompt("a fresh turn can pay again")
+        .await?
+        .result()
+        .await?;
+    assert!(
+        matches!(second.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        second.outcome()
+    );
+    assert_eq!(second.tool_calls(), 8);
+    // The prior root's exhausted cap does not carry over: the new turn, whose
+    // rounds continue from 22, pays three more folds under a fresh backoff.
+    assert_eq!(
+        *lock_mutex(&model.paid_compaction_rounds),
+        [2, 4, 8, 24, 26, 30]
+    );
+    agent.shutdown().await?;
+    Ok(())
+}

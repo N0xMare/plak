@@ -158,6 +158,8 @@ pub(super) struct ArtifactModel {
     /// Dispatches the compaction's own request, then fails it definitely.
     pub(super) fail_compaction_call: AtomicBool,
     pub(super) fail_first_compaction_call: AtomicBool,
+    /// One-based paid compaction calls to fail after dispatch.
+    pub(super) fail_compaction_calls: Mutex<BTreeSet<usize>>,
     pub(super) paid_compaction_rounds: Mutex<Vec<usize>>,
     /// Makes a provider-successful compaction result fail the net-shrink proof.
     pub(super) compaction_response_bytes: AtomicUsize,
@@ -252,6 +254,7 @@ impl ArtifactModel {
             paid_compaction_calls: AtomicUsize::new(0),
             fail_compaction_call: AtomicBool::new(false),
             fail_first_compaction_call: AtomicBool::new(false),
+            fail_compaction_calls: Mutex::new(BTreeSet::new()),
             paid_compaction_rounds: Mutex::new(Vec::new()),
             compaction_response_bytes: AtomicUsize::new(0),
             empty_refusal: false,
@@ -823,12 +826,15 @@ impl LanguageModel for ArtifactModel {
                     ))
                 });
             }
-            if paid_compaction_request {
-                self.paid_compaction_calls.fetch_add(1, Ordering::AcqRel);
+            let paid_call = if paid_compaction_request {
                 lock_mutex(&self.paid_compaction_rounds)
                     .push(self.ordinary_calls.load(Ordering::Acquire));
-            }
+                self.paid_compaction_calls.fetch_add(1, Ordering::AcqRel) + 1
+            } else {
+                0
+            };
             if failing_compaction
+                || lock_mutex(&self.fail_compaction_calls).contains(&paid_call)
                 || paid_compaction_request
                     && self
                         .fail_first_compaction_call

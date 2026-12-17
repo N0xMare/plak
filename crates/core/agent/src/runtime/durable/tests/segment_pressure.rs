@@ -404,3 +404,65 @@ async fn a_head_at_the_checkpoint_bound_compacts() -> TestResult {
 async fn a_head_at_the_checkpoint_bound_refuses_cleanly() -> TestResult {
     head_at_the_checkpoint_bound(MAX_RUNTIME_RECORDS, false).await
 }
+
+#[tokio::test]
+async fn segment_pressure_folds_at_the_tool_group_fence() -> TestResult {
+    let seeded = seeded(
+        "segment-pressure:tool-group",
+        SEGMENT_PRESSURE_SEGMENTS - 2,
+        true,
+        &[0],
+    )
+    .await?;
+    let result = seeded.agent.prompt("probe once").await?.result().await?;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
+    assert_eq!(result.model_rounds(), 2);
+    // Prompt then the tool group reached the threshold; the fold ran between
+    // the two ordinary rounds.
+    assert_eq!(*lock_mutex(&seeded.model.paid_compaction_rounds), vec![1]);
+    assert_eq!(compaction_workflow_count(result.checkpoint()), 1);
+    assert!(head_segments(result.checkpoint()) < 16);
+    seeded.agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn segment_refusal_stops_the_next_round_of_a_running_turn() -> TestResult {
+    let seeded = seeded(
+        "segment-refusal:mid-turn",
+        SEGMENT_REFUSAL_SEGMENTS - 1,
+        false,
+        &[0],
+    )
+    .await?;
+    let result = seeded.agent.prompt("probe once").await?.result().await?;
+    assert_segment_refusal(&result, false);
+    assert_eq!(seeded.model.calls.load(Ordering::Acquire), 1);
+    // Prompt, tool group and the failure note.
+    let ended = head_segments(result.checkpoint());
+    assert_eq!(ended, SEGMENT_REFUSAL_SEGMENTS + 2);
+    assert!(ended < MAX_RUNTIME_RECORDS);
+    let again = seeded.agent.prompt("refused").await?.result().await?;
+    assert_segment_refusal(&again, false);
+    assert_eq!(head_segments(again.checkpoint()), ended);
+    let source = seeded.agent.checkpoint();
+    assert_exportable(&source);
+    seeded.agent.shutdown().await?;
+    let (reopened, model) = reopen(
+        &seeded.sessions,
+        &seeded.workspace,
+        &source,
+        "open:segment-refusal:mid-turn",
+    )
+    .await?;
+    assert_exportable(&reopened.checkpoint());
+    assert_eq!(head_segments(&reopened.checkpoint()), ended);
+    assert_segment_refusal(&reopened.prompt("refused").await?.result().await?, false);
+    assert_eq!(model.calls.load(Ordering::Acquire), 0);
+    reopened.shutdown().await?;
+    Ok(())
+}

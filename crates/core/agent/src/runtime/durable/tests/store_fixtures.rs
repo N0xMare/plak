@@ -61,6 +61,8 @@ pub(super) struct TestCreateStore {
     pub(super) full_renewals: AtomicUsize,
     pub(super) full_next_acquire: AtomicBool,
     pub(super) full_after_tool_result: AtomicBool,
+    /// Refuses the next tool-exchange promotion as invalid, once.
+    pub(super) fail_tool_exchange_promotion: AtomicBool,
     pub(super) full_round_refused: Notify,
     pub(super) fail_quiescent_terminal: AtomicBool,
     pub(super) refused_terminal:
@@ -676,6 +678,22 @@ impl SessionStore for TestCreateStore {
             {
                 self.full_round_refused.notify_one();
                 return Err(SessionStoreError::StorageFull);
+            }
+            if checkpoint
+                .manifest()
+                .canonical()
+                .history()
+                .segments()
+                .iter()
+                .last()
+                .is_some_and(|segment| segment.kind() == HistorySegmentKind::ToolExchange)
+                && self
+                    .fail_tool_exchange_promotion
+                    .swap(false, Ordering::AcqRel)
+            {
+                return Err(SessionStoreError::Invalid(
+                    StoreInvalidReason::CheckpointCommitTopology,
+                ));
             }
             if self.fail_provider_preparation.load(Ordering::Acquire)
                 && checkpoint

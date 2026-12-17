@@ -1448,3 +1448,59 @@ async fn active_dependency_panic_without_terminal_commit_reports_error() -> Test
     let _ = agent.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn shutdown_publication_faults_retry_the_exact_committed_terminal_once() -> TestResult {
+    for fault in 1..=3 {
+        let directory = tempfile::tempdir()?;
+        let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+        let store: Arc<dyn SessionStore> = Arc::new(TestCreateStore::default());
+        let sessions = DurableSessionRuntime::current(
+            store,
+            RuntimeDurability::Required,
+            NonZeroU64::new(30).ok_or("nonzero lease")?,
+        )?;
+        let descriptor = durable_test_descriptor("test.route")?;
+        let model = Arc::new(
+            ArtifactModel::new(
+                descriptor.clone(),
+                artifact_authority(&descriptor, 1)?,
+                0,
+                9_830 + u128::from(fault),
+                false,
+            )
+            .with_joined_cancellation(Arc::new(AtomicBool::new(false))),
+        );
+        let agent = sessions
+            .create(
+                "create:active-publication-fault",
+                durable_artifact_test_builder(workspace, Arc::clone(&model)),
+            )
+            .await?;
+        let command_id = CommandId::new(format!("shutdown-publication-fault:{fault}"))?;
+        let turn = agent
+            .start(
+                command_id.clone(),
+                format!("hold for publication fault {fault}"),
+            )
+            .await?
+            .into_turn()
+            .ok_or("publication-fault root was not admitted")?;
+        let shared = Arc::clone(&turn.control.shared);
+        // A liveness bound only: generous, so load never trips it.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while model.calls.load(Ordering::Acquire) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        shared.inject_terminal_fault(fault);
+        let _ = agent.shutdown().await;
+        let result = turn.result().await?;
+        assert!(matches!(result.outcome(), TurnResultOutcome::Cancelled(_)));
+        assert_exact_terminal_result(&result, &command_id)?;
+        assert_eq!(shared.published_result_count(), 1);
+        assert!(shared.has_published_result() && shared.is_terminal());
+    }
+    Ok(())
+}

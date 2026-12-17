@@ -134,18 +134,6 @@ def runtime_epoch() -> None:
             lambda _: pins,
         ),
     )
-    replacements = dict(
-        re.findall(r"(?m)^RUNTIME_EPOCH_GOLDEN:([a-f0-9]{64}):([a-f0-9]{64})$", emit("golden"))
-    )
-    if len(replacements) != 8:
-        raise ValueError("expected eight runtime publication pins")
-    for name in ("publication_goldens.rs", "record_tests.rs"):
-        path = ROOT / "crates/core/agent/src/runtime/durable/tests" / name
-        source = path.read_text()
-        write_if_changed(
-            path,
-            re.sub(r"[a-f0-9]{64}", lambda match: replacements.get(match[0], match[0]), source),
-        )
 
 
 def main() -> None:

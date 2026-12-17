@@ -1534,3 +1534,92 @@ async fn stale_or_unowned_model_authority_fails_closed_and_is_redacted() -> Test
     assert_ne!(stale_error.message(), unavailable_error.message());
     Ok(())
 }
+
+#[tokio::test]
+async fn custom_model_artifact_candidate_rejects_without_promotion_or_continuation_reuse()
+-> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let descriptor = custom_artifact_test_descriptor("test.custom-route")?;
+    let authority = artifact_authority(&descriptor, 1)?;
+    let model = Arc::new(ArtifactModel::new(
+        descriptor.clone(),
+        authority.clone(),
+        1,
+        30_500,
+        false,
+    ));
+    let registry = ToolRegistryBuilder::default().freeze();
+    let runtime_model: Arc<dyn LanguageModel> = model.clone();
+    let configured = configured_test_model(
+        runtime_model,
+        descriptor,
+        authority,
+        &registry,
+        LocalDurabilityDisposition::Ephemeral,
+        ContextAdmissionRequirement::AnyBounded,
+    )?;
+    let agent = AgentBuilder::new(configured, registry, workspace)
+        .request_policy(AgentRequestPolicy::new(
+            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
+            ReasoningPolicy::Disabled,
+        ))
+        .identity_sources(
+            Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
+            Arc::new(SystemIdGenerator),
+        )
+        .build()?;
+
+    let rejected = agent
+        .prompt("reject custom artifact")
+        .await?
+        .result()
+        .await?;
+    let TurnResultOutcome::Failed(error) = rejected.outcome() else {
+        return Err("custom family artifact unexpectedly committed".into());
+    };
+    assert_eq!(error.kind(), AgentErrorKind::Model);
+    assert!(rejected.checkpoint().manifest().family_artifact().is_none());
+    assert_eq!(model.observed(), vec![None]);
+
+    let next = agent
+        .prompt("continue without rejected artifact")
+        .await?
+        .result()
+        .await?;
+    assert!(matches!(next.outcome(), TurnResultOutcome::Completed(_)));
+    assert!(next.checkpoint().manifest().family_artifact().is_none());
+    assert_eq!(model.prepares.load(Ordering::Acquire), 2);
+    assert_eq!(model.calls.load(Ordering::Acquire), 2);
+    assert_eq!(model.observed(), vec![None, None]);
+    agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn foreign_family_artifact_candidate_rejects_without_promotion() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let descriptor = durable_test_descriptor("test.route")?;
+    let model = Arc::new(ArtifactModel::new(
+        descriptor.clone(),
+        artifact_authority(&descriptor, 1)?,
+        1,
+        31_000,
+        true,
+    ));
+    let agent = artifact_test_builder(workspace, Arc::clone(&model)).build()?;
+    let result = agent.prompt("foreign coverage").await?.result().await?;
+    let TurnResultOutcome::Failed(error) = result.outcome() else {
+        return Err("foreign family artifact unexpectedly committed".into());
+    };
+    assert_eq!(error.kind(), AgentErrorKind::Model);
+    assert!(
+        error.message().contains("family artifact"),
+        "{}",
+        error.message()
+    );
+    assert!(result.checkpoint().manifest().family_artifact().is_none());
+    agent.shutdown().await?;
+    Ok(())
+}

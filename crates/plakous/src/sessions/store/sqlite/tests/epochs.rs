@@ -49,3 +49,87 @@ async fn a_stale_writer_cannot_mutate_after_epoch_activation() -> TestResult {
     assert_eq!(store.load_branch(selector()?, "reopen").await?, retained);
     Ok(())
 }
+
+#[tokio::test]
+async fn indexed_admission_refuses_future_and_fractional_object_codecs() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = seed(directory.path()).await?;
+    let connection = Connection::open(&path)?;
+    let future = RUNTIME_FORMAT_EPOCH + 1;
+    for (codec, expected) in [
+        (
+            rusqlite::types::Value::Integer(i64::from(future)),
+            SessionStoreError::UnsupportedRuntimeEpoch(future),
+        ),
+        (
+            rusqlite::types::Value::Real(f64::from(RUNTIME_FORMAT_EPOCH) + 0.5),
+            SessionStoreError::corrupt(),
+        ),
+    ] {
+        connection.execute(
+            "INSERT INTO runtime_objects(kind,codec,digest,byte_len) VALUES(20,?1,zeroblob(32),0)",
+            [codec],
+        )?;
+        connection.execute("UPDATE store_meta SET objects=objects+1", [])?;
+        assert_eq!(SqliteSessionStore::open(&path).err(), Some(expected));
+        connection.execute(
+            "DELETE FROM runtime_objects WHERE id=last_insert_rowid()",
+            [],
+        )?;
+        connection.execute("UPDATE store_meta SET objects=objects-1", [])?;
+    }
+    SqliteSessionStore::audit(path)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn bounded_admission_refuses_feed_framing_and_count_drift() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = seed(directory.path()).await?;
+    let connection = Connection::open(&path)?;
+    let original: Vec<u8> =
+        connection.query_row("SELECT record FROM session_feed LIMIT 1", [], |row| {
+            row.get(0)
+        })?;
+    for (bytes, refusal) in [
+        (
+            b"{\"version\":2,\"record\":null}".as_slice(),
+            SessionStoreError::UnsupportedFeedVersion(2),
+        ),
+        (b"not an envelope".as_slice(), SessionStoreError::corrupt()),
+    ] {
+        connection.execute("UPDATE session_feed SET record=?1", [bytes])?;
+        assert_eq!(SqliteSessionStore::open(&path).err(), Some(refusal));
+    }
+    connection.execute("UPDATE session_feed SET record=?1", [original])?;
+    let object: i64 =
+        connection.query_row("SELECT id FROM runtime_objects LIMIT 1", [], |row| {
+            row.get(0)
+        })?;
+    connection.execute(
+        "UPDATE runtime_objects SET byte_len=byte_len || 'x' WHERE id=?1",
+        [object],
+    )?;
+    assert_eq!(
+        SqliteSessionStore::open(&path).err(),
+        Some(SessionStoreError::corrupt())
+    );
+    connection.execute(
+        "UPDATE runtime_objects SET byte_len=CAST(byte_len AS INTEGER) WHERE id=?1",
+        [object],
+    )?;
+    connection.execute("UPDATE store_meta SET object_bytes=object_bytes+1", [])?;
+    assert_eq!(
+        SqliteSessionStore::open(&path).err(),
+        Some(SessionStoreError::corrupt())
+    );
+    connection.execute(
+        "UPDATE admission_counts SET object_bytes=object_bytes+1",
+        [],
+    )?;
+    assert_eq!(
+        SqliteSessionStore::audit(&path),
+        Err(SessionStoreError::corrupt())
+    );
+    Ok(())
+}

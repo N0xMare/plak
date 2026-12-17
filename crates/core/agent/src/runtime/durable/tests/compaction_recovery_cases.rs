@@ -390,3 +390,262 @@ async fn a_definite_provider_failure_fails_the_compaction_without_fencing_the_se
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn decode_compaction_operations_rejects_every_drift_before_recovery_call() -> TestResult {
+    #[derive(Clone, Copy, Debug)]
+    enum Mutation {
+        DuplicateCompaction,
+        DuplicateProvider,
+        WrongVersion,
+        WrongRoot,
+        WrongAttempt,
+        WrongRequest,
+    }
+
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(
+        store.clone(),
+        RuntimeDurability::Required,
+        NonZeroU64::new(30).ok_or("nonzero lease")?,
+    )?;
+    let (agent, source) = seeded_compaction_source(
+        &sessions,
+        Arc::clone(&workspace),
+        "create:compaction-decode-drift",
+        94_000,
+    )
+    .await?;
+    let operation_id = "compact:decode-drift";
+    let identity = DurableCompactionIdentity::new(operation_id, source)?;
+    let (builder, model) = recovery_compaction_fixture(
+        workspace,
+        plakous_test_support::ScriptedRecoveryState::new(),
+        CompactionFixtureOutcome::Summary,
+    )?;
+    store.halt_after_checkpoint(identity.completed_checkpoint);
+    let outcome = agent
+        .session_endpoint()
+        .compact_session(AgentCompactSessionRequest::new(
+            operation_id.to_owned(),
+            source.session_id,
+            source.branch_id,
+            source.checkpoint_id,
+            AgentCompactionReason::Manual,
+            builder,
+        ))
+        .await
+        .map_err(|_| "compaction decode fixture rejected exact source")?;
+    assert!(matches!(
+        outcome,
+        AgentCompactSessionOutcome::RecoveryRequired { checkpoint, .. }
+            if checkpoint == identity.completed_checkpoint
+    ));
+    let valid = store.load_checkpoint(identity.completed_checkpoint).await?;
+    let valid = valid.checkpoint();
+    let decoded = decode_paid_compaction_operations(valid, identity)?;
+    let base_records = valid
+        .manifest()
+        .ledger()
+        .operations()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    for mutation in [
+        Mutation::DuplicateCompaction,
+        Mutation::DuplicateProvider,
+        Mutation::WrongVersion,
+        Mutation::WrongRoot,
+        Mutation::WrongAttempt,
+        Mutation::WrongRequest,
+    ] {
+        let mut records = base_records.clone();
+        if let Mutation::DuplicateCompaction | Mutation::DuplicateProvider = mutation {
+            let target = if matches!(mutation, Mutation::DuplicateCompaction) {
+                decoded.compaction
+            } else {
+                decoded.provider
+            };
+            let record = records
+                .iter()
+                .find(|record| record.operation_id() == target.0)
+                .cloned()
+                .ok_or("duplicate mutation target disappeared")?;
+            let next_id = records
+                .iter()
+                .map(DurableOperationRecord::operation_id)
+                .max()
+                .ok_or("compaction ledger was empty")?
+                + 1;
+            records.push(DurableOperationRecord::new(
+                next_id,
+                record.kind().clone(),
+                record.request().clone(),
+                record.transitions().to_vec(),
+            )?);
+        } else {
+            let mut request = decoded.request.clone();
+            if matches!(mutation, Mutation::WrongVersion) {
+                request.version = 1;
+            } else {
+                let metadata = request.request.metadata();
+                let workflow_id = if matches!(mutation, Mutation::WrongRoot) {
+                    crate::SessionWorkflowId::new([7_u8; 32])?
+                } else {
+                    identity.workflow_id
+                };
+                let attempt_id = if matches!(mutation, Mutation::WrongAttempt) {
+                    AttemptId::try_from(uuid::Uuid::from_u128(94_001))?
+                } else {
+                    identity.attempt_id
+                };
+                let created_at = if matches!(mutation, Mutation::WrongRequest) {
+                    Timestamp::new(
+                        metadata.created_at().seconds() + 1,
+                        metadata.created_at().nanoseconds(),
+                    )?
+                } else {
+                    metadata.created_at()
+                };
+                request.request = ModelRequest::from_parts(
+                    request.request.stable_prefix().clone(),
+                    request.request.input().clone(),
+                    RequestMetadata::for_session_workflow(
+                        metadata.run_id(),
+                        workflow_id,
+                        attempt_id,
+                        created_at,
+                    ),
+                )?;
+            }
+            let index = records
+                .iter()
+                .position(|record| record.operation_id() == decoded.compaction.0)
+                .ok_or("compaction mutation target disappeared")?;
+            let record = &records[index];
+            records[index] = DurableOperationRecord::new(
+                record.operation_id(),
+                record.kind().clone(),
+                runtime_component(
+                    RuntimeComponentKind::Operation,
+                    serde_json::to_vec(&request)?,
+                )?,
+                record.transitions().to_vec(),
+            )?;
+        }
+        let poisoned = checkpoint_with_compaction_records(valid, identity, records)?;
+        assert!(
+            decode_paid_compaction_operations(&poisoned, identity).is_err(),
+            "decode accepted {mutation:?}",
+        );
+    }
+    assert_eq!(model.starts.load(Ordering::Acquire), 1);
+    agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn finalized_compaction_receipt_corruption_fails_closed() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(
+        store.clone(),
+        RuntimeDurability::Required,
+        NonZeroU64::new(30).ok_or("nonzero lease")?,
+    )?;
+    let (agent, source) = seeded_compaction_source(
+        &sessions,
+        Arc::clone(&workspace),
+        "create:compaction-corrupt-receipt",
+        95_000,
+    )
+    .await?;
+    let operation_id = "compact:corrupt-receipt";
+    let identity = DurableCompactionIdentity::new(operation_id, source)?;
+    let (builder, model) = recovery_compaction_fixture(
+        workspace,
+        plakous_test_support::ScriptedRecoveryState::new(),
+        CompactionFixtureOutcome::Summary,
+    )?;
+    let compacted = agent
+        .session_endpoint()
+        .compact_session(AgentCompactSessionRequest::new(
+            operation_id.to_owned(),
+            source.session_id,
+            source.branch_id,
+            source.checkpoint_id,
+            AgentCompactionReason::Manual,
+            builder,
+        ))
+        .await
+        .map_err(|_| "compaction receipt fixture rejected exact source")?;
+    assert!(matches!(
+        compacted,
+        AgentCompactSessionOutcome::Compacted { target, .. }
+            if target == identity.success_checkpoint
+    ));
+    let valid = lock_mutex(&store.state)
+        .commits
+        .get(&identity.success_checkpoint)
+        .cloned()
+        .ok_or("success commit receipt was not retained")?;
+    let operation = valid.operation();
+    let receipt = valid.receipt();
+    let wrong_operation = CommittedCheckpoint::from_store(
+        CommitOperation::from_store(
+            operation.lease().clone(),
+            operation.expected(),
+            operation.checkpoint(),
+            Digest::sha256(
+                DigestDomain::ProviderOperation,
+                4,
+                &[b"corrupt-compaction-commit-identity"],
+            )?,
+        ),
+        receipt,
+    );
+    let source_stored = store.load_checkpoint(source.checkpoint_id).await?;
+    let wrong_receipt = CommittedCheckpoint::from_store(
+        operation.clone(),
+        CommitReceipt::from_store(
+            receipt.checkpoint(),
+            BranchHead::from_store(
+                receipt.previous().session(),
+                receipt.previous().revision(),
+                source_stored.reference(),
+            ),
+            receipt.head(),
+            receipt.feed_seq(),
+        ),
+    );
+    let commits_before = store.commit_calls.load(Ordering::Acquire);
+    for (case, corrupted) in [
+        ("operation commit identity", wrong_operation),
+        ("receipt previous head", wrong_receipt),
+    ] {
+        lock_mutex(&store.state)
+            .commits
+            .insert(identity.success_checkpoint, corrupted);
+        assert!(
+            sessions
+                .compaction_receipt(operation_id, source)
+                .await
+                .is_err(),
+            "accepted corrupt {case} tuple"
+        );
+    }
+    assert_eq!(model.starts.load(Ordering::Acquire), 1);
+    assert_eq!(store.commit_calls.load(Ordering::Acquire), commits_before);
+    lock_mutex(&store.state)
+        .commits
+        .insert(identity.success_checkpoint, valid);
+    assert!(matches!(
+        sessions.compaction_receipt(operation_id, source).await?,
+        DurableCompactionReceipt::Compacted { .. }
+    ));
+    agent.shutdown().await?;
+    Ok(())
+}

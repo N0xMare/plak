@@ -529,3 +529,50 @@ async fn abandoned_read_waiters_release_all_admission_capacity() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn vacuum_backlog_is_scheduled_again_on_open() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("runtime.sqlite3");
+    let store = SqliteSessionStore::open(&path)?;
+    store
+        .dispatch("vacuum_backlog_is_scheduled_again_on_open", |b| {
+            b.connection
+                .execute_batch(
+                    "CREATE TABLE housekeeping_test(payload BLOB);
+             INSERT INTO housekeeping_test VALUES(zeroblob(8388608));
+             DROP TABLE housekeeping_test;",
+                )
+                .map_err(map_sqlite)
+        })
+        .await?;
+    store.shutdown().await?;
+    drop(store);
+    let clock: Arc<dyn LeaseClock> = Arc::new(SystemLeaseClock::new()?);
+    let progress = StartupProgress(Mutex::new(StartupStage::Connection));
+    let mut backend = Backend::open(
+        Some(&path),
+        Arc::clone(&clock),
+        clock.now()?.domain(),
+        SqliteStoreOptions::default(),
+        &progress,
+    )?;
+    assert!(backend.vacuum_pending && backend.wal_pending);
+    let pages = u64::try_from(backend.connection.pragma_query_value(
+        None,
+        "freelist_count",
+        |r| r.get::<_, i64>(0),
+    )?)?;
+    let steps = pages.div_ceil(u64::from(BACKGROUND_VACUUM_PAGES)) * 2 + 2;
+    for _ in 0..steps {
+        backend.background_step();
+    }
+    assert!(!backend.vacuum_pending && !backend.wal_pending);
+    assert_eq!(
+        backend
+            .connection
+            .pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}

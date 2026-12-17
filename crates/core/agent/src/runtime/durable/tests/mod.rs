@@ -38,6 +38,8 @@ mod driver_live_paths;
 mod driver_reliability;
 #[path = "../feed_fact_tests.rs"]
 mod feed_fact_tests;
+#[path = "../finalization_artifact_tests.rs"]
+mod finalization_artifact_tests;
 #[path = "../idle_retention_tests.rs"]
 mod idle_retention;
 mod jobs;
@@ -49,6 +51,7 @@ mod ledger_retirement;
 mod long_turn_compaction;
 mod native_anchor_tests;
 mod native_prefix_compaction;
+mod native_successor;
 mod observation_budget;
 mod observation_masking;
 mod placement_hold;
@@ -69,12 +72,15 @@ mod terminal_enrichment;
 mod workflow_closure_tests;
 
 mod capacity_fence;
+mod capacity_replacement;
 mod checkpoint_fixtures;
 mod compaction_admission;
+mod compaction_fallback;
 mod compaction_instruction;
 mod compaction_recovery_cases;
 mod continuation_refusal;
 mod continuation_reopen;
+mod credential_wait;
 mod descriptor_fixtures;
 mod dispatch_parking;
 mod fence_compaction;
@@ -94,6 +100,8 @@ mod session_update;
 mod store_fixtures;
 mod telemetry;
 mod terminal_publication;
+mod turn_fence_workflow;
+mod working_prune;
 
 use crate::lease::{LeaseDomain, LeaseInstant};
 use crate::manifest::RuntimeCompactionStrategy;

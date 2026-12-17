@@ -1,5 +1,8 @@
 //! Review pins for the root-only and uncommitted ordinary-effect cuts.
 
+#[path = "turn_recovery/provider_attempt_tests.rs"]
+mod provider_attempt_tests;
+
 use super::*;
 use crate::runtime::checkpoint::identity::{CheckpointCommitFacts, checkpoint_commit_identity};
 use crate::{RuntimeCanonicalState, RuntimeManifest};
