@@ -227,7 +227,7 @@ impl ServerConfig {
 
 fn render(config: &ServerConfig) -> String {
     let mut body =
-        String::from("# plakd gateway serve. Do not put provider secrets in this file.\n");
+        String::from("# plak-gateway serve. Do not put provider secrets in this file.\n");
     body.push_str(&format!("socket = \"{}\"\n", config.socket.display()));
     if let Some(addr) = config.listen_tcp {
         body.push_str(&format!("listen_tcp = \"{addr}\"\n"));

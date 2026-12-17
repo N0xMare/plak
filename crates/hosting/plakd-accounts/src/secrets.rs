@@ -99,19 +99,18 @@ pub struct KeyStatus {
     pub shadowed_file_fingerprint: Option<String>,
 }
 
-/// Missing-key diagnostic names the provider, `plakd key set`, and its environment variable.
+/// Missing-key diagnostic names the provider, `plak-gateway key set`, and its environment variable.
 #[must_use]
 pub fn missing_api_key_message(account: &str) -> String {
-    // The Amp token is held only by the credential gateway.
-    let (name, key_account, command) = match account {
-        "openai" => ("OpenAI", "openai", "plakd"),
-        "xai-api" => ("xAI", "xai-api", "plakd"),
-        "anthropic" => ("Anthropic", "anthropic", "plakd"),
-        "openrouter" => ("OpenRouter", "openrouter", "plakd"),
-        "amp" => ("Amp", "amp", "plak-gateway"),
-        other => (other, other, "plakd"),
+    let (name, key_account) = match account {
+        "openai" => ("OpenAI", "openai"),
+        "xai-api" => ("xAI", "xai-api"),
+        "anthropic" => ("Anthropic", "anthropic"),
+        "openrouter" => ("OpenRouter", "openrouter"),
+        "amp" => ("Amp", "amp"),
+        other => (other, other),
     };
-    let fix = format!("{name} API key is not set; run `{command} key set {key_account}`");
+    let fix = format!("{name} API key is not set; run `plak-gateway key set {key_account}`");
     match env_var_for_account(account) {
         Some(env) => format!("{fix} or set {env} in the gateway service's environment"),
         None => fix,
@@ -122,7 +121,7 @@ pub fn missing_api_key_message(account: &str) -> String {
 pub fn resolve_api_key(paths: &dyn SecretHome, account: &str) -> Result<Option<String>, String> {
     if !is_api_key_account(account) {
         return Err(format!(
-            "account `{account}` is not an API-key account; use plakd login for OAuth accounts"
+            "account `{account}` is not an API-key account; use `plak-gateway login` for OAuth accounts"
         ));
     }
     if let Some((shelf, name)) = named_shelf(account)? {
@@ -167,7 +166,7 @@ pub fn set_api_key(
 ) -> Result<(), ApiKeyWriteError> {
     if !is_api_key_account(account) {
         return Err(format!(
-            "account `{account}` is not an API-key account; use plakd login for OAuth accounts"
+            "account `{account}` is not an API-key account; use `plak-gateway login` for OAuth accounts"
         )
         .into());
     }

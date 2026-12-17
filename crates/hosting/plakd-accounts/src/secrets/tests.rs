@@ -8,8 +8,30 @@ use tempfile::tempdir;
 #[test]
 fn missing_key_remedy_names_the_gateway_environment() {
     let remedy = missing_api_key_message("openai");
-    assert!(remedy.contains("plakd key set openai"));
+    assert!(remedy.contains("plak-gateway key set openai"));
     assert!(remedy.contains("set OPENAI_API_KEY in the gateway service's environment"));
+}
+
+#[test]
+fn every_account_remedy_names_the_gateway_command() {
+    let directory = tempdir().unwrap();
+    let paths = AccountHome::new(directory.path().join("home"));
+    let remedies = [
+        missing_api_key_message("anthropic"),
+        missing_api_key_message("openrouter/work"),
+        resolve_api_key(&paths, "codex").unwrap_err(),
+        set_api_key(&paths, "codex", zeroize::Zeroizing::new("key".into()))
+            .unwrap_err()
+            .to_string(),
+        AccountAdmissionError::AccountSignedIn {
+            account: "codex".into(),
+        }
+        .to_string(),
+    ];
+    for remedy in remedies {
+        assert!(remedy.contains("`plak-gateway "), "{remedy}");
+        assert!(!remedy.contains("plakd"), "{remedy}");
+    }
 }
 
 #[test]

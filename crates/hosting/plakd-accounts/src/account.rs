@@ -298,7 +298,7 @@ impl fmt::Display for AccountAdmissionError {
             ),
             Self::AccountSignedIn { account } => write!(
                 formatter,
-                "account_signed_in: `{account}`; log out first with `plakd logout {account}`"
+                "account_signed_in: `{account}`; log out first with `plak-gateway logout {account}`"
             ),
             Self::DefaultAccountNotRemovable { account } => write!(
                 formatter,

@@ -43,7 +43,7 @@ impl Gateway {
         let lock_path = holder::lock_path(&config.state_root);
         let lock = HolderLock::acquire_service(&lock_path).map_err(|error| {
             if holder::is_busy(&error) {
-                "the credential store already has a gateway; stop it before plakd gateway serve"
+                "the credential store already has a gateway; stop it before `plak-gateway serve`"
                     .to_owned()
             } else {
                 error.to_string()

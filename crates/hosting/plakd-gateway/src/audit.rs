@@ -80,7 +80,7 @@ impl Audit {
                 .failures
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 + 1;
-            eprintln!("plakd gateway: audit append failed ({count} so far): {error}");
+            eprintln!("plak-gateway: audit append failed ({count} so far): {error}");
             self.publish(count);
         }
     }
