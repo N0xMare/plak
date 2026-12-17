@@ -189,3 +189,53 @@ async fn committed_call_batch_authenticates_one_exact_head_for_many_ids() -> Tes
     session.release().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_feed_read_at_the_attached_head_reads_no_store_and_matches_one_that_does() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let store = Probe::new(memory_store()?, Cut::Observe);
+    let sessions = AgentSessions::new(SessionBackend::from_store(
+        store.clone(),
+        RuntimeDurability::Disabled,
+    ))?;
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("create:attached-head")?,
+            completing_runtime_binding_for(workspace, descriptor()?, b"account-alpha")?,
+        ))
+        .await?;
+    session.agent().prompt("one turn").await?.result().await?;
+    let head = session.locator();
+    let request = read_all(&sessions, head.session_id())
+        .await?
+        .iter()
+        .filter(|record| checkpoint_of(record).ok() == Some(head.checkpoint_id()))
+        .flat_map(|record| record.facts().iter())
+        .find_map(|fact| match fact {
+            FeedFact::HistoryAppended {
+                first_ordinal,
+                count,
+                first_entry,
+                last_entry,
+                ..
+            } => Some(FeedItemsRequest {
+                session: head.session_id(),
+                branch: head.branch_id(),
+                checkpoint: head.checkpoint_id(),
+                first_ordinal: *first_ordinal,
+                count: *count,
+                first_entry: Some(*first_entry),
+                last_entry: Some(*last_entry),
+            }),
+            _ => None,
+        })
+        .ok_or("the head appended history")?;
+    store.reset();
+    let attached = sessions.feed_items(request).await?;
+    assert_eq!(store.opens.load(Ordering::SeqCst), 0);
+    session.release().await?;
+    assert_eq!(sessions.feed_items(request).await?, attached);
+    assert_eq!(store.opens.load(Ordering::SeqCst), 1);
+    Ok(())
+}

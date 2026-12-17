@@ -25,7 +25,7 @@ use plakous_model::{
 use super::transcript::SessionTranscriptItem;
 use super::{
     AgentSessions, AgentSessionsError, AgentSessionsErrorKind, DriverState, RowStore,
-    SessionLocator, runtime_error, store_error, transcript,
+    SessionBranchKey, SessionLocator, runtime_error, store_error, transcript,
 };
 use notify::FeedChanges;
 pub(super) use notify::{FeedNotifier, NotifyingStore};
@@ -663,6 +663,13 @@ impl AgentSessions {
         &self,
         locator: SessionLocator,
     ) -> Result<Option<Arc<DriverState>>, AgentSessionsError> {
+        // The attached driver's head is already verified and committed.
+        let branch = SessionBranchKey::new(locator.session_id, locator.branch_id);
+        if let Some(state) = self.drivers.checkpoint(branch)
+            && state.id() == locator.checkpoint_id
+        {
+            return Ok(Some(state));
+        }
         let rows = self
             .store
             .open(locator.session_id)
