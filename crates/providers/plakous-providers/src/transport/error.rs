@@ -287,6 +287,15 @@ impl Failure {
         Self::new(phase, transmission, kind)
     }
 
+    #[cfg(test)]
+    pub(crate) const fn for_test(
+        phase: Phase,
+        transmission: TransmissionFact,
+        kind: ErrorKind,
+    ) -> Self {
+        Self::new(phase, transmission, kind)
+    }
+
     pub(in crate::transport) const fn new(
         phase: Phase,
         transmission: TransmissionFact,

@@ -295,3 +295,65 @@ impl RetryBudget {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plakous_model::ModelDispatchRetry;
+
+    #[test]
+    fn request_incomplete_is_proven_unsent_and_may_have_transmitted_never_is() {
+        for phase in [Phase::Resolution, Phase::Connect, Phase::Tls] {
+            let failure = Failure::for_test(phase, TransmissionFact::NotStarted, ErrorKind::Io);
+            let rejection = TransportRejection::from_failure(failure);
+            assert_eq!(rejection, Some(TransportRejection::Unreachable));
+            let Some(retry) = RetryFailure::transport(failure, rejection) else {
+                panic!("transport failure should be retryable");
+            };
+            assert_eq!(retry.dispatch_retry(), ModelDispatchRetry::ProvenUnsent);
+        }
+
+        let write_not_started = Failure::for_test(
+            Phase::RequestWrite,
+            TransmissionFact::NotStarted,
+            ErrorKind::Io,
+        );
+        assert_eq!(TransportRejection::from_failure(write_not_started), None);
+        let Some(write_retry) = RetryFailure::transport(write_not_started, None) else {
+            panic!("write failure should be retryable");
+        };
+        assert_eq!(
+            write_retry.dispatch_retry(),
+            ModelDispatchRetry::PolicyReplay
+        );
+
+        let incomplete = Failure::for_test(
+            Phase::RequestWrite,
+            TransmissionFact::RequestIncomplete,
+            ErrorKind::Io,
+        );
+        let rejection = TransportRejection::from_failure(incomplete);
+        assert_eq!(rejection, Some(TransportRejection::Incomplete));
+        let Some(incomplete_retry) = RetryFailure::transport(incomplete, rejection) else {
+            panic!("incomplete request failure should be retryable");
+        };
+        assert_eq!(
+            incomplete_retry.dispatch_retry(),
+            ModelDispatchRetry::ProvenUnsent
+        );
+
+        let ambiguous = Failure::for_test(
+            Phase::ResponseHead,
+            TransmissionFact::MayHaveTransmitted,
+            ErrorKind::Io,
+        );
+        assert_eq!(TransportRejection::from_failure(ambiguous), None);
+        let Some(ambiguous_retry) = RetryFailure::transport(ambiguous, None) else {
+            panic!("ambiguous response failure should be retryable");
+        };
+        assert_eq!(
+            ambiguous_retry.dispatch_retry(),
+            ModelDispatchRetry::PolicyReplay
+        );
+    }
+}

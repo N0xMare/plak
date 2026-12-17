@@ -1825,3 +1825,141 @@ fn static_key_source(key: &str) -> Result<Arc<AnthropicKeySource>, Box<dyn Error
         (),
     )))
 }
+
+struct RotatingWorkflowKey {
+    key: std::sync::Mutex<&'static str>,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::auth::api_key::ApiKeySource<crate::anthropic::AnthropicApiKeyRequest>
+    for RotatingWorkflowKey
+{
+    fn authority(&self) -> &() {
+        &()
+    }
+
+    fn generation_grant(
+        &self,
+        _: &dyn crate::auth::api_key::ApiKeyRequest,
+    ) -> Result<crate::auth::api_key::ApiKeyGenerationGrant, crate::auth::api_key::ApiKeyError>
+    {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        key_grant(*self.key.lock().unwrap())
+    }
+
+    fn api_key(
+        &self,
+        _: &crate::anthropic::AnthropicApiKeyRequest,
+        expected: &crate::auth::api_key::ApiKeyGenerationGrant,
+    ) -> Result<crate::anthropic::ApiKey, crate::auth::api_key::ApiKeyError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let key = crate::anthropic::ApiKey::new(*self.key.lock().unwrap())?;
+        if key.generation_grant(
+            crate::auth::api_key::CredentialProviderTag::AnthropicPlatform,
+            (),
+        ) != *expected
+        {
+            return Err(crate::auth::api_key::ApiKeyError::BindingMismatch);
+        }
+        Ok(key)
+    }
+}
+
+#[tokio::test]
+async fn production_api_workflow_retry_revalidates_the_sealed_key() -> TestResult {
+    let body =
+        r#"{"type":"error","error":{"type":"rate_limit_error","message":"fixture refusal"}}"#;
+    let refusal = format!(
+        "HTTP/1.1 429 Too Many Requests\r\nretry-after: 0\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes();
+
+    for rotate in [false, true] {
+        let replies = if rotate {
+            vec![Some(refusal.clone())]
+        } else {
+            vec![Some(refusal.clone()), Some(response(SUCCESS_SSE))]
+        };
+        let (client, origin, peer) = tls_exchange(replies, false).await?;
+        let source = Arc::new(RotatingWorkflowKey {
+            key: std::sync::Mutex::new("offline-workflow-key"),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let binding = configured(
+            client,
+            origin,
+            source.clone(),
+            crate::anthropic::CLAUDE_SONNET_5_MODEL_ID,
+            ReasoningEffort::Low,
+        )?;
+        let now = SystemClock.now();
+        let attempt = AttemptId::try_from(uuid::Uuid::from_u128(94))?;
+        let request = ModelRequest::builder(
+            binding.configuration().selected().identity(),
+            binding.configuration().effective().identity(),
+            ConversationView::from_items(vec![ConversationItem::new(
+                EntryId::try_from(uuid::Uuid::from_u128(91))?,
+                Actor::User,
+                vec![ContentBlock::Text(TextBlock::new("fixture", None)?)],
+                Provenance::UserInput,
+            )?])?,
+            RequestMetadata::for_turn(
+                RunId::try_from(uuid::Uuid::from_u128(92))?,
+                TurnId::try_from(uuid::Uuid::from_u128(93))?,
+                attempt,
+                now,
+            ),
+        )
+        .reasoning(ReasoningPolicy::Enabled {
+            effort: Some(ReasoningEffort::Low),
+            requirement: CapabilityRequirement::Required,
+        })
+        .limits(GenerationLimits::new(NonZeroU32::new(64), vec![])?)
+        .build()?;
+        let plan = binding
+            .registered()
+            .descriptor()
+            .validate_request(request, ValidationMode::Strict)?;
+        let prepared = binding.model().prepare_call(
+            plan,
+            ModelPreparationContext::new(binding.initial_authority().clone(), now),
+        )?;
+        let mut stream = prepared
+            .start(ModelCallContext::new(
+                attempt,
+                CancellationToken::new(),
+                None,
+            ))
+            .await?;
+        let mut retry_reads = None;
+        let mut completed = false;
+        let mut failed = false;
+        while let Some(event) = timeout(Duration::from_secs(10), stream.next()).await? {
+            match event {
+                Ok(ModelEvent::Retry(_)) => {
+                    retry_reads = Some(source.reads.load(std::sync::atomic::Ordering::SeqCst));
+                    if rotate {
+                        *source.key.lock().unwrap() = "offline-rotated-key";
+                    }
+                }
+                Ok(ModelEvent::ResponseCompleted(_)) => completed = true,
+                Err(_) => failed = true,
+                _ => {}
+            }
+        }
+        assert!(
+            source.reads.load(std::sync::atomic::Ordering::SeqCst)
+                > retry_reads.ok_or("retry marker")?,
+            "retry must revalidate sealed credentials before dispatch"
+        );
+        assert_eq!(completed, !rotate);
+        assert_eq!(failed, rotate);
+        let expected_requests = if rotate { 1 } else { 2 };
+        assert_eq!(
+            timeout(Duration::from_secs(30), peer).await???.len(),
+            expected_requests
+        );
+    }
+    Ok(())
+}

@@ -1899,6 +1899,46 @@ fn one_retry_dispatch_authorization_consumes_one_permit() {
 }
 
 #[test]
+fn only_not_started_refunds_the_inference_permit_never_request_incomplete() {
+    use crate::transport::{ErrorKind, Failure, Phase, TransmissionFact};
+
+    let gate = inference_gate(1);
+    let permit = gate.acquire_inference(32).expect("reserve permit");
+    let authorize = permit_authorization(permit);
+    (authorize.authorize)().expect("authorize send");
+    (authorize.transport_failed)(Failure::for_test(
+        Phase::Connect,
+        TransmissionFact::NotStarted,
+        ErrorKind::Io,
+    ));
+    let after_refund = gate
+        .snapshot()
+        .unwrap()
+        .class(SubscriptionRequestClass::Inference);
+    assert_eq!(after_refund.dispatched(), 0, "NotStarted refunds permit");
+
+    for (phase, fact) in [
+        (Phase::RequestWrite, TransmissionFact::RequestIncomplete),
+        (Phase::ResponseHead, TransmissionFact::MayHaveTransmitted),
+    ] {
+        let gate = inference_gate(1);
+        let permit = gate.acquire_inference(32).expect("reserve permit");
+        let authorize = permit_authorization(permit);
+        (authorize.authorize)().expect("authorize send");
+        (authorize.transport_failed)(Failure::for_test(phase, fact, ErrorKind::Io));
+        let state = gate
+            .snapshot()
+            .unwrap()
+            .class(SubscriptionRequestClass::Inference);
+        assert_eq!(
+            state.dispatched(),
+            1,
+            "{fact:?} must never refund an inference permit"
+        );
+    }
+}
+
+#[test]
 fn refresh_transport_preserves_typed_cause_and_failure_prose() {
     let error = map_credential_error(ClaudeNativeAuthError::Transport(Some(
         plakous_model::ModelNetworkFailure {

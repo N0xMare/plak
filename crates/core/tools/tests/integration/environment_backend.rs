@@ -350,6 +350,43 @@ async fn each_workspace_path_refusal_names_its_own_cause() -> Result<(), TestErr
         );
         assert!(socket.message().as_str().contains("socket"));
         assert!(socket.proven_no_effect());
+
+        let mutation_error = environment
+            .mutate_workspace(
+                WorkspaceMutationTransaction::new([WorkspaceMutation::new(
+                    "socket",
+                    WorkspaceExpectedFileState::Any,
+                    WorkspaceReplacement::content(b"nope".to_vec()),
+                )?])?,
+                control(),
+            )
+            .await
+            .err()
+            .ok_or_else(|| TestError::from("mutation admitted a unix socket"))?;
+        assert_eq!(
+            mutation_error.kind(),
+            ExecutionBackendErrorKind::WorkspacePolicy
+        );
+        assert!(mutation_error.proven_no_effect());
+
+        let query_error = environment
+            .query_repository(
+                RepositoryQuery::new(
+                    "socket",
+                    b"needle".to_vec(),
+                    RepositoryMatchCase::Sensitive,
+                    RepositoryQueryLimits::new(1, 2, 8, 8, 1, 8, 8)?,
+                )?,
+                control(),
+            )
+            .await
+            .err()
+            .ok_or_else(|| TestError::from("repository query admitted a unix socket root"))?;
+        assert_eq!(
+            query_error.kind(),
+            ExecutionBackendErrorKind::WorkspacePolicy
+        );
+        assert!(query_error.proven_no_effect());
     }
 
     // A path that names its way out never reaches the backend: the request
