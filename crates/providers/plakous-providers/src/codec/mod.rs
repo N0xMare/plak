@@ -62,6 +62,33 @@ pub trait WireCodec: Send + Sync + 'static {
         Ok((self.lower(plan, cx)?, None))
     }
 
+    /// Lowers `plan`, builds the call-bound decoder factory, and returns the
+    /// non-secret serialized decoder state recorded in a v3 relay journal for
+    /// restart recovery.
+    ///
+    /// # Errors
+    /// Refuses a plan the route cannot carry, before any provider work.
+    fn lower_for_dispatch(
+        &self,
+        plan: &ValidatedRequestPlan,
+        cx: &LowerCx<'_>,
+    ) -> Result<(Lowered, Option<DecoderFactory>, Option<String>), LowerError> {
+        let (lowered, factory) = self.lower_with_decoder(plan, cx)?;
+        Ok((lowered, factory, None))
+    }
+
+    /// Rebuilds a stream decoder from the serialized state returned by
+    /// [`Self::lower_for_dispatch`], without the original request plan.
+    fn recover_decoder(
+        &self,
+        _state: &str,
+        _cx: &DecodeCx<'_>,
+        _descriptor: &ResolvedModelDescriptor,
+        _request_id: Option<ModelProviderRequestId>,
+    ) -> Option<Box<dyn StreamDecoder>> {
+        None
+    }
+
     /// A fresh decoder for one physical attempt's response stream.
     fn decoder(&self, cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder>;
 

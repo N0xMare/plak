@@ -254,7 +254,7 @@ impl Fixture {
 
     fn lower(&self, codec: &Responses) -> Result<Lowered, LowerError> {
         codec.lower(
-            &codec.plan,
+            codec.plan.as_ref().unwrap(),
             &LowerCx {
                 compat: &Compat::Responses(self.flags),
                 descriptor: &self.descriptor,
@@ -452,7 +452,7 @@ fn stream_parity(directory: &str, stem: &str) {
             let line = lines.next().unwrap();
             assert_eq!(
                 actual,
-                expected(serde_json::from_str(line).unwrap(), codec.plan.digest()),
+                expected(serde_json::from_str(line).unwrap(), codec.binding.plan),
                 "{stem}"
             );
         }
@@ -462,7 +462,7 @@ fn stream_parity(directory: &str, stem: &str) {
                     serde_json::from_str(&golden::event(&mut canon, &response).unwrap()).unwrap();
                 assert_eq!(
                     actual,
-                    expected(serde_json::from_str(terminal).unwrap(), codec.plan.digest())
+                    expected(serde_json::from_str(terminal).unwrap(), codec.binding.plan)
                 );
                 assert!(lines.next().is_none());
             }
@@ -781,7 +781,8 @@ fn codex_registered_headers_bind_the_session_and_compaction_metadata_in_order() 
     let spec = route(fixture.descriptor.route().as_str()).unwrap();
     let plan = fixture
         .codec(fixture.request(Plan::ALL[0], Plan::ALL[0].history().unwrap()))
-        .plan;
+        .plan
+        .unwrap();
     let hook = |body| {
         let mut headers = HeaderList::new();
         (spec.hooks.headers)(

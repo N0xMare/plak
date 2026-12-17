@@ -75,8 +75,18 @@ impl WireCodec for ChatCodec {
         plan: &ValidatedRequestPlan,
         cx: &LowerCx<'_>,
     ) -> Result<(Lowered, Option<super::DecoderFactory>), LowerError> {
+        let (lowered, factory, _) = self.lower_for_dispatch(plan, cx)?;
+        Ok((lowered, factory))
+    }
+
+    fn lower_for_dispatch(
+        &self,
+        plan: &ValidatedRequestPlan,
+        cx: &LowerCx<'_>,
+    ) -> Result<(Lowered, Option<super::DecoderFactory>, Option<String>), LowerError> {
         let lowered = lower::lower(plan, cx)?;
         let scope = Self::scope(plan, cx)?;
+        let recovery = serde_json::to_string(&ChatRecovery::from(&scope)).ok();
         let factory: super::DecoderFactory = Arc::new(move |dcx, request_id| {
             let scoped = match request_id {
                 Some(id) => scope.clone().with_request_id(id),
@@ -84,7 +94,25 @@ impl WireCodec for ChatCodec {
             };
             Self::stream(dcx, scoped)
         });
-        Ok((lowered, Some(factory)))
+        Ok((lowered, Some(factory), recovery))
+    }
+
+    fn recover_decoder(
+        &self,
+        state: &str,
+        cx: &DecodeCx<'_>,
+        descriptor: &plakous_model::ResolvedModelDescriptor,
+        request_id: Option<ModelProviderRequestId>,
+    ) -> Option<Box<dyn StreamDecoder>> {
+        let recovered: ChatRecovery = serde_json::from_str(state).ok()?;
+        if recovered.route != *descriptor.route() {
+            return None;
+        }
+        let mut scope = recovered.into_scope();
+        if let Some(id) = request_id {
+            scope = scope.with_request_id(id);
+        }
+        Some(Self::stream(cx, scope))
     }
 
     fn decoder(&self, _cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
@@ -95,6 +123,49 @@ impl WireCodec for ChatCodec {
 
     fn provider_error(&self, status: u16, body: &[u8]) -> ProviderErrorFacts {
         lower::provider_error(status, body)
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ChatRecovery {
+    plan: Digest,
+    target: ReplayTarget,
+    route: RouteId,
+    reasoning: ReasoningPolicy,
+    alias: Alias,
+    exact_details: bool,
+    visible_reasoning: bool,
+}
+
+impl From<&ChatScope> for ChatRecovery {
+    fn from(scope: &ChatScope) -> Self {
+        Self {
+            plan: scope.plan,
+            target: scope.target.clone(),
+            route: scope.route.clone(),
+            reasoning: scope.reasoning,
+            alias: scope.alias,
+            exact_details: scope.exact_details,
+            visible_reasoning: scope.visible_reasoning,
+        }
+    }
+}
+
+impl ChatRecovery {
+    fn into_scope(self) -> ChatScope {
+        ChatScope {
+            plan: self.plan,
+            target: self.target,
+            route: self.route,
+            reasoning: self.reasoning,
+            alias: self.alias,
+            exact_details: self.exact_details,
+            visible_reasoning: self.visible_reasoning,
+            clock: Arc::new(SystemClock),
+            ids: Arc::new(SystemIdGenerator),
+            request_id: None,
+        }
     }
 }
 

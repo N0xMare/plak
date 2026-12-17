@@ -250,3 +250,142 @@ async fn an_anthropic_api_key_binds_and_relays_through_a_gateway_byte_for_byte()
     assert!(direct_requests[2].starts_with(b"GET /v1/models?limit=1000&after_id=claude-sonnet-5 "));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_relayed_round_recovers_from_the_v3_journal_and_cancels_unclaimed() -> TestResult {
+    use plakous_model::{
+        CancellationToken, ContentBlock, ModelDispatchFence, ModelJournalRecovery,
+    };
+
+    let upstream = upstream_with(replies()).await?;
+    let injection = |kind: &str| {
+        (kind == "anthropic").then_some(KeyInjection {
+            provider: CredentialProviderTag::AnthropicPlatform,
+            header: "x-api-key",
+            form: KeyHeaderForm::Raw,
+        })
+    };
+    let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(
+        "anthropic",
+        Arc::new(LocalKeyCustodian::new(Arc::new(Keys), injection)),
+        ANTHROPIC_API_UPSTREAM_PINS,
+    );
+    let server = InProcessGateway::server(custody, upstream.client.clone())
+        .with_dial_override(ORIGIN, upstream.origin.clone());
+    let gateway = GatewayCustody::connect(InProcessGateway::endpoint_for(&server), None, |kind| {
+        (kind == "anthropic").then_some(ANTHROPIC_API_CREDENTIAL_HEADERS)
+    })?;
+    let custodied: Arc<AnthropicKeySource> = Arc::new(gateway.key_source(
+        "anthropic",
+        CredentialProviderTag::AnthropicPlatform,
+        ORIGIN,
+        None,
+        (),
+    )?);
+    custodied.prepare().await?;
+    let client = gateway
+        .transport()
+        .client(Client::new_http1(Limits::default())?);
+    let model = configured(Arc::clone(&custodied), client).await?;
+
+    // 1. Dispatched round: record locator before send, let the response settle
+    // in the v3 journal, then recover from the locator without a second POST.
+    let now = plakous_model::Clock::now(&SystemClock);
+    let (call, context) = super::key_call(&model, now, 64, |request| {
+        request
+            .reasoning(ReasoningPolicy::Enabled {
+                effort: Some(ReasoningEffort::Low),
+                requirement: CapabilityRequirement::Required,
+            })
+            .tool_choice(ToolChoice::None)
+            .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
+    })
+    .await?;
+    let prepared = call.record().clone();
+    let captured = Arc::new(tokio::sync::Mutex::new(None));
+    let capture_slot = Arc::clone(&captured);
+    let fence = ModelDispatchFence::new(move |locator, _| {
+        let slot = Arc::clone(&capture_slot);
+        Box::pin(async move {
+            *slot.lock().await = locator;
+            true
+        })
+    });
+    let mut stream = call.start(context.with_dispatch_fence(fence)).await?;
+    while let Some(event) = stream.next().await {
+        event?;
+    }
+    let locator = captured
+        .lock()
+        .await
+        .take()
+        .ok_or("ordinary round must record a v3 journal locator")?;
+    assert_ne!(locator.decoder, "");
+    assert_eq!(upstream.take().len(), 1);
+
+    let recovered = model
+        .model()
+        .recover_round(prepared, locator, CancellationToken::new())
+        .await;
+    let ModelJournalRecovery::Response(response, usage) = recovered else {
+        return Err("expected recovered response from v3 journal".into());
+    };
+    assert!(usage.is_some());
+    assert_eq!(
+        response.metadata().provider_request_id(),
+        Some("req_gateway_fixture")
+    );
+    let text = response
+        .output()
+        .iter()
+        .flat_map(|item| item.blocks().iter())
+        .find_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text()),
+            _ => None,
+        });
+    assert_eq!(text, Some("relayed"));
+    // Recovery reattached to the journal; upstream saw zero extra requests.
+    assert_eq!(upstream.take().len(), 0);
+
+    // 2. Unclaimed reservation: fence rejects before sending upstream, then
+    // recover_round cancels the reservation and proves it Unclaimed.
+    let (call, context) = super::key_call(&model, now, 64, |request| {
+        request
+            .reasoning(ReasoningPolicy::Enabled {
+                effort: Some(ReasoningEffort::Low),
+                requirement: CapabilityRequirement::Required,
+            })
+            .tool_choice(ToolChoice::None)
+            .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
+    })
+    .await?;
+    let prepared = call.record().clone();
+    let captured = Arc::new(tokio::sync::Mutex::new(None));
+    let capture_slot = Arc::clone(&captured);
+    let fence = ModelDispatchFence::new(move |locator, _| {
+        let slot = Arc::clone(&capture_slot);
+        Box::pin(async move {
+            *slot.lock().await = locator;
+            false
+        })
+    });
+    let mut stream = call.start(context.with_dispatch_fence(fence)).await?;
+    while let Some(event) = stream.next().await {
+        if event.is_err() {
+            break;
+        }
+    }
+    let locator = captured
+        .lock()
+        .await
+        .take()
+        .ok_or("fenced reservation must still yield a locator")?;
+    assert_eq!(upstream.take().len(), 0);
+    let recovered = model
+        .model()
+        .recover_round(prepared, locator, CancellationToken::new())
+        .await;
+    assert!(matches!(recovered, ModelJournalRecovery::Unclaimed));
+    assert_eq!(upstream.take().len(), 0);
+    Ok(())
+}

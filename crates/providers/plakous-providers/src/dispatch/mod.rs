@@ -97,6 +97,9 @@ pub struct Dispatch {
     pub account: Option<Digest>,
     /// Call-bound decoder factory from [`WireCodec::lower_with_decoder`].
     pub decoder: Option<DecoderFactory>,
+    /// Non-secret serialized decoder state persisted in a v3 relay journal
+    /// locator so [`recover`] can decode the stream after a restart.
+    pub recovery_decoder: Option<String>,
     /// Optional dynamic `(origin, path)` override for routes without fixed URLs.
     pub endpoint: Option<(String, String)>,
 }
@@ -346,9 +349,14 @@ async fn attempt(
             .with_exact_fence()
             .with_dispatch_parking(call.context.dispatch_parking().cloned());
         if call.context.ordinary_round() {
-            control = control
-                .with_resumable_relay()
-                .with_dispatch_fence(call.context.dispatch_fence().cloned());
+            let fence = call.context.dispatch_fence().map(|fence| {
+                if let Some(decoder) = &dispatch.recovery_decoder {
+                    fence.with_decoder(decoder.clone())
+                } else {
+                    fence.clone()
+                }
+            });
+            control = control.with_resumable_relay().with_dispatch_fence(fence);
         }
         control
     };
@@ -455,31 +463,220 @@ fn request(dispatch: &Dispatch, call: &Call, fields: CredentialFields) -> Option
 
 impl Dispatch {
     fn attach_context(&self, error: &mut ModelError, status: Option<u16>) {
-        let (Ok(protocol), Ok(route), Ok(model)) = (
-            ProtocolId::new(self.spec.protocol),
-            RouteId::new(self.spec.route),
-            ModelId::new(&self.model),
-        ) else {
-            return;
-        };
-        let phase = if status.is_some() {
-            ModelErrorPhase::FirstEvent
-        } else {
-            ModelErrorPhase::Operation
-        };
-        let retry = match error.kind() {
-            ModelErrorKind::Authentication | ModelErrorKind::QuotaExceeded => {
-                ModelRetryability::Permanent
+        attach_route_context(self.spec, &self.model, error, status);
+    }
+}
+
+fn attach_route_context(
+    spec: &'static RouteSpec,
+    model: &str,
+    error: &mut ModelError,
+    status: Option<u16>,
+) {
+    let (Ok(protocol), Ok(route), Ok(model)) = (
+        ProtocolId::new(spec.protocol),
+        RouteId::new(spec.route),
+        ModelId::new(model),
+    ) else {
+        return;
+    };
+    let phase = if status.is_some() {
+        ModelErrorPhase::FirstEvent
+    } else {
+        ModelErrorPhase::Operation
+    };
+    let retry = match error.kind() {
+        ModelErrorKind::Authentication | ModelErrorKind::QuotaExceeded => {
+            ModelRetryability::Permanent
+        }
+        _ => ModelRetryability::Unsafe {
+            risk: ModelRetryRisk::DuplicateInferenceOrBilling,
+        },
+    };
+    if let Ok(mut context) = ModelErrorContext::new(protocol, route, model, phase, retry) {
+        if let Some(status) = status.and_then(|s| ModelHttpStatus::new(s).ok()) {
+            context = context.with_http_status(status);
+        }
+        let _ = error.attach_context(context);
+    }
+}
+
+/// Recovers one relayed ordinary round from the gateway's v3 journal without
+/// reserving or sending another upstream request.
+#[cfg(feature = "gateway-client")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recovery rebinds the route's immutable metadata without cloning Dispatch"
+)]
+pub(crate) async fn recover(
+    spec: &'static RouteSpec,
+    limits: DispatchLimits,
+    codec: &'static dyn WireCodec,
+    transport: &RouteTransport,
+    descriptor: &plakous_model::ResolvedModelDescriptor,
+    model: &str,
+    account: Option<Digest>,
+    prepared: &plakous_model::PreparedCallRecord,
+    locator: &plakous_model::ModelJournalLocator,
+    cancellation: CancellationToken,
+) -> plakous_model::ModelJournalRecovery {
+    use crate::gateway::protocol::resume::{Cancelled, RelayTransmission};
+    use crate::transport::relay::RelayBodyFrame;
+    use plakous_model::ModelJournalRecovery;
+
+    let Some(relay) = transport.gateway() else {
+        return ModelJournalRecovery::Unknown;
+    };
+    let round = prepared.round_record();
+    if descriptor.route() != round.route() || descriptor.protocol() != round.dialect() {
+        return ModelJournalRecovery::Unknown;
+    }
+    let Ok(transmission) = serde_json::from_str::<RelayTransmission>(&locator.reference) else {
+        return ModelJournalRecovery::Unknown;
+    };
+    if transmission.deadline_unix_ms != locator.deadline_unix_ms {
+        return ModelJournalRecovery::Unknown;
+    }
+    let dcx = DecodeCx {
+        compat: &spec.compat,
+        protocol: spec.protocol,
+        model,
+        account,
+        output_limit: round.output_limit(),
+    };
+    if codec
+        .recover_decoder(&locator.decoder, &dcx, descriptor, None)
+        .is_none()
+    {
+        return ModelJournalRecovery::Unknown;
+    }
+    let http_limits = Limits::for_streaming_inference();
+    let http = HttpCancellation::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    let deadline = (Instant::now() + Duration::from_secs(20 * 60)).into_std();
+    #[cfg(target_arch = "wasm32")]
+    let deadline = Instant::now() + Duration::from_secs(20 * 60);
+    let control = ExchangeControl::with_cancellation(deadline, http.clone());
+    let mut response = match Box::pin(joined(
+        relay.attach_transmission(&transmission, &http_limits, control.clone()),
+        &cancellation,
+        &http,
+    ))
+    .await
+    {
+        Ok(response) => response,
+        Err(error) if error.cause() == Some("gateway_attach_refused") => {
+            return match Box::pin(joined(
+                relay.cancel_transmission(&transmission, &http_limits, control),
+                &cancellation,
+                &http,
+            ))
+            .await
+            {
+                Some(Cancelled::NotStarted) => ModelJournalRecovery::Unclaimed,
+                _ => ModelJournalRecovery::Unknown,
+            };
+        }
+        Err(_) => return ModelJournalRecovery::Unknown,
+    };
+    let status = response.status();
+    let headers = Headers::from_host(response.headers().clone());
+    if !status.is_success() {
+        let mut bytes = Vec::new();
+        while bytes.len() < MAX_ERROR_BODY && !cancellation.is_cancelled() {
+            match joined(response.next_frame(), &cancellation, &http).await {
+                Some(Ok(RelayBodyFrame::Data(chunk))) => {
+                    bytes
+                        .extend_from_slice(&chunk[..chunk.len().min(MAX_ERROR_BODY - bytes.len())]);
+                }
+                Some(Ok(RelayBodyFrame::Trailers(_))) => {}
+                Some(Err(_)) => {
+                    response.close().await;
+                    return ModelJournalRecovery::Unknown;
+                }
+                None => break,
             }
-            _ => ModelRetryability::Unsafe {
-                risk: ModelRetryRisk::DuplicateInferenceOrBilling,
-            },
-        };
-        if let Ok(mut context) = ModelErrorContext::new(protocol, route, model, phase, retry) {
-            if let Some(status) = status.and_then(|s| ModelHttpStatus::new(s).ok()) {
-                context = context.with_http_status(status);
+        }
+        response.close().await;
+        if cancellation.is_cancelled() {
+            return ModelJournalRecovery::Unknown;
+        }
+        let code = status.as_u16();
+        let mut error = errors::route_error(spec, code, &headers, &bytes)
+            .unwrap_or_else(|| errors::status_error(codec, code, &bytes));
+        attach_route_context(spec, model, &mut error, Some(code));
+        return ModelJournalRecovery::Failure(Box::new(error), None);
+    }
+    let request_id = response_request_id(&headers);
+    let Some(mut decoder) = codec.recover_decoder(&locator.decoder, &dcx, descriptor, request_id)
+    else {
+        response.close().await;
+        return ModelJournalRecovery::Unknown;
+    };
+    let mut sse = SseDecoder::new(limits.sse);
+    let mut remaining = limits.max_bytes;
+    let mut event_budget = limits.max_events;
+    let mut out = Vec::new();
+    loop {
+        let frame = joined(response.next_frame(), &cancellation, &http).await;
+        let eof = frame.is_none();
+        let frames = match frame {
+            Some(Ok(RelayBodyFrame::Data(bytes))) => {
+                let Some(left) = remaining.checked_sub(bytes.len()) else {
+                    response.close().await;
+                    return ModelJournalRecovery::Unknown;
+                };
+                remaining = left;
+                sse.push(&bytes)
             }
-            let _ = error.attach_context(context);
+            Some(Ok(RelayBodyFrame::Trailers(_))) => continue,
+            None => sse.finish(),
+            Some(Err(_)) => {
+                response.close().await;
+                return ModelJournalRecovery::Unknown;
+            }
+        };
+        let pushed = match frames {
+            Ok(frames) => frames.into_iter().try_for_each(|frame| {
+                if frame.data().trim() != "[DONE]" {
+                    event_budget = event_budget.checked_sub(1).ok_or_else(|| {
+                        ModelError::new(
+                            ModelErrorKind::ResourceLimit,
+                            "stream event limit exceeded",
+                        )
+                    })?;
+                }
+                decoder.push(frame, &mut out)
+            }),
+            Err(_) if eof => Err(DecodeError::incomplete()),
+            Err(error) => Err(DecodeError::invalid_event(error.to_string())),
+        };
+        out.clear();
+        if let Err(error) = pushed {
+            response.close().await;
+            let error = error.into_model_error();
+            return if error.kind() == ModelErrorKind::IncompleteResponse {
+                ModelJournalRecovery::Unknown
+            } else {
+                ModelJournalRecovery::Failure(Box::new(error), None)
+            };
+        }
+        if eof {
+            break;
+        }
+    }
+    match decoder.finish() {
+        Ok(model_response) => {
+            let usage = model_response.usage();
+            ModelJournalRecovery::Response(Box::new(model_response), usage)
+        }
+        Err(error) => {
+            let error = error.into_model_error();
+            if error.kind() == ModelErrorKind::IncompleteResponse {
+                ModelJournalRecovery::Unknown
+            } else {
+                ModelJournalRecovery::Failure(Box::new(error), None)
+            }
         }
     }
 }

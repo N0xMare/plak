@@ -70,7 +70,17 @@ impl WireCodec for MessagesCodec {
         plan: &ValidatedRequestPlan,
         cx: &LowerCx<'_>,
     ) -> Result<(Lowered, Option<super::DecoderFactory>), LowerError> {
+        let (lowered, factory, _) = self.lower_for_dispatch(plan, cx)?;
+        Ok((lowered, factory))
+    }
+
+    fn lower_for_dispatch(
+        &self,
+        plan: &ValidatedRequestPlan,
+        cx: &LowerCx<'_>,
+    ) -> Result<(Lowered, Option<super::DecoderFactory>, Option<String>), LowerError> {
         let (lowered, binding) = prepare(plan, cx)?;
+        let recovery = serde_json::to_string(&binding).ok();
         let factory: super::DecoderFactory = std::sync::Arc::new(move |_dcx, request_id| {
             Box::new(MessagesDecoder::new(
                 binding.clone(),
@@ -79,7 +89,29 @@ impl WireCodec for MessagesCodec {
                 request_id,
             ))
         });
-        Ok((lowered, Some(factory)))
+        Ok((lowered, Some(factory), recovery))
+    }
+
+    fn recover_decoder(
+        &self,
+        state: &str,
+        _cx: &DecodeCx<'_>,
+        descriptor: &plakous_model::ResolvedModelDescriptor,
+        request_id: Option<plakous_model::ModelProviderRequestId>,
+    ) -> Option<Box<dyn StreamDecoder>> {
+        let binding: Binding = serde_json::from_str(state).ok()?;
+        if binding.protocol != *descriptor.protocol()
+            || binding.requested_model != *descriptor.requested_model()
+            || descriptor.semantic_binding_digest().ok() != Some(binding.semantic_descriptor)
+        {
+            return None;
+        }
+        Some(Box::new(MessagesDecoder::new(
+            binding,
+            std::sync::Arc::new(plakous_model::SystemClock),
+            std::sync::Arc::new(plakous_model::SystemIdGenerator),
+            request_id,
+        )))
     }
 
     /// `DecodeCx` carries neither the plan digest nor the replay facts a
@@ -126,7 +158,8 @@ fn unbound() -> DecodeError {
 /// What one Messages call is bound to: the plan its response answers, the
 /// facts every replay envelope carries and is checked against, and the
 /// diagnostics lowering produced for the stream to report first.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Binding {
     /// The route's grammar extensions.
     pub dialect: Dialect,

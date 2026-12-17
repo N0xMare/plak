@@ -2,9 +2,13 @@
 //! call: the decoder needs the admitted tools and plan identity, neither of
 //! which is on the wire or in `DecodeCx`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use plakous_model::{ModelProviderRequestId, ResolvedModelDescriptor, ValidatedRequestPlan};
+use plakous_model::{
+    Digest, ModelProviderRequestId, ResolvedModelDescriptor, ToolExecutionOwner, ToolInputContract,
+    ToolName, ValidatedRequestPlan,
+};
 
 use super::{
     DecodeCx, DecodeError, DecoderFactory, LowerCx, LowerError, Lowered, ProviderErrorFacts,
@@ -60,8 +64,18 @@ impl WireCodec for ResponsesCodec {
         plan: &ValidatedRequestPlan,
         cx: &LowerCx<'_>,
     ) -> Result<(Lowered, Option<DecoderFactory>), LowerError> {
+        let (lowered, factory, _) = self.lower_for_dispatch(plan, cx)?;
+        Ok((lowered, factory))
+    }
+
+    fn lower_for_dispatch(
+        &self,
+        plan: &ValidatedRequestPlan,
+        cx: &LowerCx<'_>,
+    ) -> Result<(Lowered, Option<DecoderFactory>, Option<String>), LowerError> {
         let bound = Responses::new(plan, cx.descriptor);
         let lowered = bound.lower(plan, cx)?;
+        let recovery = serde_json::to_string(&bound.binding).ok();
         let factory: DecoderFactory = Arc::new(move |dcx, request_id| {
             let reports = matches!(dcx.compat, Compat::Responses(c) if c.request_id);
             let codec = match request_id {
@@ -70,7 +84,23 @@ impl WireCodec for ResponsesCodec {
             };
             codec.decoder(dcx)
         });
-        Ok((lowered, Some(factory)))
+        Ok((lowered, Some(factory), recovery))
+    }
+
+    fn recover_decoder(
+        &self,
+        state: &str,
+        cx: &DecodeCx<'_>,
+        descriptor: &ResolvedModelDescriptor,
+        request_id: Option<ModelProviderRequestId>,
+    ) -> Option<Box<dyn StreamDecoder>> {
+        let binding: PlanBinding = serde_json::from_str(state).ok()?;
+        let reports = matches!(cx.compat, Compat::Responses(c) if c.request_id);
+        let mut codec = Responses::recovered(binding, descriptor);
+        if let Some(id) = request_id.filter(|_| reports) {
+            codec = codec.with_request_id(id);
+        }
+        Some(codec.decoder(cx))
     }
 
     fn decoder(&self, _cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
@@ -82,9 +112,67 @@ impl WireCodec for ResponsesCodec {
     }
 }
 
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PlanBinding {
+    pub(super) plan: Digest,
+    pub(super) tools: BTreeMap<ToolName, ToolMeta>,
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ToolMeta {
+    pub(super) custom: bool,
+    pub(super) owner: ToolExecutionOwner,
+    pub(super) canonical: Option<ToolName>,
+}
+
+impl PlanBinding {
+    fn from_plan(plan: &ValidatedRequestPlan) -> Self {
+        let request = plan.request();
+        let mut tools = BTreeMap::new();
+        if let Some(projection) = request.tool_projection() {
+            for entry in projection.definitions() {
+                let exposed = entry.exposed_name().clone();
+                tools.insert(
+                    exposed.clone(),
+                    ToolMeta {
+                        custom: entry.presentation().custom_format().is_some(),
+                        owner: request.local_tool_owner(&exposed),
+                        canonical: Some(entry.canonical_name().clone()),
+                    },
+                );
+            }
+        } else {
+            for tool in request.tools() {
+                let name = tool.definition().name().clone();
+                tools.insert(
+                    name.clone(),
+                    ToolMeta {
+                        custom: matches!(tool.definition().input(), ToolInputContract::Utf8(_)),
+                        owner: request.local_tool_owner(&name),
+                        canonical: None,
+                    },
+                );
+            }
+        }
+        Self {
+            plan: plan.digest(),
+            tools,
+        }
+    }
+
+    pub(super) fn tool_owner(&self, name: &ToolName) -> ToolExecutionOwner {
+        self.tools
+            .get(name)
+            .map_or(ToolExecutionOwner::Local, |meta| meta.owner.clone())
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Responses {
-    plan: ValidatedRequestPlan,
+    plan: Option<ValidatedRequestPlan>,
+    binding: PlanBinding,
     descriptor: ResolvedModelDescriptor,
     request_id: Option<ModelProviderRequestId>,
 }
@@ -92,7 +180,17 @@ pub(crate) struct Responses {
 impl Responses {
     pub(crate) fn new(plan: &ValidatedRequestPlan, descriptor: &ResolvedModelDescriptor) -> Self {
         Self {
-            plan: plan.clone(),
+            plan: Some(plan.clone()),
+            binding: PlanBinding::from_plan(plan),
+            descriptor: descriptor.clone(),
+            request_id: None,
+        }
+    }
+
+    fn recovered(binding: PlanBinding, descriptor: &ResolvedModelDescriptor) -> Self {
+        Self {
+            plan: None,
+            binding,
             descriptor: descriptor.clone(),
             request_id: None,
         }
@@ -116,7 +214,7 @@ impl WireCodec for Responses {
                 "expected Responses compatibility flags",
             ));
         };
-        if self.plan.digest() != plan.digest()
+        if self.binding.plan != plan.digest()
             || self.descriptor != *cx.descriptor
             || cx.descriptor.validate_plan_binding(plan).is_err()
             || cx.model != cx.descriptor.requested_model().as_str()

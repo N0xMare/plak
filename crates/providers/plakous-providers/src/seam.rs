@@ -289,7 +289,7 @@ impl LanguageModel for RouteModel {
                 "the request names another provider configuration",
             ));
         }
-        let (mut lowered, decoder) = self.codec.lower_with_decoder(
+        let (mut lowered, decoder, recovery) = self.codec.lower_for_dispatch(
             &plan,
             &LowerCx {
                 compat: &self.spec.compat,
@@ -314,6 +314,10 @@ impl LanguageModel for RouteModel {
             &self.request_cx(&plan, &context, &lowered.body),
             &mut headers,
         )?;
+        let turn = matches!(
+            plan.request().metadata().root(),
+            plakous_model::ModelOperationRoot::Turn(_)
+        );
         let dispatch = Dispatch {
             spec: self.spec,
             limits: self.limits,
@@ -326,12 +330,9 @@ impl LanguageModel for RouteModel {
             model: self.model.clone(),
             account: Some(self.account_binding),
             decoder,
+            recovery_decoder: turn.then_some(recovery).flatten(),
             endpoint: self.endpoint.clone(),
         };
-        let turn = matches!(
-            plan.request().metadata().root(),
-            plakous_model::ModelOperationRoot::Turn(_)
-        );
         Ok(PreparedModelCall::new(record, move |call| {
             let call = if turn {
                 call.with_ordinary_round()
@@ -340,6 +341,30 @@ impl LanguageModel for RouteModel {
             };
             dispatch::run(dispatch, call)
         }))
+    }
+
+    #[cfg(feature = "gateway-client")]
+    fn recover_round(
+        self: Arc<Self>,
+        prepared: PreparedCallRecord,
+        locator: plakous_model::ModelJournalLocator,
+        cancellation: plakous_model::CancellationToken,
+    ) -> plakous_model::ModelJournalRecoveryOperation {
+        Box::pin(async move {
+            Box::pin(dispatch::recover(
+                self.spec,
+                self.limits,
+                self.codec,
+                &self.transport,
+                &self.descriptor,
+                &self.model,
+                Some(self.account_binding),
+                &prepared,
+                &locator,
+                cancellation,
+            ))
+            .await
+        })
     }
 }
 

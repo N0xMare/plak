@@ -17,7 +17,8 @@ pub(super) const ACCOUNT_UUID_IDENTITY: &str = "claude_account_uuid";
 pub(super) const DEVICE_ID_IDENTITY: &str = "claude_device_id";
 
 /// A Messages dialect.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Dialect {
     /// Anthropic's Messages API.
     Anthropic,

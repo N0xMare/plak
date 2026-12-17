@@ -108,7 +108,7 @@ impl Client {
     /// is refused unsent.
     #[must_use]
     pub fn with_relay(&self, relay: Arc<RelayClient>) -> Self {
-        self.with_relay_hook(relay)
+        self.with_gateway_relay(relay)
     }
 }
 

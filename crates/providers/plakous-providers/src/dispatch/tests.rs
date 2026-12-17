@@ -390,6 +390,7 @@ impl Case {
             model: "m".to_owned(),
             account: None,
             decoder: None,
+            recovery_decoder: None,
             endpoint: None,
         };
         let call = ModelCallContext::new(

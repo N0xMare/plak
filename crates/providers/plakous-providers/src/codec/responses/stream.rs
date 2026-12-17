@@ -16,7 +16,7 @@ use plakous_model::{
 };
 use serde_json::{Value, json, value::to_raw_value};
 
-use super::{Responses, compat, lower, replay};
+use super::{Responses, compat, replay};
 use crate::codec::{DecodeCx, DecodeError, StreamDecoder, ToolCallAssembler};
 use crate::registry::{Compat, Instructions, ResponsesCompat};
 use crate::transport::SseMessage;
@@ -277,7 +277,7 @@ impl StreamDecoder for Decoder {
                 self.identity(&event["response"], flags)?;
                 if self.reported.is_some() {
                     out.push(ModelEvent::ResponseStarted(
-                        ResponseStarted::new(self.response_id.clone(), self.codec.plan.digest())
+                        ResponseStarted::new(self.response_id.clone(), self.codec.binding.plan)
                             .with_metadata(ModelResponseMetadata::new(self.reported.clone(), None)),
                     ));
                 }
@@ -425,7 +425,7 @@ impl Decoder {
             if item["type"] == "function_call" {
                 let block = BlockStart::ToolCall {
                     call_id: call_id()?,
-                    owner: self.codec.plan.request().local_tool_owner(&tool),
+                    owner: self.codec.binding.tool_owner(&tool),
                     tool,
                     state: ToolCallState::Requested,
                     correlation,
@@ -462,7 +462,7 @@ impl Decoder {
         if obs.seed["type"] == "custom_tool_call" {
             let (name, correlation) = call_fields(&obs.seed, self.flags.ok_or_else(invalid)?)?;
             let raw = event["input"].as_str().unwrap_or(&call.input);
-            let owner = self.codec.plan.request().local_tool_owner(&name);
+            let owner = self.codec.binding.tool_owner(&name);
             let block = ToolCallBlock::new(
                 call_id()?,
                 name,
@@ -710,15 +710,16 @@ impl Decoder {
         };
         let finish = FinishDetails::new(reason, incomplete.then(|| "max_output_tokens".to_owned()));
         let mut response =
-            ModelResponse::new(output, finish, usage, Some(id), self.codec.plan.digest())
+            ModelResponse::new(output, finish, usage, Some(id), self.codec.binding.plan)
                 .with_metadata(ModelResponseMetadata::new(
                     Some(model.clone()),
                     self.codec.request_id.clone(),
                 ));
         if flags.stored_continuation
+            && let Some(plan) = &self.codec.plan
             && let Some(account) = self.account
             && let Some(state) =
-                replay::stored_state(self.codec.plan.request(), descriptor, account, &response)
+                replay::stored_state(plan.request(), descriptor, account, &response)
         {
             response = response.with_provider_state(state);
         }
@@ -726,10 +727,16 @@ impl Decoder {
     }
 
     fn tool(&self, item: &Value, flags: ResponsesCompat) -> Result<ToolCallBlock, DecodeError> {
-        let request = self.codec.plan.request();
         let (name, correlation) = call_fields(item, flags)?;
         let custom = item["type"] == "custom_tool_call";
-        if lower::tool_kind(request, &name) != Some(if custom { "custom" } else { "function" }) {
+        let Some(meta) = self.codec.binding.tools.get(&name) else {
+            return Err(self.error(
+                ModelErrorKind::InvalidEvent,
+                "Responses raw output disagreed with canonical semantics",
+                None,
+            ));
+        };
+        if meta.custom != custom {
             return Err(self.error(
                 ModelErrorKind::InvalidEvent,
                 "Responses raw output disagreed with canonical semantics",
@@ -747,18 +754,15 @@ impl Decoder {
         };
         let mut call = ToolCallBlock::new(
             call_id()?,
-            name.clone(),
-            request.local_tool_owner(&name),
+            name,
+            meta.owner.clone(),
             ToolCallState::Requested,
             correlation,
             raw,
         )
         .map_err(|_| invalid())?;
-        if let Some(tool) = request
-            .tool_projection()
-            .and_then(|p| p.definitions().iter().find(|t| t.exposed_name() == &name))
-        {
-            call = call.with_canonical_name(tool.canonical_name().clone());
+        if let Some(canonical) = &meta.canonical {
+            call = call.with_canonical_name(canonical.clone());
         }
         Ok(call)
     }

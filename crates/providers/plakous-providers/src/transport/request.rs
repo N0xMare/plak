@@ -234,7 +234,6 @@ pub struct Headers(HeaderMap<HeaderValue>);
 
 impl Headers {
     /// Wraps host response headers and marks every value as sensitive.
-    #[cfg(target_arch = "wasm32")]
     #[must_use]
     pub fn from_host(headers: HeaderMap<HeaderValue>) -> Self {
         Self::new(headers)

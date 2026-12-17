@@ -153,6 +153,10 @@ struct ClientInner {
     dial: Option<Arc<dyn Dialer>>,
     /// The credential gateway this client relays every exchange through.
     relay: Option<Arc<dyn Relay>>,
+    /// The concrete relay client, when installed via `Client::with_relay`, so
+    /// restart recovery can reattach to v3 relay journals.
+    #[cfg(feature = "gateway-client")]
+    relay_client: Option<Arc<crate::transport::relay::RelayClient>>,
 }
 
 /// How a fresh connection resolves its origin host.
@@ -332,6 +336,8 @@ impl Client {
                 connector: connect::Connector::default(),
                 dial: None,
                 relay: None,
+                #[cfg(feature = "gateway-client")]
+                relay_client: None,
             }),
         })
     }
@@ -413,7 +419,31 @@ impl Client {
     /// This client with every exchange taken by `relay` instead of its own
     /// connections, keeping its limits, policy, identity and observer.
     pub(in crate::transport) fn with_relay_hook(&self, relay: Arc<dyn Relay>) -> Self {
-        self.with_inner(|inner| inner.relay = Some(relay))
+        self.with_inner(|inner| {
+            inner.relay = Some(relay);
+            #[cfg(feature = "gateway-client")]
+            {
+                inner.relay_client = None;
+            }
+        })
+    }
+
+    #[cfg(feature = "gateway-client")]
+    pub(in crate::transport) fn with_gateway_relay(
+        &self,
+        relay: Arc<crate::transport::relay::RelayClient>,
+    ) -> Self {
+        self.with_inner(|inner| {
+            inner.relay = Some(Arc::clone(&relay) as Arc<dyn Relay>);
+            inner.relay_client = Some(relay);
+        })
+    }
+
+    #[cfg(feature = "gateway-client")]
+    pub(in crate::transport) fn relay_client(
+        &self,
+    ) -> Option<&Arc<crate::transport::relay::RelayClient>> {
+        self.inner.relay_client.as_ref()
     }
 
     /// This client dialing `dialer` for every fresh connection.
