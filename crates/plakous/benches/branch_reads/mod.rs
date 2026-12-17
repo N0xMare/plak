@@ -130,7 +130,6 @@ pub(super) async fn cold_lineage() -> BenchResult<()> {
         branch: id(1, 1)?,
         genesis: id(1, 0)?,
         created_at: Timestamp::new(1_700_000_001, 0)?,
-        continue_line: false,
         binding: None,
         context: None,
         rows: Vec::new(),

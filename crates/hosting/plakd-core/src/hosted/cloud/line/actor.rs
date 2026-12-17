@@ -243,7 +243,6 @@ fn open_is_final(error: &AgentSessionsError) -> bool {
                 | Kind::Pruned
                 | Kind::IdentityConflict
                 | Kind::NotLineHead
-                | Kind::LineEnded
                 | Kind::BootstrapRequired
                 | Kind::UnsafeStorePath
                 | Kind::Integrity

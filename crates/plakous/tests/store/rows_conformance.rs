@@ -321,7 +321,7 @@ fn a_second_native_handle_is_store_owned() -> TestResult {
 }
 
 #[test]
-fn a_session_whose_line_moved_on_is_not_line_head() -> TestResult {
+fn a_fork_starts_its_own_line_and_a_rebind_stales_the_earlier_head() -> TestResult {
     let store = SqliteRowStore::in_memory(limits())?;
     let source = seeded(&store, 0x400)?;
     let target = block_on(store.fork(ForkSession {
@@ -331,7 +331,6 @@ fn a_session_whose_line_moved_on_is_not_line_head() -> TestResult {
         branch: id(0x411)?,
         genesis: id(0x412)?,
         created_at: Timestamp::new(1_700_000_001, 0)?,
-        continue_line: true,
         binding: None,
         context: None,
         rows: Vec::new(),
@@ -339,18 +338,29 @@ fn a_session_whose_line_moved_on_is_not_line_head() -> TestResult {
     }))?;
     let opened = block_on(store.open(target.session))?;
     let origin = block_on(store.open(source.session))?;
-    assert_eq!(opened.session.line, origin.session.line);
-    assert_eq!(opened.session.line_generation, 2);
-    // The source's head moved by the Branched record; commit at it.
+    assert_ne!(opened.session.line, origin.session.line);
+    assert_eq!(opened.session.line_generation, 1);
+    // The source's head moved by the Branched record; a continuing rebind
+    // commits there and moves the line within the session.
     let at = Committed {
         head: origin.session.head,
         ..source
     };
+    let rebound = block_on(store.commit(commit(
+        &at,
+        0x420,
+        vec![RowDelta::Binding {
+            binding: vec![2],
+            branch: id(0x421)?,
+            line_generation: origin.session.line_generation + 1,
+        }],
+    )?))?;
     refused(
-        block_on(store.commit(commit(&at, 0x420, Vec::new())?)),
-        SessionStoreError::NotLineHead,
+        block_on(store.commit(commit(&at, 0x430, Vec::new())?)),
+        SessionStoreError::Conflict,
     )?;
-    block_on(store.commit(commit(&target, 0x430, Vec::new())?))?;
+    block_on(store.commit(commit(&rebound, 0x440, Vec::new())?))?;
+    block_on(store.commit(commit(&target, 0x450, Vec::new())?))?;
     Ok(())
 }
 
@@ -885,7 +895,6 @@ fn a_fork_copies_the_live_epoch_without_provider_state() -> TestResult {
         branch: id(0xa21)?,
         genesis: id(0xa22)?,
         created_at: Timestamp::new(1_700_000_002, 0)?,
-        continue_line: false,
         binding: None,
         context: None,
         rows: Vec::new(),
@@ -957,7 +966,6 @@ fn a_fork_copies_the_live_epoch_without_provider_state() -> TestResult {
             branch: id(0xa51)?,
             genesis: id(0xa52)?,
             created_at: Timestamp::new(1_700_000_003, 0)?,
-            continue_line: false,
             binding: None,
             context: None,
             rows: Vec::new(),
@@ -1179,7 +1187,6 @@ fn fork_survives_sigkill_after_commit_without_a_second_publication() -> TestResu
             branch: id(0xc11)?,
             genesis: id(0xc12)?,
             created_at: Timestamp::new(1_700_000_002, 0)?,
-            continue_line: false,
             binding: Some(b"target binding".to_vec()),
             context: Some(b"target context".to_vec()),
             rows: vec![RowDelta::NamedState(NamedStateWrite::Put {
@@ -1920,7 +1927,6 @@ fn kept_usage_totals_equal_a_full_recount() -> TestResult {
         branch: id(0x1751)?,
         genesis: id(0x1752)?,
         created_at: Timestamp::new(1_700_000_100, 0)?,
-        continue_line: false,
         binding: None,
         context: None,
         rows: Vec::new(),

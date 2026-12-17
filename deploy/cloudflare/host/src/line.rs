@@ -1061,7 +1061,6 @@ const fn definitive_export_refusal(kind: AgentSessionsErrorKind) -> bool {
             | AgentSessionsErrorKind::NotQuiescent
             | AgentSessionsErrorKind::Pruned
             | AgentSessionsErrorKind::NotLineHead
-            | AgentSessionsErrorKind::LineEnded
             | AgentSessionsErrorKind::InvalidInput
             | AgentSessionsErrorKind::Integrity
     )

@@ -283,7 +283,6 @@ impl DurableSessionRuntime {
                 branch: target.branch_id,
                 genesis: target.checkpoint_id,
                 created_at: SystemClock.now(),
-                continue_line: false,
                 binding: Some(binding),
                 context: Some(context),
                 rows,

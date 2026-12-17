@@ -17,7 +17,7 @@ use super::Meta;
 use super::admission::{admit, usage_counts};
 use super::codec::{
     Result, account, all, corrupt, exactly_one, exec, insert_session, int, load_session, one,
-    session_head, superseded, text_at, uint_at, unsigned,
+    session_head, text_at, uint_at, unsigned,
 };
 use super::commit::{
     advance_tail, append_feed, fenced, forked_origin, receipt_of, reclaiming,
@@ -79,21 +79,10 @@ fn fork_once<C: Sql>(c: &mut C, meta: &Meta, request: &ForkSession) -> Result<Co
                 StoreInvalidReason::ForkSourceNotQuiescent,
             ));
         }
-        if request.continue_line && superseded(c, &source)? {
-            return Err(SessionStoreError::NotLineHead);
-        }
         require_session_capacity(c, meta)?;
         let before = usage_counts(c)?;
-        let (line, generation, origin) = if request.continue_line {
-            let generation = source.line_generation.checked_add(1).ok_or_else(corrupt)?;
-            (source.line, generation, source.origin.clone())
-        } else {
-            (
-                LineId::started_by(request.branch),
-                1,
-                forked_origin(&source, request.expected.checkpoint),
-            )
-        };
+        let (line, generation) = (LineId::started_by(request.branch), 1);
+        let origin = forked_origin(&source, request.expected.checkpoint);
         let head = Head {
             revision: BranchRevision::INITIAL,
             checkpoint: request.genesis,
@@ -178,7 +167,7 @@ fn fork_once<C: Sql>(c: &mut C, meta: &Meta, request: &ForkSession) -> Result<Co
                 revision: after.topology,
                 transition: FeedBranchTransition::Fork,
                 line,
-                new_head: request.continue_line,
+                new_head: false,
                 generation,
             },
             None,

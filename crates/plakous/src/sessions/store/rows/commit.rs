@@ -20,7 +20,7 @@ use super::codec::{
     Body, Result, account, all, attempt_outcome_code, body_fits, call_kind_code, call_outcome_code,
     contiguous, corrupt, decode_record, delta, exactly_one, exec, feed_change_code, frame_code,
     insert_segment, insert_session, int, load_session, one, purpose_code, root_kind, root_text,
-    superseded, topology, unsigned,
+    topology, unsigned,
 };
 use super::schema::require_writer_epoch;
 use crate::sessions::store::limits::encode_feed_record;
@@ -278,7 +278,6 @@ fn head_refusal<C: Sql>(c: &C, session: SessionId) -> Result<SessionStoreError> 
     Ok(match row.state {
         SessionState::Deleted => SessionStoreError::NotFound,
         SessionState::Archived => SessionStoreError::Archived,
-        SessionState::Live if superseded(c, &row)? => SessionStoreError::NotLineHead,
         SessionState::Live => SessionStoreError::Conflict,
     })
 }

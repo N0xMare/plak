@@ -835,8 +835,6 @@ pub enum AgentSessionsErrorKind {
     /// A rebind moved the line's head, so the branch is read-only history. View, export or fork it;
     /// continue work on the line's head.
     NotLineHead,
-    /// The owning host ended this line.
-    LineEnded,
     /// A workflow reply was lost or its admitted outcome is unknown. A model
     /// call or commit may have occurred; the change feed remains authoritative.
     OutcomeUnknown,

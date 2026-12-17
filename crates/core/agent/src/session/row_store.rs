@@ -94,9 +94,6 @@ pub struct ForkSession {
     pub genesis: CheckpointId,
     /// Target creation time.
     pub created_at: Timestamp,
-    /// The target continues the source's line at the next generation, and
-    /// the source becomes read-only; otherwise the target starts a new line.
-    pub continue_line: bool,
     /// Target binding, or `None` to copy the source's binding.
     pub binding: Option<Vec<u8>>,
     /// Target context, or `None` to copy the source's context.
@@ -244,8 +241,7 @@ pub trait RowStore: Send + Sync + 'static {
 
     /// Advances the head by compare-and-swap on `expected` and applies the
     /// row deltas. A retry with the same id returns the first receipt; a
-    /// stale head is `Conflict`; a session whose line moved on is
-    /// `NotLineHead`. Nothing is written on refusal.
+    /// stale head is `Conflict`. Nothing is written on refusal.
     fn commit(&self, commit: Commit) -> StoreFuture<'_, Committed>;
 
     /// Appends `LeaseReleased` with the writer generation as its fence.

@@ -3,11 +3,10 @@
 //!
 //! Every branch belongs to exactly one line, named in its checkpoint
 //! topology. A line starts with the branch that creates it (a genesis or an
-//! ordinary fork; its id is that branch's id) at generation 1. A rebind or a
-//! same-store carry moves the head to its target and adds one to the
-//! generation in the same transaction that publishes the target. A commit on
-//! any branch that is not its line's head at its own generation is refused
-//! with [`super::SessionStoreError::NotLineHead`].
+//! ordinary fork; its id is that branch's id) at generation 1. A continuing
+//! rebind moves the head to its target within the same session and adds one
+//! to the generation in the same commit, so the earlier branch's head is
+//! stale.
 
 use super::{CheckpointId, SessionRef};
 use plakous_model::{BranchId, LineId, SessionId};

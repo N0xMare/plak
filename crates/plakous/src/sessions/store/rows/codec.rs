@@ -684,14 +684,3 @@ pub(super) fn session_head(row: &SessionRow) -> SessionHead {
         row.state != SessionState::Live,
     )
 }
-
-/// Whether a later session continued this session's line.
-pub(super) fn superseded<C: Sql>(c: &C, row: &SessionRow) -> Result<bool> {
-    Ok(one(
-        c,
-        "SELECT EXISTS(SELECT 1 FROM sessions WHERE line_id = ?1 AND line_generation > ?2)",
-        bind![row.line.to_string(), int(row.line_generation)?],
-        |r| r.get::<_, bool>(0),
-    )?
-    .unwrap_or(false))
-}
