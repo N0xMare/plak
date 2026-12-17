@@ -24,7 +24,10 @@ const PAGE: LoopbackCallbackPage<'static> = LoopbackCallbackPage {
 
 #[cfg(test)]
 fn refuse_pinned_test_loopback(ports: &[u16]) {
-    assert_eq!(ports, &[0], "tests must bind an ephemeral port");
+    assert!(
+        ports.iter().all(|port| !codex::PORTS.contains(port)),
+        "tests must not bind a pinned port"
+    );
 }
 
 pub struct Browser {
@@ -46,9 +49,13 @@ impl Login {
         }
         #[cfg(test)]
         refuse_pinned_test_loopback(ports);
-        let (listener, port) = bind_loopback_listener(ports)
-            .await
-            .map_err(|_| OAuthError::Transport)?;
+        let (listener, port) = bind_loopback_listener(ports).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                OAuthError::PortInUse
+            } else {
+                OAuthError::Transport
+            }
+        })?;
         let attempt = Attempt::new(
             &codex::Codex,
             format!("http://localhost:{port}/auth/callback"),

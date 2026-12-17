@@ -1044,3 +1044,20 @@ async fn codex_rows_never_offer_ultra() {
     assert_eq!(row.reasoning, ["high"]);
     assert_eq!(row.default_reasoning, None);
 }
+
+/// Only a callback port already in use means another login holds it; any
+/// other failure to listen reports itself.
+#[tokio::test]
+async fn only_a_port_in_use_reads_as_a_busy_login() {
+    let dir = seed("codex");
+    let (core, _, _) = local(dir.path(), "codex").await;
+    let core = Arc::new(core);
+    let held = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = held.local_addr().unwrap().port();
+    let busy = core.begin_login().await.unwrap().bind(&[port]).await;
+    assert!(matches!(busy, Err(OAuthError::PortInUse)));
+    let unavailable = core.begin_login().await.unwrap().bind(&[]).await;
+    assert!(matches!(unavailable, Err(OAuthError::Transport)));
+}

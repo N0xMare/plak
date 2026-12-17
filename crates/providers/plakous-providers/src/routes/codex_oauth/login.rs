@@ -478,7 +478,10 @@ mod native {
             } else {
                 login.loopback().await
             }
-            .map_err(|_| Error::LoopbackBusy)
+            .map_err(|error| match error {
+                OAuthError::PortInUse => Error::LoopbackBusy,
+                _ => Error::Binding,
+            })
         }
         pub async fn begin_device_login(&self) -> Result<crate::oauth::device::Device, Error> {
             self.local()?

@@ -222,6 +222,9 @@ pub enum OAuthError {
     /// The stored payload is not one this build reads.
     #[error("the stored login cannot be read by this build")]
     Payload,
+    /// Another process holds the login's callback port.
+    #[error("the login callback port is in use")]
+    PortInUse,
     /// The login mode is not offered by this provider.
     #[error("this login mode is not offered")]
     UnsupportedMode,
