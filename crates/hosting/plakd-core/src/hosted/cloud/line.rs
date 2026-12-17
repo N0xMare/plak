@@ -33,12 +33,12 @@ use serde_json::Value;
 
 use super::sql::{
     Bind::{I64, Null, Text},
-    SchemaStep, Sql, sql_i64,
+    Row, SchemaStep, Sql, sql_i64,
 };
 use super::tree::{
-    ControlReply, CreatedLine, HistorySeed, LineControl, LineFacts, MAX_LINE_FACT_ANSWERS,
-    MAX_LINE_FACT_NESTED, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS, NestedCallFact, TopologyCall,
-    TopologyReply, TopologyTool, TreeRequest,
+    CreatedLine, HistorySeed, LineControl, LineFacts, MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED,
+    MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS, NestedCallFact, TopologyCall, TopologyReply,
+    TopologyTool, TreeRequest,
 };
 use super::{
     Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Receipt,
@@ -48,6 +48,7 @@ use crate::hosted::product::{CommandEffect, EffectOutcome, line_object};
 use crate::hosted::sessions::projector::{
     ProjectorReads as _, ReadCache, ReadRequest, SubmissionKind, plan_reads, record_checkpoint,
 };
+use crate::hosted::sessions::{MAX_PENDING_PROMPTS, MAX_PENDING_QUEUE_BYTES, MAX_PROMPT_BYTES};
 use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::tree::tool_surface::ToolContract;
 use crate::orchestration::tree::{AgentCommandKind, NodeLineId};
@@ -66,13 +67,6 @@ pub const LINE_REVISION: u32 = 1;
 /// watch; revision 8 keeps an unsettled call's large request or answer in
 /// ordered parts. Earlier stores migrate in place at admission.
 pub const LINE_STORE_REVISION: u64 = 8;
-/// Maximum unsettled turns queued in `line_turn` (active turn + follow-ups),
-/// the native pending-prompt bound.
-const MAX_QUEUED_TURNS: usize = crate::hosted::sessions::MAX_PENDING_PROMPTS;
-/// Maximum unapplied steers queued in `line_steer`.
-const MAX_QUEUED_STEERS: usize = crate::hosted::sessions::MAX_PENDING_PROMPTS;
-/// Total text bytes of unsettled queued turns, the native queue bound.
-const MAX_QUEUED_BYTES: usize = crate::hosted::sessions::MAX_PENDING_QUEUE_BYTES;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
 /// How often an unsettled line wakes to keep its work alive or retry it.
@@ -83,8 +77,6 @@ pub const FIRST_RETRY_MS: i64 = 2_000;
 const SETTLED_TURNS_KEPT: i64 = 64;
 /// Settled manual compactions kept to answer a resent request.
 const SETTLED_COMPACTIONS_KEPT: i64 = 8;
-/// Largest queued follow-up text an edit may store, as for a submission.
-const MAX_QUEUED_TEXT_BYTES: usize = crate::hosted::sessions::MAX_PROMPT_BYTES;
 /// Feed records per facts message: the tree's per-message record limit.
 pub const FACTS_RECORDS: usize = MAX_LINE_FACT_RECORDS;
 /// Serialized bytes per facts message, below the SQL row budget. A batch
@@ -154,7 +146,7 @@ impl LineBinding {
 
 /// The fields that identify a create. A repeated create must match them
 /// exactly; node status and other mutable tree fields are not compared.
-fn create_identity(control: &LineControl) -> Option<Value> {
+fn create_identity(control: &LineControl) -> Option<impl PartialEq + '_> {
     let LineControl::Create {
         line,
         operation_id,
@@ -169,21 +161,18 @@ fn create_identity(control: &LineControl) -> Option<Value> {
     else {
         return None;
     };
-    Some(serde_json::json!([
+    Some((
         line,
         operation_id,
-        node.agent_id,
-        node.attempt_id,
-        node.account,
-        node.tuple_id,
-        node.effort,
+        (&node.agent_id, &node.attempt_id),
+        (&node.account, &node.tuple_id, &node.effort),
         home_id,
         settings_revision,
         seed,
         template,
         runner,
         tools,
-    ]))
+    ))
 }
 
 /// Line lifecycle.
@@ -474,47 +463,26 @@ const PART_SCHEMA: &[(&str, &str)] = &[(
         PRIMARY KEY(call,attempt,verb,slot,part)) WITHOUT ROWID",
 )];
 
-fn tables(revision: u64) -> Result<Vec<&'static (&'static str, &'static str)>> {
-    let added: &[&[(&str, &str)]] = match revision {
-        1 => &[],
-        2 => &[PLACEMENT_SCHEMA, CALL_SCHEMA],
-        3 => &[PLACEMENT_SCHEMA, CALL_SCHEMA, STEER_SCHEMA],
-        4 => &[PLACEMENT_SCHEMA, CALL_SCHEMA, STEER_SCHEMA, QUEUE_SCHEMA],
-        5 => &[
-            PLACEMENT_SCHEMA,
-            CALL_SCHEMA,
-            STEER_SCHEMA,
-            QUEUE_SCHEMA,
-            DRAIN_SCHEMA,
-        ],
-        6 => &[
-            PLACEMENT_SCHEMA,
-            STEER_SCHEMA,
-            QUEUE_SCHEMA,
-            DRAIN_SCHEMA,
-            JOURNAL_SCHEMA,
-        ],
-        7 => &[
-            PLACEMENT_SCHEMA,
-            STEER_SCHEMA,
-            QUEUE_SCHEMA,
-            DRAIN_SCHEMA,
-            CLAIM_SCHEMA,
-        ],
-        8 => &[
-            PLACEMENT_SCHEMA,
-            STEER_SCHEMA,
-            QUEUE_SCHEMA,
-            DRAIN_SCHEMA,
-            CLAIM_SCHEMA,
-            PART_SCHEMA,
-        ],
-        _ => return Err(Error::Protocol("unknown line store revision")),
-    };
-    Ok(SCHEMA
-        .iter()
-        .chain(added.iter().copied().flatten())
-        .collect())
+// First and last revision that creates or validates each table shape.
+fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, &'static str)>> {
+    let latest = LINE_STORE_REVISION;
+    if !(1..=latest).contains(&revision) {
+        return Err(Error::Protocol("unknown line store revision"));
+    }
+    Ok([
+        (1..=latest, SCHEMA),
+        (2..=latest, PLACEMENT_SCHEMA),
+        (2..=5, CALL_SCHEMA),
+        (3..=latest, STEER_SCHEMA),
+        (4..=latest, QUEUE_SCHEMA),
+        (5..=latest, DRAIN_SCHEMA),
+        (6..=6, JOURNAL_SCHEMA),
+        (7..=latest, CLAIM_SCHEMA),
+        (8..=latest, PART_SCHEMA),
+    ]
+    .into_iter()
+    .filter(move |(range, _)| range.contains(&revision))
+    .flat_map(|(_, tables)| tables))
 }
 
 fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
@@ -529,18 +497,13 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
                 tx.run(ddl, &[])?;
             }
         }
-        SchemaStep::MigrateTo(3) => {
-            for (_, ddl) in STEER_SCHEMA {
-                tx.run(ddl, &[])?;
-            }
-        }
-        SchemaStep::MigrateTo(4) => {
-            for (_, ddl) in QUEUE_SCHEMA {
-                tx.run(ddl, &[])?;
-            }
-        }
-        SchemaStep::MigrateTo(5) => {
-            for (_, ddl) in DRAIN_SCHEMA {
+        SchemaStep::MigrateTo(revision @ (3..=5 | 8)) => {
+            for (_, ddl) in match revision {
+                3 => STEER_SCHEMA,
+                4 => QUEUE_SCHEMA,
+                5 => DRAIN_SCHEMA,
+                _ => PART_SCHEMA,
+            } {
                 tx.run(ddl, &[])?;
             }
         }
@@ -592,11 +555,6 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
             )?;
             for (name, _) in CLAIM_SCHEMA {
                 tx.run(&format!("DROP TABLE {name}_v6"), &[])?;
-            }
-        }
-        SchemaStep::MigrateTo(8) => {
-            for (_, ddl) in PART_SCHEMA {
-                tx.run(ddl, &[])?;
             }
         }
         SchemaStep::Validate(revision) => {
@@ -662,86 +620,75 @@ fn genesis_of(operation: &str) -> Option<SessionLocator> {
     AgentSessions::genesis_locator_for(&operation).ok()
 }
 
+fn optional_text(
+    row: &Row,
+    index: usize,
+) -> std::result::Result<Option<String>, super::sql::Error> {
+    (!row.is_null(index)?)
+        .then(|| row.text(index).map(str::to_owned))
+        .transpose()
+}
+
+// Keep protocol errors from decoding a singleton distinct from SQL shape errors.
+fn singleton<T>(
+    tx: &impl Sql,
+    query: &str,
+    decode: impl FnOnce(&Row) -> Result<T>,
+) -> Result<Option<T>> {
+    tx.optional(query, &[], |row| Ok(decode(row)))?.transpose()
+}
+
 /// Reads the committed line state, if the line was created.
 ///
 /// # Errors
 /// Returns an error for unreadable rows.
 pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineState>> {
     let tx = protocol.sql();
-    let row = tx.optional(
+    let pause = drain_pause(tx)?;
+    let mut state = singleton(
+        tx,
         concat!(
-            "SELECT tree,line,operation,attempt,account,model,genesis,seed,request,",
+            "SELECT tree,line,s.operation,attempt,account,model,genesis,seed,request,",
             sql_i64!("created"),
             ",head,",
             sql_i64!("feed_seq"),
-            ",phase FROM line_state WHERE singleton=1"
+            ",phase,c.operation FROM line_state s LEFT JOIN line_compact c ON c.outcome IS NULL
+             WHERE s.singleton=1"
         ),
-        &[],
         |row| {
-            Ok((
-                [
-                    row.text(0)?.to_owned(),
-                    row.text(1)?.to_owned(),
-                    row.text(2)?.to_owned(),
-                ],
-                if row.is_null(3)? {
-                    None
-                } else {
-                    Some(row.text(3)?.to_owned())
-                },
-                [
+            let tree = row.text(0)?;
+            Ok(LineState {
+                tree: tree.to_owned(),
+                line: NodeLineId::parse(row.text(1)?)
+                    .map_err(|_| Error::Protocol("invalid stored line"))?,
+                operation: row.text(2)?.to_owned(),
+                attempt: optional_text(row, 3)?.map(AttemptId::from_persisted),
+                binding: LineBinding::from_create(
+                    tree,
                     row.text(4)?.to_owned(),
                     row.text(5)?.to_owned(),
-                    row.text(6)?.to_owned(),
-                ],
-                if row.is_null(7)? {
-                    None
-                } else {
-                    Some(row.text(7)?.to_owned())
-                },
-                row.text(8)?.to_owned(),
-                row.i64(9)?,
-                row.text(10)?.to_owned(),
-                row.i64(11)?,
-                row.text(12)?.to_owned(),
-            ))
+                    row.text(8)?,
+                )?,
+                genesis: locator(row.text(6)?)?,
+                seed: optional_text(row, 7)?
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?,
+                created: row.i64(9)? != 0,
+                head: locator(row.text(10)?)?,
+                feed_seq: u64::try_from(row.i64(11)?)
+                    .map_err(|_| Error::Protocol("negative feed sequence"))?,
+                phase: Phase::parse(row.text(12)?)?,
+                compaction: optional_text(row, 13)?,
+                paused: pause.is_some(),
+                turn: None,
+            })
         },
     )?;
-    let Some((
-        [tree, line, operation],
-        attempt,
-        [account, model, genesis],
-        seed,
-        request,
-        created,
-        head,
-        seq,
-        phase,
-    )) = row
-    else {
-        return Ok(None);
-    };
-    let binding = LineBinding::from_create(&tree, account, model, &request)?;
-    Ok(Some(LineState {
-        tree,
-        line: NodeLineId::parse(&line).map_err(|_| Error::Protocol("invalid stored line"))?,
-        operation,
-        attempt: attempt.map(AttemptId::from_persisted),
-        binding,
-        genesis: locator(&genesis)?,
-        seed: seed.map(|seed| serde_json::from_str(&seed)).transpose()?,
-        created: created != 0,
-        head: locator(&head)?,
-        feed_seq: u64::try_from(seq).map_err(|_| Error::Protocol("negative feed sequence"))?,
-        phase: Phase::parse(&phase)?,
-        turn: active_turn(tx)?,
-        compaction: tx.optional(
-            "SELECT operation FROM line_compact WHERE outcome IS NULL",
-            &[],
-            |row| Ok(row.text(0)?.to_owned()),
-        )?,
-        paused: drain_pause(tx)?.is_some(),
-    }))
+    if let Some(state) = &mut state {
+        state.turn = active_turn(tx, pause.as_ref())?;
+    }
+    Ok(state)
 }
 
 /// A paused drain, holding queued follow-ups for the operator.
@@ -753,11 +700,7 @@ struct DrainPause {
 fn drain_pause<S: Sql>(tx: &S) -> Result<Option<DrainPause>> {
     Ok(tx.optional("SELECT admit FROM line_drain", &[], |row| {
         Ok(DrainPause {
-            admit: if row.is_null(0)? {
-                None
-            } else {
-                Some(row.text(0)?.to_owned())
-            },
+            admit: optional_text(row, 0)?,
         })
     })?)
 }
@@ -768,9 +711,9 @@ fn held(pause: Option<&DrainPause>, command: &str, started: bool) -> bool {
     pause.is_some_and(|pause| !started && pause.admit.as_deref() != Some(command))
 }
 
-fn active_turn<S: Sql>(tx: &S) -> Result<Option<ActiveTurn>> {
-    let pause = drain_pause(tx)?;
-    tx.optional(
+fn active_turn(tx: &impl Sql, pause: Option<&DrainPause>) -> Result<Option<ActiveTurn>> {
+    singleton(
+        tx,
         concat!(
             "SELECT t.command,t.text,t.turn,",
             sql_i64!("t.interrupt"),
@@ -778,49 +721,43 @@ fn active_turn<S: Sql>(tx: &S) -> Result<Option<ActiveTurn>> {
             sql_i64!("(SELECT count(*) FROM line_instruction i WHERE i.command=t.command)"),
             " FROM line_turn t WHERE t.settled=0 ORDER BY t.ord ASC LIMIT 1"
         ),
-        &[],
         |row| {
-            Ok(StoredTurn {
-                command: row.text(0)?.to_owned(),
+            let command = row.text(0)?;
+            let turn = optional_text(row, 2)?;
+            let fact = optional_text(row, 4)?
+                .as_deref()
+                .map(TurnFact::parse)
+                .transpose()?;
+            Ok(ActiveTurn {
+                held: held(pause, command, turn.is_some() || fact.is_some()),
+                command: command.to_owned(),
                 text: row.text(1)?.to_owned(),
-                turn: if row.is_null(2)? {
-                    None
-                } else {
-                    Some(row.text(2)?.to_owned())
-                },
+                turn,
                 interrupt: row.i64(3)? != 0,
-                fact: if row.is_null(4)? {
-                    None
-                } else {
-                    Some(row.text(4)?.to_owned())
-                },
+                fact,
                 instruction: row.i64(5)? != 0,
             })
         },
-    )?
-    .map(|turn| -> Result<ActiveTurn> {
-        let started = turn.turn.is_some() || turn.fact.is_some();
-        Ok(ActiveTurn {
-            held: held(pause.as_ref(), &turn.command, started),
-            command: turn.command,
-            text: turn.text,
-            turn: turn.turn,
-            interrupt: turn.interrupt,
-            fact: turn.fact.as_deref().map(TurnFact::parse).transpose()?,
-            instruction: turn.instruction,
-        })
-    })
-    .transpose()
+    )
 }
 
-struct StoredTurn {
-    command: String,
-    text: String,
-    turn: Option<String>,
-    interrupt: bool,
-    fact: Option<String>,
-    instruction: bool,
+// Revision one sends commands bare and tags only controls with `op`.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum LineMessage {
+    Control(LineControl),
+    Command(CommandEffect),
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum LineReply {
+    Created(CreatedLine),
+    Outcome(EffectOutcome),
+}
+
+const ACCEPTED: LineReply = LineReply::Outcome(EffectOutcome::Accepted);
+const REJECTED: LineReply = LineReply::Outcome(EffectOutcome::Rejected);
 
 /// Applies one tree command exactly once and stores its receipt. A failed
 /// line-head or attempt expectation stores a fenced receipt.
@@ -833,82 +770,76 @@ pub fn receive<S: Sql>(
     ack: i64,
     now: i64,
 ) -> Result<Delivery> {
+    // The protocol checks expectations and applies a fresh message in one
+    // transaction. Reuse the checked snapshot; duplicates never read it.
+    let checked = std::cell::Cell::new(None);
     protocol.receive(
         envelope,
         ack,
-        |_, expect| expectations_hold(protocol, expect),
-        |protocol, envelope, _| apply(protocol, envelope, now),
+        |_, expect| {
+            let current = state(protocol)?;
+            let matches = expect.attempt.as_ref().is_none_or(|attempt| {
+                current.as_ref().and_then(|s| s.attempt.as_ref()) == Some(attempt)
+            }) && expect.line_head.as_ref().is_none_or(|head| {
+                current
+                    .as_ref()
+                    .is_some_and(|s| s.head.to_string() == *head)
+            });
+            checked.set(current);
+            Ok(matches)
+        },
+        |protocol, envelope, _| {
+            let current = checked.take();
+            let tree = &envelope.stream.src;
+            let reply = if current.as_ref().is_some_and(|s| s.tree != *tree) {
+                REJECTED
+            } else {
+                match LineMessage::deserialize(&envelope.body) {
+                    Ok(LineMessage::Control(control)) => {
+                        control_line(protocol, tree, current, control, now)?
+                    }
+                    Ok(LineMessage::Command(effect)) => {
+                        apply_command(protocol, current, &effect, now)?
+                    }
+                    Err(_) => REJECTED,
+                }
+            };
+            Ok(serde_json::to_value(reply)?)
+        },
     )
 }
 
-fn expectations_hold<S: Sql>(
+fn apply_command<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
-    expect: &Expectations,
-) -> Result<bool> {
-    let Some(state) = state(protocol)? else {
-        return Ok(expect.line_head.is_none() && expect.attempt.is_none());
-    };
-    let attempt = expect
-        .attempt
-        .as_ref()
-        .is_none_or(|attempt| Some(attempt) == state.attempt.as_ref());
-    let head = expect
-        .line_head
-        .as_ref()
-        .is_none_or(|head| *head == state.head.to_string());
-    Ok(attempt && head)
-}
-
-fn reply(outcome: ControlReply) -> Result<Value> {
-    Ok(serde_json::to_value(outcome)?)
-}
-
-fn apply<S: Sql>(
-    protocol: &ObjectTransaction<'_, S>,
-    envelope: &Envelope,
+    current: Option<LineState>,
+    effect: &CommandEffect,
     now: i64,
-) -> Result<Value> {
-    let rejected = || reply(EffectOutcome::Rejected);
-    let body = &envelope.body;
-    if body.get("op").is_some() {
-        let Ok(control) = serde_json::from_value::<LineControl>(body.clone()) else {
-            return rejected();
-        };
-        return control_line(protocol, envelope, control, now);
-    }
-    let Ok(effect) = serde_json::from_value::<CommandEffect>(body.clone()) else {
-        return rejected();
+) -> Result<LineReply> {
+    let Some(state) = current else {
+        return Ok(REJECTED);
     };
-    let Some(state) = state(protocol)? else {
-        return rejected();
-    };
-    if envelope.stream.src != state.tree || effect.line_id != state.line {
-        return rejected();
-    }
     let tx = protocol.sql();
     let command = &effect.command;
-    if CommandId::new(command.command_id.as_str()).is_err()
+    let id = command.command_id.as_str();
+    if effect.line_id != state.line
+        || CommandId::new(id).is_err()
         || TextBlock::new(command.text.as_str(), None).is_err()
     {
-        return rejected();
+        return Ok(REJECTED);
     }
     let text_sha = plakous::model::sha256_hex(&[command.text.as_bytes()]);
     // A command ID is never recycled; a resend under a new sequence gets the
     // original acceptance, however long ago the turn settled.
     let known = tx.optional(
         "SELECT text_sha FROM line_command WHERE command=?1",
-        &[Text(&command.command_id)],
+        &[Text(id)],
         |row| Ok(row.text(0)? == text_sha),
     )?;
     if let Some(same) = known {
-        return reply(if same {
-            EffectOutcome::Accepted
-        } else {
-            EffectOutcome::Rejected
-        });
+        return Ok(if same { ACCEPTED } else { REJECTED });
     }
     if state.phase != Phase::Open {
-        return rejected();
+        return Ok(REJECTED);
     }
     // A root send-now steers its exact turn. Urgent child mail (a child
     // wake) steers whichever turn the child is running and is refused when
@@ -920,50 +851,58 @@ fn apply<S: Sql>(
             root.kind == SubmissionKind::SendNowSteer
         });
     if steers {
-        let target = match &effect.root {
-            Some(root) => root.target_turn_id.clone().filter(|turn| !turn.is_empty()),
-            None => state.turn.as_ref().and_then(|turn| turn.turn.clone()),
+        let Some(target) = state
+            .turn
+            .as_ref()
+            .filter(|t| t.fact.is_none())
+            .and_then(|t| t.turn.as_deref())
+        else {
+            return Ok(REJECTED);
         };
-        let Some(target) = target else {
-            return rejected();
-        };
-        let Some(active) = state.turn.as_ref() else {
-            return rejected();
-        };
-        if active.fact.is_some() || active.turn.as_deref() != Some(target.as_str()) {
-            return rejected();
+        if effect
+            .root
+            .as_ref()
+            .is_some_and(|root| target.is_empty() || root.target_turn_id.as_deref() != Some(target))
+        {
+            return Ok(REJECTED);
         }
-        let queued = tx
-            .optional(
-                concat!(
-                    "SELECT ",
-                    sql_i64!("count(*)"),
-                    " FROM line_steer WHERE applied=0"
-                ),
-                &[],
-                |row| row.i64(0),
-            )?
-            .unwrap_or(0);
-        if usize::try_from(queued).unwrap_or(usize::MAX) >= MAX_QUEUED_STEERS {
-            return rejected();
-        }
-        tx.run(
+        if tx.run(
             "INSERT INTO line_steer
-             SELECT ?1,coalesce(max(ord),0)+1,?2,?3,0 FROM line_steer",
+             SELECT ?1,coalesce(max(ord),0)+1,?2,?3,0 FROM line_steer
+             HAVING count(*) FILTER (WHERE applied=0) < ?4",
             &[
-                Text(&command.command_id),
-                Text(&target),
+                Text(id),
+                Text(target),
                 Text(&command.text),
+                I64(i64::try_from(MAX_PENDING_PROMPTS).map_err(|_| Error::CounterExhausted)?),
             ],
-        )?;
-        tx.run(
-            "INSERT INTO line_command VALUES(?1,?2)",
-            &[Text(&command.command_id), Text(&text_sha)],
-        )?;
-        arm_drive(protocol, now)?;
-        return reply(EffectOutcome::Accepted);
+        )? == 0
+        {
+            return Ok(REJECTED);
+        }
+    } else if !queue_turn(tx, &state, effect)? {
+        return Ok(REJECTED);
     }
-    let pause = drain_pause(tx)?;
+    remember_command(protocol, id, &text_sha, now)?;
+    Ok(ACCEPTED)
+}
+
+fn remember_command<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    id: &str,
+    sha: &str,
+    now: i64,
+) -> Result<()> {
+    protocol.sql().run(
+        "INSERT INTO line_command VALUES(?1,?2)",
+        &[Text(id), Text(sha)],
+    )?;
+    arm_drive(protocol, now)
+}
+
+fn queue_turn(tx: &impl Sql, state: &LineState, effect: &CommandEffect) -> Result<bool> {
+    let command = &effect.command;
+    let id = command.command_id.as_str();
     // Root follow-ups and a child's corrective or follow-up round queue
     // behind the turn still settling, as does a host wake the tree staged
     // once the root went idle, unless the operator paused the drain; any
@@ -971,9 +910,7 @@ fn apply<S: Sql>(
     let queued_behind = match &effect.root {
         Some(root) => match root.kind {
             SubmissionKind::RootStart => root.target_turn_id.is_some(),
-            SubmissionKind::HostWake => {
-                pause.is_none() && state.turn.as_ref().is_some_and(|turn| !turn.held)
-            }
+            SubmissionKind::HostWake => !state.paused && state.turn.is_some(),
             SubmissionKind::SendNowSteer => false,
         },
         None => matches!(
@@ -981,82 +918,50 @@ fn apply<S: Sql>(
             AgentCommandKind::Corrective | AgentCommandKind::Followup
         ),
     };
-    let (count, bytes) = tx
-        .optional(
-            concat!(
-                "SELECT ",
-                sql_i64!("count(*)"),
-                ",",
-                sql_i64!("coalesce(sum(length(CAST(text AS BLOB))),0)"),
-                " FROM line_turn WHERE settled=0"
-            ),
-            &[],
-            |row| Ok((row.i64(0)?, row.i64(1)?)),
-        )?
-        .unwrap_or((0, 0));
-    if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_QUEUED_TURNS
-        || usize::try_from(bytes)
-            .unwrap_or(usize::MAX)
-            .saturating_add(command.text.len())
-            > MAX_QUEUED_BYTES
-    {
-        return rejected();
+    if !queued_behind && state.turn.as_ref().is_some_and(|turn| !turn.held) {
+        return Ok(false);
     }
-    let mut ahead_of_held = false;
-    if queued_behind {
-        // A follow-up behind an empty queue starts a live batch, as a
-        // native prompt queued after the paused items drained.
-        if let Some(pause) = &pause
-            && unstarted(tx, pause.admit.as_deref())? == 0
-        {
-            tx.run("DELETE FROM line_drain", &[])?;
-        }
-    } else if state.turn.as_ref().is_some_and(|turn| !turn.held) {
-        return rejected();
-    } else if pause.is_some() {
-        // An idle line whose drain is paused runs a fresh prompt ahead of
-        // the held follow-ups, which stay paused behind it.
-        if state.turn.is_some() {
-            tx.run(
-                "UPDATE line_drain SET admit=?1",
-                &[Text(&command.command_id)],
-            )?;
-            ahead_of_held = true;
-        } else {
-            tx.run("DELETE FROM line_drain", &[])?;
-        }
-    }
-    tx.run(
+    if tx.run(
         "INSERT INTO line_turn
-         SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn",
-        &[Text(&command.command_id), Text(&command.text)],
-    )?;
-    if ahead_of_held {
-        let mut held = Vec::new();
-        tx.visit(
-            "SELECT command FROM line_turn WHERE settled=0 AND command<>?1 ORDER BY ord ASC",
-            &[Text(&command.command_id)],
-            |row| {
-                held.push(row.text(0)?.to_owned());
-                Ok(())
-            },
+         SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn
+         HAVING count(*) FILTER (WHERE settled=0) < ?3
+            AND coalesce(sum(length(CAST(text AS BLOB))) FILTER (WHERE settled=0),0)
+                + length(CAST(?2 AS BLOB)) <= ?4",
+        &[
+            Text(id),
+            Text(&command.text),
+            I64(i64::try_from(MAX_PENDING_PROMPTS).map_err(|_| Error::CounterExhausted)?),
+            I64(i64::try_from(MAX_PENDING_QUEUE_BYTES).map_err(|_| Error::CounterExhausted)?),
+        ],
+    )? == 0
+    {
+        return Ok(false);
+    }
+    if state.paused && !queued_behind && state.turn.is_some() {
+        // Run this fresh prompt ahead of the held queue, keeping its order.
+        tx.run("UPDATE line_drain SET admit=?1", &[Text(id)])?;
+        tx.run(
+            "WITH held AS MATERIALIZED (
+                SELECT command, (SELECT max(ord) FROM line_turn) + row_number() OVER (ORDER BY ord) AS next
+                FROM line_turn WHERE settled=0 AND command<>?1)
+             UPDATE line_turn SET ord=held.next FROM held WHERE line_turn.command=held.command",
+            &[Text(id)],
         )?;
-        for id in held {
-            tx.run(
-                "UPDATE line_turn SET ord=(SELECT max(ord) FROM line_turn)+1 WHERE command=?1",
-                &[Text(&id)],
-            )?;
-        }
+    } else if state.paused {
+        // Start a live batch when no earlier follow-up is still held.
+        tx.run(
+            "DELETE FROM line_drain WHERE NOT EXISTS (
+                SELECT 1 FROM line_turn WHERE settled=0 AND turn IS NULL AND fact IS NULL
+                AND command<>?1 AND command<>coalesce(line_drain.admit,''))",
+            &[Text(id)],
+        )?;
     }
     let instruction = match &effect.root {
         Some(root) => root.kind == SubmissionKind::HostWake,
         None => command.kind == AgentCommandKind::Corrective,
     };
     if instruction {
-        tx.run(
-            "INSERT INTO line_instruction VALUES(?1)",
-            &[Text(&command.command_id)],
-        )?;
+        tx.run("INSERT INTO line_instruction VALUES(?1)", &[Text(id)])?;
     }
     // A follow-up re-tasks the child on its next attempt: the line serves
     // that attempt from here on, so its topology calls name it.
@@ -1069,28 +974,7 @@ fn apply<S: Sql>(
             &[Text(attempt.as_str())],
         )?;
     }
-    tx.run(
-        "INSERT INTO line_command VALUES(?1,?2)",
-        &[Text(&command.command_id), Text(&text_sha)],
-    )?;
-    arm_drive(protocol, now)?;
-    reply(EffectOutcome::Accepted)
-}
-
-/// Unsettled turns that neither started nor were admitted ahead of a pause.
-fn unstarted<S: Sql>(tx: &S, admit: Option<&str>) -> Result<i64> {
-    Ok(tx
-        .optional(
-            concat!(
-                "SELECT ",
-                sql_i64!("count(*)"),
-                " FROM line_turn WHERE settled=0 AND turn IS NULL AND fact IS NULL
-                 AND command<>coalesce(?1,'')"
-            ),
-            &[admit.map_or(Null, Text)],
-            |row| row.i64(0),
-        )?
-        .unwrap_or(0))
+    Ok(true)
 }
 
 /// Holds queued follow-ups for the operator after a root interrupt,
@@ -1107,22 +991,13 @@ fn pause_drain<S: Sql>(protocol: &ObjectTransaction<'_, S>, state: &LineState) -
 
 fn control_line<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
-    envelope: &Envelope,
+    tree: &str,
+    current: Option<LineState>,
     control: LineControl,
     now: i64,
-) -> Result<Value> {
-    let rejected = || reply(EffectOutcome::Rejected);
+) -> Result<LineReply> {
     let tx = protocol.sql();
-    let current = state(protocol)?;
-    if current
-        .as_ref()
-        .is_some_and(|state| state.tree != envelope.stream.src)
-    {
-        return rejected();
-    }
-    let request = serde_json::to_string(&control)?;
-    let identity = create_identity(&control);
-    match (control, current) {
+    match (&control, current) {
         (
             LineControl::Create {
                 line,
@@ -1135,54 +1010,55 @@ fn control_line<S: Sql>(
             current,
         ) => {
             if let Some(state) = current {
-                // A repeated create must carry the same immutable identity.
-                let recorded = tx
-                    .optional(
-                        "SELECT request FROM line_state WHERE singleton=1",
-                        &[],
-                        |row| Ok(row.text(0)?.to_owned()),
-                    )?
-                    .and_then(|stored| serde_json::from_str::<LineControl>(&stored).ok())
-                    .is_some_and(|stored| create_identity(&stored) == identity);
-                return if recorded {
-                    created_reply(&state.line, state.genesis, state.seed)
-                } else {
-                    rejected()
-                };
+                let stored = singleton(tx, "SELECT request FROM line_state", |row| {
+                    Ok(serde_json::from_str::<LineControl>(row.text(0)?)?)
+                })?;
+                if stored.as_ref().and_then(create_identity) != create_identity(&control) {
+                    return Ok(REJECTED);
+                }
+                return Ok(LineReply::Created(CreatedLine {
+                    line: state.line,
+                    head: state.genesis.to_string(),
+                    seed: state.seed,
+                }));
             }
-            let Some(genesis) = genesis_of(&operation_id) else {
-                return rejected();
+            let Some(genesis) = genesis_of(operation_id) else {
+                return Ok(REJECTED);
             };
             // A seeded line installs only the recorded source history.
             if genesis.branch_id().to_string() != line.as_str()
-                || line_object(&line) != protocol.object.id()
+                || line_object(line) != protocol.object.id()
                 || seed.as_ref().is_some_and(|seed| {
-                    seed.source_line == line || seed.source_head.parse::<SessionLocator>().is_err()
+                    seed.source_line == *line || seed.source_head.parse::<SessionLocator>().is_err()
                 })
             {
-                return rejected();
+                return Ok(REJECTED);
             }
             let genesis_text = genesis.to_string();
             let seed_text = seed.as_ref().map(serde_json::to_string).transpose()?;
             tx.run(
                 "INSERT INTO line_state VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?7,0,'open')",
                 &[
-                    Text(&envelope.stream.src),
+                    Text(tree),
                     Text(line.as_str()),
-                    Text(&operation_id),
+                    Text(operation_id),
                     node.attempt_id.as_ref().map_or(Null, |a| Text(a.as_str())),
                     Text(&node.account),
                     Text(&node.tuple_id),
                     Text(&genesis_text),
                     seed_text.as_deref().map_or(Null, Text),
-                    Text(&request),
+                    Text(&serde_json::to_string(&control)?),
                 ],
             )?;
-            runner::record_placement(protocol, runner.as_deref(), &node)?;
+            runner::record_placement(protocol, runner.as_deref(), node)?;
             arm_drive(protocol, now)?;
-            created_reply(&line, genesis, seed)
+            return Ok(LineReply::Created(CreatedLine {
+                line: line.clone(),
+                head: genesis_text,
+                seed: seed.clone(),
+            }));
         }
-        (_, None) => rejected(),
+        (_, None) => return Ok(REJECTED),
         (LineControl::Interrupt { turn }, Some(state)) => {
             let active = state
                 .turn
@@ -1191,20 +1067,18 @@ fn control_line<S: Sql>(
             if active {
                 tx.run(
                     "UPDATE line_turn SET interrupt=1 WHERE settled=0 AND turn=?1",
-                    &[Text(&turn)],
+                    &[Text(turn)],
                 )?;
                 pause_drain(protocol, &state)?;
-                return reply(EffectOutcome::Accepted);
-            }
-            let settled = tx.optional(
-                "SELECT turn FROM line_turn WHERE turn=?1 AND settled=1",
-                &[Text(&turn)],
-                |_| Ok(()),
-            )?;
-            if settled.is_some() {
-                reply(EffectOutcome::Accepted)
-            } else {
-                rejected()
+            } else if tx
+                .optional(
+                    "SELECT turn FROM line_turn WHERE turn=?1 AND settled=1",
+                    &[Text(turn)],
+                    |_| Ok(()),
+                )?
+                .is_none()
+            {
+                return Ok(REJECTED);
             }
         }
         (LineControl::Close, Some(state)) => {
@@ -1239,27 +1113,17 @@ fn control_line<S: Sql>(
                     protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
                 }
             }
-            reply(EffectOutcome::Accepted)
         }
         // The tree's committed outcome for a parked topology wait. It is
         // kept by call identity until the parked tool call consumes it.
         (LineControl::WaitResult { call, result }, Some(_)) => {
-            let result = serde_json::to_string(&result)?;
-            let stored = tx.optional(
-                "SELECT result FROM line_wait WHERE call=?1",
-                &[Text(&call)],
-                |row| Ok(row.text(0)? == result),
-            )?;
-            match stored {
-                Some(true) => reply(EffectOutcome::Accepted),
-                Some(false) => rejected(),
-                None => {
-                    tx.run(
-                        "INSERT INTO line_wait VALUES(?1,?2)",
-                        &[Text(&call), Text(&result)],
-                    )?;
-                    reply(EffectOutcome::Accepted)
-                }
+            if tx.run(
+                "INSERT INTO line_wait VALUES(?1,?2) ON CONFLICT(call) DO UPDATE
+                 SET result=excluded.result WHERE result=excluded.result",
+                &[Text(call), Text(&serde_json::to_string(result)?)],
+            )? == 0
+            {
+                return Ok(REJECTED);
             }
         }
         // The tree retired a cell's parked wait when the turn that sent it
@@ -1275,27 +1139,18 @@ fn control_line<S: Sql>(
             Some(_),
         ) => {
             let pending = serde_json::to_string(&TopologyReply::Pending)?;
-            let refused = serde_json::to_string(&TopologyReply::Refused { code, message })?;
+            let refused = serde_json::to_string(&TopologyReply::Refused {
+                code: *code,
+                message: message.clone(),
+            })?;
             tx.run(
                 "UPDATE line_topology SET reply=?2 WHERE call=?1 AND reply=?3
                  AND NOT EXISTS (SELECT 1 FROM line_wait WHERE call=?1)",
-                &[Text(&call), Text(&refused), Text(&pending)],
+                &[Text(call), Text(&refused), Text(&pending)],
             )?;
-            reply(EffectOutcome::Accepted)
         }
     }
-}
-
-fn created_reply(
-    line: &NodeLineId,
-    genesis: SessionLocator,
-    seed: Option<HistorySeed>,
-) -> Result<Value> {
-    Ok(serde_json::to_value(CreatedLine {
-        line: line.clone(),
-        head: genesis.to_string(),
-        seed,
-    })?)
+    Ok(ACCEPTED)
 }
 
 /// Portable line history carried from a source line to a seeded fork or
@@ -1457,6 +1312,19 @@ fn arm_drive<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<()
     protocol.set_timer(LocalTimerKind::LineDrive, DRIVE, now)
 }
 
+fn enqueue<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    tree: &str,
+    id: &str,
+    request: TreeRequest,
+    retry: i64,
+) -> Result<()> {
+    protocol.enqueue(tree, id, Expectations::default(), retry, |_| {
+        Ok(serde_json::to_value(&request)?)
+    })?;
+    Ok(())
+}
+
 fn set_phase<S: Sql>(protocol: &ObjectTransaction<'_, S>, phase: Phase) -> Result<()> {
     protocol.sql().run(
         "UPDATE line_state SET phase=?1 WHERE singleton=1",
@@ -1501,32 +1369,37 @@ pub fn back_off<S: Sql>(
     reason: &str,
     now: i64,
 ) -> Result<Backoff> {
-    require_state(protocol)?;
-    let tx = protocol.sql();
-    tx.run(
-        "INSERT INTO line_failure VALUES(1,1) ON CONFLICT(singleton) DO UPDATE SET count=count+1",
-        &[],
-    )?;
-    let failures = tx
+    if let Some(at) = retry_failure(protocol, now)? {
+        return Ok(Backoff::RetryAt(at));
+    }
+    refuse_line(protocol, reason, now)?;
+    Ok(Backoff::Refused)
+}
+
+fn retry_failure<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<Option<i64>> {
+    let failures = protocol
+        .sql()
         .optional(
-            concat!("SELECT ", sql_i64!("count"), " FROM line_failure"),
+            concat!(
+                "INSERT INTO line_failure VALUES(1,1) ON CONFLICT(singleton)
+                     DO UPDATE SET count=count+1 RETURNING ",
+                sql_i64!("count")
+            ),
             &[],
             |row| row.i64(0),
         )?
-        .and_then(|count| u32::try_from(count).ok())
-        .unwrap_or(u32::MAX);
-    if failures >= MAX_LINE_FAILURES {
-        refuse_line(protocol, reason, now)?;
-        return Ok(Backoff::Refused);
+        .ok_or(Error::Protocol("missing failure count"))?;
+    if !(1..i64::from(MAX_LINE_FAILURES)).contains(&failures) {
+        return Ok(None);
     }
-    let (first, cap) = LINE_RETRY_MS;
-    let at = now.saturating_add(
-        first
-            .saturating_mul(1_i64 << (failures - 1).min(16))
-            .min(cap),
-    );
+    let at = retry_at(now, failures);
     defer_drive(protocol, at)?;
-    Ok(Backoff::RetryAt(at))
+    Ok(Some(at))
+}
+
+fn retry_at(now: i64, attempts: i64) -> i64 {
+    let (first, cap) = LINE_RETRY_MS;
+    now.saturating_add((first << (attempts - 1).clamp(0, 16)).min(cap))
 }
 
 /// Backs a transient configure failure off without counting it toward the
@@ -1542,7 +1415,6 @@ pub fn defer_configure<S: Sql>(
     reason: &str,
     now: i64,
 ) -> Result<i64> {
-    let state = require_state(protocol)?;
     let tx = protocol.sql();
     let attempts = tx
         .optional(
@@ -1556,18 +1428,14 @@ pub fn defer_configure<S: Sql>(
         )?
         .unwrap_or(0)
         .saturating_add(1);
-    let (first, cap) = LINE_RETRY_MS;
-    let shift = u32::try_from(attempts - 1).unwrap_or(u32::MAX).min(16);
-    let at = now.saturating_add(first.saturating_mul(1_i64 << shift).min(cap));
+    let at = retry_at(now, attempts);
     tx.run(
         "INSERT INTO line_configure_retry VALUES(1,?1,?2)
          ON CONFLICT(singleton) DO UPDATE SET attempts=excluded.attempts,
          not_before=excluded.not_before",
         &[I64(attempts), I64(at)],
     )?;
-    defer_drive(protocol, at)?;
-    notify_deferred(protocol, state, reason, now)?;
-    Ok(at)
+    notify_deferred(protocol, reason, now, at)
 }
 
 /// How soon a line configures again after its runner had no free channel.
@@ -1586,38 +1454,44 @@ pub fn defer_busy<S: Sql>(
     reason: &str,
     now: i64,
 ) -> Result<i64> {
-    let state = require_state(protocol)?;
-    let at = now.saturating_add(RUNNER_BUSY_RETRY_MS);
-    defer_drive(protocol, at)?;
-    notify_deferred(protocol, state, reason, now)?;
-    Ok(at)
+    notify_deferred(
+        protocol,
+        reason,
+        now,
+        now.saturating_add(RUNNER_BUSY_RETRY_MS),
+    )
 }
 
 /// Tells the tree once that the unstarted turn waits, with `reason`.
 fn notify_deferred<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
-    state: LineState,
     reason: &str,
     now: i64,
-) -> Result<()> {
+    at: i64,
+) -> Result<i64> {
+    let state = require_state(protocol)?;
+    if state.unsettled() {
+        arm_drive(protocol, at)?;
+    }
     let Some(turn) = state.turn.filter(waiting_to_start) else {
-        return Ok(());
+        return Ok(at);
     };
+    let msg_id = format!("line-deferred:{}", turn.command);
     let request = TreeRequest::LineDeferred {
-        line: state.line.clone(),
-        command: turn.command.clone(),
+        line: state.line,
+        command: turn.command,
         reason: reason.to_owned(),
     };
     // One notice per command: a later retry finds the message pending or
     // recently settled.
-    match protocol.enqueue(
+    match enqueue(
+        protocol,
         &state.tree,
-        &format!("line-deferred:{}", turn.command),
-        Expectations::default(),
+        &msg_id,
+        request,
         now + FIRST_RETRY_MS,
-        |_| Ok(serde_json::to_value(&request)?),
     ) {
-        Ok(_) | Err(Error::MessageIdInUse) => Ok(()),
+        Ok(()) | Err(Error::MessageIdInUse) => Ok(at),
         Err(error) => Err(error),
     }
 }
@@ -1627,30 +1501,6 @@ fn notify_deferred<S: Sql>(
 /// withdrew it.
 const fn waiting_to_start(turn: &ActiveTurn) -> bool {
     turn.turn.is_none() && turn.fact.is_none() && !turn.held && !turn.interrupt
-}
-
-/// Asks the drive to withdraw the active turn before it starts: the
-/// operator interrupted a prompt that has not started. The drive withdraws
-/// it at once, but only once the session's feed shows that no start was
-/// recorded; a configure backoff keeps its schedule. Returns false when the
-/// line has no such turn.
-fn request_withdrawal<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
-    let Some(state) = state(protocol)? else {
-        return Ok(false);
-    };
-    let Some(turn) = state.turn.filter(waiting_to_start) else {
-        return Ok(false);
-    };
-    if state.phase != Phase::Open {
-        return Ok(false);
-    }
-    let tx = protocol.sql();
-    tx.run(
-        "UPDATE line_turn SET interrupt=1 WHERE command=?1",
-        &[Text(&turn.command)],
-    )?;
-    arm_drive(protocol, now)?;
-    Ok(true)
 }
 
 /// Withdraws the active turn the operator interrupted before it started,
@@ -1665,27 +1515,13 @@ pub fn withdraw_unstarted<S: Sql>(
     now: i64,
 ) -> Result<bool> {
     let state = require_state(protocol)?;
-    let withdrawing = state.turn.is_some_and(|turn| {
+    let withdrawing = state.turn.as_ref().is_some_and(|turn| {
         turn.command == command && turn.interrupt && turn.turn.is_none() && turn.fact.is_none()
     });
     if !withdrawing {
         return Ok(false);
     }
-    let tx = protocol.sql();
-    tx.run("DELETE FROM line_turn WHERE command=?1", &[Text(command)])?;
-    tx.run("DELETE FROM line_queue WHERE command=?1", &[Text(command)])?;
-    // The tree withdraws it as it does a deleted follow-up.
-    let request = TreeRequest::QueueWithdrawn {
-        line: state.line.clone(),
-        command: command.to_owned(),
-    };
-    protocol.enqueue(
-        &state.tree,
-        &format!("queue-withdrawn:{command}"),
-        Expectations::default(),
-        now + FIRST_RETRY_MS,
-        |_| Ok(serde_json::to_value(&request)?),
-    )?;
+    withdraw_queued(protocol, &state, command, now)?;
     Ok(true)
 }
 
@@ -1746,17 +1582,15 @@ pub fn refuse_seed<S: Sql>(
     }
     set_phase(protocol, Phase::SeedRefused)?;
     protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
-    protocol.enqueue(
+    enqueue(
+        protocol,
         &state.tree,
         "seed-refused",
-        Expectations::default(),
-        now + FIRST_RETRY_MS,
-        |_| {
-            Ok(serde_json::to_value(TreeRequest::SeedRefused {
-                line: state.line.clone(),
-                reason: reason.to_owned(),
-            })?)
+        TreeRequest::SeedRefused {
+            line: state.line,
+            reason: reason.to_owned(),
         },
+        now + FIRST_RETRY_MS,
     )?;
     Ok(true)
 }
@@ -1778,13 +1612,7 @@ pub fn topology_call<S: Sql>(
     let recorded = tx.optional(
         "SELECT reply FROM line_topology WHERE call=?1",
         &[Text(call)],
-        |row| {
-            Ok(if row.is_null(0)? {
-                None
-            } else {
-                Some(row.text(0)?.to_owned())
-            })
-        },
+        |row| optional_text(row, 0),
     )?;
     match recorded {
         Some(Some(reply)) => match serde_json::from_str(&reply)? {
@@ -1813,13 +1641,7 @@ pub fn topology_call<S: Sql>(
                 tool: tool.clone(),
                 nested,
             });
-            protocol.enqueue(
-                &state.tree,
-                call,
-                Expectations::default(),
-                now + FIRST_RETRY_MS,
-                |_| Ok(serde_json::to_value(&request)?),
-            )?;
+            enqueue(protocol, &state.tree, call, request, now + FIRST_RETRY_MS)?;
             Ok(None)
         }
     }
@@ -1874,17 +1696,15 @@ pub fn refuse_line<S: Sql>(
     set_phase(protocol, Phase::Refused)?;
     protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
     // A recovered line may refuse again, under a new message identity.
-    protocol.enqueue(
+    enqueue(
+        protocol,
         &state.tree,
         &format!("line-refused:{now}"),
-        Expectations::default(),
-        now + FIRST_RETRY_MS,
-        |_| {
-            Ok(serde_json::to_value(TreeRequest::LineRefused {
-                line: state.line.clone(),
-                reason: reason.to_owned(),
-            })?)
+        TreeRequest::LineRefused {
+            line: state.line,
+            reason: reason.to_owned(),
         },
+        now + FIRST_RETRY_MS,
     )?;
     Ok(true)
 }
@@ -1958,7 +1778,7 @@ pub fn publish_feed<S: Sql>(
     let mut incomplete = false;
     let mut head = state.head;
     let mut seq = state.feed_seq;
-    let mut batch = LineFacts {
+    let empty_batch = || LineFacts {
         records: Vec::new(),
         reads: Vec::new(),
         cell_answers: Vec::new(),
@@ -1966,6 +1786,7 @@ pub fn publish_feed<S: Sql>(
         presentation: presentation.map(str::to_owned),
         timing: None,
     };
+    let mut batch = empty_batch();
     let mut bytes = 0;
     let mut queued = 0;
     let mut answered = 0;
@@ -2045,17 +1866,7 @@ pub fn publish_feed<S: Sql>(
                 protocol,
                 &state.tree,
                 genesis,
-                std::mem::replace(
-                    &mut batch,
-                    LineFacts {
-                        records: Vec::new(),
-                        reads: Vec::new(),
-                        cell_answers: Vec::new(),
-                        nested_calls: Vec::new(),
-                        presentation: presentation.map(str::to_owned),
-                        timing: None,
-                    },
-                ),
+                std::mem::replace(&mut batch, empty_batch()),
                 now,
             )?;
             bytes = 0;
@@ -2130,13 +1941,7 @@ pub fn publish_cells<S: Sql>(
         presentation: presentation.map(str::to_owned),
         timing: None,
     });
-    protocol.enqueue(
-        &state.tree,
-        msg_id,
-        Expectations::default(),
-        now + FIRST_RETRY_MS,
-        |_| Ok(serde_json::to_value(&request)?),
-    )?;
+    enqueue(protocol, &state.tree, msg_id, request, now + FIRST_RETRY_MS)?;
     Ok((nested.len(), cell_answers.len()))
 }
 
@@ -2151,15 +1956,13 @@ fn queue_facts<S: Sql>(
         .records
         .last()
         .map_or(0, |record| record.header().seq.get());
-    let request = TreeRequest::Facts(facts);
-    protocol.enqueue(
+    enqueue(
+        protocol,
         tree,
         &format!("facts:{}:{last}", genesis.session_id()),
-        Expectations::default(),
+        TreeRequest::Facts(facts),
         now + FIRST_RETRY_MS,
-        |_| Ok(serde_json::to_value(&request)?),
-    )?;
-    Ok(())
+    )
 }
 
 /// Records the runtime turn the start acknowledged.
@@ -2227,25 +2030,14 @@ pub fn settle_turn<S: Sql>(
         // is promoted into a queued follow-up turn so the user's message is never dropped.
         // A recovered runner answer was never admitted by the tree, so it never starts a
         // turn: it stays queued for the next admitted turn.
-        let mut undispatched = Vec::new();
-        tx.visit(
-            "SELECT command,text FROM line_steer
+        tx.run(
+            "INSERT OR IGNORE INTO line_turn
+             SELECT command, (SELECT coalesce(max(ord),0) FROM line_turn) + row_number() OVER (ORDER BY ord),
+                    text,NULL,0,NULL,0 FROM line_steer
              WHERE applied=0 AND (target_turn='' OR target_turn=?1)
-             AND command NOT LIKE 'recovered:%'
-             ORDER BY ord ASC",
+             AND command NOT LIKE 'recovered:%'",
             &[Text(turn_id)],
-            |row| {
-                undispatched.push((row.text(0)?.to_owned(), row.text(1)?.to_owned()));
-                Ok(())
-            },
         )?;
-        for (steer_cmd, steer_text) in undispatched {
-            tx.run(
-                "INSERT OR IGNORE INTO line_turn
-                 SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn",
-                &[Text(&steer_cmd), Text(&steer_text)],
-            )?;
-        }
     }
     if turn.is_some() {
         tx.run(
@@ -2345,11 +2137,7 @@ pub fn admit_host_wake<S: Sql>(
         &[Text(command), Text(text)],
     )?;
     tx.run("INSERT INTO line_instruction VALUES(?1)", &[Text(command)])?;
-    tx.run(
-        "INSERT INTO line_command VALUES(?1,?2)",
-        &[Text(command), Text(&text_sha)],
-    )?;
-    arm_drive(protocol, now)?;
+    remember_command(protocol, command, &text_sha, now)?;
     Ok(true)
 }
 
@@ -2390,10 +2178,11 @@ pub struct QueueView {
 ///
 /// # Errors
 /// Returns an error if SQL fails.
-pub fn queue<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<QueuedTurn>> {
+fn queue<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<QueueView> {
     let tx = protocol.sql();
     let pause = drain_pause(tx)?;
-    let mut rows = Vec::new();
+    let mut first = true;
+    let mut items = Vec::new();
     tx.visit(
         concat!(
             "SELECT t.command,t.text,",
@@ -2405,29 +2194,22 @@ pub fn queue<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<QueuedTu
         ),
         &[],
         |row| {
-            rows.push((
-                row.text(0)?.to_owned(),
-                row.text(1)?.to_owned(),
-                row.i64(2)?,
-                row.i64(3)? != 0,
-            ));
+            let id = row.text(0)?;
+            if !first || held(pause.as_ref(), id, row.i64(3)? != 0) {
+                items.push(QueuedTurn {
+                    id: id.to_owned(),
+                    text: row.text(1)?.to_owned(),
+                    revision: u64::try_from(row.i64(2)?).map_err(|_| super::sql::Error::Shape)?,
+                });
+            }
+            first = false;
             Ok(())
         },
     )?;
-    let active = rows
-        .first()
-        .is_some_and(|(id, _, _, started)| !held(pause.as_ref(), id, *started));
-    rows.into_iter()
-        .skip(usize::from(active))
-        .map(|(id, text, revision, _)| {
-            Ok(QueuedTurn {
-                id,
-                text,
-                revision: u64::try_from(revision)
-                    .map_err(|_| Error::Protocol("negative queue revision"))?,
-            })
-        })
-        .collect()
+    Ok(QueueView {
+        paused: !items.is_empty() && pause.is_some(),
+        items,
+    })
 }
 
 /// An operator change to one queued follow-up, named by its id and the
@@ -2480,49 +2262,16 @@ pub enum QueueEdit {
     DiscardHeld,
 }
 
-impl QueueEdit {
-    /// The queue item the change names; empty for a whole-line control.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        match self {
-            Self::Edit { id, .. }
-            | Self::Delete { id, .. }
-            | Self::SendNow { id, .. }
-            | Self::Move { id, .. } => id,
-            Self::Resume | Self::Recover | Self::Withdraw | Self::DiscardHeld => "",
-        }
-    }
-
-    const fn revision(&self) -> u64 {
-        match self {
-            Self::Edit { revision, .. }
-            | Self::Delete { revision, .. }
-            | Self::SendNow { revision, .. }
-            | Self::Move { revision, .. } => *revision,
-            Self::Resume | Self::Recover | Self::Withdraw | Self::DiscardHeld => 0,
-        }
-    }
-}
-
-/// Resumes a paused drain. Returns false unless the line is open.
-fn resume_drain<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
-    if state(protocol)?.is_none_or(|state| state.phase != Phase::Open) {
-        return Ok(false);
-    }
-    protocol.sql().run("DELETE FROM line_drain", &[])?;
-    arm_drive(protocol, now)?;
-    Ok(true)
-}
-
 /// Reopens a refused line in place, as the native `Recover`: the failure
 /// count and configure backoff reset, the drive runs now, the follow-ups
 /// the tree already rejected are dropped, the queue pauses, and the tree
 /// learns the node can run again. An open line backing off retries now.
 /// Returns false when there is nothing to recover.
-fn recover_line<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
-    let Some(state) = state(protocol)? else {
-        return Ok(false);
-    };
+fn recover_line<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    state: LineState,
+    now: i64,
+) -> Result<bool> {
     let tx = protocol.sql();
     let backing_off = tx
         .optional(
@@ -2544,16 +2293,12 @@ fn recover_line<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result
             )?;
             tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
             pause_drain(protocol, &state)?;
-            protocol.enqueue(
+            enqueue(
+                protocol,
                 &state.tree,
                 &format!("line-recovered:{now}"),
-                Expectations::default(),
+                TreeRequest::LineRecovered { line: state.line },
                 now,
-                |_| {
-                    Ok(serde_json::to_value(TreeRequest::LineRecovered {
-                        line: state.line.clone(),
-                    })?)
-                },
             )?;
         }
         _ => return Ok(false),
@@ -2578,38 +2323,13 @@ fn withdraw_queued<S: Sql>(
         line: state.line.clone(),
         command: id.to_owned(),
     };
-    protocol.enqueue(
+    enqueue(
+        protocol,
         &state.tree,
         &format!("queue-withdrawn:{id}"),
-        Expectations::default(),
+        request,
         now + FIRST_RETRY_MS,
-        |_| Ok(serde_json::to_value(&request)?),
-    )?;
-    Ok(())
-}
-
-/// Drops every follow-up a paused drain holds, each withdrawn from the
-/// tree as a delete is: nothing starts them until the operator resumes, so
-/// they must not keep a session being deleted busy. Returns whether any
-/// was dropped.
-fn discard_held<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
-    let Some(state) = state(protocol)? else {
-        return Ok(false);
-    };
-    let Some(pause) = drain_pause(protocol.sql())? else {
-        return Ok(false);
-    };
-    if state.phase != Phase::Open {
-        return Ok(false);
-    }
-    let held: Vec<_> = queue(protocol)?
-        .into_iter()
-        .filter(|item| pause.admit.as_deref() != Some(item.id.as_str()))
-        .collect();
-    for item in &held {
-        withdraw_queued(protocol, &state, &item.id, now)?;
-    }
-    Ok(!held.is_empty())
+    )
 }
 
 /// Applies one queue change only when the item is still queued at the
@@ -2623,32 +2343,59 @@ pub fn edit_queue<S: Sql>(
     edit: &QueueEdit,
     now: i64,
 ) -> Result<bool> {
-    match edit {
-        QueueEdit::Resume => return resume_drain(protocol, now),
-        QueueEdit::Recover => return recover_line(protocol, now),
-        QueueEdit::Withdraw => return request_withdrawal(protocol, now),
-        QueueEdit::DiscardHeld => return discard_held(protocol, now),
-        _ => {}
-    }
     let Some(state) = state(protocol)? else {
         return Ok(false);
     };
-    if state.phase != Phase::Open {
-        return Ok(false);
-    }
-    let mut queued = queue(protocol)?;
+    let tx = protocol.sql();
+    let (id, revision) = match edit {
+        QueueEdit::Recover => return recover_line(protocol, state, now),
+        _ if state.phase != Phase::Open => return Ok(false),
+        QueueEdit::Resume => {
+            tx.run("DELETE FROM line_drain", &[])?;
+            arm_drive(protocol, now)?;
+            return Ok(true);
+        }
+        QueueEdit::Withdraw => {
+            // Only the drive can withdraw, once the feed confirms no start.
+            let Some(turn) = state.turn.filter(waiting_to_start) else {
+                return Ok(false);
+            };
+            tx.run(
+                "UPDATE line_turn SET interrupt=1 WHERE command=?1",
+                &[Text(&turn.command)],
+            )?;
+            arm_drive(protocol, now)?;
+            return Ok(true);
+        }
+        QueueEdit::DiscardHeld => {
+            let Some(pause) = drain_pause(tx)? else {
+                return Ok(false);
+            };
+            let mut dropped = false;
+            for item in queue(protocol)?.items {
+                if pause.admit.as_ref() != Some(&item.id) {
+                    withdraw_queued(protocol, &state, &item.id, now)?;
+                    dropped = true;
+                }
+            }
+            return Ok(dropped);
+        }
+        QueueEdit::Edit { id, revision, .. }
+        | QueueEdit::Delete { id, revision }
+        | QueueEdit::SendNow { id, revision }
+        | QueueEdit::Move { id, revision, .. } => (id, *revision),
+    };
+    let mut queued = queue(protocol)?.items;
     let Some(index) = queued
         .iter()
-        .position(|item| item.id == edit.id() && item.revision == edit.revision())
+        .position(|item| item.id == *id && item.revision == revision)
     else {
         return Ok(false);
     };
-    let tx = protocol.sql();
-    let id = edit.id();
     let order = match edit {
         QueueEdit::Edit { text, .. } => {
             if text.trim().is_empty()
-                || text.len() > MAX_QUEUED_TEXT_BYTES
+                || text.len() > MAX_PROMPT_BYTES
                 || TextBlock::new(text.as_str(), None).is_err()
             {
                 return Ok(false);
@@ -2765,20 +2512,15 @@ pub fn compaction_source<S: Sql>(
     operation: &str,
     head: SessionLocator,
 ) -> Result<SessionLocator> {
-    let tx = protocol.sql();
-    tx.run(
-        "UPDATE line_compact SET source=?2 WHERE operation=?1 AND outcome IS NULL
-         AND source IS NULL",
-        &[Text(operation), Text(&head.to_string())],
-    )?;
-    let source = tx
+    protocol
+        .sql()
         .optional(
-            "SELECT source FROM line_compact WHERE operation=?1 AND outcome IS NULL",
-            &[Text(operation)],
-            |row| Ok(row.text(0)?.to_owned()),
+            "UPDATE line_compact SET source=coalesce(source,?2)
+             WHERE operation=?1 AND outcome IS NULL RETURNING source",
+            &[Text(operation), Text(&head.to_string())],
+            |row| Ok(locator(row.text(0)?)),
         )?
-        .ok_or(Error::Protocol("compaction is not pending"))?;
-    locator(&source)
+        .ok_or(Error::Protocol("compaction is not pending"))?
 }
 
 /// Recorded manual compactions, oldest first, with their outcome once
@@ -2794,14 +2536,7 @@ pub fn compactions<S: Sql>(
         "SELECT operation,outcome FROM line_compact ORDER BY ord ASC",
         &[],
         |row| {
-            rows.push((
-                row.text(0)?.to_owned(),
-                if row.is_null(1)? {
-                    None
-                } else {
-                    Some(row.text(1)?.to_owned())
-                },
-            ));
+            rows.push((row.text(0)?.to_owned(), optional_text(row, 1)?));
             Ok(())
         },
     )?;
@@ -2837,31 +2572,11 @@ pub fn back_off_compaction<S: Sql>(
     operation: &str,
     now: i64,
 ) -> Result<Option<i64>> {
-    let tx = protocol.sql();
-    tx.run(
-        "INSERT INTO line_failure VALUES(1,1) ON CONFLICT(singleton) DO UPDATE SET count=count+1",
-        &[],
-    )?;
-    let failures = tx
-        .optional(
-            concat!("SELECT ", sql_i64!("count"), " FROM line_failure"),
-            &[],
-            |row| row.i64(0),
-        )?
-        .and_then(|count| u32::try_from(count).ok())
-        .unwrap_or(u32::MAX);
-    if failures >= MAX_LINE_FAILURES {
+    let retry = retry_failure(protocol, now)?;
+    if retry.is_none() {
         settle_compaction(protocol, operation, "failed")?;
-        return Ok(None);
     }
-    let (first, cap) = LINE_RETRY_MS;
-    let at = now.saturating_add(
-        first
-            .saturating_mul(1_i64 << (failures - 1).min(16))
-            .min(cap),
-    );
-    defer_drive(protocol, at)?;
-    Ok(Some(at))
+    Ok(retry)
 }
 
 /// Marks a closing line released. Returns false unless it was closing.
@@ -2876,10 +2591,7 @@ pub fn settle_close<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<bool>
     if state.turn.is_some() {
         return Err(Error::Protocol("close with an unsettled turn"));
     }
-    protocol.sql().run(
-        "UPDATE line_state SET phase=?1 WHERE singleton=1",
-        &[Text(Phase::Closed.name())],
-    )?;
+    set_phase(protocol, Phase::Closed)?;
     protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
     Ok(true)
 }

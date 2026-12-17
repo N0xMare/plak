@@ -13,7 +13,7 @@ use plakous::subscriptions::{
     SubscriptionInferenceScope, SubscriptionRequestGate as _, SystemSubscriptionGateClock,
     TurnScopedSubscriptionRequestGate,
 };
-use plakous::tools::{McpServerName, ToolRegistryBuilder};
+use plakous::tools::{McpServerName, PROCESS_TOOL_PROJECTION_REVISION, ToolRegistryBuilder};
 use serde_json::json;
 
 use super::*;
@@ -224,8 +224,8 @@ fn registry(tools: &[&str], mcp: bool) -> Result<FrozenToolRegistry, Box<dyn std
 }
 
 /// An empty deferred catalog, which adds nothing.
-fn empty_deferred() -> plakous::tools::DeferredCatalog {
-    plakous::tools::DeferredCatalog::new(Vec::new(), Arc::new(plakous::tools::AlwaysAllowPolicy))
+fn empty_deferred() -> DeferredCatalog {
+    DeferredCatalog::new(Vec::new(), Arc::new(plakous::tools::AlwaysAllowPolicy))
         .expect("an empty catalog")
 }
 
@@ -394,7 +394,7 @@ fn tool_settings(
 #[test]
 fn a_read_only_line_compiles_no_file_mutation() -> TestResult {
     let mut builder = ToolRegistryBuilder::default();
-    register_coding(plakous::tools::FilesToolPack::default(), &mut builder)?;
+    register_coding(FilesToolPack::default(), &mut builder)?;
     let registry = builder.freeze();
     let names = |role| -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let surface = prompt_surface(
@@ -603,7 +603,7 @@ fn a_lines_deferred_catalog_earns_its_inventory_line() -> TestResult {
         .into_iter()
         .map(|registration| plakous::tools::DeferredTool::new("mcp:docs", registration))
         .collect();
-    let catalog = Arc::new(plakous::tools::DeferredCatalog::new(
+    let catalog = Arc::new(DeferredCatalog::new(
         deferred,
         Arc::new(plakous::tools::AlwaysAllowPolicy),
     )?);
@@ -625,7 +625,7 @@ fn a_lines_deferred_catalog_earns_its_inventory_line() -> TestResult {
         false,
         DIRECT_ROW,
     )?;
-    let instructions = |deferred: &plakous::tools::DeferredCatalog,
+    let instructions = |deferred: &DeferredCatalog,
                         code_mode: bool|
      -> Result<(String, Vec<String>), Box<dyn std::error::Error>> {
         let surface = prompt_surface(&registry, target()?, false, None, deferred, code_mode)?;
@@ -662,10 +662,8 @@ fn a_lines_deferred_catalog_earns_its_inventory_line() -> TestResult {
             ))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mcp_catalog = plakous::tools::DeferredCatalog::new(
-        mcp_deferred,
-        Arc::new(plakous::tools::AlwaysAllowPolicy),
-    )?;
+    let mcp_catalog =
+        DeferredCatalog::new(mcp_deferred, Arc::new(plakous::tools::AlwaysAllowPolicy))?;
     let (with_mcp, _) = instructions(&mcp_catalog, false)?;
     assert!(
         with_mcp.contains(UNTRUSTED_TOOL_DATA_AGREEMENTS),

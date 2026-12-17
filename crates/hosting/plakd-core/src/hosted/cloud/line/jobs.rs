@@ -16,9 +16,7 @@
 use std::str::FromStr as _;
 
 use plakous::model::{BranchId, LineId};
-use plakous::runner::protocol::{
-    HostFrame, LineOwner, Operation, Request, RequestClass, RunnerFrame,
-};
+use plakous::runner::protocol::{HostFrame, LineOwner, RequestClass, RunnerFrame};
 use plakous::tools::runner::{RunnerCall, RunnerVerb, decode_jobs_snapshot};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -26,7 +24,8 @@ use sha2::{Digest as _, Sha256};
 use super::actor::{LineActor, LineHost};
 use super::runner as journal;
 use super::{Result, admit_host_wake};
-use crate::hosted::cloud::runner::{CONTROL_WINDOW_MS, LinkError, digest, hex};
+use crate::hosted::cloud::runner::{CONTROL_WINDOW_MS, Link, LinkError, Rpc, answer_value, hex};
+use crate::hosted::cloud::{ObjectTransaction, sql::Sql};
 
 /// The job watch's first delay.
 pub const WATCH_FIRST_MS: i64 = 5_000;
@@ -97,6 +96,24 @@ pub enum Stopped {
     Refused,
 }
 
+/// Both a settled turn and a fresh terminal reset the watch's backoff.
+/// Only a settled turn starts a new runtime window.
+fn restart_watch<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    record: &mut journal::HostRecord,
+    now: i64,
+) -> Result<()> {
+    record.watch_failures = 0;
+    if record.watched.is_empty() {
+        record.watch_ms = 0;
+        journal::cancel_job_watch(protocol)?;
+    } else {
+        record.watch_ms = WATCH_FIRST_MS;
+        journal::arm_job_watch(protocol, now + WATCH_FIRST_MS)?;
+    }
+    journal::set_host(protocol, record)
+}
+
 // A function path cannot name the transaction's higher-ranked lifetime.
 #[expect(
     clippy::redundant_closure,
@@ -110,24 +127,13 @@ impl<H: LineHost> LineActor<H> {
         let now = self.host().now_ms();
         self.transaction(|protocol| {
             let mut record = journal::host(protocol)?;
-            record.woken.retain(|number| !running.contains(number));
-            if running.is_empty() {
-                if record.watched.is_empty() {
-                    return Ok(());
-                }
-                record.watched.clear();
-                record.watch_ms = 0;
-                record.watch_since = 0;
-                record.watch_failures = 0;
-                journal::cancel_job_watch(protocol)?;
-            } else {
-                record.watched = running;
-                record.watch_ms = WATCH_FIRST_MS;
-                record.watch_since = now;
-                record.watch_failures = 0;
-                journal::arm_job_watch(protocol, now + WATCH_FIRST_MS)?;
+            if running.is_empty() && record.watched.is_empty() {
+                return Ok(());
             }
-            journal::set_host(protocol, &record)
+            record.woken.retain(|number| !running.contains(number));
+            record.watch_since = if running.is_empty() { 0 } else { now };
+            record.watched = running;
+            restart_watch(protocol, &mut record, now)
         })
     }
 
@@ -194,17 +200,9 @@ impl<H: LineHost> LineActor<H> {
         let command = wake_command(&owner, &fresh);
         let admitted = self.transaction(|protocol| {
             let mut record = journal::host(protocol)?;
-            record.watch_failures = 0;
             record.woken.extend(&fresh);
             record.watched.retain(|number| !fresh.contains(number));
-            if record.watched.is_empty() {
-                record.watch_ms = 0;
-                journal::cancel_job_watch(protocol)?;
-            } else {
-                record.watch_ms = WATCH_FIRST_MS;
-                journal::arm_job_watch(protocol, now + WATCH_FIRST_MS)?;
-            }
-            journal::set_host(protocol, &record)?;
+            restart_watch(protocol, &mut record, now)?;
             admit_host_wake(protocol, &command, WAKE_PROMPT, now)
         })?;
         // A wasm32 session follows no job events: the wake turn reopens the
@@ -343,7 +341,7 @@ impl<H: LineHost> LineActor<H> {
     /// The runner session of job `number`, from the line's job snapshot.
     async fn job_session(
         &self,
-        link: &crate::hosted::cloud::runner::Link,
+        link: &Link,
         owner: &LineOwner,
         number: u32,
     ) -> std::result::Result<String, String> {
@@ -351,34 +349,23 @@ impl<H: LineHost> LineActor<H> {
             .transaction(|protocol| journal::placement(protocol))
             .map_err(|error| error.to_string())?
             .ok_or("the line has no runner placement")?;
-        let operation = Operation {
-            verb: RunnerVerb::JobsSnapshot.as_str().to_owned(),
-            payload: json!({ "root": placement.root, "cwd": placement.cwd, "request": {} }),
-        };
-        let request = Request {
-            request_id: link.next_id(),
-            class: RequestClass::BuildRead,
-            owner: Some(owner.clone()),
-            deadline_ms: Some(CONTROL_WINDOW_MS),
-            digest: digest(&operation).map_err(|error| error.to_string())?,
-            replay: false,
-            age_ms: None,
-            operation,
-        };
-        let host = self.runner_host().ok_or("the runner channel closed")?;
-        let answer = link
-            .exchange(
-                host.as_ref(),
-                HostFrame::Request(request),
-                CONTROL_WINDOW_MS,
-            )
+        let rpc = Rpc::new(
+            RunnerVerb::JobsSnapshot.as_str(),
+            json!({ "root": placement.root, "cwd": placement.cwd, "request": {} }),
+        )
+        .map_err(|error| error.to_string())?;
+        let request = rpc.request(
+            link,
+            RequestClass::BuildRead,
+            Some(owner),
+            CONTROL_WINDOW_MS,
+        );
+        let answer = self
+            .exchange(link, request, None)
             .await
             .map_err(|error| error.to_string())?;
-        let RunnerFrame::Result { payload, .. } = answer else {
-            return Err(format!(
-                "the runner did not list the line's jobs: {answer:?}"
-            ));
-        };
+        let payload = answer_value(answer)
+            .map_err(|failure| format!("the runner did not list the line's jobs: {failure:?}"))?;
         let (_, jobs) = decode_jobs_snapshot(payload).map_err(|error| error.to_string())?;
         jobs.iter()
             .find(|job| job.number == number)

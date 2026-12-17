@@ -25,14 +25,13 @@ use futures_util::StreamExt as _;
 use futures_util::future::{Either, LocalBoxFuture, select};
 use futures_util::stream::FuturesUnordered;
 use plakous::runner::protocol::{
-    HostFrame, LineOwner, Operation, Refusal, Request, RequestClass, RunnerFrame, TransferOwner,
-    UnpromotedProcess,
+    HostFrame, LineOwner, Request, RequestClass, RunnerFrame, TransferOwner, UnpromotedProcess,
 };
 use plakous::sessions::{
     RecoverEffectEvidenceOutcome, RecoverEffectEvidenceRequest, RecoveryRequiredReport,
     SessionEffectEvidence, SessionLocator, SessionOperationId, SessionRecoveryAction,
 };
-use plakous::tools::runner::{RunnerCall, RunnerClass, RunnerFailure, RunnerVerb, encode_preempt};
+use plakous::tools::runner::{RunnerCall, RunnerClass, RunnerFailure, RunnerVerb};
 use plakous::tools::{ToolExecutorId, ToolOutcome};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -42,7 +41,8 @@ use super::super::runner::{self as journal, CONTROL, CallRecord, Key};
 use super::super::{LineState, shell, sources};
 use super::{Error, LineActor, LineCut, LineHost, Result, failure};
 use crate::hosted::cloud::runner::{
-    CONTROL_WINDOW_MS, EFFECT_WINDOW_MS, Link, LinkError, RunnerHost, RunnerRoute, digest, hex,
+    CONTROL_WINDOW_MS, EFFECT_WINDOW_MS, Link, LinkError, Rpc, RunnerHost, RunnerRoute,
+    answer_value, hex,
 };
 
 /// Send attempts of one claimed call: one replay on a fresh channel after
@@ -65,43 +65,9 @@ fn store_failure(error: &Error) -> RunnerFailure {
     ))
 }
 
-/// Whether the runner's answer settles its key for good.
-const fn terminal(answer: &RunnerFrame) -> bool {
-    matches!(
-        answer,
-        RunnerFrame::Result { .. }
-            | RunnerFrame::Error { .. }
-            | RunnerFrame::NotSeen { .. }
-            | RunnerFrame::StaleRequest { .. }
-            | RunnerFrame::Spent { .. }
-            | RunnerFrame::Expired { .. }
-    )
-}
-
-/// The runner seam's answer for a runner frame, as the native link maps it.
-fn answer_value(answer: &RunnerFrame) -> std::result::Result<Value, RunnerFailure> {
-    match answer {
-        RunnerFrame::Result { payload, .. } => Ok(payload.clone()),
-        RunnerFrame::Error { error, .. } => Err(RunnerFailure::Backend(error.error.clone())),
-        // Only a replay is answered NotSeen; the key is tombstoned.
-        RunnerFrame::NotSeen { .. } => Err(RunnerFailure::Unavailable(
-            "the runner never saw the call; nothing ran".into(),
-        )),
-        RunnerFrame::Spent { .. } => Err(RunnerFailure::Spent),
-        RunnerFrame::Expired { .. } => Err(unknown(
-            "the call is older than the runner keeps answers, so whether it ran is unknown",
-        )),
-        RunnerFrame::StaleRequest { .. } => Err(RunnerFailure::Refused(
-            "the runner holds another request under this call's key".into(),
-        )),
-        RunnerFrame::StaleOwner { .. } => Err(RunnerFailure::StaleOwner),
-        RunnerFrame::Refused { refusal, .. } => Err(match refusal {
-            Refusal::Unsupported { .. } => RunnerFailure::Unsupported,
-            Refusal::OwnerNotTransferred => RunnerFailure::NotHolder,
-            other => RunnerFailure::Refused(format!("{other:?}")),
-        }),
-        _ => Err(unknown("the runner's outcome for this call is unknown")),
-    }
+fn prepare(call: &RunnerCall) -> std::result::Result<Rpc, RunnerFailure> {
+    Rpc::new(call.verb().as_str(), call.payload().clone())
+        .map_err(|error| unsent(error.to_string()))
 }
 
 /// What tells the model the late answer of a call that recovery already
@@ -134,41 +100,6 @@ fn late_answer(record: &CallRecord, answer: &RunnerFrame) -> Option<(String, Str
         &outcome[..end],
     );
     Some((command, text))
-}
-
-/// The wire request class of a call; `None` for a class a line never sends.
-fn request_class(class: &RunnerClass, control_id: impl FnOnce() -> String) -> Option<RequestClass> {
-    Some(match class {
-        RunnerClass::Effect {
-            call_id,
-            attempt_id,
-        } => RequestClass::EffectCall {
-            call_id: call_id.to_string(),
-            attempt_id: attempt_id.to_string(),
-        },
-        RunnerClass::Observation { job, cursor } => RequestClass::ProcessObservation {
-            job: *job,
-            cursor: *cursor,
-        },
-        RunnerClass::Control => RequestClass::OwnerControl {
-            control_id: control_id(),
-        },
-        RunnerClass::RecordedControl(control_id) => RequestClass::OwnerControl {
-            control_id: control_id.clone(),
-        },
-        RunnerClass::Unkeyed => RequestClass::BuildRead,
-        RunnerClass::Tree { .. } => return None,
-    })
-}
-
-/// How a send of a claimed call ended.
-enum Sent {
-    /// The runner answered.
-    Answer(Box<RunnerFrame>),
-    /// The channel was lost: replay on a fresh one.
-    Lost,
-    /// The answer could not be recorded.
-    Failed(RunnerFailure),
 }
 
 // A function path cannot name the transaction's higher-ranked lifetime.
@@ -502,9 +433,8 @@ impl<H: LineHost> LineActor<H> {
         &self,
         call: &RunnerCall,
     ) -> std::result::Result<Value, RunnerFailure> {
-        let verb = call.verb().as_str();
         let owner = call.owner().map(super::super::link::wire_owner);
-        let keyed = match call.class() {
+        let class = match call.class() {
             RunnerClass::Tree { .. } => {
                 return Err(RunnerFailure::Unavailable(
                     "a line carries no tree operations".into(),
@@ -513,20 +443,30 @@ impl<H: LineHost> LineActor<H> {
             RunnerClass::Effect {
                 call_id,
                 attempt_id,
-            } if !call.verb().is_read() => Some((call_id.to_string(), attempt_id.to_string())),
-            RunnerClass::Control => Some((CONTROL.to_owned(), String::new())),
-            RunnerClass::RecordedControl(control_id) => {
-                Some((CONTROL.to_owned(), control_id.clone()))
-            }
-            _ => None,
-        };
-        let operation = Operation {
-            verb: verb.to_owned(),
-            payload: call.payload().clone(),
+            } => RequestClass::EffectCall {
+                call_id: call_id.to_string(),
+                attempt_id: attempt_id.to_string(),
+            },
+            RunnerClass::Control => RequestClass::OwnerControl {
+                control_id: String::new(),
+            },
+            RunnerClass::RecordedControl(control_id) => RequestClass::OwnerControl {
+                control_id: control_id.clone(),
+            },
+            RunnerClass::Observation { job, cursor } => RequestClass::ProcessObservation {
+                job: *job,
+                cursor: *cursor,
+            },
+            RunnerClass::Unkeyed => RequestClass::BuildRead,
         };
         self.wait_for_free_channel(call, owner.as_ref()).await;
-        let Some((call_id, attempt)) = keyed else {
-            return self.read(call, owner.as_ref(), operation).await;
+        let (call_id, mut attempt) = match class {
+            RequestClass::EffectCall {
+                call_id,
+                attempt_id,
+            } if !call.verb().is_read() => (call_id, attempt_id),
+            RequestClass::OwnerControl { control_id } => (CONTROL.to_owned(), control_id),
+            read => return self.read(call, owner.as_ref(), read).await,
         };
         let Some(owner) = owner else {
             return Err(RunnerFailure::Refused(
@@ -539,7 +479,23 @@ impl<H: LineHost> LineActor<H> {
         } else {
             self.keyed_gate.lock().await
         };
-        self.keyed(call, &owner, operation, &call_id, attempt).await
+        // A control without a recorded intent is minted its id at its first
+        // send; nothing names it again.
+        if attempt.is_empty() {
+            attempt = self.owned_link(Some(&owner)).await?.next_id();
+        }
+        let key = Key {
+            call: &call_id,
+            attempt: &attempt,
+            verb: call.verb().as_str(),
+        };
+        let outcome = self.keyed(call, &owner, key).await;
+        // A settled outcome consumes the call. An unknown one leaves the
+        // session's effect unfinalized, so recovery can still offer it.
+        if !matches!(outcome, Err(RunnerFailure::OutcomeUnknown(_))) {
+            let _ = self.transaction(|protocol| journal::consumed(protocol, key));
+        }
+        outcome
     }
 
     /// A call of a warm turn that started while the line's runner had no
@@ -575,25 +531,13 @@ impl<H: LineHost> LineActor<H> {
         &self,
         call: &RunnerCall,
         owner: Option<&LineOwner>,
-        operation: Operation,
+        class: RequestClass,
     ) -> std::result::Result<Value, RunnerFailure> {
-        let digest = digest(&operation).map_err(|error| unsent(error.to_string()))?;
-        let window = read_window(call);
+        let rpc = prepare(call)?;
         let link = self.owned_link(owner).await?;
-        let class = request_class(call.class(), || link.next_id())
-            .ok_or_else(|| RunnerFailure::Refused("unsupported request class".into()))?;
-        let request = Request {
-            request_id: link.next_id(),
-            class,
-            owner: owner.cloned(),
-            deadline_ms: Some(window),
-            digest,
-            replay: false,
-            age_ms: None,
-            operation,
-        };
-        match self.exchange(&link, request, Some(call), window).await {
-            Ok(answer) => answer_value(&answer),
+        let request = rpc.request(&link, class, owner, read_window(call));
+        match self.exchange(&link, request, Some(call)).await {
+            Ok(answer) => answer_value(answer),
             Err(error) => {
                 self.drop_link(&link);
                 let failure = RunnerFailure::ReadInterrupted(error.to_string());
@@ -603,59 +547,14 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
-    /// Sends one request and waits for its answer, forwarding the caller's
-    /// cancellation and yields while it runs.
-    async fn exchange(
+    pub(in crate::hosted::cloud::line) async fn exchange(
         &self,
         link: &Link,
         request: Request,
         call: Option<&RunnerCall>,
-        window_ms: u64,
     ) -> std::result::Result<RunnerFrame, LinkError> {
         let host = self.runner_host().ok_or(LinkError::Closed)?;
-        let request_id = request.request_id.clone();
-        let mut exchange =
-            pin!(link.exchange(host.as_ref(), HostFrame::Request(request), window_ms));
-        let Some(call) = call else {
-            return exchange.await;
-        };
-        let mut cancelled = call.cancellation().is_cancelled();
-        let mut preempt = call.preempt().clone();
-        loop {
-            // What woke the wait, decided before the signals are dropped.
-            let signal = {
-                let cancel = pin!(async {
-                    if cancelled {
-                        std::future::pending::<()>().await;
-                    }
-                    call.cancellation().cancelled().await;
-                });
-                let changed = pin!(preempt.changed());
-                match select(exchange.as_mut(), select(cancel, changed)).await {
-                    Either::Left((answer, _)) => return answer,
-                    Either::Right((Either::Left(((), _)), _)) => Some(true),
-                    Either::Right((Either::Right((Ok(()), _)), _)) => Some(false),
-                    // The caller is gone; its answer still comes.
-                    Either::Right((Either::Right((Err(_), _)), _)) => None,
-                }
-            };
-            match signal {
-                Some(true) => {
-                    cancelled = true;
-                    let _ = link.send(&HostFrame::Cancel {
-                        request_id: request_id.clone(),
-                    });
-                }
-                Some(false) => {
-                    let value = encode_preempt(*preempt.borrow_and_update());
-                    let _ = link.send(&HostFrame::Preempt {
-                        request_id: request_id.clone(),
-                        value,
-                    });
-                }
-                None => return exchange.await,
-            }
-        }
+        link.rpc(host.as_ref(), request, call).await
     }
 
     /// A keyed call: an effect verb under its tool call's key, or an owner
@@ -666,123 +565,70 @@ impl<H: LineHost> LineActor<H> {
         &self,
         call: &RunnerCall,
         owner: &LineOwner,
-        operation: Operation,
-        call_id: &str,
-        attempt: String,
-    ) -> std::result::Result<Value, RunnerFailure> {
-        let verb = operation.verb.clone();
-        // A control without a recorded intent is minted its id at its first
-        // send; nothing names it again.
-        let mut attempt = attempt;
-        if attempt.is_empty() {
-            let link = self.owned_link(Some(owner)).await?;
-            attempt = link.next_id();
-        }
-        let key = Key {
-            call: call_id,
-            attempt: &attempt,
-            verb: &verb,
-        };
-        let outcome = self.keyed_once(call, owner, operation, key).await;
-        // A settled outcome consumes the call. An unknown one leaves the
-        // session's effect unfinalized, so recovery can still offer it.
-        if !matches!(outcome, Err(RunnerFailure::OutcomeUnknown(_))) {
-            let _ = self.transaction(|protocol| journal::consumed(protocol, key));
-        }
-        outcome
-    }
-
-    async fn keyed_once(
-        &self,
-        call: &RunnerCall,
-        owner: &LineOwner,
-        operation: Operation,
         key: Key<'_>,
     ) -> std::result::Result<Value, RunnerFailure> {
-        let digest = digest(&operation).map_err(|error| unsent(error.to_string()))?;
+        let rpc = prepare(call)?;
+        let evidence = call.claim_evidence();
         let known = self
             .transaction(|protocol| journal::call(protocol, key))
             .map_err(|error| store_failure(&error))?;
-        if let Some(known) = &known
-            && known.request.digest != digest
-        {
-            return Err(RunnerFailure::Refused(
-                "another request was sent under this call's key".into(),
-            ));
-        }
-        if let Some(answer) = known.as_ref().and_then(|record| record.answer.as_ref()) {
-            return answer_value(answer);
-        }
-        // A call sent again under its key, as a Code Mode cell resends a
-        // nested call after a reset, belongs to the session operation now
-        // dispatching it: recovery must offer that operation's claim.
-        if let Some(known) = &known
-            && let Some(evidence) = call.claim_evidence()
-            && known.claim != Some(evidence)
-        {
-            self.transaction(|protocol| journal::reclaim(protocol, key, evidence))
-                .map_err(|error| store_failure(&error))?;
-        }
-        // A call that may have been sent before under this key, such as a
-        // Code Mode cell's nested call restored after a reset, is only
-        // looked up: with its record pruned, whether it ran is unknown.
-        if known.is_none() && call.lookup_only() {
-            return Err(unknown(
-                "it was sent before the line restarted, and the line no longer holds its \
-                 record, so it was not sent again",
-            ));
-        }
-        if known.is_none() {
+        if let Some(known) = known {
+            if known.request.digest != rpc.digest {
+                return Err(RunnerFailure::Refused(
+                    "another request was sent under this call's key".into(),
+                ));
+            }
+            if let Some(answer) = known.answer {
+                return answer_value(answer);
+            }
+            // A Code Mode cell resending a nested call after a reset belongs
+            // to the operation now dispatching it: recovery offers its claim.
+            if let Some(evidence) = evidence
+                && known.claim != Some(evidence)
+            {
+                self.transaction(|protocol| journal::reclaim(protocol, key, evidence))
+                    .map_err(|error| store_failure(&error))?;
+            }
+        } else {
+            // With a restored call's record pruned, whether it ran is unknown.
+            if call.lookup_only() {
+                return Err(unknown(
+                    "it was sent before the line restarted, and the line no longer holds its \
+                     record, so it was not sent again",
+                ));
+            }
             // Nothing is sent before the claim: failures here prove no effect.
             let link = self.owned_link(Some(owner)).await?;
-            let class = if key.call == CONTROL {
-                RequestClass::OwnerControl {
-                    control_id: key.attempt.to_owned(),
-                }
+            let (class, window) = if key.call == CONTROL {
+                let control_id = key.attempt.to_owned();
+                (RequestClass::OwnerControl { control_id }, CONTROL_WINDOW_MS)
             } else {
-                RequestClass::EffectCall {
-                    call_id: key.call.to_owned(),
-                    attempt_id: key.attempt.to_owned(),
-                }
+                let call_id = key.call.to_owned();
+                let attempt_id = key.attempt.to_owned();
+                (
+                    RequestClass::EffectCall {
+                        call_id,
+                        attempt_id,
+                    },
+                    EFFECT_WINDOW_MS,
+                )
             };
-            let window = if key.call == CONTROL {
-                CONTROL_WINDOW_MS
-            } else {
-                EFFECT_WINDOW_MS
-            };
-            let request = Request {
-                request_id: link.next_id(),
-                class,
-                owner: Some(owner.clone()),
-                deadline_ms: Some(window),
-                digest,
-                replay: false,
-                age_ms: None,
-                operation,
-            };
+            let request = rpc.request(&link, class, Some(owner), window);
             let now = self.host.now_ms();
-            let runner = link.hello().instance.clone();
-            let evidence = call.claim_evidence();
+            let runner = &link.hello().instance;
             self.transaction(|protocol| {
-                journal::claim(protocol, key, &request, &runner, now, evidence)
+                journal::claim(protocol, key, &request, runner, now, evidence)
             })
             .map_err(|error| {
                 RunnerFailure::Unavailable(format!("the line could not claim the call: {error}"))
             })?;
-            match self
-                .send_recorded(&link, request, key, Some(call), true)
-                .await
-            {
-                Sent::Answer(answer) => return answer_value(&answer),
-                Sent::Failed(error) => return Err(error),
-                Sent::Lost => self.drop_link(&link),
+            if let Some(answer) = self.send_recorded(&link, request, key, Some(call)).await? {
+                return answer_value(answer);
             }
         }
         for _ in 0..SEND_ATTEMPTS {
-            match self.replay_claimed(key, owner).await {
-                Ok(Some(answer)) => return answer_value(&answer),
-                Ok(None) => {}
-                Err(error) => return Err(error),
+            if let Some(answer) = self.replay_claimed(key, owner).await? {
+                return answer_value(answer);
             }
         }
         Err(unknown(
@@ -811,19 +657,12 @@ impl<H: LineHost> LineActor<H> {
             Err(RunnerFailure::StaleOwner) => return Err(self.settle_if_superseded(&record, owner)),
             Err(_) => return Ok(None),
         };
-        let Some(request) = self.replay(&link, &record)? else {
+        let Some(request) = self.replay(&link, record)? else {
             return Err(unknown(
                 "the runner restarted after this call was sent; its outcome is unknown",
             ));
         };
-        match self.send_recorded(&link, request, key, None, false).await {
-            Sent::Answer(answer) => Ok(Some(*answer)),
-            Sent::Lost => {
-                self.drop_link(&link);
-                Ok(None)
-            }
-            Sent::Failed(error) => Err(error),
-        }
+        self.send_recorded(&link, request, key, None).await
     }
 
     /// A call whose line a newer owner holds can no longer be learned.
@@ -843,14 +682,14 @@ impl<H: LineHost> LineActor<H> {
     fn replay(
         &self,
         link: &Link,
-        record: &CallRecord,
+        record: CallRecord,
     ) -> std::result::Result<Option<Request>, RunnerFailure> {
         if record.runner != link.hello().instance {
-            self.transaction(|protocol| journal::unlearnable(protocol, record))
+            self.transaction(|protocol| journal::unlearnable(protocol, &record))
                 .map_err(|error| store_failure(&error))?;
             return Ok(None);
         }
-        let mut request = record.request.clone();
+        let mut request = record.request;
         request.request_id = link.next_id();
         request.replay = true;
         request.age_ms = u64::try_from(self.host.now_ms() - record.claimed_at).ok();
@@ -858,71 +697,70 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Sends a claimed request and records a terminal answer before the
-    /// runner is told it may forget it.
+    /// runner is told it may forget it. `None` is a lost channel, already
+    /// dropped: replay the claim on a fresh one.
     async fn send_recorded(
         &self,
-        link: &Link,
+        link: &Rc<Link>,
         request: Request,
         key: Key<'_>,
         call: Option<&RunnerCall>,
-        first: bool,
-    ) -> Sent {
+    ) -> std::result::Result<Option<RunnerFrame>, RunnerFailure> {
         let request_id = request.request_id.clone();
-        let window = request.deadline_ms.unwrap_or(EFFECT_WINDOW_MS);
-        let exchange = self.exchange(link, request, call, window);
+        let exchange = self.exchange(link, request, call);
         // The request is written on the exchange's first poll, before the cut.
         let cut = async {
-            if first {
+            if call.is_some() {
                 self.host.cut(LineCut::RunnerSent).await;
             }
         };
         let (answer, ()) = futures_util::future::join(exchange, cut).await;
         let Ok(answer) = answer else {
-            return Sent::Lost;
+            self.drop_link(link);
+            return Ok(None);
         };
-        if !terminal(&answer) {
-            return Sent::Answer(Box::new(answer));
-        }
+        // Only a retained result or error needs an acknowledgement. Other
+        // terminal frames settle the key without one.
+        let retained = match answer {
+            RunnerFrame::Result { .. } | RunnerFrame::Error { .. } => true,
+            RunnerFrame::NotSeen { .. }
+            | RunnerFrame::StaleRequest { .. }
+            | RunnerFrame::Spent { .. }
+            | RunnerFrame::Expired { .. } => false,
+            _ => return Ok(Some(answer)),
+        };
         // A call recovery already finalized as unknown cannot change its
         // tool result: the model learns the answer as a steer instead.
         let now = self.host.now_ms();
-        let steered = match self.transaction(|protocol| {
-            let late = journal::call_head(protocol, key)?
-                .filter(|record| record.consumed && record.answer.is_none());
-            journal::answer(protocol, key, &answer)?;
-            match late.and_then(|record| late_answer(&record, &answer)) {
-                Some((command, text)) => {
-                    super::super::queue_line_steer(protocol, &command, &text, now)?;
-                    Ok(true)
-                }
-                None => Ok(false),
-            }
-        }) {
-            Ok(steered) => steered,
-            Err(error) => return Sent::Failed(store_failure(&error)),
-        };
+        let steered = self
+            .transaction(|protocol| {
+                let late = journal::call_head(protocol, key)?
+                    .filter(|record| record.consumed && record.answer.is_none());
+                journal::answer(protocol, key, &answer)?;
+                let Some((command, text)) = late.and_then(|record| late_answer(&record, &answer))
+                else {
+                    return Ok(false);
+                };
+                super::super::queue_line_steer(protocol, &command, &text, now)?;
+                Ok(true)
+            })
+            .map_err(|error| store_failure(&error))?;
         // A running turn injects the steer now; otherwise the next admitted
         // turn takes it.
         if steered {
             self.wake_steers();
         }
         self.host.cut(LineCut::RunnerAnswered).await;
-        // Only a retained result or error is held for an acknowledgement.
-        let retained = matches!(
-            answer,
-            RunnerFrame::Result { .. } | RunnerFrame::Error { .. }
-        );
         if !retained || link.send(&HostFrame::Ack { request_id }).is_ok() {
             let _ = self.transaction(|protocol| journal::acked(protocol, key));
         }
         // The recorded first answer is the outcome, whatever a replay says.
-        match self.transaction(|protocol| journal::call(protocol, key)) {
-            Ok(Some(CallRecord {
-                answer: Some(recorded),
-                ..
-            })) => Sent::Answer(Box::new(recorded)),
-            _ => Sent::Answer(Box::new(answer)),
-        }
+        let recorded = self
+            .transaction(|protocol| journal::call(protocol, key))
+            .ok()
+            .flatten()
+            .and_then(|record| record.answer);
+        Ok(Some(recorded.unwrap_or(answer)))
     }
 
     /// Stops what a settled tool call started in the foreground and never
@@ -1018,20 +856,13 @@ impl<H: LineHost> LineActor<H> {
                     }
                     Err(error) => return Err(error),
                 };
-                let Some(request) = self.replay(&link, &record)? else {
+                let Some(request) = self.replay(&link, record)? else {
                     return Ok(());
                 };
-                match self
-                    .send_recorded(&link, request, record.key(), None, false)
-                    .await
-                {
-                    Sent::Answer(_) => Ok(()),
-                    Sent::Lost => {
-                        self.drop_link(&link);
-                        Err(unknown("runner channel lost"))
-                    }
-                    Sent::Failed(error) => Err(error),
-                }
+                self.send_recorded(&link, request, head.key(), None)
+                    .await?
+                    .map(drop)
+                    .ok_or_else(|| unknown("runner channel lost"))
             };
             if let Err(error) = attempt.await {
                 self.host

@@ -5,21 +5,15 @@
 use std::sync::Arc;
 
 use futures_channel::{mpsc, oneshot};
-use futures_util::future::{Either, select};
-use plakous::model::{
-    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
-};
+use plakous::model::ToolEffect;
 use plakous::tools::{
-    RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId,
-    ToolFuture, ToolInvocation, ToolOutcome, ToolRegistration, ToolRuntimeError,
-    ToolRuntimeErrorKind,
+    ToolContext, ToolExecutor, ToolFuture, ToolInvocation, ToolOutcome, ToolRegistration,
+    ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde_json::{Value, json};
 
-use crate::hosted::cloud::tree::{TopologyReply, TopologyTool};
+use crate::hosted::cloud::tree::{NestedCallFact, TopologyReply, TopologyTool};
 use crate::orchestration::tree::tool_surface::ToolContract;
-
-const ISSUER: &[u8] = b"plak.hosted-topology.v1";
 
 /// One model call waiting for the tree's reply.
 pub struct TopologyRequest {
@@ -40,7 +34,7 @@ pub enum TopologyMessage {
     /// A Code Mode cell stored the answer of the call with this identity.
     Stored(String),
     /// A Code Mode cell's nested call took a step.
-    Nested(crate::hosted::cloud::tree::NestedCallFact),
+    Nested(NestedCallFact),
 }
 
 /// The sending half the line's tool executors share. It is `Send`; the
@@ -68,7 +62,7 @@ impl TopologyPort {
     /// Tells the actor of one nested call step of a cell, which the line
     /// reports to the tree so the call shows as its own row. Dropped when
     /// the actor is gone.
-    pub fn nested(&self, step: crate::hosted::cloud::tree::NestedCallFact) {
+    pub fn nested(&self, step: NestedCallFact) {
         let _ = self.0.unbounded_send(TopologyMessage::Nested(step));
     }
 }
@@ -97,48 +91,27 @@ pub fn topology_registrations(
     tools: &[ToolContract],
     port: &TopologyPort,
 ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
-    let invalid =
-        |message: &str| ToolRuntimeError::new(ToolRuntimeErrorKind::InvalidDefinition, message);
+    let executor = Arc::new(LineTopologyTool { port: port.clone() });
     tools
         .iter()
         .map(|contract| {
-            let name = contract.name.as_str();
-            let mutating = !matches!(name, "list_agents" | "wait_agents");
-            let definition = ToolDefinition::new(
-                ToolName::new(name).map_err(|_| invalid("topology tool name is invalid"))?,
-                "plak.topology.v1",
+            let effect = match contract.name.as_str() {
+                "list_agents" | "wait_agents" => ToolEffect::ReadOnly,
+                _ => ToolEffect::Mutating,
+            };
+            super::construct::actor_registration(
+                "topology",
+                &contract.name,
                 contract.description.clone(),
-                ToolInputContract::structured(contract.schema.clone())
-                    .map_err(|_| invalid("topology tool schema is invalid"))?,
-                ToolOutputContract::portable_model_content(),
-                ToolConcurrency::Serial,
-                if mutating {
-                    ToolEffect::Mutating
-                } else {
-                    ToolEffect::ReadOnly
-                },
+                contract.schema.clone(),
+                effect,
+                executor.clone(),
             )
-            .map_err(|_| invalid("topology tool definition is invalid"))?;
-            Ok(ToolRegistration::new(
-                RegisteredToolId::new(format!("plak.hosted-topology.{name}.v1"))
-                    .map_err(|_| invalid("topology tool id is invalid"))?,
-                ToolExecutorId::new(format!("plak.hosted-topology.{name}.executor.v1"))
-                    .map_err(|_| invalid("topology executor id is invalid"))?,
-                ToolExecutorBindingIdentity::new(1, &[ISSUER, name.as_bytes()])
-                    .map_err(|_| invalid("topology binding identity is invalid"))?,
-                definition,
-                Arc::new(LineTopologyTool {
-                    name: name.to_owned(),
-                    port: port.clone(),
-                }),
-            )
-            .nested_eligible())
         })
         .collect()
 }
 
 struct LineTopologyTool {
-    name: String,
     port: TopologyPort,
 }
 
@@ -169,7 +142,7 @@ impl ToolExecutor for LineTopologyTool {
             );
             call_nested(
                 &self.port,
-                &self.name,
+                invocation.identity().name().as_str(),
                 invocation.arguments().value().as_ref(),
                 call,
                 false,
@@ -204,29 +177,22 @@ pub async fn call_nested(
             );
         }
     };
-    let (reply, receiver) = oneshot::channel();
-    let request = TopologyMessage::Call(TopologyRequest {
-        call,
-        tool,
-        nested,
-        reply,
-    });
-    let unavailable = || {
-        ToolRuntimeError::new(
-            ToolRuntimeErrorKind::Execution,
-            "the line's tree link is unavailable",
-        )
-    };
-    port.0.unbounded_send(request).map_err(|_| unavailable())?;
-    let cancelled = std::pin::pin!(context.cancellation().cancelled());
-    match select(receiver, cancelled).await {
-        Either::Left((Ok(reply), _)) => present(reply),
-        Either::Left((Err(_), _)) => Err(unavailable()),
-        Either::Right(((), _)) => Err(ToolRuntimeError::new(
-            ToolRuntimeErrorKind::Cancelled,
-            "topology call cancelled",
-        )),
-    }
+    let reply = super::link::actor_call(
+        &port.0,
+        |reply| {
+            TopologyMessage::Call(TopologyRequest {
+                call,
+                tool,
+                nested,
+                reply,
+            })
+        },
+        context,
+        "the line's tree link is unavailable",
+        "topology call cancelled",
+    )
+    .await?;
+    present(reply)
 }
 
 #[cfg(test)]

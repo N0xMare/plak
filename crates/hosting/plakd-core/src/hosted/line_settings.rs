@@ -1,7 +1,6 @@
 //! Resolve hosted line inputs from the exported settings, without TOML,
 //! discovery, local files, or a credential lookup.
 
-use crate::hosted::account::VerticalRoute as _;
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::hosted_settings::{
     HostedLineTools, HostedMcpServer, HostedOpenAiCompat, HostedTemplate, HostedTemplateTools,
@@ -14,9 +13,10 @@ use plakous::prompts::identity::PromptWorkspace;
 use plakous::subscriptions::NativeToolMode;
 use plakous::tools::CompiledSurface;
 
-use super::account::{AccountRef, Vertical};
+use super::account::{AccountRef, Vertical, VerticalRoute as _};
 use super::binding::{CompositionSelection, ResolvedProtocol, TargetSelection, WireBinding};
-use super::tool_plan::{OptionalTool, TemplateToolSelection};
+use super::capabilities::RouteKind;
+use super::tool_plan::{OptionalTool, TemplateToolSelection, unsupported_web_search_option};
 
 /// A refusal to admit hosted settings or construct a line from them.
 #[derive(Debug, Eq, PartialEq)]
@@ -137,47 +137,29 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
     if !(1..=MAX_MODEL_ROUNDS_CEILING).contains(&usize::from(settings.max_model_rounds)) {
         return Err(InvalidInput("max_model_rounds is out of range".into()));
     }
-    if settings
-        .compaction_trigger_percent
-        .is_some_and(|percent| !(1..=100).contains(&percent))
-    {
-        return Err(InvalidInput(
-            "compaction trigger_percent must be in 1..=100".into(),
-        ));
+    let valid_trigger = |percent| matches!(percent, None | Some(1..=100));
+    let trigger_error = "compaction trigger_percent must be in 1..=100";
+    if !valid_trigger(settings.compaction_trigger_percent) {
+        return Err(InvalidInput(trigger_error.into()));
     }
     if let Some(compat) = &settings.openai_compat {
         openai_compat_route(compat)?;
     }
-    settings.orchestration.validate().map_err(InvalidInput)?;
+    settings.orchestration.validate()?;
     if let Some(tools) = &settings.line_tools {
         admit_line_tools(settings, tools)?;
     }
     for (name, template) in &settings.templates {
-        if let Err(error) = TemplateName::parse(name) {
-            return Err(InvalidInput(format!("template `{name}`: {error}")));
-        }
-        // A template names a provider kind; an unknown kind is refused when
-        // a line binds it.
-        if template
-            .account
-            .parse::<AccountRef>()
-            .is_ok_and(|account| account.is_named())
-        {
-            template_kind(template)
-                .map_err(|error| InvalidInput(format!("template `{name}`: {error}")))?;
-        }
+        let invalid = |error: String| InvalidInput(format!("template `{name}`: {error}"));
+        TemplateName::parse(name).map_err(invalid)?;
+        template_kind(&template.account).map_err(invalid)?;
         if template.max_turns == Some(0) {
             return Err(InvalidInput(format!(
                 "template `{name}` max_turns must be positive"
             )));
         }
-        if template
-            .compaction_trigger_percent
-            .is_some_and(|percent| !(1..=100).contains(&percent))
-        {
-            return Err(InvalidInput(format!(
-                "template `{name}` compaction trigger_percent must be in 1..=100"
-            )));
+        if !valid_trigger(template.compaction_trigger_percent) {
+            return Err(InvalidInput(format!("template `{name}` {trigger_error}")));
         }
     }
     for (index, principal) in settings.principals.iter().enumerate() {
@@ -242,10 +224,8 @@ pub const DEPLOYMENT_NAMES: [&str; 24] = [
 
 /// Refuses an MCP server URL other than an absolute `https://` URL with a
 /// host and no credentials, fragment, whitespace or control characters.
-fn admit_mcp_url(id: &str, url: &str) -> Result<(), HostedSettingsError> {
-    let invalid = |reason: &str| {
-        HostedSettingsError::InvalidInput(format!("line_tools mcp server `{id}` url {reason}"))
-    };
+fn admit_mcp_url(id: &str, url: &str) -> Result<(), String> {
+    let invalid = |reason: &str| format!("line_tools mcp server `{id}` url {reason}");
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| invalid("must be https://"))?;
@@ -324,80 +304,64 @@ pub fn admit_gateway(id: &str, server: &HostedMcpServer) -> Result<(), String> {
 /// The settings' line tools name only settings templates and configured
 /// servers, reach each server over HTTPS, and carry no credential value or
 /// deployment name.
-fn admit_line_tools(
-    settings: &HostedSettings,
-    tools: &HostedLineTools,
-) -> Result<(), HostedSettingsError> {
-    use HostedSettingsError::InvalidInput;
+fn admit_line_tools(settings: &HostedSettings, tools: &HostedLineTools) -> Result<(), String> {
     if tools
         .external_agent_default_mode
         .as_deref()
         .is_some_and(|mode| mode.trim().is_empty())
     {
-        return Err(InvalidInput(
-            "line_tools external_agent_default_mode must not be empty".into(),
-        ));
+        return Err("line_tools external_agent_default_mode must not be empty".into());
     }
     for (name, enabled) in &tools.templates {
         if !settings.templates.contains_key(name) {
-            return Err(InvalidInput(format!(
+            return Err(format!(
                 "line_tools template `{name}` is not a settings template"
-            )));
+            ));
         }
-        if let Some(server) = enabled
-            .mcp
-            .iter()
-            .find(|server| !tools.mcp.contains_key(*server))
-        {
-            return Err(InvalidInput(format!(
-                "line_tools template `{name}` names unconfigured mcp server `{server}`"
-            )));
+        for server in &enabled.mcp {
+            if !tools.mcp.contains_key(server) {
+                return Err(format!(
+                    "line_tools template `{name}` names unconfigured mcp server `{server}`"
+                ));
+            }
         }
-        admit_exposure(name, enabled).map_err(InvalidInput)?;
+        admit_exposure(name, enabled)?;
     }
     for (id, server) in &tools.mcp {
         plakous::tools::McpServerName::new(id)
-            .map_err(|_| InvalidInput(format!("line_tools mcp server id `{id}` is invalid")))?;
+            .map_err(|_| format!("line_tools mcp server id `{id}` is invalid"))?;
         admit_mcp_url(id, &server.url)?;
-        admit_gateway(id, server).map_err(InvalidInput)?;
+        admit_gateway(id, server)?;
         if server.bearer_secret.as_deref().is_some_and(str::is_empty) {
-            return Err(InvalidInput(format!(
+            return Err(format!(
                 "line_tools mcp server `{id}` bearer_secret must name a secret"
-            )));
+            ));
         }
-        if let Some(reserved) = [
-            Some(server.binding.as_str()),
-            server.bearer_secret.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|named| DEPLOYMENT_NAMES.contains(named))
+        for reserved in
+            std::iter::once(server.binding.as_str()).chain(server.bearer_secret.as_deref())
         {
-            return Err(InvalidInput(format!(
-                "line_tools mcp server `{id}` names the deployment's own `{reserved}`"
-            )));
+            if DEPLOYMENT_NAMES.contains(&reserved) {
+                return Err(format!(
+                    "line_tools mcp server `{id}` names the deployment's own `{reserved}`"
+                ));
+            }
         }
-        let named = |header: &String, names: &[&str]| {
-            names.iter().any(|name| header.eq_ignore_ascii_case(name))
+        let forbidden_header = |names: &[&str]| {
+            server
+                .headers
+                .keys()
+                .find(|header| names.iter().any(|name| header.eq_ignore_ascii_case(name)))
         };
-        if let Some(header) = server
-            .headers
-            .keys()
-            .find(|header| named(header, &CREDENTIAL_HEADERS))
-        {
-            return Err(InvalidInput(format!(
+        if let Some(header) = forbidden_header(&CREDENTIAL_HEADERS) {
+            return Err(format!(
                 "line_tools mcp server `{id}` header `{header}` carries a credential; \
                  name its secret with bearer_secret"
-            )));
+            ));
         }
-        if let Some(header) = server
-            .headers
-            .keys()
-            .find(|header| named(header, &TRANSPORT_HEADERS))
-        {
-            return Err(InvalidInput(format!(
+        if let Some(header) = forbidden_header(&TRANSPORT_HEADERS) {
+            return Err(format!(
                 "line_tools mcp server `{id}` header `{header}` is set by the transport"
-            )));
+            ));
         }
     }
     Ok(())
@@ -606,6 +570,7 @@ pub fn resolve_line<'a>(
     spawned_child: bool,
     followed: Followed,
 ) -> Result<LineSettings<'a>, HostedSettingsError> {
+    use CompositionSelection::{CodeModeJs, Direct, FollowCatalog};
     use HostedSettingsError::{InvalidInput, RouteMismatch, Unsupported};
     if runner.is_empty() || runner == "local" {
         return Err(InvalidInput(
@@ -619,19 +584,22 @@ pub fn resolve_line<'a>(
     }
     // The template names a provider kind; the binding holds the session's
     // exact account of that kind, bare or named (`<kind>/<name>`).
-    let kind = template_kind(template)?;
+    let kind = template_kind(&template.account)?.ok_or_else(|| {
+        InvalidInput(format!(
+            "unknown template account kind `{}`",
+            template.account
+        ))
+    })?;
     let vertical = account.vertical();
     if kind != vertical {
         return Err(RouteMismatch);
     }
-    let configured = if spawned_child {
-        template.composition.into()
-    } else {
-        root_composition.unwrap_or_else(|| template.composition.into())
-    };
+    let configured = root_composition
+        .filter(|_| !spawned_child)
+        .unwrap_or_else(|| template.composition.into());
     // An operator-configured endpoint has no catalog: its template binds a
     // model literal without an effort, and `plakous-default` binds direct.
-    let openai_compat = if vertical == Vertical::OpenAiCompat {
+    let (composition, openai_compat) = if vertical == Vertical::OpenAiCompat {
         let compat = settings.openai_compat.as_ref().ok_or_else(|| Unsupported {
             feature: "openai-compat without a configured openai_compat endpoint".into(),
         })?;
@@ -645,39 +613,29 @@ pub fn resolve_line<'a>(
                 "an openai-compat template does not accept an effort".into(),
             ));
         }
-        if !matches!(
-            configured,
-            CompositionSelection::Direct | CompositionSelection::FollowCatalog
-        ) {
+        if !matches!(configured, Direct | FollowCatalog) {
             return Err(InvalidInput(
                 "an openai-compat template accepts only direct or plakous-default composition"
                     .into(),
             ));
         }
-        Some(openai_compat_route(compat)?)
+        (Direct, Some(openai_compat_route(compat)?))
     } else {
-        None
+        let composition = match (configured, followed) {
+            (FollowCatalog, Followed::Pinned(pinned)) => pinned,
+            (FollowCatalog, Followed::Row(NativeToolMode::CodeModeOnly)) => CodeModeJs,
+            (FollowCatalog, Followed::Row(_)) => Direct,
+            (explicit, _) => explicit,
+        };
+        (composition, None)
     };
-    let selection =
-        TemplateToolSelection::parse(&template.tools).map_err(|error| error.to_string())?;
-    let optional_tools = selection
+    let optional_tools = TemplateToolSelection::parse(&template.tools)
+        .map_err(|error| error.to_string())?
         .hosted_plan(vertical)
         .map_err(|tool| Unsupported {
             feature: tool.to_string(),
         })?;
-    let composition = match (configured, followed) {
-        (CompositionSelection::FollowCatalog, _) if openai_compat.is_some() => {
-            CompositionSelection::Direct
-        }
-        (CompositionSelection::FollowCatalog, Followed::Pinned(pinned)) => pinned,
-        (CompositionSelection::FollowCatalog, Followed::Row(NativeToolMode::CodeModeOnly)) => {
-            CompositionSelection::CodeModeJs
-        }
-        (CompositionSelection::FollowCatalog, Followed::Row(_)) => CompositionSelection::Direct,
-        // Both Code Mode runtimes run on every vertical.
-        (configured, _) => configured,
-    };
-    let (protocol, target) = line_target(template, &account)?;
+    let (protocol, target) = line_target(template, vertical)?;
     let model = ModelId::new(&template.model).map_err(|error| error.to_string())?;
     let effort = template
         .effort
@@ -688,11 +646,7 @@ pub fn resolve_line<'a>(
         })
         .transpose()?;
     if optional_tools.contains(&OptionalTool::WebSearch)
-        && let Some((option, _)) = super::tool_plan::unsupported_web_search_option(
-            vertical,
-            &settings.tools.web_search_blocked_domains,
-            settings.tools.web_search_max_uses,
-        )
+        && let Some(option) = unsupported_web_search_option(vertical, &settings.tools)
     {
         return Err(Unsupported {
             feature: format!("web_search {option}"),
@@ -717,66 +671,61 @@ pub fn resolve_line<'a>(
 
 /// The provider kind a template runs on. A template names a kind, never a
 /// named account: the session binds its own account of that kind.
-fn template_kind(template: &HostedTemplate) -> Result<Vertical, HostedSettingsError> {
-    let kind: AccountRef = template.account.parse().map_err(|_| {
-        HostedSettingsError::InvalidInput(format!(
-            "unknown template account kind `{}`",
-            template.account
-        ))
-    })?;
+/// Unknown kinds are refused at line binding, not settings admission.
+fn template_kind(account: &str) -> Result<Option<Vertical>, String> {
+    let Ok(kind) = account.parse::<AccountRef>() else {
+        return Ok(None);
+    };
     if kind.is_named() {
-        return Err(HostedSettingsError::InvalidInput(format!(
-            "template account `{}` names an account; name its provider kind `{}`",
-            template.account,
+        return Err(format!(
+            "template account `{account}` names an account; name its provider kind `{}`",
             kind.vertical().as_str()
-        )));
+        ));
     }
-    Ok(kind.vertical())
+    Ok(Some(kind.vertical()))
 }
 
 fn line_target(
     template: &HostedTemplate,
-    account: &AccountRef,
+    vertical: Vertical,
 ) -> Result<(ResolvedProtocol, TargetSelection), HostedSettingsError> {
-    use super::binding::{OpenRouterRoutingSelection, ProtocolSelection};
+    use super::binding::OpenRouterRoutingSelection;
     use HostedSettingsError::InvalidInput;
-    let capability = account.vertical().capability();
-    let selection: ProtocolSelection = template.protocol.into();
+    let capability = vertical.capability();
     let tier = template.processing_tier.as_deref();
-    let target = if let Some(provider) = capability.platform_provider() {
-        TargetSelection::Platform { provider }
-    } else if account.vertical() == Vertical::OpenRouter {
-        if tier.is_some() {
+    let target = match capability.kind {
+        RouteKind::Platform(provider) => TargetSelection::Platform { provider },
+        RouteKind::Native(_) => match tier {
+            None => TargetSelection::Native,
+            Some("priority") => TargetSelection::NativePriority,
+            Some("ultrafast") => TargetSelection::NativeUltrafast,
+            Some(_) => return Err(InvalidInput("unsupported processing tier".into())),
+        },
+        RouteKind::OpenRouter if tier.is_some() => {
             return Err(InvalidInput(
                 "processing tier is not configurable on this route".into(),
             ));
         }
-        let wire = WireBinding::resolve(selection);
-        return Ok((
-            wire.resolved,
-            TargetSelection::OpenRouter {
-                wire,
-                routing: OpenRouterRoutingSelection::GatewayManaged,
-            },
-        ));
-    } else {
-        TargetSelection::for_native_service_tier(tier)
-            .ok_or_else(|| InvalidInput("unsupported processing tier".into()))?
+        RouteKind::OpenRouter => {
+            let wire = WireBinding::resolve(template.protocol.into());
+            let routing = OpenRouterRoutingSelection::GatewayManaged;
+            return Ok((wire.resolved, TargetSelection::OpenRouter { wire, routing }));
+        }
     };
-    if selection != ProtocolSelection::Auto || (tier.is_some() && target.is_api()) {
+    if template.protocol != plakd_wire_types::ProtocolSelection::Auto
+        || (tier.is_some() && vertical.is_api())
+    {
         return Err(InvalidInput(
             "template wire or tier is not configurable on this route".into(),
         ));
     }
-    target
-        .validate_account(account)
-        .map_err(|_| HostedSettingsError::RouteMismatch)?;
-    Ok((
-        capability
-            .protocol()
-            .ok_or_else(|| InvalidInput("hosted route has no fixed wire".into()))?,
-        target,
-    ))
+    if tier.is_some() && vertical != Vertical::Codex {
+        return Err(HostedSettingsError::RouteMismatch);
+    }
+    let protocol = capability
+        .protocol()
+        .ok_or_else(|| InvalidInput("hosted route has no fixed wire".into()))?;
+    Ok((protocol, target))
 }
 
 #[cfg(test)]

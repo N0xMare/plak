@@ -9,13 +9,37 @@
 //! [`plakd_wire_types::ProtocolSelection`]; the product types here add
 //! the CLI/config parse rules and the resolution the wire binding records.
 
-use crate::hosted::account::VerticalRoute as _;
+use plakd_wire_types as wire;
 use serde::{Deserialize, Serialize};
+
+// Keep conversions exhaustive in both directions. The wire types own the
+// serialized labels and aliases; the product parsers add refusal diagnostics.
+macro_rules! selection_wire {
+    ($selection:ident, $($variant:ident),+) => {
+        impl $selection {
+            const fn wire(self) -> wire::$selection {
+                match self { $(Self::$variant => wire::$selection::$variant),+ }
+            }
+        }
+
+        impl From<$selection> for wire::$selection {
+            fn from(value: $selection) -> Self {
+                value.wire()
+            }
+        }
+
+        impl From<wire::$selection> for $selection {
+            fn from(value: wire::$selection) -> Self {
+                match value { $(wire::$selection::$variant => Self::$variant),+ }
+            }
+        }
+    };
+}
 
 /// Product-owned user selection. `Auto` is a construction-time choice, never
 /// a runtime fallback list.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(from = "wire::ProtocolSelection", into = "wire::ProtocolSelection")]
 pub enum ProtocolSelection {
     /// Resolve once under the versioned product rule, not at each request.
     #[default]
@@ -28,31 +52,30 @@ pub enum ProtocolSelection {
     Messages,
 }
 
+selection_wire!(ProtocolSelection, Auto, Chat, Responses, Messages);
+
 impl ProtocolSelection {
     /// Stable lowercase operator and persisted token, without alias expansion.
-    #[allow(dead_code, reason = "consumed by product target-selection wiring")]
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Chat => "chat",
-            Self::Responses => "responses",
-            Self::Messages => "messages",
-        }
+        self.wire().as_str()
     }
 
     /// Parse the closed lowercase token set without trimming or fallback.
     ///
     /// # Errors
     /// Refuses every token other than `auto`, `chat`, `responses` or `messages`.
-    #[allow(dead_code, reason = "consumed by product target-selection wiring")]
     pub fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "auto" => Ok(Self::Auto),
-            "chat" => Ok(Self::Chat),
-            "responses" => Ok(Self::Responses),
-            "messages" => Ok(Self::Messages),
-            _ => Err("protocol must be auto|chat|responses|messages".to_owned()),
+        wire::ProtocolSelection::parse(value)
+            .map(Self::from)
+            .ok_or_else(|| "protocol must be auto|chat|responses|messages".to_owned())
+    }
+
+    const fn resolved(self) -> ResolvedProtocol {
+        match self {
+            Self::Auto | Self::Chat => ResolvedProtocol::Chat,
+            Self::Responses => ResolvedProtocol::Responses,
+            Self::Messages => ResolvedProtocol::Messages,
         }
     }
 }
@@ -87,17 +110,11 @@ pub struct WireBinding {
 impl WireBinding {
     /// Freeze the current resolution rule: `Auto` resolves to chat, and explicit
     /// choices retain their wire. No network discovery or credential lookup runs.
-    #[allow(dead_code, reason = "consumed by product target-selection wiring")]
     #[must_use]
     pub fn resolve(selection: ProtocolSelection) -> Self {
-        let resolved = match selection {
-            ProtocolSelection::Auto | ProtocolSelection::Chat => ResolvedProtocol::Chat,
-            ProtocolSelection::Responses => ResolvedProtocol::Responses,
-            ProtocolSelection::Messages => ResolvedProtocol::Messages,
-        };
         Self {
             selection,
-            resolved,
+            resolved: selection.resolved(),
             resolution_revision: WIRE_RESOLUTION_REVISION.to_owned(),
         }
     }
@@ -110,7 +127,7 @@ impl WireBinding {
         if self.resolution_revision != WIRE_RESOLUTION_REVISION {
             return Err("wire binding has an unsupported resolution revision".to_owned());
         }
-        if Self::resolve(self.selection).resolved != self.resolved {
+        if self.selection.resolved() != self.resolved {
             return Err("wire binding contradicts its selected protocol".to_owned());
         }
         Ok(())
@@ -165,108 +182,50 @@ pub enum TargetSelection {
 }
 
 impl TargetSelection {
-    /// Returns the native target for an exact provider tier id, or Standard
-    /// when no tier was selected.
-    #[must_use]
-    pub fn for_native_service_tier(id: Option<&str>) -> Option<Self> {
-        match id {
-            None => Some(Self::Native),
-            Some("priority") => Some(Self::NativePriority),
-            Some("ultrafast") => Some(Self::NativeUltrafast),
-            Some(_) => None,
-        }
-    }
-
-    /// Whether construction uses API-key rather than subscription authority.
-    #[must_use]
-    pub const fn is_api(&self) -> bool {
-        matches!(self, Self::Platform { .. } | Self::OpenRouter { .. })
-    }
-
-    /// Check route agreement without resolving credentials or build admission.
-    /// Named native service tiers are valid only for the Codex subscription route.
-    ///
-    /// # Errors
-    /// Returns an account-target mismatch; no alternate account is tried.
-    pub fn validate_account(
-        &self,
-        account: &crate::hosted::account::AccountRef,
-    ) -> Result<(), crate::hosted::capabilities::AccountAdmissionError> {
-        use crate::hosted::account::Vertical;
-        let matches = match self {
-            Self::Platform { provider } => {
-                account.vertical().capability().platform_provider() == Some(*provider)
-            }
-            Self::OpenRouter { .. } => account.vertical() == Vertical::OpenRouter,
-            Self::Native => !account.vertical().is_api(),
-            Self::NativePriority | Self::NativeUltrafast => account.vertical() == Vertical::Codex,
-        };
-        if matches {
-            Ok(())
-        } else {
-            Err(
-                crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
-                    account: account.to_string(),
-                },
-            )
-        }
-    }
-
     /// Validate reconstruction facts without changing the target or probing auth.
     ///
     /// # Errors
     /// Refuses an unsupported or contradictory gateway wire binding.
     pub fn validate(&self) -> Result<(), String> {
-        match self {
-            Self::Native | Self::NativePriority | Self::NativeUltrafast | Self::Platform { .. } => {
-                Ok(())
-            }
-            Self::OpenRouter { wire, routing: _ } => {
-                wire.validate()?;
-                Ok(())
-            }
+        if let Self::OpenRouter { wire, .. } = self {
+            wire.validate()?;
         }
+        Ok(())
     }
 }
 
 /// Plak-owned choice of how the model may compose canonical product tools.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(
+    from = "wire::CompositionSelection",
+    into = "wire::CompositionSelection"
+)]
 pub enum CompositionSelection {
     /// Present canonical tools directly, without an evaluator wrapper.
     Direct,
     /// The versioned Plakous-recommended tool presentation for the bound
     /// provider/model, resolved once at attach and pinned for the session.
     #[default]
-    #[serde(rename = "plakous-default")]
     FollowCatalog,
     /// JavaScript Code Mode on djs (`exec`/`wait`), on every vertical.
-    #[serde(
-        alias = "native-ptc",
-        alias = "native_ptc",
-        alias = "js-ptc",
-        alias = "js_ptc"
-    )]
     CodeModeJs,
     /// Python Code Mode on micro-monty (`exec`/`wait`), on every vertical.
-    #[serde(alias = "py-ptc", alias = "py_ptc", alias = "py-sdk", alias = "py_sdk")]
     CodeModePy,
 }
+
+selection_wire!(
+    CompositionSelection,
+    Direct,
+    FollowCatalog,
+    CodeModeJs,
+    CodeModePy
+);
 
 impl CompositionSelection {
     /// Stable explicit operator/config token, not the resolved runtime profile.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        plakd_wire_types::CompositionSelection::as_str(self.wire())
-    }
-
-    const fn wire(self) -> plakd_wire_types::CompositionSelection {
-        match self {
-            Self::Direct => plakd_wire_types::CompositionSelection::Direct,
-            Self::FollowCatalog => plakd_wire_types::CompositionSelection::FollowCatalog,
-            Self::CodeModeJs => plakd_wire_types::CompositionSelection::CodeModeJs,
-            Self::CodeModePy => plakd_wire_types::CompositionSelection::CodeModePy,
-        }
+        self.wire().as_str()
     }
 
     /// Closed CLI and explicit operator tokens; a retired PTC token reads as
@@ -275,7 +234,7 @@ impl CompositionSelection {
     /// # Errors
     /// Refuses unknown tokens rather than choosing a default.
     pub fn parse(value: &str) -> Result<Self, String> {
-        plakd_wire_types::CompositionSelection::parse(value)
+        wire::CompositionSelection::parse(value)
             .map(Self::from)
             .ok_or_else(|| {
                 "composition must be direct|plakous-default|code-mode-js|code-mode-py".to_owned()
@@ -288,45 +247,6 @@ impl CompositionSelection {
     /// Returns the same unknown-token refusal as [`Self::parse`].
     pub fn parse_config(value: &str) -> Result<Self, String> {
         Self::parse(value)
-    }
-}
-
-impl From<CompositionSelection> for plakd_wire_types::CompositionSelection {
-    fn from(value: CompositionSelection) -> Self {
-        value.wire()
-    }
-}
-
-impl From<plakd_wire_types::CompositionSelection> for CompositionSelection {
-    fn from(value: plakd_wire_types::CompositionSelection) -> Self {
-        match value {
-            plakd_wire_types::CompositionSelection::Direct => Self::Direct,
-            plakd_wire_types::CompositionSelection::FollowCatalog => Self::FollowCatalog,
-            plakd_wire_types::CompositionSelection::CodeModeJs => Self::CodeModeJs,
-            plakd_wire_types::CompositionSelection::CodeModePy => Self::CodeModePy,
-        }
-    }
-}
-
-impl From<plakd_wire_types::ProtocolSelection> for ProtocolSelection {
-    fn from(value: plakd_wire_types::ProtocolSelection) -> Self {
-        match value {
-            plakd_wire_types::ProtocolSelection::Auto => Self::Auto,
-            plakd_wire_types::ProtocolSelection::Chat => Self::Chat,
-            plakd_wire_types::ProtocolSelection::Responses => Self::Responses,
-            plakd_wire_types::ProtocolSelection::Messages => Self::Messages,
-        }
-    }
-}
-
-impl From<ProtocolSelection> for plakd_wire_types::ProtocolSelection {
-    fn from(value: ProtocolSelection) -> Self {
-        match value {
-            ProtocolSelection::Auto => Self::Auto,
-            ProtocolSelection::Chat => Self::Chat,
-            ProtocolSelection::Responses => Self::Responses,
-            ProtocolSelection::Messages => Self::Messages,
-        }
     }
 }
 

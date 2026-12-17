@@ -2,6 +2,7 @@
 //! effort and tool policy, the settings prompt and the turn bounds.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use plakd_wire_types::HostedSettings;
@@ -10,19 +11,26 @@ use plakous::agent::{
     HarnessProfileSpec, HarnessProfileSpecBuilder, InstructionCompositionStrategy,
     RegisteredContextSource, ResolvedContextSourceFact, ResolvedHarnessPlan, ToolExposureStrategy,
 };
-use plakous::model::{ConfiguredLanguageModel, ReasoningEffort, ReplayDisposition};
+use plakous::model::{
+    ConfiguredLanguageModel, ReasoningEffort, ReplayDisposition, ToolConcurrency, ToolDefinition,
+    ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
+};
 use plakous::prompts::identity::{ProductAgreementPack, PromptWorkspace};
+use plakous::prompts::skills::{SkillsPresentation, presented_source};
 use plakous::subscriptions::SubscriptionRequestLimits;
 use plakous::tools::{
-    CodingRole, CompiledSurface, ExecutionBackendDescriptor, FrozenToolRegistry, JobConfig,
-    PROCESS_TOOL_PROJECTION_REVISION, PassthroughPack, ProviderModelProjectionIdentityV2,
-    ToolOwnerClass, ToolPack, ToolProjectionMap, WorkspacePolicy,
+    CodingRole, CompiledSurface, DeferredCatalog, ExecutionBackendDescriptor, FilesToolPack,
+    FrozenToolRegistry, JobConfig, PassthroughPack, ProviderModelProjectionIdentityV2,
+    RegisteredToolId, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId, ToolOwnerClass,
+    ToolPack, ToolProjectionMap, ToolRegistration, ToolRegistryBuilder, ToolRuntimeError,
+    ToolRuntimeErrorKind, WorkspacePolicy, compile_over, standard_coding_menus,
 };
+use serde_json::Value;
 
 use super::LineBinding;
 use super::runner::Placement;
 use crate::hosted::account::AccountRef;
-use crate::hosted::binding::ResolvedProtocol;
+use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
 use crate::hosted::line_settings::{
     Followed, HostedSettingsError, LineSettings, MAX_MODEL_ROUNDS_CEILING, resolve_line,
 };
@@ -119,31 +127,26 @@ pub struct OpenRouterWire {
 /// reasoning, Chat replays it only with an effort.
 #[must_use]
 pub fn openrouter_wire(protocol: ResolvedProtocol, reasoning: bool) -> OpenRouterWire {
-    let (profile, revision) = match protocol {
-        ResolvedProtocol::Chat => (
-            "openrouter.chat.dynamic-v1",
-            "openrouter-chat-gateway-retention-v1",
-        ),
-        ResolvedProtocol::Responses => (
-            "openrouter.responses.dynamic-custom-v1",
-            "openrouter-responses-integration-v1",
-        ),
-        ResolvedProtocol::Messages => (
-            "openrouter.messages.dynamic-custom-v1",
-            "openrouter-messages-integration-v1",
-        ),
-    };
-    let replay = match protocol {
-        ResolvedProtocol::Chat if !reasoning => ReplayDisposition::Disabled,
-        ResolvedProtocol::Chat | ResolvedProtocol::Responses => {
-            ReplayDisposition::DropUnreplayableReasoning
-        }
-        ResolvedProtocol::Messages => ReplayDisposition::Disabled,
-    };
-    OpenRouterWire {
-        profile,
-        revision,
-        replay,
+    match protocol {
+        ResolvedProtocol::Chat => OpenRouterWire {
+            profile: "openrouter.chat.dynamic-v1",
+            revision: "openrouter-chat-gateway-retention-v1",
+            replay: if reasoning {
+                ReplayDisposition::DropUnreplayableReasoning
+            } else {
+                ReplayDisposition::Disabled
+            },
+        },
+        ResolvedProtocol::Responses => OpenRouterWire {
+            profile: "openrouter.responses.dynamic-custom-v1",
+            revision: "openrouter-responses-integration-v1",
+            replay: ReplayDisposition::DropUnreplayableReasoning,
+        },
+        ResolvedProtocol::Messages => OpenRouterWire {
+            profile: "openrouter.messages.dynamic-custom-v1",
+            revision: "openrouter-messages-integration-v1",
+            replay: ReplayDisposition::Disabled,
+        },
     }
 }
 
@@ -251,8 +254,8 @@ pub struct Cells<'a> {
 }
 
 /// Binds a PTC line's cells over their compiled surface; see [`Cells`].
-pub type BindCells<'a> = dyn Fn(&CompiledSurface) -> Result<std::sync::Arc<dyn ToolPack>, plakous::tools::ToolRuntimeError>
-    + 'a;
+pub type BindCells<'a> =
+    dyn Fn(&CompiledSurface) -> Result<Arc<dyn ToolPack>, ToolRuntimeError> + 'a;
 
 /// A compiled plan and, for a line with coding tools, the projection that
 /// shows them under the route's names.
@@ -297,25 +300,10 @@ pub fn harness_plan(
     host_wakes: bool,
     coding: Option<Coding<'_>>,
     cells: Option<Cells<'_>>,
-    deferred: &plakous::tools::DeferredCatalog,
+    deferred: &DeferredCatalog,
 ) -> Result<LinePlan, ConstructError> {
     let configuration = configured.configuration();
-    let effective = configuration.effective();
-    let descriptor = effective.descriptor();
-    let family = descriptor
-        .model_family()
-        .ok_or("the line's route has no exact model family")?;
-    let target = ProviderModelProjectionIdentityV2::new(
-        descriptor.integration_class(),
-        descriptor.protocol().as_str(),
-        descriptor.route().as_str(),
-        descriptor.profile().as_str(),
-        family.as_str(),
-        descriptor.requested_model().as_str(),
-        effective.effective_model().as_str(),
-        configuration.effective_identity(),
-        PROCESS_TOOL_PROJECTION_REVISION,
-    )?;
+    let target = plakous::construction::provider_model_projection_identity(configuration)?;
     // A PTC line's prompt names its cells' catalog; the model sees only
     // the cell tools, presented by the pack the bound cells return.
     let surface = prompt_surface(
@@ -329,8 +317,7 @@ pub fn harness_plan(
     let presented = cells
         .map(|cells| {
             let pack = (cells.bind)(&surface)?;
-            plakous::tools::compile_over(&[pack], registry.clone(), target)
-                .map(CompiledSurface::into_projection)
+            compile_over(&[pack], registry.clone(), target).map(CompiledSurface::into_projection)
         })
         .transpose()?;
     let (root, cwd) = placement.map_or((Path::new("/"), Path::new("/")), |placement| {
@@ -341,14 +328,11 @@ pub fn harness_plan(
         &surface,
         PromptWorkspace::new(root, cwd, os.unwrap_or("unknown")),
     )?;
-    let profile = with_canonical_exposure(&product)?;
-    let skills = skills_presentation(line.composition);
-    let sources = coding
-        .map_or(&[][..], |coding| coding.sources)
-        .iter()
-        .map(|source| plakous::prompts::skills::presented_source(source, skills))
-        .collect::<Result<Vec<_>, _>>()?;
-    let (profile, sources) = enroll_sources(&profile, &sources)?;
+    let (profile, sources) = runtime_profile(
+        &product,
+        line.composition,
+        coding.map_or(&[][..], |coding| coding.sources),
+    )?;
     let plan = plakous::agent::compile_explicit_runtime_profile(
         &profile,
         configured.model().as_ref(),
@@ -369,10 +353,8 @@ pub fn harness_plan(
 ///
 /// # Errors
 /// Refuses only if the fixed shell profile cannot be built.
-pub fn coding_packs(
-    files: plakous::tools::FilesToolPack,
-) -> Result<Vec<std::sync::Arc<dyn ToolPack>>, plakous::tools::ToolRuntimeError> {
-    let process = std::sync::Arc::new(plakous::tools::ProcessSessionTools::posix_sh()?);
+pub fn coding_packs(files: FilesToolPack) -> Result<Vec<Arc<dyn ToolPack>>, ToolRuntimeError> {
+    let process = Arc::new(plakous::tools::ProcessSessionTools::posix_sh()?);
     Ok(plakous::tools::standard_coding_packs_with_files(
         files, process,
     ))
@@ -384,9 +366,9 @@ pub fn coding_packs(
 /// # Errors
 /// Refuses what [`coding_packs`] or the registry refuses.
 pub fn register_coding(
-    files: plakous::tools::FilesToolPack,
-    builder: &mut plakous::tools::ToolRegistryBuilder,
-) -> Result<Vec<plakous::tools::ToolRegistration>, plakous::tools::ToolRuntimeError> {
+    files: FilesToolPack,
+    builder: &mut ToolRegistryBuilder,
+) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
     let mut registered = Vec::new();
     for pack in coding_packs(files)? {
         for registration in pack.registrations()? {
@@ -397,31 +379,43 @@ pub fn register_coding(
     Ok(registered)
 }
 
-/// The reader a line's skills listing names: the compiled `read` its
-/// composition calls.
-const fn skills_presentation(
-    composition: crate::hosted::binding::CompositionSelection,
-) -> plakous::prompts::skills::SkillsPresentation {
-    use crate::hosted::binding::CompositionSelection;
-    use plakous::prompts::skills::SkillsPresentation;
-    match composition {
-        CompositionSelection::CodeModeJs => SkillsPresentation::CodeModeJs,
-        CompositionSelection::CodeModePy => SkillsPresentation::CodeModePy,
-        CompositionSelection::Direct | CompositionSelection::FollowCatalog => {
-            SkillsPresentation::Direct
-        }
-    }
-}
-
-/// The registered names the coding packs own.
-fn coding_names() -> Result<Vec<String>, ConstructError> {
-    let mut names = Vec::new();
-    for pack in coding_packs(plakous::tools::FilesToolPack::default())? {
-        for registration in pack.registrations()? {
-            names.push(registration.name().as_str().to_owned());
-        }
-    }
-    Ok(names)
+/// History and topology calls share the line's serial, nested-eligible
+/// registration contract. The family and name also key the durable binding.
+pub(super) fn actor_registration(
+    family: &'static str,
+    name: &str,
+    description: String,
+    schema: Value,
+    effect: ToolEffect,
+    executor: Arc<dyn ToolExecutor>,
+) -> Result<ToolRegistration, ToolRuntimeError> {
+    let invalid = |field: &str| {
+        ToolRuntimeError::new(
+            ToolRuntimeErrorKind::InvalidDefinition,
+            format!("{family} {field} is invalid"),
+        )
+    };
+    let definition = ToolDefinition::new(
+        ToolName::new(name).map_err(|_| invalid("tool name"))?,
+        format!("plak.{family}.v1"),
+        description,
+        ToolInputContract::structured(schema).map_err(|_| invalid("tool schema"))?,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        effect,
+    )
+    .map_err(|_| invalid("tool definition"))?;
+    let prefix = format!("plak.hosted-{family}");
+    Ok(ToolRegistration::new(
+        RegisteredToolId::new(format!("{prefix}.{name}.v1")).map_err(|_| invalid("tool id"))?,
+        ToolExecutorId::new(format!("{prefix}.{name}.executor.v1"))
+            .map_err(|_| invalid("executor id"))?,
+        ToolExecutorBindingIdentity::new(1, &[format!("{prefix}.v1").as_bytes(), name.as_bytes()])
+            .map_err(|_| invalid("binding identity"))?,
+        definition,
+        executor,
+    )
+    .nested_eligible())
 }
 
 /// The line's callable surface: the coding tools in the route's vocabulary
@@ -433,74 +427,78 @@ fn prompt_surface(
     target: ProviderModelProjectionIdentityV2,
     host_wakes: bool,
     coding: Option<Coding<'_>>,
-    deferred: &plakous::tools::DeferredCatalog,
+    deferred: &DeferredCatalog,
     code_mode: bool,
 ) -> Result<CompiledSurface, ConstructError> {
-    let owned = match coding {
-        Some(_) => coding_names()?,
-        None => Vec::new(),
-    };
+    // Never pass through a canonical coding operation, even one omitted
+    // from the menu (read-only edit/write and process_session_write).
     let names = registry
         .definitions()
         .iter()
-        .map(|definition| definition.name().clone())
-        .filter(|name| !owned.iter().any(|owned| owned == name.as_str()));
-    let mut packs: Vec<std::sync::Arc<dyn ToolPack>> = match coding {
-        Some(coding) => plakous::tools::standard_coding_menus(coding.job_config, coding.role),
-        None => Vec::new(),
-    };
-    packs.push(std::sync::Arc::new(PassthroughPack::new(names)));
-    packs.push(std::sync::Arc::new(agreements(
-        registry, deferred, host_wakes,
-    )));
+        .map(ToolDefinition::name)
+        .filter(|name| {
+            coding.is_none()
+                || !(matches!(name.as_str(), "read" | "edit" | "write")
+                    || super::policy::PROCESS_SESSION_TOOLS.contains(&name.as_str()))
+        })
+        .cloned();
+    let mut packs = coding.map_or_else(Vec::new, |coding| {
+        standard_coding_menus(coding.job_config, coding.role)
+    });
+    packs.push(Arc::new(PassthroughPack::new(names)));
+    packs.push(Arc::new(agreements(registry, deferred, host_wakes)));
     packs.push(deferred.prompt_pack(code_mode));
-    Ok(plakous::tools::compile_over(
-        &packs,
-        registry.clone(),
-        target,
-    )?)
+    Ok(compile_over(&packs, registry.clone(), target)?)
 }
 
-/// Enrolls the discovered `AGENTS.md` files, then the skills listing, as the
-/// profile's instruction sources after its base (spec 02 §6.1).
-fn enroll_sources(
+/// Expose the registry canonically and enroll the workspace instructions
+/// followed by the skills listing in the line's reader vocabulary.
+fn runtime_profile(
     profile: &HarnessProfileSpec,
+    composition: CompositionSelection,
     sources: &[RegisteredContextSource],
 ) -> Result<(HarnessProfileSpec, Vec<ResolvedContextSourceFact>), ConstructError> {
-    if sources.is_empty() {
-        return Ok((profile.clone(), Vec::new()));
-    }
+    let skills = match composition {
+        CompositionSelection::CodeModeJs => SkillsPresentation::CodeModeJs,
+        CompositionSelection::CodeModePy => SkillsPresentation::CodeModePy,
+        CompositionSelection::Direct | CompositionSelection::FollowCatalog => {
+            SkillsPresentation::Direct
+        }
+    };
     let mut catalog = ContextSourceCatalog::new();
     let mut selectors = Vec::with_capacity(sources.len());
     for source in sources {
+        let source = presented_source(source, skills)?;
         selectors.push(ContextSourceSelector::new(source.source_id())?);
-        catalog.insert(source.clone())?;
+        catalog.insert(source)?;
     }
     let resolved = ContextSourceResolver::new(catalog).resolve(&selectors)?;
-    let builder = HarnessProfileSpecBuilder::new()
+    let (strategy, selectors) = if sources.is_empty() {
+        (
+            profile.instruction_strategy(),
+            profile.instruction_sources().to_vec(),
+        )
+    } else {
+        (InstructionCompositionStrategy::BaseThenSources, selectors)
+    };
+    let mut builder = HarnessProfileSpecBuilder::new()
         .id(profile.id().clone())
         .semantic_version(profile.semantic_version())
         .provenance(profile.provenance())
         .base_instructions(profile.base_instructions())
-        .instruction_strategy(InstructionCompositionStrategy::BaseThenSources)
+        .instruction_strategy(strategy)
         .instruction_sources(selectors)
-        .tool_exposure_strategy(profile.tool_exposure_strategy())
+        .tool_exposure_strategy(ToolExposureStrategy::CanonicalAll)
         .tool_overrides(profile.tool_overrides().to_vec())
         .reasoning_strategy(profile.reasoning_strategy())
         .preferred_reasoning_effort(profile.preferred_reasoning_effort())
         .continuation_strategy(profile.continuation_strategy())
         .cache_strategy(profile.cache_strategy());
-    let enrolled = match profile.display_name() {
-        Some(name) => builder.display_name(name),
-        None => builder,
+    if let Some(name) = profile.display_name() {
+        builder = builder.display_name(name);
     }
-    .build()?;
-    Ok((enrolled, resolved))
+    Ok((builder.build()?, resolved))
 }
-
-/// The prefix of the external agent tools' names, whose results frame the
-/// platform's answers as untrusted data.
-const EXTERNAL_AGENT_PREFIX: &str = "external_agent_";
 
 /// The working-agreement paragraphs the line's tools earn: topology, wait
 /// and assignment for the granted tree tools, and the untrusted-data
@@ -512,58 +510,30 @@ const EXTERNAL_AGENT_PREFIX: &str = "external_agent_";
 /// does not.
 fn agreements(
     registry: &FrozenToolRegistry,
-    deferred: &plakous::tools::DeferredCatalog,
+    deferred: &DeferredCatalog,
     host_wakes: bool,
 ) -> ProductAgreementPack {
-    let mcp = registry.definitions().iter().find_map(|definition| {
-        let external = definition
-            .name()
-            .as_str()
-            .starts_with(EXTERNAL_AGENT_PREFIX);
-        registry
-            .identity(definition.name())
-            .filter(|identity| external || matches!(identity.owner(), ToolOwnerClass::Mcp(_)))
-            .map(|_| definition.name().clone())
-    });
-    let deferred_mcp = deferred.tools().iter().any(|tool| {
-        matches!(tool.registration().owner(), ToolOwnerClass::Mcp(_))
-            || tool
-                .registration()
-                .name()
-                .as_str()
-                .starts_with(EXTERNAL_AGENT_PREFIX)
-    });
+    let untrusted = |name: &ToolName, owner: &ToolOwnerClass| {
+        matches!(owner, ToolOwnerClass::Mcp(_)) || name.as_str().starts_with("external_agent_")
+    };
     let pack = ProductAgreementPack::with_host_wake(host_wakes);
-    match mcp {
-        Some(name) => pack.with_untrusted_tool_data(name),
-        None if deferred_mcp => pack.with_untrusted_tool_data_always(),
-        None => pack,
+    for definition in registry.definitions() {
+        let name = definition.name();
+        if registry
+            .identity(name)
+            .is_some_and(|id| untrusted(name, id.owner()))
+        {
+            return pack.with_untrusted_tool_data(name.clone());
+        }
     }
-}
-
-/// The same profile with only its tool exposure strategy set to
-/// `CanonicalAll`.
-fn with_canonical_exposure(
-    profile: &HarnessProfileSpec,
-) -> Result<HarnessProfileSpec, plakous::agent::ProfileError> {
-    let builder = HarnessProfileSpecBuilder::new()
-        .id(profile.id().clone())
-        .semantic_version(profile.semantic_version())
-        .provenance(profile.provenance())
-        .base_instructions(profile.base_instructions())
-        .instruction_strategy(profile.instruction_strategy())
-        .instruction_sources(profile.instruction_sources().to_vec())
-        .tool_exposure_strategy(ToolExposureStrategy::CanonicalAll)
-        .tool_overrides(profile.tool_overrides().to_vec())
-        .reasoning_strategy(profile.reasoning_strategy())
-        .preferred_reasoning_effort(profile.preferred_reasoning_effort())
-        .continuation_strategy(profile.continuation_strategy())
-        .cache_strategy(profile.cache_strategy());
-    match profile.display_name() {
-        Some(name) => builder.display_name(name),
-        None => builder,
+    if deferred.tools().iter().any(|tool| {
+        let registration = tool.registration();
+        untrusted(registration.name(), registration.owner())
+    }) {
+        pack.with_untrusted_tool_data_always()
+    } else {
+        pack
     }
-    .build()
 }
 
 #[cfg(test)]

@@ -8,13 +8,20 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
+use std::pin::pin;
 use std::rc::Rc;
 
 use futures_channel::oneshot;
 use futures_util::future::{Either, select};
 use plakous::runner::protocol::frame::{self, FrameReader};
-use plakous::runner::protocol::{Bind, Hello, HostFrame, Operation, RunnerFrame, VersionTriple};
+use plakous::runner::protocol::{
+    Bind, Hello, HostFrame, LineOwner, Operation, Refusal, Request, RequestClass, RunnerFrame,
+    VersionTriple,
+};
+pub use plakous::tools::runner::hex;
+use plakous::tools::runner::{RunnerCall, RunnerFailure, encode_preempt};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use super::line::actor::{HostError, LocalFuture};
@@ -172,15 +179,82 @@ pub fn digest(operation: &Operation) -> Result<String, LinkError> {
     Ok(hex(&Sha256::digest(bytes)))
 }
 
-/// Lowercase hex of `bytes`.
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(text, "{byte:02x}");
+/// Prepared before opening a channel: a journal hit only needs the digest.
+pub(super) struct Rpc {
+    operation: Operation,
+    pub(super) digest: String,
+}
+
+impl Rpc {
+    pub(super) fn new(verb: &str, payload: Value) -> Result<Self, LinkError> {
+        let operation = Operation {
+            verb: verb.to_owned(),
+            payload,
+        };
+        Ok(Self {
+            digest: digest(&operation)?,
+            operation,
+        })
     }
-    text
+
+    /// A first send. A replay uses the original request from the journal.
+    pub(super) fn request(
+        self,
+        link: &Link,
+        class: RequestClass,
+        owner: Option<&LineOwner>,
+        window_ms: u64,
+    ) -> Request {
+        Request {
+            request_id: link.next_id(),
+            class,
+            owner: owner.cloned(),
+            deadline_ms: Some(window_ms),
+            digest: self.digest,
+            replay: false,
+            age_ms: None,
+            operation: self.operation,
+        }
+    }
+}
+
+/// The runner seam's answer for a runner frame, as the native link maps it.
+pub(super) fn answer_value(answer: RunnerFrame) -> Result<Value, RunnerFailure> {
+    match answer {
+        RunnerFrame::Result { payload, .. } => Ok(payload),
+        RunnerFrame::Error { error, .. } => Err(RunnerFailure::Backend(error.error)),
+        // Only a replay is answered NotSeen; the key is tombstoned.
+        RunnerFrame::NotSeen { .. } => Err(RunnerFailure::Unavailable(
+            "the runner never saw the call; nothing ran".into(),
+        )),
+        RunnerFrame::Spent { .. } => Err(RunnerFailure::Spent),
+        RunnerFrame::Expired { .. } => Err(RunnerFailure::OutcomeUnknown(
+            "the call is older than the runner keeps answers, so whether it ran is unknown".into(),
+        )),
+        RunnerFrame::StaleRequest { .. } => Err(RunnerFailure::Refused(
+            "the runner holds another request under this call's key".into(),
+        )),
+        RunnerFrame::StaleOwner { .. } => Err(RunnerFailure::StaleOwner),
+        RunnerFrame::Refused { refusal, .. } => Err(match refusal {
+            Refusal::Unsupported { .. } => RunnerFailure::Unsupported,
+            Refusal::OwnerNotTransferred => RunnerFailure::NotHolder,
+            other => RunnerFailure::Refused(format!("{other:?}")),
+        }),
+        _ => Err(RunnerFailure::OutcomeUnknown(
+            "the runner's outcome for this call is unknown".into(),
+        )),
+    }
+}
+
+async fn within<T>(
+    host: &dyn RunnerHost,
+    window_ms: u64,
+    work: impl Future<Output = Result<T, LinkError>>,
+) -> Result<T, LinkError> {
+    match select(pin!(work), host.sleep(window_ms)).await {
+        Either::Left((result, _)) => result,
+        Either::Right(((), _)) => Err(LinkError::TimedOut),
+    }
 }
 
 /// The host end of one runner connection, without I/O: it writes the bind
@@ -352,21 +426,15 @@ impl Link {
                 }
             }
         };
-        let early = match select(Box::pin(handshake), host.sleep(HELLO_WINDOW_MS)).await {
-            Either::Left((result, _)) => result,
-            Either::Right(((), _)) => Err(LinkError::TimedOut),
-        };
         // Nothing was sent to the runner before the bind: any failure here
         // is proven to have had no effect.
-        let early = match early {
-            Ok(early) => early,
-            Err(error) => {
-                return Err(match error {
+        let early =
+            within(host, HELLO_WINDOW_MS, handshake)
+                .await
+                .map_err(|error| match error {
                     LinkError::Refused(_) => error,
                     _ => LinkError::Unavailable(error.to_string()),
-                });
-            }
-        };
+                })?;
         let hello = session.hello().cloned().ok_or(LinkError::Closed)?;
         unbound.0 = None;
         let link = Rc::new(Self {
@@ -414,6 +482,55 @@ impl Link {
         next
     }
 
+    /// Waits for the raw answer, forwarding cancellation and yields without
+    /// restarting the deadline. Keyed callers record it before acknowledging.
+    pub(super) async fn rpc(
+        &self,
+        host: &dyn RunnerHost,
+        request: Request,
+        call: Option<&RunnerCall>,
+    ) -> Result<RunnerFrame, LinkError> {
+        let window = request.deadline_ms.unwrap_or(EFFECT_WINDOW_MS);
+        let request_id = request.request_id.clone();
+        let mut exchange = pin!(self.exchange(host, HostFrame::Request(request), window));
+        let Some(call) = call else {
+            return exchange.await;
+        };
+        let mut cancelled = call.cancellation().is_cancelled();
+        let mut preempt = call.preempt().clone();
+        loop {
+            // Drop both signal futures before borrowing the new yield value.
+            let cancel = {
+                let cancel = pin!(async {
+                    if cancelled {
+                        std::future::pending::<()>().await;
+                    }
+                    call.cancellation().cancelled().await;
+                });
+                let changed = pin!(preempt.changed());
+                match select(exchange.as_mut(), select(cancel, changed)).await {
+                    Either::Left((answer, _)) => return answer,
+                    Either::Right((Either::Left(_), _)) => true,
+                    Either::Right((Either::Right((Ok(()), _)), _)) => false,
+                    // The caller is gone; its answer still comes.
+                    Either::Right((Either::Right((Err(_), _)), _)) => break,
+                }
+            };
+            let request_id = request_id.clone();
+            let frame = if cancel {
+                cancelled = true;
+                HostFrame::Cancel { request_id }
+            } else {
+                HostFrame::Preempt {
+                    request_id,
+                    value: encode_preempt(*preempt.borrow_and_update()),
+                }
+            };
+            let _ = self.send(&frame);
+        }
+        exchange.await
+    }
+
     /// Sends `frame` and waits for the answer that names it.
     ///
     /// # Errors
@@ -443,11 +560,10 @@ impl Link {
             self.waiters.borrow_mut().remove(&key);
             return Err(error);
         }
-        let answer = match select(receiver, host.sleep(window_ms)).await {
-            Either::Left((Ok(answer), _)) => Ok(answer),
-            Either::Left((Err(_), _)) => Err(LinkError::Closed),
-            Either::Right(((), _)) => Err(LinkError::TimedOut),
-        };
+        let answer = within(host, window_ms, async {
+            receiver.await.map_err(|_| LinkError::Closed)
+        })
+        .await;
         self.waiters.borrow_mut().remove(&key);
         answer
     }

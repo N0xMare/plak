@@ -1,50 +1,14 @@
 //! Release qualification shared by the native and hosted executors.
 
+use plakd_wire_types::hosted_settings::HostedToolPolicy;
 #[cfg(target_arch = "wasm32")]
-use plakous::hosted_retrieval::{DEFAULT_WEB_SEARCH_MAX_USES, RetrievalKind};
-use plakous::model::{HostedRetrievalSupport, HostedRetrievalTable};
+use plakous::hosted_retrieval::DEFAULT_WEB_SEARCH_MAX_USES;
+use plakous::model::HostedRetrievalSupport;
 #[cfg(not(target_arch = "wasm32"))]
-use plakous::tools::web::{DEFAULT_WEB_SEARCH_MAX_USES, RetrievalKind};
+use plakous::tools::web::DEFAULT_WEB_SEARCH_MAX_USES;
 
 use super::OptionalTool;
-use crate::hosted::account::Vertical;
-use crate::hosted::account::VerticalRoute as _;
-
-/// Release-owned image generation qualification; support requires a live receipt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ImageGenRow {
-    Supported,
-    NotOffered,
-}
-
-pub(super) const fn retrieval_kinds(vertical: Vertical) -> &'static [RetrievalKind] {
-    use Vertical::{Anthropic, Claude, Codex, Grok, OpenAi, OpenAiCompat, OpenRouter, XaiApi};
-    match vertical {
-        Claude | Anthropic => &[RetrievalKind::WebSearch, RetrievalKind::PageFetch],
-        Codex | OpenRouter | OpenAi => &[RetrievalKind::WebSearch],
-        Grok | XaiApi => &[RetrievalKind::WebSearch, RetrievalKind::PostSearch],
-        OpenAiCompat => &[],
-    }
-}
-
-pub(super) const fn image_gen(vertical: Vertical) -> ImageGenRow {
-    match vertical {
-        Vertical::Codex | Vertical::Grok | Vertical::OpenAi | Vertical::XaiApi => {
-            ImageGenRow::Supported
-        }
-        Vertical::Claude | Vertical::Anthropic | Vertical::OpenRouter | Vertical::OpenAiCompat => {
-            ImageGenRow::NotOffered
-        }
-    }
-}
-
-pub(super) fn hosted_retrieval(vertical: Vertical) -> HostedRetrievalTable {
-    (vertical.capability().hosted_retrieval)().unwrap_or(HostedRetrievalTable::new(
-        HostedRetrievalSupport::NOT_OFFERED,
-        HostedRetrievalSupport::NOT_OFFERED,
-        HostedRetrievalSupport::NOT_OFFERED,
-    ))
-}
+use crate::hosted::account::{Vertical, VerticalRoute as _};
 
 /// Whether the route's image port takes a requested `size`: the OpenAI
 /// Platform and Codex images endpoints do, xAI's does not. A hosted line
@@ -55,48 +19,44 @@ pub const fn image_gen_takes_size(vertical: Vertical) -> bool {
     matches!(vertical, Vertical::Codex | Vertical::OpenAi)
 }
 
-pub(super) const fn has_image_port(vertical: Vertical) -> bool {
-    matches!(
-        vertical,
-        Vertical::Codex | Vertical::Grok | Vertical::OpenAi | Vertical::XaiApi
-    )
-}
-
 /// Whether `vertical` serves `tool`, as the native host qualified it: a
 /// hosted retrieval where the route's port issues that retrieval and the
-/// route's release-owned table supports it, `image_gen` where its row is
-/// supported and the route has an image port, and the Plak-run `fetch_url`
+/// route's release-owned table supports it, `image_gen` where the route
+/// has a live-qualified image port, and the Plak-run `fetch_url`
 /// on every route.
 pub(super) fn qualifies(vertical: Vertical, tool: OptionalTool) -> bool {
-    let kind = match tool {
-        OptionalTool::FetchUrl => return true,
-        OptionalTool::ImageGen => {
-            return image_gen(vertical) == ImageGenRow::Supported && has_image_port(vertical);
-        }
-        OptionalTool::WebSearch => RetrievalKind::WebSearch,
-        OptionalTool::WebFetch => RetrievalKind::PageFetch,
-        OptionalTool::XSearch => RetrievalKind::PostSearch,
+    use Vertical::{Anthropic, Claude, Codex, Grok, OpenAi, OpenAiCompat, OpenRouter, XaiApi};
+    use plakous::model::HostedRetrievalTool::{WebFetch, WebSearch, XSearch};
+    let Some(retrieval) = tool.hosted_retrieval() else {
+        // Release-owned image qualification requires a live receipt.
+        return tool == OptionalTool::FetchUrl
+            || (tool == OptionalTool::ImageGen
+                && matches!(vertical, Codex | Grok | OpenAi | XaiApi));
     };
-    retrieval_kinds(vertical).contains(&kind)
-        && tool.hosted_retrieval().is_some_and(|tool| {
-            hosted_retrieval(vertical).support(tool) == HostedRetrievalSupport::Supported
-        })
+    let Some(table) = vertical.capability().hosted_retrieval else {
+        return false;
+    };
+    let has_port = match vertical {
+        Claude | Anthropic => matches!(retrieval, WebSearch | WebFetch),
+        Codex | OpenRouter | OpenAi => retrieval == WebSearch,
+        Grok | XaiApi => matches!(retrieval, WebSearch | XSearch),
+        OpenAiCompat => false,
+    };
+    has_port && table.support(retrieval) == HostedRetrievalSupport::Supported
 }
 
 pub(crate) fn unsupported_web_search_option(
     vertical: Vertical,
-    blocked_domains: &[String],
-    max_uses: u8,
-) -> Option<(&'static str, &'static str)> {
+    policy: &HostedToolPolicy,
+) -> Option<&'static str> {
     match vertical {
-        Vertical::Codex | Vertical::OpenAi if !blocked_domains.is_empty() => Some((
-            "blocked_domains",
-            "use allowed_domains instead of blocked_domains in [tools.web_search]",
-        )),
+        Vertical::Codex | Vertical::OpenAi if !policy.web_search_blocked_domains.is_empty() => {
+            Some("blocked_domains")
+        }
         Vertical::OpenAi | Vertical::Grok | Vertical::XaiApi
-            if max_uses != DEFAULT_WEB_SEARCH_MAX_USES =>
+            if policy.web_search_max_uses != DEFAULT_WEB_SEARCH_MAX_USES =>
         {
-            Some(("max_uses", "remove max_uses from [tools.web_search]"))
+            Some("max_uses")
         }
         _ => None,
     }

@@ -9,20 +9,17 @@ use std::str::FromStr as _;
 use std::sync::Arc;
 
 use futures_channel::{mpsc, oneshot};
-use futures_util::future::{Either, select};
 use plakous::model::{
-    CallId, REPLACED_TOOL_RESULT_MARKER, ToolCallBlock, ToolConcurrency, ToolDefinition,
-    ToolEffect, ToolInputContract, ToolName, ToolOutputContract, ToolResultBlock, ToolResultPart,
+    CallId, REPLACED_TOOL_RESULT_MARKER, ToolCallBlock, ToolEffect, ToolResultBlock, ToolResultPart,
 };
 use plakous::sessions::feed::{
-    FeedCall, FeedCallOutcome, FeedCallRequest, FeedCallTarget, FeedCursor, FeedOperationKind,
-    FeedPage, FeedPageRequest, FeedSeq, MAX_FEED_PAGE_RECORDS,
+    FeedCall, FeedCallOutcome, FeedCallRequest, FeedCallTarget, FeedCursor, FeedFact,
+    FeedOperationKind, FeedPage, FeedPageRequest, FeedRecord, FeedSeq, MAX_FEED_PAGE_RECORDS,
 };
 use plakous::sessions::{AgentSessions, SessionLocator};
 use plakous::tools::{
-    RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId,
-    ToolFuture, ToolInvocation, ToolOutcome, ToolRegistration, ToolRuntimeError,
-    ToolRuntimeErrorKind,
+    ToolContext, ToolExecutor, ToolFuture, ToolInvocation, ToolOutcome, ToolRegistration,
+    ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde_json::{Value, json};
 
@@ -32,9 +29,7 @@ use crate::hosted::cloud::home::{
 use crate::hosted::sessions::projector::{
     ReadActor, ReadCache, ReadPart, ReadRequest, ReadValue, plan_reads, record_checkpoint,
 };
-use plakous::sessions::feed::{FeedFact, FeedRecord};
 
-const ISSUER: &[u8] = b"plak.hosted-history.v1";
 /// Text a line sends per entry; Home redacts it, then keeps 16 KiB.
 const SENT_ENTRY_BYTES: usize = 32 * 1024;
 /// Entries per indexing call.
@@ -156,43 +151,23 @@ pub fn history_tools() -> [(&'static str, String, Value); 4] {
 pub fn history_registrations(
     port: &HistoryPort,
 ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
-    let invalid =
-        |message: &str| ToolRuntimeError::new(ToolRuntimeErrorKind::InvalidDefinition, message);
+    let executor = Arc::new(LineHistoryTool { port: port.clone() });
     history_tools()
         .into_iter()
         .map(|(name, description, schema)| {
-            let definition = ToolDefinition::new(
-                ToolName::new(name).map_err(|_| invalid("history tool name is invalid"))?,
-                "plak.history.v1",
+            super::construct::actor_registration(
+                "history",
+                name,
                 description,
-                ToolInputContract::structured(schema)
-                    .map_err(|_| invalid("history tool schema is invalid"))?,
-                ToolOutputContract::portable_model_content(),
-                ToolConcurrency::Serial,
+                schema,
                 ToolEffect::ReadOnly,
+                executor.clone(),
             )
-            .map_err(|_| invalid("history tool definition is invalid"))?;
-            Ok(ToolRegistration::new(
-                RegisteredToolId::new(format!("plak.hosted-history.{name}.v1"))
-                    .map_err(|_| invalid("history tool id is invalid"))?,
-                ToolExecutorId::new(format!("plak.hosted-history.{name}.executor.v1"))
-                    .map_err(|_| invalid("history executor id is invalid"))?,
-                ToolExecutorBindingIdentity::new(1, &[ISSUER, name.as_bytes()])
-                    .map_err(|_| invalid("history binding identity is invalid"))?,
-                definition,
-                Arc::new(LineHistoryTool {
-                    name,
-                    port: port.clone(),
-                }),
-            )
-            // The line's menu presents nested-eligible tools.
-            .nested_eligible())
         })
         .collect()
 }
 
 struct LineHistoryTool {
-    name: &'static str,
     port: HistoryPort,
 }
 
@@ -210,31 +185,22 @@ fn present(reply: HistoryToolReply) -> Result<ToolOutcome, ToolRuntimeError> {
 
 impl ToolExecutor for LineHistoryTool {
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
+        const UNAVAILABLE: &str = "session history is unavailable";
         Box::pin(async move {
             let call = HistoryToolCall {
-                tool: self.name.to_owned(),
+                tool: invocation.identity().name().as_str().to_owned(),
                 arguments: invocation.arguments().value().as_ref().clone(),
             };
-            let unavailable = || {
-                ToolRuntimeError::new(
-                    ToolRuntimeErrorKind::Execution,
-                    "session history is unavailable",
-                )
-            };
-            let (reply, receiver) = oneshot::channel();
-            self.port
-                .0
-                .unbounded_send(HistoryRequest { call, reply })
-                .map_err(|_| unavailable())?;
-            let cancelled = std::pin::pin!(context.cancellation().cancelled());
-            match select(receiver, cancelled).await {
-                Either::Left((Ok(Ok(reply)), _)) => present(reply),
-                Either::Left((Ok(Err(_)) | Err(_), _)) => Err(unavailable()),
-                Either::Right(((), _)) => Err(ToolRuntimeError::new(
-                    ToolRuntimeErrorKind::Cancelled,
-                    "history call cancelled",
-                )),
-            }
+            let answer = super::link::actor_call(
+                &self.port.0,
+                |reply| HistoryRequest { call, reply },
+                &context,
+                UNAVAILABLE,
+                "history call cancelled",
+            )
+            .await?
+            .map_err(|_| ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, UNAVAILABLE))?;
+            present(answer)
         })
     }
 }
@@ -376,9 +342,6 @@ async fn scan_call_output(
     let whole_feed = from < retained_from;
     let mut appended = false;
     let mut candidates = Vec::new();
-    // Compaction sources seen before any append in the window, for a call
-    // appended before it.
-    let mut earlier = Vec::new();
     let mut workflows = Vec::new();
     let mut previous = None;
     let mut cursor = FeedCursor::new(session, FeedSeq::new(from));
@@ -399,6 +362,11 @@ async fn scan_call_output(
                             FeedFact::HistoryAppended { tool_results, .. }
                                 if tool_results.contains(&call_id) =>
                             {
+                                // Earlier compaction sources only matter for a
+                                // call appended before this window.
+                                if !appended {
+                                    candidates.clear();
+                                }
                                 appended = true;
                                 candidates.push((branch, checkpoint));
                             }
@@ -408,12 +376,7 @@ async fn scan_call_output(
                                 ..
                             } if !workflows.contains(workflow_id) => {
                                 workflows.push(*workflow_id);
-                                let source = previous.filter(|(at, _)| *at == branch);
-                                if appended {
-                                    candidates.extend(source);
-                                } else {
-                                    earlier.extend(source);
-                                }
+                                candidates.extend(previous.filter(|(at, _)| *at == branch));
                             }
                             _ => {}
                         }
@@ -436,13 +399,8 @@ async fn scan_call_output(
         }
         cursor = next;
     }
-    if !appended {
-        // Appended before the window, if at all: a pass in it may still
-        // hold it whole.
-        if whole_feed {
-            return unknown();
-        }
-        candidates = earlier;
+    if !appended && whole_feed {
+        return unknown();
     }
     candidates.dedup();
     for (branch, checkpoint) in candidates.into_iter().rev() {
@@ -463,32 +421,18 @@ fn call_output_page(
     read: &CallOutputRead,
     (call, result): (Box<ToolCallBlock>, Box<ToolResultBlock>),
 ) -> HistoryToolReply {
-    let text = result
+    let parts = result
         .parts()
         .iter()
         .filter_map(|part| match part {
             ToolResultPart::Text(text) => Some(text.text()),
             _ => None,
         })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let omitted_parts = result
-        .parts()
-        .iter()
-        .filter(|part| !matches!(part, ToolResultPart::Text(_)))
-        .count();
-    let boundary = |mut at: usize| {
-        while !text.is_char_boundary(at) {
-            at -= 1;
-        }
-        at
-    };
-    let start = boundary(
-        usize::try_from(read.offset)
-            .unwrap_or(usize::MAX)
-            .min(text.len()),
-    );
-    let end = boundary(start.saturating_add(CALL_OUTPUT_PAGE_BYTES).min(text.len()));
+        .collect::<Vec<_>>();
+    let omitted_parts = result.parts().len() - parts.len();
+    let text = parts.join("\n");
+    let start = text.floor_char_boundary(usize::try_from(read.offset).unwrap_or(usize::MAX));
+    let end = text.floor_char_boundary(start.saturating_add(CALL_OUTPUT_PAGE_BYTES));
     let truncated = end < text.len();
     let tool = call.exposed_name().as_str();
     let page = json!({
@@ -560,15 +504,11 @@ pub fn history_batches(tree: &str, records: &[FeedRecord], reads: &ReadCache) ->
                     if text.trim().is_empty() {
                         continue;
                     }
-                    let mut end = text.len().min(SENT_ENTRY_BYTES);
-                    while !text.is_char_boundary(end) {
-                        end -= 1;
-                    }
                     entries.push(HistoryEntry {
                         turn_id: turn_id.to_string(),
                         ord,
                         role,
-                        text: text[..end].to_owned(),
+                        text: text[..text.floor_char_boundary(SENT_ENTRY_BYTES)].to_owned(),
                         created_at,
                     });
                 }
@@ -734,28 +674,29 @@ mod tests {
         }
     }
 
-    /// A tool output a manual compaction folded away is still read whole by
-    /// its `call_id`, in byte pages, from the commit that first appended it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn sessions_read_by_call_id_pages_an_output_compaction_replaced() {
+    async fn manually_compacted(
+        workspace: &std::path::Path,
+        operation: &str,
+        calls: usize,
+        output_bytes: usize,
+    ) -> (
+        AgentSessions,
+        plakous::sessions::OpenedSession,
+        SessionLocator,
+    ) {
         use plakous::sessions::{
             CompactReason, CompactSessionOutcome, CompactSessionRequest, SessionOperationId,
         };
         use plakous_offline_crash_harness::script::SCRIPT_VERSION;
 
-        const OUTPUT_BYTES: usize = 40_000;
-        let directory = tempfile::tempdir().unwrap();
-        let workspace = directory.path();
+        let mut steps = vec![
+            json!({"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls"});
+            calls
+        ];
+        steps.push(json!({"output": {"text": "done"}}));
         let (sessions, session, controller, plan) = scripted(
             workspace,
-            json!({
-                "version": SCRIPT_VERSION,
-                "tool_result_bytes": OUTPUT_BYTES,
-                "steps": [
-                    {"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls"},
-                    {"output": {"text": "done"}}
-                ]
-            }),
+            json!({ "version": SCRIPT_VERSION, "tool_result_bytes": output_bytes, "steps": steps }),
         )
         .await;
         let compaction = plakous_offline_crash_harness::scripted_compaction_runtime_binding(
@@ -768,7 +709,7 @@ mod tests {
         .unwrap();
         let CompactSessionOutcome::Compacted { target: head, .. } = sessions
             .compact(CompactSessionRequest::new(
-                SessionOperationId::new("history-call:compact").unwrap(),
+                SessionOperationId::new(operation).unwrap(),
                 session.locator(),
                 CompactReason::Manual,
                 compaction,
@@ -778,6 +719,17 @@ mod tests {
         else {
             panic!("not compacted");
         };
+        (sessions, session, head)
+    }
+
+    /// A tool output a manual compaction folded away is still read whole by
+    /// its `call_id`, in byte pages, from the commit that first appended it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sessions_read_by_call_id_pages_an_output_compaction_replaced() {
+        const OUTPUT_BYTES: usize = 40_000;
+        let directory = tempfile::tempdir().unwrap();
+        let (sessions, session, head) =
+            manually_compacted(directory.path(), "history-call:compact", 1, OUTPUT_BYTES).await;
         let [(call_id, _)] = appended_calls(&sessions, head.session_id()).await.0[..] else {
             panic!("one tool call");
         };
@@ -827,43 +779,9 @@ mod tests {
     /// compaction source in them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sessions_read_by_call_id_scans_the_newest_records_first() {
-        use plakous::sessions::{
-            CompactReason, CompactSessionOutcome, CompactSessionRequest, SessionOperationId,
-        };
-        use plakous_offline_crash_harness::script::SCRIPT_VERSION;
-
         let directory = tempfile::tempdir().unwrap();
-        let workspace = directory.path();
-        let mut steps = vec![
-            json!({"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls"});
-            6
-        ];
-        steps.push(json!({"output": {"text": "done"}}));
-        let (sessions, session, controller, plan) = scripted(
-            workspace,
-            json!({ "version": SCRIPT_VERSION, "tool_result_bytes": 2_000, "steps": steps }),
-        )
-        .await;
-        let compaction = plakous_offline_crash_harness::scripted_compaction_runtime_binding(
-            workspace,
-            controller,
-            &plan,
-            None,
-            Vec::new(),
-        )
-        .unwrap();
-        let CompactSessionOutcome::Compacted { target: head, .. } = sessions
-            .compact(CompactSessionRequest::new(
-                SessionOperationId::new("history-call:scan").unwrap(),
-                session.locator(),
-                CompactReason::Manual,
-                compaction,
-            ))
-            .await
-            .unwrap()
-        else {
-            panic!("not compacted");
-        };
+        let (sessions, session, head) =
+            manually_compacted(directory.path(), "history-call:scan", 6, 2_000).await;
         // Where each call was appended, and the newest sequence.
         let mut cursor = FeedCursor::start(head.session_id());
         let (mut appended, mut tail) = (Vec::new(), 0);

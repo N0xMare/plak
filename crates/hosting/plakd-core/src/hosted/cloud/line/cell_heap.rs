@@ -8,6 +8,7 @@ pub const VARIABLE: &str = "CODE_MODE_HEAP_MIB";
 
 /// Most MiB a deployment may set either bound to.
 const MAX_MIB: u64 = 4096;
+const MIB: u64 = 1024 * 1024;
 
 /// The deployment's heap bounds of Code Mode cells, in bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,8 +24,8 @@ impl Default for CellHeap {
     /// cell and 32 MiB per Python session.
     fn default() -> Self {
         Self {
-            javascript: 16 * 1024 * 1024,
-            python: 32 * 1024 * 1024,
+            javascript: 16 * MIB,
+            python: 32 * MIB,
         }
     }
 }
@@ -42,9 +43,9 @@ impl CellHeap {
         if document.trim().is_empty() {
             return Ok(heap);
         }
-        let value: Value = serde_json::from_str(document)
-            .map_err(|error| format!("{VARIABLE} is not JSON: {error}"))?;
-        let Value::Object(bounds) = value else {
+        let Value::Object(bounds) = serde_json::from_str(document)
+            .map_err(|error| format!("{VARIABLE} is not JSON: {error}"))?
+        else {
             return Err(format!(
                 "{VARIABLE} must be a JSON object such as {{\"javascript\": 16, \"python\": 32}}"
             ));
@@ -59,14 +60,11 @@ impl CellHeap {
                     ));
                 }
             };
-            if set.is_null() {
-                continue;
-            }
-            match set.as_u64() {
-                Some(mib) if (1..=MAX_MIB).contains(&mib) => *bound = mib * 1024 * 1024,
-                _ => {
+            if !set.is_null() {
+                let Some(mib) = set.as_u64().filter(|mib| (1..=MAX_MIB).contains(mib)) else {
                     return Err(format!("{VARIABLE} {key} is 1 to {MAX_MIB} MiB, not {set}"));
-                }
+                };
+                *bound = mib * MIB;
             }
         }
         Ok(heap)

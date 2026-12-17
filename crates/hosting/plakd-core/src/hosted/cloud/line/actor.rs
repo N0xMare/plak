@@ -520,11 +520,7 @@ impl<H: LineHost> LineActor<H> {
     /// # Errors
     /// Returns an error if SQL fails.
     pub fn queue(&self) -> Result<super::QueueView> {
-        self.transaction(|protocol| {
-            let items = super::queue(protocol)?;
-            let paused = !items.is_empty() && super::state(protocol)?.is_some_and(|s| s.paused);
-            Ok(super::QueueView { items, paused })
-        })
+        self.transaction(|protocol| super::queue(protocol))
     }
 
     /// Applies one operator queue change under its revision check and
@@ -536,17 +532,15 @@ impl<H: LineHost> LineActor<H> {
     pub fn edit_queue(&self, edit: &super::QueueEdit) -> Result<bool> {
         let now = self.host.now_ms();
         let applied = self.transaction(|protocol| super::edit_queue(protocol, edit, now))?;
-        if applied && matches!(edit, super::QueueEdit::Delete { .. }) {
-            self.host.delete_command_images(edit.id());
-        }
-        // A withdrawal or a recovery reaches the tree in the background.
-        if applied
-            && matches!(
-                edit,
-                super::QueueEdit::Delete { .. } | super::QueueEdit::Recover
-            )
-        {
-            self.host.wake_flush();
+        if applied {
+            match edit {
+                super::QueueEdit::Delete { id, .. } => {
+                    self.host.delete_command_images(id);
+                    self.host.wake_flush();
+                }
+                super::QueueEdit::Recover => self.host.wake_flush(),
+                _ => {}
+            }
         }
         Ok(applied)
     }
@@ -1113,20 +1107,19 @@ impl<H: LineHost> LineActor<H> {
             .await
             .map_err(failure)?;
             let now = self.host.now_ms();
-            let answers = self.cell_answers.borrow().clone();
-            let timing = {
-                let timing = self.timing.borrow();
-                let active = state.turn.as_ref().map(|turn| turn.command.as_str());
-                (active == Some(timing.0.as_str())).then(|| timing.1.clone())
-            };
             let (_, published) = self.transaction(|protocol| {
+                let timing = self.timing.borrow();
+                let active = state
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.command == timing.0);
                 super::publish_feed(
                     protocol,
                     &records,
                     &reads,
-                    &answers,
+                    &self.cell_answers.borrow(),
                     presentation,
-                    timing.as_ref(),
+                    active.then_some(&timing.1),
                     now,
                 )
             })?;
@@ -1164,12 +1157,7 @@ impl<H: LineHost> LineActor<H> {
         }
         // Every committed record is queued, so each step's cell already has
         // its row; a page without records carries the steps.
-        loop {
-            let nested = self.nested_calls.borrow().clone();
-            if nested.is_empty() {
-                return Ok(());
-            }
-            let answers = self.cell_answers.borrow().clone();
+        while !self.nested_calls.borrow().is_empty() {
             let sent = self.cells_sent.get() + 1;
             let msg_id = format!(
                 "cells:{}:{}:{sent}",
@@ -1178,12 +1166,20 @@ impl<H: LineHost> LineActor<H> {
             );
             let now = self.host.now_ms();
             let (steps, published) = self.transaction(|protocol| {
-                super::publish_cells(protocol, &nested, &answers, presentation, &msg_id, now)
+                super::publish_cells(
+                    protocol,
+                    &self.nested_calls.borrow(),
+                    &self.cell_answers.borrow(),
+                    presentation,
+                    &msg_id,
+                    now,
+                )
             })?;
             self.cells_sent.set(sent);
             self.nested_calls.borrow_mut().drain(..steps);
             self.cell_answers.borrow_mut().drain(..published);
         }
+        Ok(())
     }
 
     async fn build_user_input(
@@ -1335,7 +1331,7 @@ impl<H: LineHost> LineActor<H> {
             Ok(submission) => submission,
             Err(error) => return self.refused(&turn.command, Some(error.kind())).await,
         };
-        let ack = submission.acknowledgement().clone();
+        let ack = submission.acknowledgement();
         let turn_id = match (ack.disposition(), ack.turn_id()) {
             (CommandAckDisposition::Rejected, _) | (_, None) => {
                 let kind = ack.rejection().map(plakous::agent::ControlError::kind);
@@ -1359,35 +1355,16 @@ impl<H: LineHost> LineActor<H> {
         if let Some(control) = self.interrupt_target()? {
             let _ = control.cancel().await;
         }
-        // Wait for the runtime to finish. A fresh admission carries the live
-        // turn; a duplicate only its result. What settles the turn is the
-        // committed feed, not the in-memory result. Meanwhile every commit
-        // of the turn reaches the tree as it lands.
-        if submission.turn().is_some() {
-            if let Some(mut live_turn) = submission.into_turn() {
-                let events = live_turn.take_events().ok();
-                let result = pin!(live_turn.result());
-                let live = futures_util::future::join5(
-                    self.forward_live(events, &state.tree, turn_id),
-                    // Boxed: a publication's reads would bloat the turn future.
-                    Box::pin(self.serve_feed(feed)),
-                    self.serve_topology(),
-                    self.serve_tools(),
-                    self.serve_steers(agent, turn_id),
-                );
-                let live = pin!(live);
-                match select(result, live).await {
-                    Either::Left((_, live)) => self.finish_steer(live).await,
-                    Either::Right((((), (), (), (), ()), result)) => {
-                        let _ = result.await;
-                    }
-                }
-            }
-        } else if let Some(handle) = submission.into_result() {
-            // A duplicate start observes the original turn, whose tool calls
-            // still reach this activation's topology port and runner.
+        // Both fresh and duplicate starts observe the same result handle.
+        // Only a fresh turn carries live events. The feed settles both.
+        if let Some(handle) = submission.result().cloned() {
+            let events = submission
+                .into_turn()
+                .and_then(|mut turn| turn.take_events().ok());
             let result = pin!(handle.result());
-            let serve = pin!(futures_util::future::join4(
+            let serve = pin!(futures_util::future::join5(
+                self.forward_live(events, &state.tree, turn_id),
+                // Boxed: a publication's reads would bloat the turn future.
                 Box::pin(self.serve_feed(feed)),
                 self.serve_topology(),
                 self.serve_tools(),
@@ -1849,22 +1826,11 @@ impl<H: LineHost> LineActor<H> {
     /// slot: `Some` with the budget's label when it starts waiting, `None`
     /// once it goes on.
     fn send_wait(&self, tree: &str, turn: &str, slots: Option<&str>) {
-        let counter = self.wait_revision.get() + 1;
-        self.wait_revision.set(counter);
-        let revision = (self.object.generation() << 24) | (counter & 0xff_ffff);
         let delta = match slots {
             Some(slots) => json!({"kind": "queued", "turn": turn, "slots": slots}),
             None => json!({"kind": "started", "turn": turn}),
         };
-        self.host.live(&TreeProjection {
-            proto: LINE_REVISION,
-            stream: Stream {
-                src: self.object.id().to_owned(),
-                dst: tree.to_owned(),
-            },
-            revision,
-            body: vec![delta],
-        });
+        self.project(tree, &self.wait_revision, delta);
     }
 
     /// Sends the pending live text of the current segment. A settled send
@@ -1883,10 +1849,6 @@ impl<H: LineHost> LineActor<H> {
             pending.drain(..valid);
             text
         };
-        let counter = self.live_revision.get() + 1;
-        self.live_revision.set(counter);
-        // Strictly increasing across activations and exact in a JS Number.
-        let revision = (self.object.generation() << 24) | (counter & 0xff_ffff);
         let mut delta = json!({
             "kind": "text",
             "turn": turn,
@@ -1896,6 +1858,14 @@ impl<H: LineHost> LineActor<H> {
         if settled {
             delta["settled"] = json!(true);
         }
+        self.project(tree, &self.live_revision, delta);
+    }
+
+    fn project(&self, tree: &str, sequence: &Cell<u64>, delta: serde_json::Value) {
+        let counter = sequence.get() + 1;
+        sequence.set(counter);
+        // Strictly increasing across activations and exact in a JS Number.
+        let revision = (self.object.generation() << 24) | (counter & 0xff_ffff);
         self.host.live(&TreeProjection {
             proto: LINE_REVISION,
             stream: Stream {

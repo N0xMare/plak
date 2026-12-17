@@ -11,12 +11,30 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::super::sql::{Bind, Database, Error, Sql as _};
+use super::super::sql::{Bind, Database, Error, Sql};
 use crate::hosted::binding::CompositionSelection;
 
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS line_composition(\
     singleton TEXT PRIMARY KEY NOT NULL CHECK(singleton='line'), \
     composition TEXT NOT NULL) STRICT";
+
+fn stored(
+    tx: &impl Sql,
+    initial: Option<CompositionSelection>,
+) -> Result<Option<CompositionSelection>, Error> {
+    tx.run(TABLE, &[])?;
+    if let Some(composition) = initial {
+        tx.run(
+            "INSERT OR IGNORE INTO line_composition VALUES('line',?1)",
+            &[Bind::Text(composition.as_str())],
+        )?;
+    }
+    tx.optional(
+        "SELECT composition FROM line_composition WHERE singleton='line'",
+        &[],
+        |row| CompositionSelection::parse(row.text(0)?).map_err(|_| Error::Shape),
+    )
+}
 
 /// The composition this line recorded, if it recorded one.
 ///
@@ -24,17 +42,7 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS line_composition(\
 /// Returns a failed SQL operation, or a shape error for a record this build
 /// cannot read.
 pub fn pinned<D: Database>(database: &D) -> Result<Option<CompositionSelection>, Error> {
-    let stored = database.transaction(|tx| {
-        tx.run(TABLE, &[])?;
-        tx.optional(
-            "SELECT composition FROM line_composition WHERE singleton='line'",
-            &[],
-            |row| Ok(row.text(0)?.to_owned()),
-        )
-    })?;
-    stored
-        .map(|text| CompositionSelection::parse(&text).map_err(|_| Error::Shape))
-        .transpose()
+    database.transaction(|tx| stored(tx, None))
 }
 
 /// Records `composition` unless the line recorded one already, and returns
@@ -46,15 +54,7 @@ pub fn pin<D: Database>(
     database: &D,
     composition: CompositionSelection,
 ) -> Result<CompositionSelection, Error> {
-    database.transaction(|tx| {
-        tx.run(TABLE, &[])?;
-        tx.run(
-            "INSERT OR IGNORE INTO line_composition VALUES('line',?1)",
-            &[Bind::Text(composition.as_str())],
-        )?;
-        Ok::<_, Error>(())
-    })?;
-    pinned(database)?.ok_or(Error::Shape)
+    database.transaction(|tx| stored(tx, Some(composition))?.ok_or(Error::Shape))
 }
 
 const DISCOVERY: &str = "CREATE TABLE IF NOT EXISTS line_discovery(\
@@ -73,34 +73,20 @@ pub fn pin_with_discovery<D: Database>(
     deferring: bool,
 ) -> Result<(CompositionSelection, bool), Error> {
     let exposure = if deferring { "deferred" } else { "eager" };
-    let (stored_comp, stored_deferring) = database.transaction(|tx| {
-        tx.run(TABLE, &[])?;
+    database.transaction(|tx| {
+        let composition = stored(tx, Some(composition))?.ok_or(Error::Shape)?;
         tx.run(DISCOVERY, &[])?;
-        tx.run(
-            "INSERT OR IGNORE INTO line_composition VALUES('line',?1)",
-            &[Bind::Text(composition.as_str())],
-        )?;
         tx.run(
             "INSERT OR IGNORE INTO line_discovery VALUES('line',?1)",
             &[Bind::Text(exposure)],
         )?;
-        let stored_comp = tx.optional(
-            "SELECT composition FROM line_composition WHERE singleton='line'",
-            &[],
-            |row| Ok(row.text(0)?.to_owned()),
-        )?;
-        let stored_deferring = tx.optional(
+        tx.optional(
             "SELECT exposure FROM line_discovery WHERE singleton='line'",
             &[],
-            |row| Ok(row.text(0)? == "deferred"),
-        )?;
-        Ok::<_, Error>((stored_comp, stored_deferring))
-    })?;
-    let composition = stored_comp
+            |row| Ok((composition, row.text(0)? == "deferred")),
+        )?
         .ok_or(Error::Shape)
-        .and_then(|text| CompositionSelection::parse(&text).map_err(|_| Error::Shape))?;
-    let deferring = stored_deferring.ok_or(Error::Shape)?;
-    Ok((composition, deferring))
+    })
 }
 
 const MCP_LISTINGS: &str = "CREATE TABLE IF NOT EXISTS line_mcp(\
@@ -116,17 +102,14 @@ const MCP_LISTINGS: &str = "CREATE TABLE IF NOT EXISTS line_mcp(\
 /// Returns a failed SQL operation, or a shape error if the stored JSON does
 /// not decode.
 pub fn pinned_mcp<D: Database>(database: &D) -> Result<Option<BTreeMap<String, Value>>, Error> {
-    let stored = database.transaction(|tx| {
+    database.transaction(|tx| {
         tx.run(MCP_LISTINGS, &[])?;
         tx.optional(
             "SELECT listings FROM line_mcp WHERE singleton='line'",
             &[],
-            |row| Ok(row.text(0)?.to_owned()),
+            |row| serde_json::from_str(row.text(0)?).map_err(|_| Error::Shape),
         )
-    })?;
-    stored
-        .map(|text| serde_json::from_str(&text).map_err(|_| Error::Shape))
-        .transpose()
+    })
 }
 
 /// Most bytes of the pinned listings' JSON: half the platform's 2 MiB row

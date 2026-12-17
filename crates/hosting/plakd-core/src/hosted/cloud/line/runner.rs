@@ -7,12 +7,13 @@
 
 use plakous::model::Digest;
 use plakous::runner::protocol::{LineOwner, Operation, Request, RunnerFrame};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::super::runner::RunnerRoute;
 use super::super::sql::{
-    Bind::{Blob, I64, Null, Text},
-    Sql, sql_i64,
+    Bind::{self, Blob, I64, Null, Text},
+    Row, Sql, sql_i64,
 };
 use super::super::tree::LineControl;
 use super::super::{Error, LocalTimerKind, ObjectTransaction, Result};
@@ -104,34 +105,29 @@ pub fn record_placement<S: Sql>(
 /// # Errors
 /// Returns an error if SQL fails.
 pub fn placement<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<Placement>> {
-    let Some((mut placement, create)) = protocol.sql().optional(
+    super::singleton(
+        protocol.sql(),
         "SELECT r.runner,r.root,r.cwd,s.request FROM line_runner r
          LEFT JOIN line_state s ON s.singleton=1 WHERE r.singleton=1",
-        &[],
         |row| {
-            Ok((
-                Placement {
-                    runner: row.text(0)?.to_owned(),
-                    root: row.text(1)?.to_owned(),
-                    cwd: row.text(2)?.to_owned(),
-                    machine: None,
-                },
-                optional(row, 3)?,
-            ))
+            let machine = if row.is_null(3)? {
+                None
+            } else {
+                let Ok(LineControl::Create { node, .. }) = serde_json::from_str(row.text(3)?)
+                else {
+                    return Err(Error::Protocol("stored line create is unreadable"));
+                };
+                // A stored create without a runner id names no machine a route can match.
+                Some(node.placement.runner_id.unwrap_or_default())
+            };
+            Ok(Placement {
+                runner: row.text(0)?.to_owned(),
+                root: row.text(1)?.to_owned(),
+                cwd: row.text(2)?.to_owned(),
+                machine,
+            })
         },
-    )?
-    else {
-        return Ok(None);
-    };
-    if let Some(create) = create {
-        let Ok(LineControl::Create { node, .. }) = serde_json::from_str(&create) else {
-            return Err(Error::Protocol("stored line create is unreadable"));
-        };
-        // A stored create without a runner id names no machine a route can
-        // match.
-        placement.machine = Some(node.placement.runner_id.unwrap_or_default());
-    }
-    Ok(Some(placement))
+    )
 }
 
 /// One journaled call's key: the tool call and its attempt, or `control`
@@ -199,15 +195,16 @@ const COLUMNS: &str = concat!(
     ",claim"
 );
 
-fn optional(
-    row: &super::super::sql::Row,
-    column: usize,
-) -> std::result::Result<Option<String>, super::super::sql::Error> {
+fn optional_json<T: DeserializeOwned>(row: &Row, column: usize) -> Result<Option<T>> {
     Ok(if row.is_null(column)? {
         None
     } else {
-        Some(row.text(column)?.to_owned())
+        Some(serde_json::from_str(row.text(column)?)?)
     })
+}
+
+fn encode_optional(value: Option<&impl Serialize>) -> Result<Option<String>> {
+    Ok(value.map(serde_json::to_string).transpose()?)
 }
 
 /// Whether a read reassembles large requests and answers from their parts.
@@ -222,60 +219,41 @@ enum Payloads {
 fn read_rows<S: Sql>(
     tx: &S,
     filter: &str,
-    binds: &[super::super::sql::Bind<'_>],
+    binds: &[Bind<'_>],
     payloads: Payloads,
 ) -> Result<Vec<CallRecord>> {
+    // A parts query may only run after the first cursor has closed.
     let mut rows = Vec::new();
-    let mut decoded = Vec::new();
     tx.visit(
         &format!("SELECT {COLUMNS} FROM line_runner_effect {filter}"),
         binds,
         |row| {
-            rows.push((
-                [
-                    row.text(0)?.to_owned(),
-                    row.text(1)?.to_owned(),
-                    row.text(2)?.to_owned(),
-                    row.text(3)?.to_owned(),
-                    row.text(4)?.to_owned(),
-                ],
-                row.i64(5)?,
-                optional(row, 6)?,
-                row.i64(7)? != 0,
-                row.i64(8)? != 0,
-                optional(row, 9)?,
-            ));
+            rows.push(row.clone());
             Ok(())
         },
     )?;
-    for ([call, attempt, verb, request, runner], claimed_at, answer, acked, consumed, claim) in rows
-    {
+    let mut decoded = Vec::with_capacity(rows.len());
+    for row in rows {
         let key = Key {
-            call: &call,
-            attempt: &attempt,
-            verb: &verb,
+            call: row.text(0)?,
+            attempt: row.text(1)?,
+            verb: row.text(2)?,
         };
-        let request = serde_json::from_str(&whole(tx, key, REQUEST, request, payloads)?)?;
-        let answer = answer
-            .map(|answer| {
-                Ok::<_, Error>(serde_json::from_str(&whole(
-                    tx, key, ANSWER, answer, payloads,
-                )?)?)
-            })
-            .transpose()?;
         decoded.push(CallRecord {
-            call,
-            attempt,
-            verb,
-            request,
-            runner,
-            claimed_at,
-            answer,
-            acked,
-            consumed,
-            claim: claim
-                .map(|claim| serde_json::from_str(&claim))
-                .transpose()?,
+            call: key.call.to_owned(),
+            attempt: key.attempt.to_owned(),
+            verb: key.verb.to_owned(),
+            request: read_payload(tx, key, REQUEST, row.text(3)?, payloads)?,
+            runner: row.text(4)?.to_owned(),
+            claimed_at: row.i64(5)?,
+            answer: if row.is_null(6)? {
+                None
+            } else {
+                Some(read_payload(tx, key, ANSWER, row.text(6)?, payloads)?)
+            },
+            acked: row.i64(7)? != 0,
+            consumed: row.i64(8)? != 0,
+            claim: optional_json(&row, 9)?,
         });
     }
     Ok(decoded)
@@ -311,24 +289,24 @@ fn answer_head(answer: &RunnerFrame) -> RunnerFrame {
     RunnerFrame::Spent { request_id }
 }
 
-/// Writes `json` as the key's ordered parts in `slot` when it is over one
-/// inline value.
-fn write_parts<S: Sql>(tx: &S, key: Key<'_>, slot: &str, json: &str) -> Result<()> {
-    if json.len() <= INLINE_BYTES {
-        return Ok(());
+/// The inline column and, only for a stand-in, the full JSON to split.
+fn encode_payload<T: Serialize>(value: &T, head: fn(&T) -> T) -> Result<(String, Option<String>)> {
+    let json = serde_json::to_string(value)?;
+    if json.len() > INLINE_BYTES {
+        Ok((serde_json::to_string(&head(value))?, Some(json)))
+    } else {
+        Ok((json, None))
     }
+}
+
+fn write_parts<S: Sql>(tx: &S, key: Key<'_>, slot: &str, parts: Option<&str>) -> Result<()> {
+    let Some(json) = parts else { return Ok(()) };
+    let [call, attempt, verb] = key_binds(key);
     for (part, bytes) in json.as_bytes().chunks(PART_BYTES).enumerate() {
         let part = i64::try_from(part).map_err(|_| Error::Protocol("too many call parts"))?;
         tx.run(
             "INSERT INTO line_runner_part VALUES(?1,?2,?3,?4,?5,?6)",
-            &[
-                Text(key.call),
-                Text(key.attempt),
-                Text(key.verb),
-                Text(slot),
-                I64(part),
-                Blob(bytes),
-            ],
+            &[call, attempt, verb, Text(slot), I64(part), Blob(bytes)],
         )?;
     }
     Ok(())
@@ -336,35 +314,34 @@ fn write_parts<S: Sql>(tx: &S, key: Key<'_>, slot: &str, json: &str) -> Result<(
 
 /// The JSON of `slot`: reassembled from its parts when they are kept and
 /// asked for, else the column.
-fn whole<S: Sql>(
-    tx: &S,
+fn read_payload<T: DeserializeOwned>(
+    tx: &impl Sql,
     key: Key<'_>,
     slot: &str,
-    column: String,
+    column: &str,
     payloads: Payloads,
-) -> Result<String> {
+) -> Result<T> {
     if payloads == Payloads::Heads {
-        return Ok(column);
+        return Ok(serde_json::from_str(column)?);
     }
+    let [call, attempt, verb] = key_binds(key);
     let mut bytes = Vec::new();
     tx.visit(
         "SELECT bytes FROM line_runner_part WHERE call=?1 AND attempt=?2 AND verb=?3
          AND slot=?4 ORDER BY part",
-        &[
-            Text(key.call),
-            Text(key.attempt),
-            Text(key.verb),
-            Text(slot),
-        ],
+        &[call, attempt, verb, Text(slot)],
         |row| {
             bytes.extend_from_slice(row.blob(0)?);
             Ok(())
         },
     )?;
-    if bytes.is_empty() {
-        return Ok(column);
-    }
-    String::from_utf8(bytes).map_err(|_| Error::Protocol("journaled call parts are not UTF-8"))
+    let json = if bytes.is_empty() {
+        column
+    } else {
+        std::str::from_utf8(&bytes)
+            .map_err(|_| Error::Protocol("journaled call parts are not UTF-8"))?
+    };
+    Ok(serde_json::from_str(json)?)
 }
 
 /// Drops the parts of settled and pruned calls: nothing reads them again.
@@ -380,7 +357,7 @@ fn drop_settled_parts<S: Sql>(tx: &S) -> Result<()> {
 
 const WHERE_KEY: &str = "WHERE call=?1 AND attempt=?2 AND verb=?3";
 
-fn key_binds(key: Key<'_>) -> [super::super::sql::Bind<'_>; 3] {
+fn key_binds(key: Key<'_>) -> [Bind<'_>; 3] {
     [Text(key.call), Text(key.attempt), Text(key.verb)]
 }
 
@@ -451,26 +428,22 @@ pub fn claim<S: Sql>(
     now: i64,
     evidence: Option<Digest>,
 ) -> Result<()> {
-    let evidence = evidence.as_ref().map(serde_json::to_string).transpose()?;
-    let json = serde_json::to_string(request)?;
-    let column = if json.len() > INLINE_BYTES {
-        serde_json::to_string(&request_head(request))?
-    } else {
-        json.clone()
-    };
+    let evidence = encode_optional(evidence.as_ref())?;
+    let (column, parts) = encode_payload(request, request_head)?;
+    let [call, attempt, verb] = key_binds(key);
     protocol.sql().run(
         "INSERT INTO line_runner_effect VALUES(?1,?2,?3,?4,?5,?6,NULL,0,0,?7)",
         &[
-            Text(key.call),
-            Text(key.attempt),
-            Text(key.verb),
+            call,
+            attempt,
+            verb,
             Text(&column),
             Text(runner),
             I64(now),
             evidence.as_deref().map_or(Null, Text),
         ],
     )?;
-    write_parts(protocol.sql(), key, REQUEST, &json)
+    write_parts(protocol.sql(), key, REQUEST, parts.as_deref())
 }
 
 /// Replaces a claimed call's claim evidence with that of the session
@@ -516,12 +489,7 @@ pub fn answer<S: Sql>(
     key: Key<'_>,
     answer: &RunnerFrame,
 ) -> Result<()> {
-    let json = serde_json::to_string(answer)?;
-    let column = if json.len() > INLINE_BYTES {
-        serde_json::to_string(&answer_head(answer))?
-    } else {
-        json.clone()
-    };
+    let (column, parts) = encode_payload(answer, answer_head)?;
     let [call, attempt, verb] = key_binds(key);
     let recorded = protocol.sql().run(
         "UPDATE line_runner_effect SET answer=?4 WHERE call=?1 AND attempt=?2 AND verb=?3
@@ -531,7 +499,7 @@ pub fn answer<S: Sql>(
     if recorded == 0 {
         return Ok(());
     }
-    write_parts(protocol.sql(), key, ANSWER, &json)
+    write_parts(protocol.sql(), key, ANSWER, parts.as_deref())
 }
 
 /// Records that the runner was told it may forget the answer.
@@ -619,7 +587,8 @@ pub struct HostRecord {
 /// # Errors
 /// Returns an error if SQL fails or a row does not decode.
 pub fn host<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<HostRecord> {
-    let row = protocol.sql().optional(
+    let record = super::singleton(
+        protocol.sql(),
         concat!(
             "SELECT descriptor,sources,accepted,watched,woken,",
             sql_i64!("watch_ms"),
@@ -629,39 +598,20 @@ pub fn host<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<HostRecord> {
             sql_i64!("watch_failures"),
             " FROM line_runner_host WHERE singleton=1"
         ),
-        &[],
         |row| {
-            Ok((
-                [optional(row, 0)?, optional(row, 1)?, optional(row, 2)?],
-                [row.text(3)?.to_owned(), row.text(4)?.to_owned()],
-                [row.i64(5)?, row.i64(6)?, row.i64(7)?],
-            ))
+            Ok(HostRecord {
+                descriptor: optional_json(row, 0)?,
+                sources: optional_json(row, 1)?,
+                accepted: optional_json(row, 2)?,
+                watched: serde_json::from_str(row.text(3)?)?,
+                woken: serde_json::from_str(row.text(4)?)?,
+                watch_ms: row.i64(5)?,
+                watch_since: row.i64(6)?,
+                watch_failures: row.i64(7)?,
+            })
         },
     )?;
-    let Some((
-        [descriptor, sources, accepted],
-        [watched, woken],
-        [watch_ms, watch_since, watch_failures],
-    )) = row
-    else {
-        return Ok(HostRecord::default());
-    };
-    Ok(HostRecord {
-        descriptor: descriptor
-            .map(|text| serde_json::from_str(&text))
-            .transpose()?,
-        sources: sources
-            .map(|text| serde_json::from_str(&text))
-            .transpose()?,
-        accepted: accepted
-            .map(|text| serde_json::from_str(&text))
-            .transpose()?,
-        watched: serde_json::from_str(&watched)?,
-        woken: serde_json::from_str(&woken)?,
-        watch_ms,
-        watch_since,
-        watch_failures,
-    })
+    Ok(record.unwrap_or_default())
 }
 
 /// Records the line's frozen runner facts.
@@ -669,21 +619,9 @@ pub fn host<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<HostRecord> {
 /// # Errors
 /// Returns an error if SQL fails.
 pub fn set_host<S: Sql>(protocol: &ObjectTransaction<'_, S>, record: &HostRecord) -> Result<()> {
-    let descriptor = record
-        .descriptor
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()?;
-    let sources = record
-        .sources
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()?;
-    let accepted = record
-        .accepted
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()?;
+    let descriptor = encode_optional(record.descriptor.as_ref())?;
+    let sources = encode_optional(record.sources.as_ref())?;
+    let accepted = encode_optional(record.accepted.as_ref())?;
     // Bounded: only the newest terminals can still be unacknowledged.
     let start = record.woken.len().saturating_sub(WOKEN_KEPT);
     let woken = serde_json::to_string(&record.woken[start..])?;

@@ -4,7 +4,7 @@
 //! same instructions (spec 02 §6.1).
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use plakous::agent::RegisteredContextSource;
@@ -14,7 +14,7 @@ use plakous::prompts::instructions::{
     SourceResolution, discover_instruction_sources, discover_through,
 };
 use plakous::prompts::skills::{SkillRoot, SkillsPresentation, discover_skills};
-use plakous::tools::runner::{RunnerCall, RunnerFailure, RunnerLink, RunnerVerb};
+use plakous::tools::runner::{RunnerCall, RunnerFailure, RunnerLink, RunnerVerb, hex, unhex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -82,8 +82,7 @@ pub async fn discover(
     root: &Path,
     cwd: &Path,
 ) -> Result<PromptSources, String> {
-    let reader = RunnerSourceReader { link };
-    let instructions = discover_through(&reader, |reader| {
+    let instructions = discover_through(link.as_ref(), |reader| {
         discover_instruction_sources(reader, None, root, cwd)
     })
     .await
@@ -97,9 +96,11 @@ pub async fn discover(
         );
     }
     let roots = [SkillRoot::project(root)];
-    let skills = discover_through(&reader, |reader| discover_skills(reader, root, &roots))
-        .await
-        .map_err(|error| format!("skills could not be discovered: {error}"))?;
+    let skills = discover_through(link.as_ref(), |reader| {
+        discover_skills(reader, root, &roots)
+    })
+    .await
+    .map_err(|error| format!("skills could not be discovered: {error}"))?;
     if let Some(listing) = skills
         .registered_source(SkillsPresentation::Direct)
         .map_err(|error| format!("skills listing is invalid: {error}"))?
@@ -111,17 +112,11 @@ pub async fn discover(
 
 /// Answers each discovery read with one unkeyed `instructions.read` on the
 /// line's runner. Any link failure is unavailable, never an absent answer.
-struct RunnerSourceReader {
-    link: Arc<LineRunnerLink>,
-}
-
-impl AsyncInstructionSourceReader for RunnerSourceReader {
+impl AsyncInstructionSourceReader for LineRunnerLink {
     fn answer(&self, question: SourceQuestion) -> SourceAnswerFuture<'_> {
-        let payload = encode_question(&question);
         Box::pin(async move {
-            let payload = payload.ok_or(SourceReadError::Unavailable)?;
+            let payload = encode_question(&question).ok_or(SourceReadError::Unavailable)?;
             let answer = self
-                .link
                 .call(RunnerCall::unkeyed(RunnerVerb::ReadInstructions, payload))
                 .await
                 .map_err(|failure| SourceReadError::UnavailableBecause(reason(&failure)))?;
@@ -142,77 +137,50 @@ fn reason(failure: &RunnerFailure) -> String {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    super::super::runner::hex(bytes)
-}
-
-fn unhex(value: Option<&Value>) -> Option<Vec<u8>> {
-    let text = value?.as_str()?;
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
-        .collect()
-}
-
-/// A path's bytes; a host path is UTF-8 here.
-fn path_hex(path: &Path) -> Option<String> {
-    path.to_str().map(|text| hex(text.as_bytes()))
-}
-
-fn path_of(value: Option<&Value>) -> Option<PathBuf> {
-    String::from_utf8(unhex(value)?).ok().map(PathBuf::from)
+/// A host path, including each directory component, must be UTF-8.
+fn path_hex(path: &impl AsRef<Path>) -> Option<String> {
+    path.as_ref().to_str().map(|text| hex(text.as_bytes()))
 }
 
 fn name_of(value: &Value) -> Option<OsString> {
-    String::from_utf8(unhex(Some(value))?)
+    String::from_utf8(unhex(value.as_str()?).ok()?)
         .ok()
         .map(OsString::from)
 }
 
 fn encode_question(question: &SourceQuestion) -> Option<Value> {
-    Some(match question {
-        SourceQuestion::Canonicalize { path } => {
-            json!({ "op": "canonicalize", "path": path_hex(path)? })
-        }
-        SourceQuestion::AnchoredDirectory { directory } => {
-            json!({ "op": "anchored_directory", "path": path_hex(directory)? })
-        }
+    let (op, path) = match question {
+        SourceQuestion::Canonicalize { path } => ("canonicalize", path),
+        SourceQuestion::AnchoredDirectory { directory } => ("anchored_directory", directory),
+        SourceQuestion::IsDirectory { path } => ("is_directory", path),
+        SourceQuestion::EntryKind { path } => ("entry_kind", path),
+        SourceQuestion::DirectoryEntries { directory } => ("directory_entries", directory),
         SourceQuestion::InstructionChain {
             directory,
             components,
             limit,
-        } => json!({
-            "op": "read_instruction_chain",
-            "path": path_hex(directory)?,
-            "components": components
-                .iter()
-                .map(|component| component.to_str().map(|text| hex(text.as_bytes())))
-                .collect::<Option<Vec<_>>>()?,
-            "limit": limit,
-        }),
-        SourceQuestion::IsDirectory { path } => {
-            json!({ "op": "is_directory", "path": path_hex(path)? })
-        }
-        SourceQuestion::EntryKind { path } => {
-            json!({ "op": "entry_kind", "path": path_hex(path)? })
-        }
-        SourceQuestion::DirectoryEntries { directory } => {
-            json!({ "op": "directory_entries", "path": path_hex(directory)? })
+        } => {
+            return Some(json!({
+                "op": "read_instruction_chain",
+                "path": path_hex(directory)?,
+                "components": components.iter().map(path_hex).collect::<Option<Vec<_>>>()?,
+                "limit": limit,
+            }));
         }
         SourceQuestion::ReadFile {
             path,
             max_len,
             limit,
-        } => json!({
-            "op": "read_file",
-            "path": path_hex(path)?,
-            "max_len": max_len,
-            "limit": limit,
-        }),
-    })
+        } => {
+            return Some(json!({
+                "op": "read_file",
+                "path": path_hex(path)?,
+                "max_len": max_len,
+                "limit": limit,
+            }));
+        }
+    };
+    Some(json!({ "op": op, "path": path_hex(path)? }))
 }
 
 fn tag(value: &Value) -> Option<&str> {
@@ -222,7 +190,7 @@ fn tag(value: &Value) -> Option<&str> {
 fn decode_refusal(value: &Value) -> Option<DirectoryRefusal> {
     Some(match tag(value)? {
         "unsafe" => DirectoryRefusal::Unsafe {
-            path: path_of(value.get("path"))?,
+            path: name_of(value.get("path")?)?.into(),
         },
         "unreadable" => DirectoryRefusal::Unreadable,
         _ => return None,
@@ -236,7 +204,7 @@ fn decode_file(value: &Value) -> Option<SourceFile> {
         "unsafe" => SourceFile::Unsafe,
         "unreadable" => SourceFile::Unreadable,
         "too_large" => SourceFile::TooLarge,
-        "bytes" => SourceFile::Bytes(unhex(value.get("bytes"))?),
+        "bytes" => SourceFile::Bytes(unhex(value.get("bytes")?.as_str()?).ok()?),
         _ => return None,
     })
 }
@@ -244,7 +212,7 @@ fn decode_file(value: &Value) -> Option<SourceFile> {
 fn decode_answer(question: &SourceQuestion, answer: &Value) -> Option<SourceAnswer> {
     Some(match question {
         SourceQuestion::Canonicalize { .. } => SourceAnswer::Resolution(match tag(answer)? {
-            "resolved" => SourceResolution::Resolved(path_of(answer.get("path"))?),
+            "resolved" => SourceResolution::Resolved(name_of(answer.get("path")?)?.into()),
             "not_found" => SourceResolution::NotFound,
             "unresolvable" => SourceResolution::Unresolvable,
             _ => return None,

@@ -3,38 +3,23 @@
 //! The binding vocabulary remains complete. This registry does not change
 //! serialization or select a different route when an exact account is absent.
 
-use crate::hosted::account::VerticalRoute as _;
+use crate::hosted::account::{Vertical, VerticalRoute as _};
+use crate::hosted::binding::{PlatformProvider, ResolvedProtocol};
+use plakous::model::HostedRetrievalTable;
 use plakous::subscriptions::NativeProvider;
 
-use crate::hosted::binding::{PlatformProvider, ResolvedProtocol};
-
-mod build;
-pub use build::{CapabilityKind, CapabilityUnavailable};
-
-mod anthropic;
-mod claude;
-mod codex;
-mod grok;
-mod openai;
-mod openrouter;
-mod xai;
-
-pub use anthropic::ANTHROPIC;
-pub use claude::CLAUDE;
-pub use codex::CODEX;
-pub use grok::GROK;
-pub use openai::OPENAI;
-pub use openrouter::OPENROUTER;
-pub use xai::XAI;
-
-/// Operator-configured Chat route; it never uses a hosted catalog or gateway credential.
-pub static OPENAI_COMPAT: RouteCapability = RouteCapability {
-    hosted_retrieval: || None,
-    account: "openai-compat",
-    aliases: &["openai-compat"],
-    kind: RouteKind::Platform(PlatformProvider::OpenAiCompat),
-    protocol: Some(ResolvedProtocol::Chat),
-    usage_label: crate::hosted::account::Vertical::OpenAiCompat.usage_label(),
+#[cfg(target_arch = "wasm32")]
+use plakous::hosted_retrieval::{
+    ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL, CODEX_HOSTED_RETRIEVAL,
+    OPENAI_API_HOSTED_RETRIEVAL, OPENROUTER_HOSTED_RETRIEVAL, SUPERGROK_HOSTED_RETRIEVAL,
+    XAI_API_HOSTED_RETRIEVAL,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use plakous::{
+    anthropic::{ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL},
+    openai::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL},
+    openrouter::OPENROUTER_HOSTED_RETRIEVAL,
+    xai::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL},
 };
 
 /// Credential and model-construction family, independent of build admission.
@@ -51,7 +36,7 @@ pub enum RouteKind {
 /// Static route registry entry.
 #[derive(Debug)]
 pub struct RouteCapability {
-    pub(crate) hosted_retrieval: fn() -> Option<plakous::model::HostedRetrievalTable>,
+    pub(crate) hosted_retrieval: Option<HostedRetrievalTable>,
     /// Canonical default-account prefix; named accounts retain this route.
     pub account: &'static str,
     pub(crate) aliases: &'static [&'static str],
@@ -89,6 +74,80 @@ impl RouteCapability {
     }
 }
 
+const fn route(
+    vertical: Vertical,
+    aliases: &'static [&'static str],
+    kind: RouteKind,
+    protocol: Option<ResolvedProtocol>,
+    hosted_retrieval: Option<HostedRetrievalTable>,
+) -> RouteCapability {
+    RouteCapability {
+        account: vertical.as_str(),
+        aliases,
+        kind,
+        protocol,
+        usage_label: vertical.usage_label(),
+        hosted_retrieval,
+    }
+}
+
+pub(crate) static CODEX: RouteCapability = route(
+    Vertical::Codex,
+    &["codex", "chatgpt"],
+    RouteKind::Native(NativeProvider::Codex),
+    Some(ResolvedProtocol::Responses),
+    Some(CODEX_HOSTED_RETRIEVAL),
+);
+pub(crate) static GROK: RouteCapability = route(
+    Vertical::Grok,
+    &["grok", "supergrok", "xai-oauth"],
+    RouteKind::Native(NativeProvider::Xai),
+    Some(ResolvedProtocol::Responses),
+    Some(SUPERGROK_HOSTED_RETRIEVAL),
+);
+pub(crate) static CLAUDE: RouteCapability = route(
+    Vertical::Claude,
+    &["claude"],
+    RouteKind::Native(NativeProvider::Claude),
+    Some(ResolvedProtocol::Messages),
+    Some(CLAUDE_OAUTH_HOSTED_RETRIEVAL),
+);
+pub(crate) static OPENAI: RouteCapability = route(
+    Vertical::OpenAi,
+    &["openai"],
+    RouteKind::Platform(PlatformProvider::OpenAi),
+    Some(ResolvedProtocol::Responses),
+    Some(OPENAI_API_HOSTED_RETRIEVAL),
+);
+pub(crate) static XAI: RouteCapability = route(
+    Vertical::XaiApi,
+    &["xai-api"],
+    RouteKind::Platform(PlatformProvider::Xai),
+    Some(ResolvedProtocol::Responses),
+    Some(XAI_API_HOSTED_RETRIEVAL),
+);
+pub(crate) static ANTHROPIC: RouteCapability = route(
+    Vertical::Anthropic,
+    &["anthropic"],
+    RouteKind::Platform(PlatformProvider::Anthropic),
+    Some(ResolvedProtocol::Messages),
+    Some(ANTHROPIC_API_HOSTED_RETRIEVAL),
+);
+pub(crate) static OPENROUTER: RouteCapability = route(
+    Vertical::OpenRouter,
+    &["openrouter"],
+    RouteKind::OpenRouter,
+    None,
+    Some(OPENROUTER_HOSTED_RETRIEVAL),
+);
+pub(crate) static OPENAI_COMPAT: RouteCapability = route(
+    Vertical::OpenAiCompat,
+    &["openai-compat"],
+    RouteKind::Platform(PlatformProvider::OpenAiCompat),
+    Some(ResolvedProtocol::Chat),
+    None,
+);
+
 /// Catalog/credential presentation order, including native refresh order.
 pub const ROUTES: &[&RouteCapability] = &[
     &CODEX,
@@ -101,22 +160,6 @@ pub const ROUTES: &[&RouteCapability] = &[
     &OPENAI_COMPAT,
 ];
 
-const fn same_id(left: &str, right: &str) -> bool {
-    let left = left.as_bytes();
-    let right = right.as_bytes();
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut index = 0;
-    while index < left.len() {
-        if left[index] != right[index] {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
 /// Parse an exact default or named account and return its route without
 /// reading credentials. Invalid identities return `None`.
 #[must_use]
@@ -125,23 +168,6 @@ pub fn for_account(account: &str) -> Option<&'static RouteCapability> {
         .parse::<crate::hosted::account::AccountRef>()
         .ok()
         .map(|account| account.vertical().capability())
-}
-
-/// Find a known native identity without checking build availability. An
-/// unregistered identity returns `None`, never another provider's entry.
-#[must_use]
-pub const fn for_native(provider: NativeProvider) -> Option<&'static RouteCapability> {
-    let mut index = 0;
-    while index < ROUTES.len() {
-        let route = ROUTES[index];
-        if let RouteKind::Native(candidate) = route.kind
-            && same_id(candidate.as_str(), provider.as_str())
-        {
-            return Some(route);
-        }
-        index += 1;
-    }
-    None
 }
 
 /// Native subscription routes in registry order; API routes are never included.
@@ -166,24 +192,6 @@ pub fn require(account: &str) -> Result<(), AccountAdmissionError> {
     account
         .parse::<crate::hosted::account::AccountRef>()
         .map(|_| ())
-}
-
-/// Check that a facade native identity has an entry in the hosted registry.
-///
-/// This guards against registry drift when the facade adds a native identity;
-/// it is not a check that this process owns the route's executor.
-///
-/// # Errors
-/// Returns a capability refusal for an unregistered identity.
-pub fn require_native(provider: NativeProvider) -> Result<(), CapabilityUnavailable> {
-    if for_native(provider).is_some() {
-        return Ok(());
-    }
-    Err(CapabilityUnavailable {
-        id: provider.as_str(),
-        kind: CapabilityKind::Route,
-        feature: provider.as_str(),
-    })
 }
 
 #[cfg(test)]

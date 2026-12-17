@@ -25,17 +25,12 @@ use crate::hosted::account::Vertical;
 pub struct OccupancyReadOnlyPolicy;
 
 /// The process-session tools, by their canonical names.
-const PROCESS_SESSION_TOOLS: [&str; 4] = [
-    "process_session_start",
+pub(super) const PROCESS_SESSION_TOOLS: [&str; 4] = [
+    plakous::tools::PROCESS_SESSION_CAPABILITY_NAME,
     "process_session_write",
     "process_session_poll",
     "process_session_terminate",
 ];
-
-/// The model-visible process tools that lower to the process-session tools.
-fn is_process_presentation_tool(name: &str) -> bool {
-    matches!(name, "bash" | "process_wait" | "process_stop")
-}
 
 /// The registered id prefix of the line's Code Mode cell tools. A cell has
 /// no effect of its own beyond its nested calls, which the session admits
@@ -68,8 +63,10 @@ pub fn occupancy_read_only_allows(name: &str, effect: ToolEffect) -> bool {
                     | "spawn_agent"
                     | "stop_agent"
                     | "apply_agent_changes"
+                    | "bash"
+                    | "process_wait"
+                    | "process_stop"
             ) || PROCESS_SESSION_TOOLS.contains(&name)
-                || is_process_presentation_tool(name)
         }
         _ => false,
     }
@@ -98,7 +95,7 @@ impl ToolPolicy for OccupancyReadOnlyPolicy {
                 "occupancy fence denies workspace-mutating coding tools on this tier",
             ))
         };
-        Box::pin(async move { Ok(decision) })
+        Box::pin(std::future::ready(Ok(decision)))
     }
 }
 

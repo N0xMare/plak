@@ -71,10 +71,6 @@ impl OptionalTool {
             Self::FetchUrl | Self::ImageGen => None,
         }
     }
-
-    fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tool| tool.name() == name)
-    }
 }
 
 /// One validated entry of a template's `tools` list.
@@ -100,18 +96,18 @@ impl SelectedTool {
     ///
     /// Refuses a name outside the closed set and a malformed `mcp:` name.
     pub fn parse(name: &str) -> Result<Self, ToolSelectionError> {
-        if let Some(tool) = OptionalTool::parse(name) {
-            return Ok(Self::Optional(tool));
-        }
         let Some(mcp) = name.strip_prefix("mcp:") else {
-            return Err(ToolSelectionError::Unknown {
-                name: name.to_owned(),
-            });
+            return OptionalTool::ALL
+                .into_iter()
+                .find(|tool| tool.name() == name)
+                .map(Self::Optional)
+                .ok_or_else(|| ToolSelectionError::Unknown {
+                    name: name.to_owned(),
+                });
         };
-        let (server, tool) = match mcp.split_once('/') {
-            Some((server, tool)) => (server, Some(tool)),
-            None => (mcp, None),
-        };
+        let (server, tool) = mcp
+            .split_once('/')
+            .map_or((mcp, None), |(id, tool)| (id, Some(tool)));
         let server =
             McpServerName::new(server).map_err(|_| ToolSelectionError::InvalidMcpServer {
                 name: name.to_owned(),
@@ -133,13 +129,6 @@ impl SelectedTool {
             server,
             tool: tool.to_owned(),
         })
-    }
-
-    fn server(&self) -> Option<&McpServerName> {
-        match self {
-            Self::Optional(_) => None,
-            Self::McpServer(server) | Self::McpTool { server, .. } => Some(server),
-        }
     }
 }
 
@@ -234,11 +223,16 @@ impl TemplateToolSelection {
         I::Item: AsRef<str>,
     {
         let mut entries = Vec::new();
-        let mut seen = BTreeSet::new();
+        let mut mcp = BTreeSet::new();
         for name in names {
             let name = name.as_ref();
             let entry = SelectedTool::parse(name)?;
-            if !seen.insert(entry.clone()) {
+            // The optional vocabulary is bounded; only MCP names need an index.
+            let duplicate = match name.strip_prefix("mcp:") {
+                Some(key) => !mcp.insert(key.to_owned()),
+                None => entries.contains(&entry),
+            };
+            if duplicate {
                 return Err(ToolSelectionError::Duplicate {
                     name: name.to_owned(),
                 });
@@ -247,7 +241,7 @@ impl TemplateToolSelection {
         }
         for entry in &entries {
             if let SelectedTool::McpTool { server, .. } = entry
-                && seen.contains(&SelectedTool::McpServer(server.clone()))
+                && mcp.contains(server.as_str())
             {
                 return Err(ToolSelectionError::CoveredByServer {
                     name: entry.to_string(),
@@ -270,14 +264,6 @@ impl TemplateToolSelection {
         self.entries.is_empty()
     }
 
-    /// The optional tools in deterministic bind order.
-    pub(crate) fn ordered_optional_tools(&self) -> Vec<OptionalTool> {
-        OptionalTool::ALL
-            .into_iter()
-            .filter(|tool| self.entries.contains(&SelectedTool::Optional(*tool)))
-            .collect()
-    }
-
     /// Plan the hosted line's optional tools in the same order as native,
     /// each one the route qualifies; nothing is left out silently.
     ///
@@ -294,14 +280,22 @@ impl TemplateToolSelection {
                 _ => return Err(entry),
             }
         }
-        Ok(self.ordered_optional_tools())
+        Ok(OptionalTool::ALL
+            .into_iter()
+            .filter(|tool| self.entries.contains(&SelectedTool::Optional(*tool)))
+            .collect())
     }
 
     /// The distinct MCP servers the list reaches, in id order.
     pub fn mcp_servers(&self) -> impl Iterator<Item = &McpServerName> {
         self.entries
             .iter()
-            .filter_map(SelectedTool::server)
+            .filter_map(|entry| match entry {
+                SelectedTool::Optional(_) => None,
+                SelectedTool::McpServer(server) | SelectedTool::McpTool { server, .. } => {
+                    Some(server)
+                }
+            })
             .collect::<BTreeSet<_>>()
             .into_iter()
     }

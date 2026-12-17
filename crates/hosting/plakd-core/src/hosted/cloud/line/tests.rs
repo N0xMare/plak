@@ -601,6 +601,28 @@ fn commands_are_validated_and_remembered_past_pruning() {
 }
 
 #[test]
+fn invalid_control_never_falls_through_to_a_bare_command() {
+    let mut line = Line::new();
+    line.create();
+    let command = submit("cmd-1", "hi");
+    let mut body = command.clone();
+    body["op"] = "unknown".into();
+    let invalid = line.envelope("invalid", Expectations::default(), body);
+    for _ in 0..2 {
+        assert_eq!(
+            line.deliver(&invalid).settlement,
+            Settlement::Applied("rejected".into())
+        );
+        assert!(line.state().turn.is_none());
+        line.restart(11);
+    }
+    assert_eq!(
+        line.send("bare", Expectations::default(), command),
+        Settlement::Applied("accepted".into())
+    );
+}
+
+#[test]
 fn only_the_owning_tree_and_the_exact_create_are_accepted() {
     let mut line = Line::new();
     line.create();
@@ -1763,6 +1785,7 @@ fn root_effect(id: &str, text: &str, target: Option<&str>) -> Value {
 
 fn queued(line: &Line) -> Vec<(String, u64, String)> {
     line.tx(|p| queue(p))
+        .items
         .into_iter()
         .map(|item| (item.id, item.revision, item.text))
         .collect()
@@ -1871,6 +1894,23 @@ fn queued_followups_change_only_at_the_revision_the_operator_saw() {
     assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
     let head = line.state().turn.unwrap();
     assert!(head.held && line.state().paused);
+    // A new prompt goes ahead of both held items without changing their
+    // relative order or revisions, even after reopening the line.
+    assert_eq!(
+        line.send(
+            "fresh",
+            Expectations::default(),
+            root_effect("cmd-5", "five", None)
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+    line.restart(11);
+    let fresh = line.state().turn.unwrap();
+    assert_eq!(fresh.command, "cmd-5");
+    assert!(!fresh.held);
+    line.tx(|p| record_turn(p, "cmd-5", "turn-5"));
+    publish(&line, 3, terminal_fact("cmd-5"));
+    assert!(line.tx(|p| settle_turn(p, "cmd-5", Some("turn-5"))));
     assert_eq!(
         queued(&line),
         [item("cmd-4", 2, "four"), item("cmd-2", 3, "TWO")]
@@ -2046,7 +2086,7 @@ fn followups_queue_to_the_native_pending_prompt_bound() {
         applied(EffectOutcome::Accepted)
     );
     line.tx(|p| record_turn(p, "cmd-0", "turn-1"));
-    let bound = crate::hosted::sessions::MAX_PENDING_PROMPTS;
+    let bound = MAX_PENDING_PROMPTS;
     for n in 1..bound {
         assert_eq!(
             line.send(
@@ -2073,7 +2113,7 @@ fn followups_queue_to_the_native_pending_prompt_bound() {
         revision: 1,
         text,
     };
-    let largest = crate::hosted::sessions::MAX_PROMPT_BYTES;
+    let largest = MAX_PROMPT_BYTES;
     assert!(!line.tx(|p| edit_queue(p, &edit("x".repeat(largest + 1)), 10)));
     assert!(line.tx(|p| edit_queue(p, &edit("x".repeat(largest)), 10)));
 }
