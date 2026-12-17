@@ -1165,3 +1165,40 @@ async fn in_band_errors_replay_by_their_rule() {
     assert_eq!(connections.load(Ordering::SeqCst), 2);
     assert_eq!(outcome.retries.len(), 1);
 }
+
+/// xAI's 403 usage-guideline refusal is a policy refusal on both xAI routes;
+/// another 403 code, or the same body on another route, stays Authorization.
+#[test]
+fn an_xai_usage_refusal_is_policy_only_on_the_xai_routes() {
+    let refusal =
+        br#"{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}"#;
+    let blocked = br#"{"code":"permission-denied:team-blocked","error":"blocked"}"#;
+    let kind = |spec: &'static RouteSpec, body: &[u8]| {
+        errors::route_error(spec, 403, &Headers::from_host(HeaderMap::new()), body)
+            .unwrap_or_else(|| {
+                errors::status_error(crate::codec::for_api(spec.api).unwrap(), 403, body)
+            })
+            .kind()
+    };
+    for spec in [
+        &crate::routes::xai_api::SPEC,
+        &crate::routes::supergrok_oauth::SPEC,
+    ] {
+        assert_eq!(
+            kind(spec, refusal),
+            ModelErrorKind::Policy,
+            "{}",
+            spec.route
+        );
+        assert_eq!(
+            kind(spec, blocked),
+            ModelErrorKind::Authorization,
+            "{}",
+            spec.route
+        );
+    }
+    assert_eq!(
+        kind(&crate::routes::openai_api::OPENAI_API, refusal),
+        ModelErrorKind::Authorization
+    );
+}

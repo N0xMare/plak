@@ -1,6 +1,7 @@
 //! The xAI API route: Responses at `https://api.x.ai` with a bearer API key.
-//! Its only hook orders the content headers before the key; hosted search
-//! and images run as `codec::side` requests over the same pins.
+//! Its hooks order the content headers before the key and read a 403
+//! usage-guideline refusal; hosted search and images run as `codec::side`
+//! requests over the same pins.
 
 mod listing;
 mod model;
@@ -10,12 +11,15 @@ pub use listing::*;
 pub use model::*;
 pub use ports::*;
 
+use plakous_model::{ModelError, ModelErrorKind};
+
 use crate::auth::custody::KeyHeaderForm;
 use crate::codec::LowerError;
 use crate::registry::pins::{PinQuery, UpstreamPin, pin};
 use crate::registry::{
     Api, AuthSpec, Compat, HeaderList, RecordSpec, RequestCx, RouteHooks, RouteSpec,
 };
+use crate::transport::Headers;
 
 pub use super::xai_hosted::XAI_API_HOSTED_RETRIEVAL;
 
@@ -74,6 +78,19 @@ fn headers(cx: &RequestCx<'_>, list: &mut HeaderList) -> Result<(), LowerError> 
     list.push(cx.spec, "content-type", "application/json")
 }
 
+/// xAI's usage-guideline check answers HTTP 403 with exactly the code
+/// `permission-denied` before any generation; a credential failure carries
+/// another code. That refusal ends the call as a policy refusal.
+pub(super) fn refusal(status: u16, _: &Headers, body: &[u8]) -> Option<ModelError> {
+    let codec = crate::codec::for_api(Api::Responses)?;
+    (status == 403
+        && codec.provider_error(status, body).code.as_deref() == Some("permission-denied"))
+    .then(|| {
+        let error = crate::dispatch::errors::status_error(codec, status, body);
+        ModelError::new(ModelErrorKind::Policy, error.message())
+    })
+}
+
 /// The row.
 pub static SPEC: RouteSpec = RouteSpec {
     route: ROUTE,
@@ -89,6 +106,7 @@ pub static SPEC: RouteSpec = RouteSpec {
     compat: Compat::Responses(crate::codec::responses::compat::XAI),
     hooks: RouteHooks {
         headers,
+        classify_error: Some(refusal),
         ..RouteHooks::NONE
     },
     record: RecordSpec {

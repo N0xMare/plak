@@ -168,7 +168,11 @@ pub(super) fn error_kind(facts: &ProviderErrorFacts) -> ModelErrorKind {
         "authentication_error" | "invalid_api_key" | "authentication" | "unauthorized" => {
             ModelErrorKind::Authentication
         }
-        "permission-denied" | "content_policy_violation" => ModelErrorKind::Policy,
+        "permission-denied"
+        | "content_policy_violation"
+        | "content_filter"
+        | "cyber_safety_violation"
+        | "cyber_policy" => ModelErrorKind::Policy,
         "permission_denied" => ModelErrorKind::Authorization,
         "rate_limit_exceeded" | "rate_limit_error" => ModelErrorKind::RateLimited,
         "server_error"

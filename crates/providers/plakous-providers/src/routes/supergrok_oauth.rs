@@ -218,10 +218,15 @@ fn headers(cx: &RequestCx<'_>, list: &mut HeaderList) -> Result<(), LowerError> 
 }
 
 /// The 426 that names the Grok CLI version: only a newer build can help.
-fn classify_error(status: u16, _: &Headers, body: &[u8]) -> Option<ModelError> {
-    version_gate(status, body).then(|| {
-        crate::dispatch::errors::compatibility_drift(&CompatibilityDrift::VersionGate, "Grok")
-    })
+/// A 403 usage-guideline refusal is a policy refusal, as on the xAI API.
+fn classify_error(status: u16, headers: &Headers, body: &[u8]) -> Option<ModelError> {
+    if version_gate(status, body) {
+        return Some(crate::dispatch::errors::compatibility_drift(
+            &CompatibilityDrift::VersionGate,
+            "Grok",
+        ));
+    }
+    super::xai_api::refusal(status, headers, body)
 }
 
 /// Whether `status` and `body` are the proven client-version gate.

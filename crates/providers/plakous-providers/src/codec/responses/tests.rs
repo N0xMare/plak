@@ -523,6 +523,34 @@ fn openrouter_sparse() {
     stream_parity("openrouter", "responses-basic-usage-sparse");
 }
 
+/// A typed terminal refusal names the provider's usage policy, never a
+/// protocol fault.
+#[test]
+fn refusal_terminals_end_as_policy() {
+    let fixture = Fixture::new("openai_platform");
+    let codec = fixture.codec(fixture.request(Plan::Text, Plan::Text.history().unwrap()));
+    for code in [
+        "content_policy_violation",
+        "content_filter",
+        "cyber_safety_violation",
+        "cyber_policy",
+    ] {
+        for field in ["code", "type"] {
+            let source = format!(
+                "event: response.failed\ndata: {}\n\n",
+                json!({"type":"response.failed","sequence_number":0,"response":{
+                    "id":"resp_refused","status":"failed","model":"gpt-5.6-luna",
+                    "error":{field:code,"message":"refused"}}})
+            );
+            let error = fixture
+                .decode(&codec, &source, &mut vec![])
+                .unwrap_err()
+                .into_model_error();
+            assert_eq!(error.kind(), ModelErrorKind::Policy, "{field}: {code}");
+        }
+    }
+}
+
 impl Fixture {
     fn body(&self, request: ModelRequest) -> Value {
         serde_json::from_slice(&self.lower(&self.codec(request)).unwrap().body).unwrap()
