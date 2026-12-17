@@ -1,8 +1,9 @@
 """No test binds a pinned OAuth loopback callback port.
 
-Production browser logins bind exactly the redirect ports registered for the
-public clients (Codex 1455/1457, xAI 56121). Tests bind an ephemeral port
-through the manager's loopback seam, so parallel runs never contend for them.
+Codex is the only browser login that listens: it binds exactly the redirect
+ports registered for its public client (1455/1457). Tests bind an ephemeral
+port through the login's loopback seam, so parallel runs never contend for them.
+xAI's registered port (56121) stays in the scanner in case a listener returns.
 These checks pin that seam and refuse a test that reaches a pinned port.
 """
 
@@ -14,12 +15,10 @@ ROOT = Path(__file__).resolve().parents[2]
 PINNED_PORT = re.compile(r"\b(?:1455|1457|56_?121)\b")
 BIND_CALL = re.compile(r"\b(?:bind|bind_loopback_listener)\s*\(")
 BEGIN_BROWSER_LOGIN = re.compile(r"\.begin_browser_login\s*\(")
-CODEX_LOCAL_LOGIN_ARGS = re.compile(r'\[\s*"login"\s*,\s*"codex"\s*(?P<rest>[^\]]*)\]')
-# The two managers guard every in-crate test with `cfg(test)`, and the facade
+# The Codex route guards every in-crate test with `cfg(test)`, and the facade
 # switches its own unit tests to the ephemeral seam.
 BROWSER_LOGIN_CALLERS = (
-    "crates/providers/plakous-providers/src/openai/native_auth/",
-    "crates/providers/plakous-providers/src/xai/native_auth",
+    "crates/providers/plakous-providers/src/routes/codex_oauth/",
     "crates/plakous/src/subscriptions/codex.rs",
 )
 SCANNED_ROOTS = ("bin", "crates", "tests")
@@ -75,29 +74,18 @@ class PinnedCallbackPortTests(unittest.TestCase):
                 findings.append(relative)
         self.assertEqual(findings, [])
 
-    def test_product_tests_never_spawn_a_local_codex_login(self) -> None:
-        # In-process argument parsing is fine; a spawned `plakd` binds for real.
-        findings = [
-            str(path.relative_to(ROOT))
-            for path in rust_sources()
-            if path.relative_to(ROOT).as_posix().startswith("bin/plakd/tests/")
-            for match in CODEX_LOCAL_LOGIN_ARGS.finditer(path.read_text(encoding="utf-8"))
-            if '"--remote"' not in match.group("rest")
-        ]
-        self.assertEqual(findings, [])
-
     def test_listeners_bind_the_endpoint_seam_and_tests_guard_it(self) -> None:
-        codex = read("crates/providers/plakous-providers/src/openai/native_auth/login.rs")
-        self.assertIn("bind_loopback_listener(self.endpoints.loopback_ports)", codex)
-        self.assertIn("refuse_pinned_test_loopback(self.endpoints.loopback_ports);", codex)
-        self.assertIn("ports, CODEX_OAUTH.loopback_ports,", codex)
+        loopback = read("crates/providers/plakous-providers/src/oauth/loopback.rs")
+        self.assertIn("bind_loopback_listener(ports)", loopback)
+        self.assertIn("refuse_pinned_test_loopback(ports);", loopback)
+        self.assertRegex(loopback, r"#\[cfg\(test\)\]\s+let ports = &\[0\];")
         facade = read("crates/plakous/src/subscriptions/codex.rs")
         self.assertRegex(
             facade,
             r"#\[cfg\(test\)\]\s+let manager = manager\s*\.with_fixture_endpoints_for_tests\(\s*subscriptions\s*\.codex_test_transport\s*\.as_ref\(\)\s*\.map\(\|\(_, origin\)\| origin\.clone\(\)\),\s*\);",
         )
-        manager = read("crates/providers/plakous-providers/src/openai/native_auth/manager.rs")
-        self.assertIn("self.endpoints.loopback_ports = &[0];", manager)
+        login = read("crates/providers/plakous-providers/src/routes/codex_oauth/login.rs")
+        self.assertIn("login.bind(&[0])", login)
 
     def test_scanner_finds_pinned_binds_in_every_spelling(self) -> None:
         for source in (
@@ -115,9 +103,6 @@ class PinnedCallbackPortTests(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assertEqual(pinned_port_binds(source), [])
-        self.assertIsNotNone(CODEX_LOCAL_LOGIN_ARGS.search('["login", "codex"]'))
-        remote = CODEX_LOCAL_LOGIN_ARGS.search('["login", "codex", "--remote"]')
-        self.assertIn('"--remote"', remote.group("rest"))
 
 
 if __name__ == "__main__":

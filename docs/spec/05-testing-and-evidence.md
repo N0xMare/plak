@@ -203,7 +203,7 @@ correctness.
 | `cargo bench` for `perf_core`, `perf_project`, `perf_store` | A performance claim needs numbers. There is no portable numeric baseline; every claim carries its emitted host, feature, and toolchain metadata |
 | `cargo nextest run -p plakous-offline-crash-harness` | Process-crash matrices are wanted on demand. Unix only |
 | Live scenarios (§3.2); the pre-release bar (§3.4) | A claim needs live evidence. Paid and opt-in. The bar is not a gate tier |
-| `just live census` (`tools/dev/api_model_census.py`) | Before an install, to diff the bundled API model tables against the providers' lists and docs. Opt-in, networked, never a gate tier. See spec 01 §6.3 |
+| `python3 tools/dev/api_model_census.py` | Before an install, to diff the API tables in the bundled model registry against the providers' lists and docs. Opt-in, networked, never a gate tier. See spec 01 §6.3 |
 
 Local verification is the authoritative gate for every layer above; chapter 06
 §8 owns the repository-settings rule.
@@ -211,8 +211,9 @@ Local verification is the authoritative gate for every layer above; chapter 06
 ### 1.3 Source-size reporting
 
 Density is an informational physical-line report by production ownership,
-not a gate or cap. Check each production source is classified once; exclude
-test-only, generated and vendored sources as defined by the reporter.
+not a gate or cap. `tools/perf/check_prod_loc.py` owns the ownership rules;
+check each production source is classified once and exclude test-only,
+generated and vendored sources as defined by the reporter.
 
 ## 2. Offline test conventions
 
@@ -307,6 +308,13 @@ normalize only the test shell binding for the durable descriptor golden;
 host inode/device is not a format constant. Never normalize production
 authority, other bindings or nested eligibility. Crates own their wire,
 descriptor, prompt and projection pins.
+
+The provider parity goldens in
+`crates/providers/plakous-providers/tests/parity/` are the standing oracle for
+every route: request bytes each route sends and the events and terminal
+response each codec decodes. A provider change keeps them byte-identical or
+re-blesses them as a reviewed wire change; the harness owns normalization and
+blessing.
 
 #### Derived pins and fixtures
 
@@ -461,7 +469,7 @@ product-to-tree and model observation parity, not reconstruction from
 display. Use real worker to prove Python typed calls, validation and
 cancel/completion; evaluator-only evidence is not credential/model
 admission. Hosted retrieval is a scoped side request; model continuity,
-retry, side-effect and response bounds use the real kernels.
+retry, side-effect and response bounds use the real codecs and dispatch.
 
 ### 3.2 Live scenarios
 

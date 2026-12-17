@@ -47,7 +47,7 @@ RESPONSIBILITIES = (
     "checkpoint/rehydration",
     "session/facade",
     "store",
-    "family kernels",
+    "codecs",
     "provider glue",
     "auth",
     "prompts",
@@ -68,17 +68,7 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             ("plakous-providers", "src/auth/"),
             ("plakous-providers", "src/gateway/"),
-        ),
-    ),
-    (
-        "auth",
-        (
-            ("plakous-providers", "src/openai/native_auth.rs"),
-            ("plakous-providers", "src/openai/native_auth/"),
-            ("plakous-providers", "src/anthropic/native_auth.rs"),
-            ("plakous-providers", "src/anthropic/native_auth/"),
-            ("plakous-providers", "src/xai/native_auth.rs"),
-            ("plakous-providers", "src/xai/native_auth/"),
+            ("plakous-providers", "src/oauth/"),
         ),
     ),
     (
@@ -93,31 +83,24 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "checkpoint/rehydration",
         (
-            ("plakous-agent", "src/checkpoint_bundle.rs"),
-            ("plakous-agent", "src/checkpoint_bundle/"),
-            ("plakous-agent", "src/recovery_scope.rs"),
             ("plakous-agent", "src/manifest.rs"),
             ("plakous-agent", "src/manifest/"),
             ("plakous-agent", "src/rehydration.rs"),
+            ("plakous-agent", "src/rehydration/"),
         ),
     ),
-    (
-        "family kernels",
-        (
-            ("plakous-providers", "src/anthropic/"),
-            ("plakous-providers", "src/families/"),
-            ("plakous-providers", "src/exchange/"),
-        ),
-    ),
+    # Wire codecs: lowering, stream decoding and replay for each wire dialect.
+    ("codecs", (("plakous-providers", "src/codec/"),)),
+    # Route rows, the model registry, dispatch and the one LanguageModel seam.
     (
         "provider glue",
         (
+            ("plakous-providers", "src/dispatch/"),
             ("plakous-providers", "src/hosted_retrieval.rs"),
             ("plakous-providers", "src/lib.rs"),
-            ("plakous-providers", "src/openai/"),
-            ("plakous-providers", "src/openai_compat/"),
-            ("plakous-providers", "src/openrouter/"),
-            ("plakous-providers", "src/xai/"),
+            ("plakous-providers", "src/registry/"),
+            ("plakous-providers", "src/routes/"),
+            ("plakous-providers", "src/seam.rs"),
         ),
     ),
     # Facade prompts: model-visible instruction text and its assembler.
@@ -172,8 +155,6 @@ ATTRIBUTE_LOOKBACK = 24
 TEST_ONLY_EXTERNAL_SOURCES: frozenset[tuple[str, str]] = frozenset(
     {
         ("plakous", "src/test_model.rs"),
-        ("plakous-providers", "src/native_auth_fixture.rs"),
-        ("plakous-providers", "src/native_auth_fixture/custody.rs"),
         ("plakous-providers", "src/test_http.rs"),
     }
 )
@@ -379,7 +360,7 @@ def responsibility_report(workspace: Workspace) -> dict[str, object]:
         by_scope[source.scope][source.responsibility] += source.loc
     scope_totals = {scope: sum(values.values()) for scope, values in by_scope.items()}
     return {
-        "classifier_revision": "plakous-responsibility-loc-v3",
+        "classifier_revision": "plakous-responsibility-loc-v4",
         "classification_basis": (
             "layer-derived scopes; explicit test-only exclusion plus ordered "
             "package-keyed exact-file-or-directory-prefix over production Rust sources"

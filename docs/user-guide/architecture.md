@@ -21,7 +21,7 @@ providers directly or run a second inference loop.
 | L0 | `plakous-tools` | Portable tool contracts, registries, exposure maps and the `ToolPack` seam |
 | L0 | `plakous-agent` | The single-agent runtime: one-owner driver, history, checkpoints, compaction |
 | L0 | `plakous` | The facade: session workflows and backends, coding/MCP/web packs, prompts, profiles |
-| Below the facade | `plakous-providers` | Provider dialects, three wire families, transport and exact-route auth |
+| Below the facade | `plakous-providers` | Three wire codecs, the route registry, dispatch, transport and exact-route auth |
 | Below the facade | `plakous-runner`, `plakous-image` | Runner wire protocol; image sniffing and normalization |
 | Product | `plakd-wire-types` | Wire protocol 14 DTOs shared by host and clients |
 | Product | `plakd-core` | Hosted actors (`Home`, `Tree`, `Line`), the agent tree and its store |

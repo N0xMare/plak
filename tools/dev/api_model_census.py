@@ -3,9 +3,9 @@
 
 Maintainer census, opt-in and networked. Not a gate tier. Offline runs pass
 ``--fixture`` and never open a socket. The script reports what changed and,
-with ``--write``, refreshes the checked-in tables. It does not mark a model
-usable: a new id stays needs-review, and an id the family rules would admit
-is not added unless ``--promote`` names it.
+with ``--write``, refreshes the API tables in the checked-in model registry.
+It does not mark a model usable: a new id stays needs-review, and an id the
+family rules would admit is not added unless ``--promote`` names it.
 
 Keys are read from the environment or ``<PLAK_HOME>/secrets/<account>.key``
 and are sent only as HTTP headers. They are never printed, never put on an
@@ -146,63 +146,59 @@ def public_error(status: int, body: bytes) -> str:
     return f"HTTP {status}: {sanitize(message)[:300]}"
 
 
-def table_paths(root: Path) -> dict[str, Path]:
-    return {
-        "openai": root / "crates/providers/plakous-providers/src/openai/api_models.json",
-        "anthropic": root / "crates/providers/plakous-providers/src/anthropic/api_models.json",
-        "xai": root / "crates/providers/plakous-providers/src/xai/api_models.json",
-    }
+REGISTRY = "crates/providers/plakous-providers/src/registry/models.json"
+# Each census provider owns one API table in the shared model registry.
+TABLES = {"openai": "openai_api", "anthropic": "anthropic_api", "xai": "xai_api"}
 
 
-def load_table(path: Path) -> dict[str, Any]:
+def registry_path(root: Path) -> Path:
+    return root / REGISTRY
+
+
+def load_registry(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text())
 
 
-def _collapse_short_arrays(text: str) -> str:
-    pattern = re.compile(
-        r"\[\n(?:[ \t]+(?:\"(?:[^\"\\]|\\.)*\"|-?\d+(?:\.\d+)?|true|false|null),?\n)+[ \t]*\]",
-        re.M,
+def table_view(registry: dict[str, Any], provider: str) -> dict[str, Any]:
+    """One provider's table: its metadata plus its rows without the table tag."""
+    name = TABLES[provider]
+    view = dict(registry["tables"][name])
+    view["models"] = [
+        {key: value for key, value in row.items() if key != "table"}
+        for row in registry["models"]
+        if row["table"] == name
+    ]
+    return view
+
+
+def with_table(registry: dict[str, Any], provider: str, table: dict[str, Any]) -> dict[str, Any]:
+    """Return the registry with one provider's table replaced in place."""
+    name = TABLES[provider]
+    rows = [{"table": name, **row} for row in table["models"]]
+    models: list[dict[str, Any]] = []
+    placed = False
+    for row in registry["models"]:
+        if row["table"] != name:
+            models.append(row)
+        elif not placed:
+            models.extend(rows)
+            placed = True
+    if not placed:
+        models.extend(rows)
+    updated = dict(registry)
+    meta = {key: value for key, value in table.items() if key != "models"}
+    updated["tables"] = {**registry["tables"], name: meta}
+    updated["models"] = models
+    return updated
+
+
+def dump_registry(registry: dict[str, Any]) -> str:
+    """The bytes the crate loader accepts, in the checked-in shape: one row per line."""
+    head = {key: value for key, value in registry.items() if key != "models"}
+    rows = ",\n".join(
+        f"    {json.dumps(row, separators=(', ', ': '))}" for row in registry["models"]
     )
-
-    def repl(match: re.Match[str]) -> str:
-        items = []
-        for line in match.group(0).splitlines()[1:-1]:
-            items.append(line.strip().rstrip(","))
-        if any(item.startswith('"') and len(item) > 20 for item in items):
-            return match.group(0)
-        joined = "[" + ", ".join(items) + "]"
-        if len(joined) > 88:
-            return match.group(0)
-        return joined
-
-    return pattern.sub(repl, text)
-
-
-def dump_table(provider: str, table: dict[str, Any]) -> str:
-    """The bytes the crate loader accepts, in the checked-in shape."""
-    if provider == "openai":
-        return json.dumps(table, indent=2) + "\n"
-    if provider == "anthropic":
-        lines = ["{"]
-        lines.append(f'  "revision": {json.dumps(table["revision"])},')
-        lines.append(f'  "reviewed_at": {json.dumps(table["reviewed_at"])},')
-        lines.append('  "sources": [')
-        sources = table["sources"]
-        for index, source in enumerate(sources):
-            comma = "," if index < len(sources) - 1 else ""
-            lines.append(f"    {json.dumps(source)}{comma}")
-        lines.append("  ],")
-        lines.append('  "models": [')
-        models = table["models"]
-        for index, row in enumerate(models):
-            comma = "," if index < len(models) - 1 else ""
-            lines.append(f"    {json.dumps(row, separators=(', ', ': '))}{comma}")
-        lines.append("  ]")
-        lines.append("}")
-        return "\n".join(lines) + "\n"
-    if provider == "xai":
-        return _collapse_short_arrays(json.dumps(table, indent=2) + "\n")
-    raise CensusError(f"unknown provider {provider}")
+    return json.dumps(head, indent=2)[:-2] + ',\n  "models": [\n' + rows + "\n  ]\n}\n"
 
 
 def _ints(text: str) -> int:
@@ -1426,13 +1422,16 @@ def run_census(
     drop_removed: bool,
     promote: set[str],
     reviewed_on: str | None,
-    tables: dict[str, Path] | None = None,
+    registry: Path | None = None,
     doc_limit: int = 40,
     probe: int = 0,
     models_dev: bool = False,
     codex_catalog: Path | None = None,
 ) -> tuple[str, dict[str, bool]]:
-    paths = tables or table_paths(root)
+    path = registry or registry_path(root)
+    original = path.read_text()
+    loaded = json.loads(original)
+    merged = loaded
     if fixture is not None:
         bundle = load_fixture(fixture)
     else:
@@ -1445,10 +1444,9 @@ def run_census(
     if models_dev and fixture is None:
         _, body = fetch("https://models.dev/api.json", limit=8 * 1024 * 1024)
         remote = parse_models_dev(_json_bytes(body))
-    prepared: list[tuple[str, Path, str, str, list[Change], bool]] = []
+    prepared: list[tuple[str, str, list[Change], bool]] = []
     for provider in providers:
-        path = paths[provider]
-        table = load_table(path)
+        table = table_view(loaded, provider)
         if fixture is not None:
             if provider not in bundle:
                 raise CensusError(f"fixture has no {provider} sources")
@@ -1483,23 +1481,19 @@ def run_census(
         changes = notes + changes
         if isinstance(remote, dict):
             changes.extend(models_dev_lines(provider, table, remote))
-        rendered = dump_table(provider, updated)
+        merged = with_table(merged, provider, updated)
         revision = str(table.get("revision", ""))
-        differs = rendered != path.read_text()
-        prepared.append((provider, path, revision, rendered, changes, differs))
+        prepared.append((provider, revision, changes, updated != table))
+    rendered = dump_registry(merged)
     wrote = {provider: False for provider in providers}
-    if write:
-        for provider, path, _revision, rendered, changes, differs in prepared:
-            if not differs:
-                continue
-            path.write_text(rendered)
-            wrote[provider] = True
-            shown = path.relative_to(root) if path.is_relative_to(root) else path
-            changes.append(Change("wrote", provider, str(shown)))
-    sections = [
-        (provider, revision, changes)
-        for provider, _path, revision, _rendered, changes, _differs in prepared
-    ]
+    if write and rendered != original:
+        path.write_text(rendered)
+        shown = path.relative_to(root) if path.is_relative_to(root) else path
+        for provider, _revision, changes, differs in prepared:
+            if differs:
+                wrote[provider] = True
+                changes.append(Change("wrote", provider, str(shown)))
+    sections = [(provider, revision, changes) for provider, revision, changes, _ in prepared]
     return render_report(sections), wrote
 
 
@@ -1516,7 +1510,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=("openai", "anthropic", "xai"),
         help="limit to one provider (repeatable); default is all three",
     )
-    parser.add_argument("--write", action="store_true", help="rewrite the checked-in tables")
+    parser.add_argument("--write", action="store_true", help="rewrite the checked-in registry")
     parser.add_argument(
         "--include-new",
         action="store_true",
@@ -1547,7 +1541,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--codex-catalog", type=Path, help="Codex catalog JSON for context_window")
     parser.add_argument("--reviewed-on", help="reviewed_at when a write changes rows (YYYY-MM-DD)")
-    parser.add_argument("--table", action="append", default=[], help="provider=path override")
+    parser.add_argument("--registry", type=Path, help="model registry path override")
     args = parser.parse_args(argv)
     if args.probe_efforts and args.fixture is not None:
         raise SystemExit("effort probes need the network; omit --fixture")
@@ -1557,16 +1551,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.probe_limit < 0 or args.doc_limit < 0:
         raise SystemExit("limits must be non-negative")
     providers = args.provider or ["openai", "anthropic", "xai"]
-    overrides: dict[str, Path] = {}
-    for item in args.table:
-        if "=" not in item:
-            raise SystemExit("--table expects provider=path")
-        name, raw = item.split("=", 1)
-        if name not in KEY_ENV:
-            raise SystemExit(f"unknown provider in --table: {name}")
-        overrides[name] = Path(raw)
-    tables = table_paths(ROOT)
-    tables.update(overrides)
     try:
         report, _wrote = run_census(
             root=ROOT,
@@ -1577,7 +1561,7 @@ def main(argv: list[str] | None = None) -> int:
             drop_removed=args.drop_removed,
             promote=set(args.promote),
             reviewed_on=reviewed_on,
-            tables=tables,
+            registry=args.registry,
             doc_limit=args.doc_limit,
             probe=args.probe_limit if args.probe_efforts else 0,
             models_dev=args.models_dev,

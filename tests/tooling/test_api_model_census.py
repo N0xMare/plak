@@ -28,7 +28,7 @@ SPEC.loader.exec_module(census)
 
 
 def _table(provider: str) -> dict:
-    return census.load_table(census.table_paths(ROOT)[provider])
+    return census.table_view(census.load_registry(census.registry_path(ROOT)), provider)
 
 
 class DumpTests(unittest.TestCase):
@@ -43,9 +43,33 @@ class DumpTests(unittest.TestCase):
                 )
 
     def test_dump_matches_checked_in_bytes(self):
-        for provider, path in census.table_paths(ROOT).items():
-            table = census.load_table(path)
-            self.assertEqual(census.dump_table(provider, table), path.read_text(), provider)
+        path = census.registry_path(ROOT)
+        registry = census.load_registry(path)
+        self.assertEqual(census.dump_registry(registry), path.read_text())
+        for provider in census.TABLES:
+            with self.subTest(provider=provider):
+                view = census.table_view(registry, provider)
+                self.assertTrue(view["models"])
+                self.assertNotIn("table", view["models"][0])
+                self.assertEqual(census.with_table(registry, provider, view), registry)
+
+    def test_replaced_table_keeps_its_place_and_other_tables(self):
+        registry = census.load_registry(census.registry_path(ROOT))
+        view = census.table_view(registry, "anthropic")
+        view["models"] = view["models"][:1]
+        view["reviewed_at"] = "2099-01-01"
+        updated = census.with_table(registry, "anthropic", view)
+        tags = [row["table"] for row in updated["models"]]
+        self.assertEqual(tags.count("anthropic_api"), 1)
+        self.assertEqual(
+            tags.index("anthropic_api"),
+            [row["table"] for row in registry["models"]].index("anthropic_api"),
+        )
+        self.assertEqual(updated["tables"]["anthropic_api"]["reviewed_at"], "2099-01-01")
+        self.assertEqual(list(updated["tables"]), list(registry["tables"]))
+        for other in ("openai", "xai"):
+            self.assertEqual(census.table_view(updated, other), census.table_view(registry, other))
+        self.assertEqual(updated["tables"]["claude_oauth"], registry["tables"]["claude_oauth"])
 
 
 class ParseTests(unittest.TestCase):
@@ -152,9 +176,7 @@ class RegenerateTests(unittest.TestCase):
                 promote=set(),
                 reviewed_on="2099-01-01",
             )
-            self.assertEqual(
-                census.dump_table(provider, updated), census.dump_table(provider, table)
-            )
+            self.assertEqual(updated, table)
             self.assertFalse(any(change.kind == "changed" for change in changes), provider)
             self.assertFalse(any(change.kind == "blocked" for change in changes), provider)
             removed.extend(
@@ -435,14 +457,10 @@ class SafetyTests(unittest.TestCase):
 class CommandTests(unittest.TestCase):
     def test_fixture_command_does_not_rewrite_tables(self):
         with tempfile.TemporaryDirectory() as tmp:
-            tables = Path(tmp)
-            overrides = []
-            originals = {}
-            for provider, path in census.table_paths(ROOT).items():
-                dest = tables / f"{provider}.json"
-                dest.write_text(path.read_text())
-                originals[provider] = path.read_text()
-                overrides.extend(["--table", f"{provider}={dest}"])
+            path = census.registry_path(ROOT)
+            original = path.read_text()
+            dest = Path(tmp) / "models.json"
+            dest.write_text(original)
             result = subprocess.run(
                 [
                     sys.executable,
@@ -450,7 +468,8 @@ class CommandTests(unittest.TestCase):
                     "--fixture",
                     str(FIXTURE),
                     "--write",
-                    *overrides,
+                    "--registry",
+                    str(dest),
                 ],
                 cwd=ROOT,
                 text=True,
@@ -472,9 +491,8 @@ class CommandTests(unittest.TestCase):
                     "  removed gpt-daybreak-red-latest still in the table; pass --drop-removed",
                 ],
             )
-            for provider, path in census.table_paths(ROOT).items():
-                self.assertEqual((tables / f"{provider}.json").read_text(), originals[provider])
-                self.assertEqual(path.read_text(), originals[provider])
+            self.assertEqual(dest.read_text(), original)
+            self.assertEqual(path.read_text(), original)
 
 
 if __name__ == "__main__":

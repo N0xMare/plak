@@ -3,19 +3,19 @@
     "source": {"kind": "npm", "package": "@anthropic-ai/claude-code"},
     "version": "2.1.341",
     "reviewed_at": "2026-12-11",
-    "binding": {"file": "crates/providers/plakous-providers/src/anthropic/cch.rs", "selector": "const CLAUDE_OAUTH_CC_VERSION"}
+    "binding": {"file": "crates/providers/plakous-providers/src/routes/claude_cch.rs", "selector": "const CLAUDE_OAUTH_CC_VERSION"}
   },
   "codex": {
     "source": {"kind": "github", "repo": "openai/codex", "tag_prefix": "rust-v"},
     "install_package": "@openai/codex",
     "version": "0.177.3",
     "reviewed_at": "2026-12-12",
-    "binding": {"file": "crates/providers/plakous-providers/src/openai/config.rs", "selector": "const OPENAI_CODEX_REFERENCE_CLIENT_VERSION"}
+    "binding": {"file": "crates/providers/plakous-providers/src/routes/codex_oauth.rs", "selector": "const OPENAI_CODEX_REFERENCE_CLIENT_VERSION"}
   },
   "grok": {
     "source": {"kind": "grok-channel", "stable_url": "https://x.ai/cli/stable"},
     "version": "1.0.106",
     "reviewed_at": "2026-12-11",
-    "binding": {"file": "crates/providers/plakous-providers/src/xai/responses_dialect.rs", "selector": "const SUPERGROK_REFERENCE_CLIENT_VERSION"}
+    "binding": {"file": "crates/providers/plakous-providers/src/routes/supergrok_oauth.rs", "selector": "const REFERENCE_CLIENT_VERSION"}
   }
 }

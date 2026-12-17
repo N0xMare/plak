@@ -80,7 +80,7 @@ creation (section 4.1). A later settings push affects only trees created
 after it; it never rebinds a running tree. Exact reopen uses the persisted
 binding; current settings affect only new construction.
 
-A single route registry, `crates/hosting/plakd-core/src/hosted/capabilities/`,
+A single route registry, `crates/hosting/plakd-core/src/hosted/capabilities.rs`,
 owns canonical route identities, aliases and route policy. It does not
 select another route when an exact account is absent. Views are rebuildable
 (section 2.6); the history index, usage events and logs are not recovery
@@ -221,7 +221,7 @@ Codex and SuperGrok read their catalogs through the gateway, possibly
 from Home's shared catalogs (Section 4.7). A subscription
 line refuses an account whose gateway facts do not show current consent to
 the pinned compatibility notice. Reviewed rows live in
-`crates/hosting/plakd-core/src/hosted/capabilities/` and the provider route
+`crates/hosting/plakd-core/src/hosted/capabilities.rs` and the provider route
 code (chapter 01 section 6.3).
 
 Every subscription catalog read, refresh and inference dispatch of a line
@@ -321,7 +321,7 @@ The facade's portable session history is the sole carrier of conversation
 between lines. It holds one quiescent head's committed canonical history
 and session-owned named values, plus the account and model its provider
 replay material is bound to. It carries no live operation ledger, context
-anchors, family artifacts or provider continuation. Provider-opaque replay
+anchors, stored continuation cursors or provider continuation. Provider-opaque replay
 material (encrypted reasoning, thinking signatures, opaque items, native
 compaction items) seeds the destination only when the destination binds
 the same account and model; otherwise it is stripped. The facade validates

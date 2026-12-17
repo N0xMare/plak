@@ -281,8 +281,6 @@ WORKING_DIRECTORY_SITES: set[SourceKey] = {
 }
 ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plak-client", "src/config.rs"),
-    ("plakd-core", "src/hosted/runtime/oneshot/test_support_run_deadline.rs"),
-    ("plakd-core", "src/hosted/test_support_runner.rs"),
     ("plakd-accounts", "src/home.rs"),
     ("plakd-accounts", "src/secrets.rs"),
     ("plakd-gateway", "src/server_config.rs"),
@@ -357,11 +355,9 @@ FORBIDDEN_NEUTRAL_DEPENDENCY_PARTS = ("anthropic", "gemini", "openai", "openrout
 PROVIDER_NAMES = frozenset({"anthropic", "gemini", "openai", "openrouter", "xai"})
 PRODUCT_ACCOUNT_NAMES = frozenset({"claude", "codex", "grok", "supergrok"})
 PRODUCT_ACCOUNT_NAME_EXEMPTIONS: dict[tuple[str, str], set[str]] = {
-    ("plakous-tools", "src/coding_presentation.rs"): {"codex", "grok", "claude"},
     ("plakous-tools", "src/exposure/projection.rs"): {"codex", "grok", "claude"},
     ("plakous-tools", "src/exposure/lowering.rs"): {"claude"},
     ("plakous-tools", "src/exposure/raising.rs"): {"claude", "grok"},
-    ("plakous-tools", "src/exposure/raising/claude.rs"): {"claude"},
     ("plakous-tools", "src/capabilities.rs"): {"codex", "grok", "claude"},
     ("plakous-tools", "src/durable.rs"): {"codex"},
 }

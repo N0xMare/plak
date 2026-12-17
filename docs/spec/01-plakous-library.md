@@ -30,7 +30,7 @@ family ordering, continuation, reasoning, replay and caching, never history,
 control flow or local tool execution. Provider/model changes select data,
 not another state or effect graph.
 
-One private driver mutates turn state. Canonical, family-native, transient wire
+One private driver mutates turn state. Canonical, wire-native, transient wire
 and consumer projection state never substitute for one another. Consumers
 cannot mutate runtime
 state through projections. An immutable plan resolves model, route/auth,
@@ -148,9 +148,9 @@ The facade re-exports the ports and native Tokio and bounded HTTPS transport
 implementations. Portable gateway-custodied routes use host HTTP only to reach
 the credential gateway. They carry the exact upstream URL and a custodied
 credential field, not the upstream key, and cannot fall back to a direct
-exchange. Catalog reads retain the same bounds as native; the family still
-owns admission, retry, SSE and usage. Native connection probes and hosted
-retrieval side requests are not available on those routes.
+exchange. Catalog reads retain the same bounds as native; the codec and
+dispatch still own admission, retry, SSE and usage. Native connection probes
+and hosted retrieval side requests are not available on those routes.
 
 The example-only direct wasm Responses lane accepts host HTTP. The bridge
 pulls one chunk at a time, drops the exchange on abandonment, does not infer
@@ -349,7 +349,7 @@ admission before each provider operation. In order:
 Success, error and cancellation share one closing path: stop admission of
 new effects, join bounded cleanup, settle command and tool outcomes, commit,
 and publish one result. Check round and call limits
-before dispatch. Protocol families classify finishes. Placement holds park
+before dispatch. Wire codecs classify finishes. Placement holds park
 before request slots and paid dispatch and at unsent runner calls, never
 restart dispatched work (Section 5.4).
 
@@ -460,7 +460,7 @@ allowance and its bounded fraction of effective capacity, not a user setting
 or admission authority. Derive the cap at construction and rebind. Cap-only
 clipping does not compel a fold. Budget arithmetic belongs to
 `crates/core/agent/src/runtime/observation/budget.rs` and
-`crates/hosting/plakd-core/src/hosted/agent/build/policy.rs`.
+`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`.
 
 Call subjects are bounded single-line UTF-8, not effect or recovery authority
 or provider or topology classifiers. Complete patch arguments may
@@ -537,8 +537,8 @@ Encodings are explicit, canonical, bounded and versioned, not Rust layout,
 derive output, provider JSON or transient wire/timing/event/UI data. Unknown
 required data fails closed; optional bounded diagnostics are never interpreted
 or used to reconstruct. Secrets remain external owner-validated references
-(Section 13.3). The one active `FamilyArtifact` owns aggregate continuation
-and cache; item replay cannot stand in for it.
+(Section 13.3). Aggregate continuation lives only in a codec's stored
+provider state (Section 6.1); item replay cannot stand in for it.
 
 Inline media uses standard padded RFC 4648 base64. Bound it before decoding
 (`crates/core/model/src/content/media.rs:36`) and apply the canonical block
@@ -1003,10 +1003,10 @@ are earlier and richer observations, not durable authority; commit events
 name the committing sequence. Lost events or consumer crashes do not lose
 committed records.
 
-## 6. Providers, protocol families, and admission
+## 6. Providers, wire codecs, and admission
 
-The published-internal `plakous-providers` crate owns the family kernels,
-dialects, transport and auth. Its `auth::api_key` module owns the single
+The published-internal `plakous-providers` crate owns the wire codecs, the
+route registry, dispatch, transport and auth. Its `auth::api_key` module owns the single
 zeroizing, non-`Clone`, non-Serde key type and the facade's grant and source
 primitives. No supported API exposes raw key text. Each API-key route owns its
 origin, authority and bearer formatting. Non-secret generation selection
@@ -1031,20 +1031,24 @@ exact Ready slot's authenticated digest without refresh or network I/O.
 Missing, busy or unreadable evidence is unknown; equal digests do not merge
 slot authority.
 
-The shared `plakous_providers::exchange::catalog` checks bounds before
-filtering and duplicates before provider-specific validation. Unsafe ids
-fail Anthropic listings and are skipped by OpenAI and xAI. Integrations own
-exact route headers, schema, safe punctuation, reviewed-table loading and
-family admission, including the Anthropic timestamp and OpenAI manifest.
-For the hosted listing cache, see chapter 02 Section 2.3.
+The shared `plakous_providers::registry::catalog` listing checks the row
+bound before filtering and skips ids that are not safe tokens on every API
+route. It returns ids only; the reviewed model table
+(`plakous_providers::registry::models`) pairs them with reviewed rows, so a
+listing never becomes a capability fact. For the hosted listing cache, see
+chapter 02 Section 2.3.
 
-### 6.1 Three kernels, thin dialects
+### 6.1 Three codecs, one registry
 
-One neutral runtime uses three kernels in `plakous_providers::families`.
-Responses owns request construction, projection, continuation and attempt hooks.
-Messages owns block order, adjacency, thinking, signatures, caching and
-compaction. Chat Completions owns bounded messages and tools, choice and
-usage lifecycle, configured exact reasoning replay and SSE `[DONE]`.
+One neutral runtime uses three wire codecs in `plakous_providers::codec`, one
+per wire grammar. A codec lowers a validated plan to sealed request bytes,
+decodes the stream to model events and one terminal response, and reads
+provider error bodies; it knows no URL, header, credential or retry.
+Responses owns request construction, projection, exact-account replay and its
+optional stored-continuation cursor. Messages owns block order, adjacency,
+thinking, signatures, caching and compaction. Chat Completions owns bounded
+messages and tools, choice and usage lifecycle, configured exact reasoning
+replay and SSE `[DONE]`.
 
 Chat tolerates additive fields in known chunk, choice and usage envelopes;
 recognized provider and cost fields obey the dialect. A choice requires a
@@ -1058,15 +1062,26 @@ Tolerance applies to external DTOs only, not owned wire formats, exact replay
 or canonical codecs. Unknown variants are safely retained or typed refusals,
 never capability evidence.
 
-A dialect owns origins, paths, headers, auth, catalog, pins, evidence and
-bounded wire variations. It MUST NOT duplicate a stream machine, history,
-attempt loop, tool or agent runtime, or bypass an attempt fence. A new
-provider on an existing kernel adds tables and small hooks; a new family
-requires a spec change. Each integration preserves at most one active
-bounded family artifact. It retains ordered content without reclassification,
-exact tool correlation and required adjacency, requested and actual model
-and response identities, stop details, usage, cache and continuation facts,
-errors, retry advice, retention and cancellation uncertainty.
+A route is one static `RouteSpec` row in `plakous_providers::registry`: its
+codec, exact origin and path, authentication, upstream pins, plain compat
+flags for its codec and at most three hooks (headers, a one-time body
+finalizer and an error classifier), with the route-only code in
+`plakous_providers::routes`. `plakous_providers::seam::RouteModel` is the one
+`LanguageModel` implementation every row shares, and
+`plakous_providers::dispatch` runs its one attempt loop. A route MUST NOT
+duplicate a stream machine, history, attempt loop, tool or agent runtime, or
+bypass an attempt fence. A new provider on an existing codec adds a row and
+small hooks; a new wire grammar requires a spec change. Persisted route and
+protocol ids in the rows are frozen so exact reopen keeps working.
+
+Replay is scoped by its envelope, not by a family artifact. A codec retains
+ordered content without reclassification, exact tool correlation and required
+adjacency, requested and actual model and response identities, stop details,
+usage, cache and continuation facts, errors, retry advice, retention and
+cancellation uncertainty. Exact-account replay and the Responses cursor are
+independent: the cursor names its protocol, route, account, model and the
+canonical prefix it continues, and a stale cursor falls back to
+lowering the whole history.
 
 Messages terminal refusal revokes all provisional output, including closed text,
 reasoning and client proposals. Canonical output is empty with finish `Refusal`;
@@ -1119,8 +1134,8 @@ client/provider counts. Refusal cannot authorize fallback, retry or dispatch.
 A committed client-only refusal is quiescent and allows exact reopen or a new
 explicit turn, without discarded content or a guarantee the provider accepts
 unchanged context. Replay ignores stop reasons. Context contracts and
-prepared records bind projection semantics; the family implementations own their
-projection identities.
+prepared records bind projection semantics; the codecs own their projection
+identities.
 
 Messages item replay binds stable descriptor semantics and exact account,
 requested and reported model, selected and effective configuration, API
@@ -1143,7 +1158,7 @@ and byte budgets. A content-free diagnostic counts skipped blocks, excluding
 names and payloads. Wire indexes stay contiguous; canonical indexes exclude
 skips. If all content is skipped, a count-only opaque `Omit` marker satisfies
 nonempty success without becoming text or being sent upstream. The Messages
-stream kernel owns the syntactic protected-block test: signed/encrypted
+stream decoder owns the syntactic protected-block test: signed/encrypted
 markers, including nested keys, preserve complete native JSON; they do not
 prove unmarked semantics optional. Unknown deltas on protected blocks,
 unknown tool semantics or caller/container/result references, unresolved hosted
@@ -1278,7 +1293,7 @@ and limits cover what the view leaves out. Validation does not reserialize
 request or history. Preparation and response record the plan digest; recovery
 re-derives it. The model codec owns its revision.
 
-The bounded read-only retry in `plakous_providers::exchange::lookup` is shared
+The bounded read-only retry in `plakous_providers::dispatch::lookup` is shared
 by foreground binding (run, agent, new-session/attach and explicit binding).
 Background native refresh and in-session Codex/Grok receipt renewal use
 one physical attempt; Claude's pinned catalog has no network lookup. Child
@@ -1289,7 +1304,7 @@ validate named tier on the fresh row; Claude and Grok offer none.
 Child resolution takes the caller's absolute startup deadline; generic
 resolution does not select that policy. A transient failure permits one whole
 resolution retry after first-retry lookup jitter
-(`crates/providers/plakous-providers/src/exchange/lookup.rs:378`) or the longer
+(`crates/providers/plakous-providers/src/dispatch/lookup.rs:386`) or the longer
 provider delay, after
 releasing compatibility and lifecycle locks and the Ready lease. It uses the
 earlier startup or operation bound and leaves startup completion margin
@@ -1538,9 +1553,10 @@ Pro reasoning and Ultra orchestration are not effort values.
 
 ### 6.5 OpenRouter
 
-OpenRouter uses thin Chat, Responses and Messages dialects over one canonical
-coding registry. Resolve `auto` once to Chat before Plakous; the exact chosen
-wire is reconstructive, never a fallback list. Wire/API profile, endpoint,
+OpenRouter is three route rows, Chat, Responses and Messages, sharing one key
+and one discovery (`plakous_providers::registry::openrouter`). Resolve `auto`
+once to Chat before Plakous; the exact chosen wire is reconstructive, never a
+fallback list. Wire/API profile, endpoint,
 fallback, retention and reasoning/replay are identity-bearing. Strict routing
 is not supported; an explicit gateway-managed alternative is a separate
 Custom configuration and claims the actual endpoint only with terminal
@@ -1616,7 +1632,7 @@ Initial Chat HTTP 401 before acceptance is Authentication with explicit
 operator action, not retry or credential change. In-band 401 on an accepted
 stream or possible hosted effects do not acquire that disposition.
 
-The Chat kernel owns indexed calls, correlated tool results, exact per-response
+The Chat codec owns indexed calls, correlated tool results, exact per-response
 reasoning spelling including DeepSeek and SSE comments that dispatch no
 events. Synthetic protocol witnesses do not qualify a live model or endpoint.
 Only discovery expiry fences this documented API; compiled review dates warn
@@ -1662,7 +1678,7 @@ prepared output limit, claims no combined-window or provider hard cap and
 fails before dispatch on missing or drifted scope, envelope, counter, plan or
 semantics. Its auto-compaction trigger is the smaller of 90% of the window
 and the explicit catalog limit, when present
-(`crates/providers/plakous-providers/src/openai/native_auth/catalog.rs:302`).
+(`crates/providers/plakous-providers/src/oauth/catalog.rs:355`).
 Claude OAuth uses its full reported input window, independent of the smaller
 of configured output and the enrollment's wire default. Anthropic API uses
 the caller's explicit input maximum unchanged; the caller must size it for
@@ -1672,8 +1688,9 @@ Count previous response output once in A, not as a new reserve.
 
 Grok offers only exact reviewed literals with matching authenticated catalog
 rows, using the account's reported `contextWindow` unchanged. Missing or zero
-means no offer/open. The xAI `native_auth.rs` enrollment and `context.rs` own
-compact percentages and reference, effort, model and capacity facts;
+means no offer/open. The subscription catalog (`oauth/catalog.rs`) and the
+SuperGrok resolver (`routes/supergrok_oauth/resolver.rs`) own compact
+percentages and reference, effort, model and capacity facts;
 descriptor, receipt and context contract bind them. A trigger is not a send
 cap; a successor must meet Section 10.2's reduction and selection rules below
 it. Unreviewed fallback establishes no fixed trigger. Aliases, public pages,
@@ -1740,7 +1757,7 @@ Never count image or base64 payload bytes as image tokens. Dialects supply a
 documented dimension bound or per-image ceiling, without parsing image bytes.
 Claude meters resized images in 28-by-28 tiles, rounded up on each axis.
 If the tier is unknown, use the conservative high-resolution ceiling
-(`crates/providers/plakous-providers/src/anthropic/model.rs:2`).
+(`crates/providers/plakous-providers/src/routes/anthropic_api.rs:60`).
 Other maintained routes use the shared ceiling
 (`crates/core/model/src/context.rs:31`) absent a tighter enrolled bound.
 Estimates do not change wire bytes or claim usage.
@@ -1809,7 +1826,12 @@ AfterRejection and Operator refresh. Fields authorize one request only at
 its exact account-binding and generation fence; a non-Ready account, changed
 account or moved generation refuses distinctly. `LocalKeyCustodian` binds the
 slot and derives generation from the key fingerprint; replacing a key moves
-the fence, not the account. The auth source owns the encoding.
+the fence, not the account. The auth source owns the encoding. One
+`plakous_providers::oauth::OAuthCustodian` serves all three subscription
+logins; each login is an `OAuthProvider` table of exact endpoints, login modes
+and token, identity and payload codecs. `GatewayCustodian` holds no secret: its
+fields are placeholders the gateway fills at injection after re-checking the
+fence (Section 7.5).
 
 ### 7.2 The three OAuth verticals
 
@@ -1984,7 +2006,7 @@ wire evidence without headers and frames.
 
 When the enrolled Claude row forbids disabled thinking or forced `tool_choice`,
 request preparation refuses it before dispatch
-(`crates/providers/plakous-providers/src/anthropic/request.rs:367`).
+(`crates/providers/plakous-providers/src/routes/claude_oauth.rs:222`).
 Admission is not qualification of forced choice, multi-turn replay or
 provider-hosted tools. Only Claude OAuth enables display
 updates with its required beta for enabled/adaptive thinking; disabled thinking
@@ -2060,8 +2082,9 @@ old record or the new one, never a mix. There are no cross-process locks,
 holder records or inode checks; a second process that needs the credential
 reaches it through the gateway (Section 7.5).
 
-A refresh or remote revoke first persists the next generation as `Unknown`,
-then sends. Proven unsent restores Ready at a new generation; a 2xx that
+`plakous_providers::oauth::OAuthCore` owns the one refresh ladder for every
+login. A refresh or remote revoke first persists the next generation as
+`Unknown`, then sends. Proven unsent restores Ready at a new generation; a 2xx that
 validates commits one replacement Ready or revoke tombstone, never both. A
 possibly sent request whose outcome is unknown stays `Unknown` and is never
 replayed: Codex and Claude require explicit login, and Grok's retryable
@@ -2495,7 +2518,7 @@ provider-hosted call). There is no single-name `tool()` accessor, so every
 reader states which name it means. A name that resolves to no exposure records
 the emitted name as both, and its call is rejected before validation. Approval
 identity and topology detection bind the canonical
-name; provider replay sends the exposed name exactly, every kernel alike; views
+name; provider replay sends the exposed name exactly, every codec alike; views
 label by exposed name (the wire field is omitted if it equals the canonical
 name). Display telemetry records the exposed name; classification follows the
 canonical name. Tool results correlate by call identity and record no name. This
@@ -2610,10 +2633,9 @@ unambiguously; the naming codec owns its grammar and byte bound.
 At provider-response landing, before first recording or classifying the
 round, every runtime-owned call is stamped with the registry's canonical
 name and owner; unresolved registrations are Local. The serialized
-owner and name are covered by family-artifact identity. Artifact
-mismatch fails closed rather than rewriting it. Protocols that can
-produce artifacts on tool rounds therefore stamp the configured owner
-at parse time. Responses also records each V2 exposure's declared
+owner and name are part of the committed tool-call block; a mismatch
+fails closed rather than rewriting it. Codecs therefore stamp the
+configured owner at parse time. Responses also records each V2 exposure's declared
 canonical name at parse time. Landing resolves a multi-operation
 exposure by its arguments: a call that lowers to the declared operation,
 or does not prepare, lands unchanged, and one that lowers to another
@@ -2668,9 +2690,9 @@ or reinterpret the semantic contract, and no provider strict mode replaces
 local validation.
 
 A response stopped for output or context length, a truncated stream, an
-incomplete aggregate, or an unresolved family terminal state cannot authorize
-any proposed local tool call. Complete calls execute only after the family
-kernel validates the complete response aggregate and terminal semantics. For
+incomplete aggregate, or an unresolved codec terminal state cannot authorize
+any proposed local tool call. Complete calls execute only after the codec
+validates the complete response aggregate and terminal semantics. For
 native Grok Responses, an authoritative `response.incomplete` with reason
 `max_output_tokens` may close one final assistant text message without text,
 content-part, or item done events. Its terminal text must exactly match the
@@ -2773,12 +2795,9 @@ no-effect I/O, not identity drift, and never checks the host filesystem.
 Every node and facade binding gets explicit runner authority. The hello
 descriptor is the runner's platform data, not the host's; binding does not
 require OS equality (Section 8.5).
-The directory-listing and regex-context paths in
-`crates/plakous/src/packs/files/search.rs` have known remote-placement
-exceptions: listing resolves and enumerates the host's same-spelled path;
-context on ordinary files resolves it on the host before reading from the
-runner. Both refuse without that host path. Issued job-output context does
-not take that path.
+Repository listing, glob and regex search reach a remote workspace through
+the runner's `repository.query` verb; the walk lives in
+`crates/core/tools/src/environment/backend/workspace/query.rs`.
 There is no process-global runner selector. Registry reconciliation and probes
 run on its process executor, not a request executor. Refresh home configuration
 and pairing before picker or saved-ID lookup. Alias renames preserve IDs;
@@ -2919,7 +2938,6 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   dispatch, acknowledgement or consumption. Lines and ordinary job snapshots
   lack original proof; OwnerFloors proves custody, not outcome. The separate
   endpoint requires retained ownership. Bounds and codec live in
-  `crates/runtimes/runner/src/client/job_terminals.rs` and
   `crates/runtimes/runner/src/service/job_terminals.rs`.
 - Only a normal bind may query `OwnerFloors`: bounded distinct line IDs in,
   one ordered row per ID out, with null owner for an unseen native line. The
@@ -3512,8 +3530,8 @@ refusal. Only bytes that sniff as a supported image are published, by one
 workspace mutation with a missing-path precondition so no existing file is
 overwritten. Result shape, image limits and preflight are in
 `crates/plakous/src/packs/web/image_gen.rs`. A crash after its started row
-is interrupted and never replayed (Section 5.5). The Responses image codec in
-`crates/providers/plakous-providers/src/families/responses/images.rs` uses the
+is interrupted and never replayed (Section 5.5). The image side request in
+`crates/providers/plakous-providers/src/codec/side.rs` uses the
 route-specific one-image generation/edit request and accepts bounded inline
 image data, never a remote result URL. Pass one neutral request to the session
 image port. Admission and retry follow Section 8.6, including the
@@ -4473,7 +4491,7 @@ part of the canonical history encoding and so of runtime checkpoint format epoch
 Caller lineage and `ToolExecutionOwner` are independent axes. Only a
 provider-hosted server tool itself has provider-hosted execution ownership.
 
-Every hosted continuation MUST preserve the exact bounded family-native
+Every hosted continuation MUST preserve the exact bounded wire-native
 server-tool artifacts, outputs and errors, containers, required siblings and
 provider order.
 Canonical history MUST NOT regenerate or reorder them, and missing or drifting
@@ -4506,7 +4524,7 @@ per-tool replay knob; any future control may only tighten it. The existing
 | Standalone compaction, including Codex native | Retry only provably unsent, never after possible acceptance |
 
 Chat, Messages, Responses and images share the bounded side-request
-executor in `crates/providers/plakous-providers/src/exchange/side_request.rs`.
+executor in `crates/providers/plakous-providers/src/codec/side.rs`.
 Every physical request revalidates exact-route authority and holds the
 lease or permit through the response head. A provably unstarted request
 returns its permit. Retrieval uses the turn retry budget; a 401 is not a
@@ -4518,8 +4536,8 @@ contract refusal ends the request with its remedy and no retry or refresh;
 401 and 403 never use that path. Images retry only when proven unsent,
 on HTTP 429, or on the opted-in wrapped-503 401, apart from the claimed
 credential-rejection path. A possibly accepted image request never retries.
-Each family owns its builder, replay allowlist, status interpretation and
-collector. Retrieval normalizes text, ordered sources, usage and the
+Each wire grammar owns its builder, replay allowlist, status interpretation
+and collector in that executor. Retrieval normalizes text, ordered sources, usage and the
 successful exchange count without changing model-visible text. Images
 retain a distinct result. Neither adds another persisted or host-wire encoding.
 
@@ -4551,8 +4569,8 @@ rejects hosted blocks. The side request offers no client tools, limits
 fetch to one use, and applies the admitted lowest effort when mandatory.
 At most three `pause_turn` continuations send the paused assistant content
 back unchanged. See
-`crates/providers/plakous-providers/src/families/messages/retrieval.rs`
-and `crates/providers/plakous-providers/src/anthropic/retrieval.rs`.
+`crates/providers/plakous-providers/src/codec/side.rs` and
+`crates/providers/plakous-providers/src/routes/anthropic_hosted.rs`.
 
 OpenRouter offers only web search. It uses Chat Completions even when the main
 exchange does not. It disables fallback, requires parameters, keeps the
@@ -4563,8 +4581,8 @@ fresh discovery evidence and the port's credential generation; the key request
 proves the exact body and route. The Chat side grammar admits text and URL
 citations, not tool calls, other annotation types, a second choice, or unknown
 message fields; main exchange refuses annotations. See
-`crates/providers/plakous-providers/src/openrouter/retrieval.rs` and
-`crates/providers/plakous-providers/src/families/chat_completions/retrieval.rs`.
+`crates/providers/plakous-providers/src/routes/openrouter/retrieval.rs` and
+`crates/providers/plakous-providers/src/codec/side.rs`.
 
 Responses retrieval offers exactly one required tool and does not store the
 interaction. It ignores progress and accepts only terminal assistant messages,
@@ -4579,9 +4597,9 @@ refresh and grant revalidation with an inference permit. It sends no
 conversation ID header. Codex uses its isolated search endpoint with a fresh
 physical binding, credential preflight and permit; it retains output and
 sources but drops encrypted output. Request fields and port shapes live in
-`crates/providers/plakous-providers/src/families/responses/retrieval.rs`,
-`crates/providers/plakous-providers/src/openai/retrieval.rs` and
-`crates/providers/plakous-providers/src/xai/retrieval.rs`. A future exact
+`crates/providers/plakous-providers/src/codec/side.rs`; each route's support
+table lives in `crates/providers/plakous-providers/src/routes/openai_support.rs`
+and `crates/providers/plakous-providers/src/routes/xai_hosted.rs`. A future exact
 outcome locator is a read-only API-route recovery path, never replay
 permission.
 
@@ -4770,7 +4788,7 @@ checkpoint holds a non-Direct tool mode, a composition marker in its tool
 registry, the attachment suffix in its execution environment, an interpreter
 observation, a Code Cell obligation, or a composition operation that never
 finalized (`holds_retired_composition` in
-`crates/core/agent/src/recovery_scope.rs`). The refusal dispatches nothing,
+`crates/core/agent/src/manifest/revalidation.rs`). The refusal dispatches nothing,
 and the session stays readable. Canonical tool authority refuses a registry
 that binds a marker executor, so no rebind carries one forward.
 
@@ -4867,7 +4885,7 @@ or driver ingress.
 
 Masking keeps the cache prefix stable: it rewrites only bodies at or after
 its oldest masked position, keeps native compaction items byte-exact, and
-clears the family artifact while retaining cache affinity.
+retains cache affinity.
 
 Image residency is the same free mechanism for inline images. At admission
 and after a committed batch, when resident images exceed the core budget
@@ -4970,7 +4988,7 @@ and the Compact remedy, keeping prior work; the reserved margin lets that
 terminal note commit and leaves a Quiescent, compactable session.
 
 **Provider overflow re-runs the round once.** When the provider refuses a
-round's input as over its window, every kernel classifies it as
+round's input as over its window, every codec classifies it as
 `ModelErrorKind::ContextLimit` (`ModelError::is_provider_context_overflow`),
 reading provider prose only to classify. The driver confirms an eligible cut,
 runs fence (b) without the occupancy threshold, and on a committed successor
@@ -5011,14 +5029,13 @@ as text. Codex input metering substitutes each encrypted compaction and
 reasoning item with `max(0, len(encrypted_content) * 3 / 4 - 650)` bytes before
 `ceil(bytes / 4)`, matching the pinned Codex `estimate_reasoning_length`; the
 enrolled measurement revision is `codex-complete-input-utf8-bytes-div4-encrypted-v6`.
-The family artifact stays cleared after native success.
 
 ### 10.5 Durability and single dispatch
 
 A compaction binds its operation to the immutable source head and has at most
 one open compaction per branch. Before the one paid dispatch it commits a
-started row (Section 5.3); success appends the successor, provenance, usage,
-measurement and next family artifact in one commit, invalidating stale anchors
+started row (Section 5.3); success appends the successor, provenance, usage
+and measurement in one commit, invalidating stale anchors
 and prior replay. Paid and masking passes keep cache affinity and the runtime
 epoch. History retention keeps the sources of the four newest passes, where a
 host reads a masked or folded original.
@@ -5696,7 +5713,7 @@ it (a lost hop, `End{upstream_failed}`, `cancelled` or `gateway_failed`, a
 decode, sequence or offset error, an oversized body) is the ordinary mid-stream
 `ResponseBody`/`MayHaveTransmitted` failure. `End{complete}`, after any
 `Trailers`, is a clean end. The incomplete-write ride-out never applies to the
-gateway hop; it reaches the kernel only as a measured upstream
+gateway hop; it reaches dispatch only as a measured upstream
 `request_incomplete`.
 
 On exhausted reattachment, report the same phase and transmission fact
@@ -5719,11 +5736,11 @@ proven non-start retains it, says the credential is unchanged and projects
 Eligible Transport in Authentication phase. Missing or after-send evidence,
 unknown outcome and quarantine remain authentication failures, not retries.
 
-Kernel diagnostics and `ModelRetry::human_cause` render closed loss/phase
+Dispatch diagnostics and `ModelRetry::human_cause` render closed loss/phase
 facts; retry detail and Responses terminals keep the redacted transport
-tuple. Each terminal kernel failure after dispatch carries a physical
+tuple. Each terminal failure after dispatch carries a physical
 request count, latest classified phase or named refusal, unsent proof and
-decline reason when known. All kernels record status/phase/refusal even
+decline reason when known. Every route records status/phase/refusal even
 without retry; Chat includes non-replayed in-band refusal, and exhausted
 quota asserts no refusal class. Each request starts unclassified: never
 inherit an earlier classification or infer one from prose. This is
@@ -5880,8 +5897,8 @@ provider refusal class instead of point or phase: rate limited, unavailable or
 timeout for HTTP 429, 5xx or 408, or the corresponding in-stream refusal. That
 definite terminal classification does not by itself grant retry authority: an
 in-band overload or rate limit, or a Chat in-band deadline, on a cost-only turn
-request, including after a local tool call began streaming, is replayed by the
-kernel under the retry policy below, and a refusal that is not replayed or
+request, including after a local tool call began streaming, is replayed by
+dispatch under the retry policy below, and a refusal that is not replayed or
 exhausts the budget keeps `Unsafe` retryability because a second inference could
 be billed. A pre-acceptance refusal may be `Eligible` when its route and attempt
 facts prove rejection.
@@ -5892,8 +5909,8 @@ route-bound split-call guidance.
 
 **A context overflow the provider reports is its own kind.** A rejection of
 the input as over the model's window is `ContextLimit` with no local capacity
-evidence, on every kernel and whatever the head's acceptance facts, unless a
-hosted effect may have run. It is never a kernel retry, since the same request
+evidence, on every codec and whatever the head's acceptance facts, unless a
+hosted effect may have run. It is never a dispatch retry, since the same request
 would be refused again; the driver answers it with one compaction and a new
 operation (Section 10.3).
 
@@ -5914,26 +5931,25 @@ effects or a `ProviderHosted` tool block streamed; a local `tool_use` block
 never counts. On Chat Completions nothing
 does today; OpenRouter plugins such as web search are read-only and billed, a
 cost and not an effect. On Responses the request carries hosted tools or a
-hosted item streamed. The protocol kernel that owns the exchange stamps whether
+hosted item streamed. The codec that decodes the exchange stamps whether
 an unnamed break was a transport or a protocol failure; no classifier parses
 diagnostic text.
 
-**One bounded retry policy covers every protocol kernel.** A turn's model
-request is replayed automatically in every case where a replay can only cost a
-duplicate inference, and in no other. The pure policy is `RetryPolicy::TURN` in
-`plakous_providers::exchange::attempt`; the Messages, Chat Completions and
-Responses kernels each own the loop, the wait, cancellation and their deadline,
-and nothing above a kernel adds a second loop. They share one decline ladder,
-`retry_decline` in `plakous_providers::exchange`: a passed deadline, then a
-decline the exchange already established (a provider retry-disabled header),
-then no re-authorizable resend (`retry_disabled`), then a non-turn workflow
+**One bounded retry policy covers every route.** A turn's model request is
+replayed automatically in every case where a replay can only cost a duplicate
+inference, and in no other. The pure policy is `RetryPolicy::TURN` in
+`plakous_providers::dispatch::retry`; `plakous_providers::dispatch::run` owns
+the one loop, the wait, cancellation and the deadline for every codec, and
+nothing above dispatch adds a second loop. Its decline ladder runs in order: a
+passed deadline, then a decline the exchange already established (a provider
+retry-disabled header, or no re-authorizable resend), then a non-turn workflow
 whose request may have been sent (`workflow`), then a possible server effect,
-then the physical, wait or long-generation budget, and last a deadline the wait
-would cross.
+then advice beyond the wait budget, then the physical, wait or long-generation
+budget, and last a deadline the wait would cross.
 
-*Request classification.* Each kernel classifies the exact serialized body it
+*Request classification.* Each codec classifies the exact serialized body it
 sends as `ReplaySafety::CostOnly` or `ReplaySafety::ServerEffect`, by allowlist:
-only fields the kernel knows to affect inference alone, client-executed tools
+only fields the codec knows to affect inference alone, client-executed tools
 (Messages: no `type` or `custom`, no `allowed_callers`; Chat and Responses:
 `function`/`custom`), and gateway plugins that are present but `enabled:false`
 are cost-only. Responses `store:true` and `previous_response_id` are cost-only;
@@ -5999,7 +6015,7 @@ the budget, becomes:
 | Hosted effect possible | `OutcomeUnknown` | `Unsafe{ProviderHostedEffect}` | fenced |
 
 - **Budget.** `RetryPolicy` in
-  `crates/providers/plakous-providers/src/exchange/attempt/retry.rs` owns
+  `crates/providers/plakous-providers/src/dispatch/retry.rs` owns
   the numeric budgets. The original plus three ordinary replays share one
   count with 401 refresh. Honor whole-second Retry-After through 60 seconds
   without jitter. Decline immediately if the advised wait exceeds the
@@ -6030,11 +6046,11 @@ the budget, becomes:
   `MayHaveTransmitted`, HTTP refusals and abandoned reservations never refund.
   Native OAuth and Responses dispatch guards retain their permits through the
   exact transport outcome. This also applies to unsent-only workflow retries;
-  without a revalidation hook the kernel ends the attempt rather than resending.
+  without a revalidation hook dispatch ends the attempt rather than resending.
   A cancelled wait ends the attempt `Cancelled` with no late dispatch. The
   product turn gate reserves 64 inference permits per root turn for re-sent
   generations, beyond the round allowance.
-- **Discarding a partial stream.** Before each wait the kernel emits
+- **Discarding a partial stream.** Before each wait dispatch emits
   `ModelEvent::Retry` (`ModelRetry`: next and maximum physical request, delay,
   typed `ModelRetryCause` -- `http_status`, `connect`, `transport_after_send`,
   `stream_interrupted` with a `ModelTransportFault` -- a safe transport detail,
@@ -6043,9 +6059,9 @@ the budget, becomes:
   accumulated for this model call: the stream assembler returns to awaiting a
   fresh `ResponseStarted`, the driver drops the call's observed usage so the
   replay's usage is the only one counted, and only the replay's
-  `ResponseCompleted` reaches canonical history. A Responses kernel that cannot
-  deliver the marker to a live receiver within the wait does not replay a
-  discarding failure. The event is presentation and control only; it never
+  `ResponseCompleted` reaches canonical history. Dispatch that cannot
+  deliver the marker to a live receiver does not replay a discarding
+  failure. The event is presentation and control only; it never
   enters history.
 - **Terminal refusals.** A definite authentication rejection keeps its HTTP
   status and phase with `Permanent` retryability. The Responses retry behavior
@@ -6162,24 +6178,14 @@ is excluded from ModelFinished elapsed, like credential parking; the runtime
 publishes one `ModelRequestQueued` with an empty label when parking begins.
 Code owns the operation timeouts, which cannot exceed that caller deadline.
 Native Responses uses `crates/plakous/src/subscriptions/responses_budget.rs:3`.
-OpenRouter uses
-`crates/providers/plakous-providers/src/openrouter/execution.rs:40` and
-`crates/providers/plakous-providers/src/openrouter/messages.rs:66`.
-Anthropic API and OAuth use
-`crates/providers/plakous-providers/src/anthropic/model.rs:37` and
-`crates/providers/plakous-providers/src/anthropic/oauth_model.rs:92`.
-OpenAI and xAI defaults are in
-`crates/providers/plakous-providers/src/openai/model.rs:72`,
-`crates/providers/plakous-providers/src/xai/model.rs:416` and
-`crates/providers/plakous-providers/src/xai/platform_model.rs:47`.
+Other routes use the dispatch default
+(`crates/providers/plakous-providers/src/dispatch/mod.rs:65`); the OpenAI API
+and SuperGrok configurations override it in
+`crates/providers/plakous-providers/src/routes/openai_api/types.rs:30` and
+`crates/providers/plakous-providers/src/routes/supergrok_oauth/resolver.rs:66`.
 The driver supplies its model-operation start bound, not a paid-compaction
 body cutoff.
-Transport idle refreshes on every received frame, including comments. Responses
-also times semantic silence only after visible text, refusal or local-tool
-output
-(`crates/providers/plakous-providers/src/families/responses/attempt_host.rs:568`);
-non-visible output item suspends that clock until visible output resumes. Typed
-non-keepalive events refresh it; unknowns and comments do not. Body timeouts
+Transport idle refreshes on every received frame, including comments. Body timeouts
 join the generation and use cost-only retry rules; cancellation stops the stream
 and cannot repeat paid compaction.
 
@@ -6257,20 +6263,20 @@ limits and any lower gateway limit still apply. `WireTooLarge` maps to
 ContextLimit, not transport configuration. REST limits remain separate.
 
 Provider code owns stream limits:
-`crates/providers/plakous-providers/src/families/responses/stream/limits.rs`,
-`crates/providers/plakous-providers/src/families/chat_completions/stream.rs`,
+`crates/providers/plakous-providers/src/codec/responses/limits.rs`,
+`crates/providers/plakous-providers/src/codec/chat/stream.rs`,
 and
-`crates/providers/plakous-providers/src/families/messages/stream_support.rs`.
+`crates/providers/plakous-providers/src/codec/messages/stream.rs`.
 Responses counts decoded events including the typed terminal separately from
 frame and total bytes; Chat and Messages count all wire bytes, including
-comments. A valid token output can still hit a client bound. No kernel reports
+comments. A valid token output can still hit a client bound. No codec reports
 per-attempt wire bytes or event counts; the error names the exceeded bound.
 Section 9.1 owns Code Mode engine limits.
 
 ### 13.3 Secrets and data at rest
 
 Plakous-owned credentials, grants, bearer tokens, and unintended ambient
-secrets never enter canonical messages, tool arguments, family artifacts,
+secrets never enter canonical messages, tool arguments, replay envelopes,
 events, checkpoints, or persisted manifests. Secrets are never embedded as
 reconstruction data; the manifest binds non-secret credential and route
 authority references whose owner must revalidate them before renewed access.
@@ -6315,7 +6321,7 @@ and no latency or throughput optimization may weaken a normative boundary.
 Prove state transitions, codecs, deterministic compilation, capability
 denial, acknowledgement, single result, effect reconciliation, bounds and
 redaction by unit and model tests. Prove ordering, projection, artifacts,
-attempt fencing, dialect deltas and bad-input refusal per wire family.
+attempt fencing, dialect deltas and bad-input refusal per wire codec.
 Use deterministic offline integrations with scripted clocks, transports,
 stores and executors to inject faults and cancellation at dispatch/commit,
 and cover result/event races, retry and acknowledgement loss, restart,
@@ -6324,8 +6330,8 @@ store suite on memory and SQLite plus durability, fencing, canonical-byte
 and crash/reopen checks.
 
 Positive consumer crates, runnable `plakous::faux` examples and
-workspace/feature checks prove consumers need no component crate. Live end-to-end scenarios in
-`tests/live` are opt-in after offline proof, never a substitute for it.
+workspace/feature checks prove consumers need no component crate. Live
+end-to-end scenarios are opt-in after offline proof, never a substitute for it.
 Consumers own live procedure and scheduling, not library admission or
 single-agent contracts. Chapter 05 owns gate placement and evidence.
 
@@ -6340,9 +6346,9 @@ outside a release-verified certificate. At most one in-process dispatch per
 canonical attempt and exact ambiguity reconciliation do not guarantee
 exactly-once external effects.
 
-One canonical driver serves protocol families without erasing wire
-differences. Extend an existing family with dialect data and closed hooks
-unless the grammar or ordering cannot fit. Keep new dynamic boundaries
+One canonical driver serves every wire codec without erasing wire
+differences. Extend an existing codec with a route row, compat flags and
+closed hooks unless the grammar or ordering cannot fit. Keep new dynamic boundaries
 coarse and authority-poor; profiles compile bounded data into closed
 strategies, not executable loop callbacks. Add tools through the registry
 and executor and backends through semantic store operations and conformance.

@@ -619,12 +619,19 @@ from display labels. Operator actions and remedies name that exact account.
 OpenRouter endpoint-list drift is neutral only with equal selected admission
 facts; still revalidate fresh evidence, URL/account and generation.
 
-Replay is exact account/model/configuration/behavior. Messages stable
-semantic identity is not freshness authority; Responses opaque items
-retain producing account across artifact reset, fork and import.
-Accountless/unknown codec is unusable. Per-response/artifact caps do not
-cap accumulated history or authorize dropping replay; validate the entire
-prefix. Only the current exact artifact authorizes continuation.
+A route's `RouteSpec::pins` is the one pin table for its credential: every
+URL the credential may reach, matched exactly on origin, method, path and
+query rule. Dispatch, side requests, catalog reads and the gateway's
+injection all read it; anything off-pin is refused before a byte is sent.
+
+Replay is exact account/model/configuration/behavior, scoped by its replay
+envelope. Messages stable semantic identity is not freshness authority;
+Responses opaque items retain producing account across reset, fork and
+import. Accountless/unknown codec is unusable. Per-response caps do not cap
+accumulated history or authorize dropping replay; validate the entire prefix.
+Only a stored continuation cursor naming the exact protocol, route, account,
+model and canonical prefix authorizes server-side continuation; any other
+cursor falls back to lowering the whole history.
 
 Same-account renewal cannot regress observation/generation or switch origin
 or semantic route. Preserve prepared body/plan; accept fresh authority
@@ -758,7 +765,7 @@ session/credential overwrite. Verify canonical bytes and exact supported
 binding; carry clears obsolete execution grants. Unsupported runtime
 schema does not authorize migration. Serialize record writers without
 granting projections authority. Advisory provenance never restores
-provider-native authority; only exact artifacts do.
+provider-native authority; only exact replay envelopes do.
 
 SQLite SHM is temporary coordination, not persistent session authority. Ordinary
 unsupported-runtime inspection preserves database and WAL bytes while allowing

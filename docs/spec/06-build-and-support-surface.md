@@ -135,7 +135,7 @@ implementation is not a public auth feature. JWT supports only the
 explicit provider selections. Manifest edges own the remaining closure
 inventory, including default-web.
 
-Provider selectors enable only their wire families; native auth is a separate
+Provider selectors enable only their wire codecs; native auth is a separate
 selection. The facade's `openai-compat` capability is off by default and has a
 standalone compile witness. The host binds it only when locally configured.
 

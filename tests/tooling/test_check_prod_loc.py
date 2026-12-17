@@ -88,8 +88,6 @@ class ResponsibilityReportTests(unittest.TestCase):
             LOC.TEST_ONLY_EXTERNAL_SOURCES,
             {
                 ("plakous", "src/test_model.rs"),
-                ("plakous-providers", "src/native_auth_fixture.rs"),
-                ("plakous-providers", "src/native_auth_fixture/custody.rs"),
                 ("plakous-providers", "src/test_http.rs"),
             },
         )
@@ -99,9 +97,6 @@ class ResponsibilityReportTests(unittest.TestCase):
         self.assertRegex(declaration, r"#\[cfg\(test\)\]\s*mod test_model;")
         providers = self.package("plakous-providers")
         provider_root = (ROOT / providers.relative("src/lib.rs")).read_text(encoding="utf-8")
-        self.assertRegex(
-            provider_root, r"(?s)#\[cfg\(all\(\s*test,.*?\)\)\]\s*mod native_auth_fixture;"
-        )
         self.assertRegex(provider_root, r"(?s)#\[cfg\(all\(\s*test,.*?\)\)\]\s*mod test_http;")
         for name, relative in LOC.TEST_ONLY_EXTERNAL_SOURCES:
             self.assertTrue((ROOT / self.package(name).relative(relative)).is_file(), relative)
@@ -114,14 +109,13 @@ class ResponsibilityReportTests(unittest.TestCase):
             ("plakous-agent", "src/manifest.rs"): "checkpoint/rehydration",
             ("plakous-agent", "src/session.rs"): "session/facade",
             ("plakous", "src/sessions/store/sqlite.rs"): "store",
-            ("plakous-providers", "src/families/responses/stream/kernel.rs"): "family kernels",
-            ("plakous-providers", "src/openai/model.rs"): "provider glue",
-            ("plakous-providers", "src/openai/native_auth.rs"): "auth",
-            ("plakous-providers", "src/anthropic/native_auth.rs"): "auth",
-            ("plakous-providers", "src/xai/native_auth.rs"): "auth",
-            ("plakous-providers", "src/openai/native_auth/manager.rs"): "auth",
-            ("plakous-providers", "src/anthropic/native_auth/manager.rs"): "auth",
-            ("plakous-providers", "src/xai/native_auth/manager.rs"): "auth",
+            ("plakous-agent", "src/rehydration.rs"): "checkpoint/rehydration",
+            ("plakous-providers", "src/codec/responses/stream.rs"): "codecs",
+            ("plakous-providers", "src/routes/codex_oauth/login.rs"): "provider glue",
+            ("plakous-providers", "src/seam.rs"): "provider glue",
+            ("plakous-providers", "src/oauth/pkce.rs"): "auth",
+            ("plakous-providers", "src/auth/custody/gateway.rs"): "auth",
+            ("plakous-providers", "src/transport/native.rs"): "runtime",
             ("plakd-core", "src/hosted/cloud/mod.rs"): "product",
             ("plakd-wire-types", "src/lib.rs"): "product",
         }

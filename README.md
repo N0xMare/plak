@@ -6,7 +6,7 @@ Pi's minimal-harness approach: a six-tool coding core (`read`, `edit`,
 `write`, `bash`, `process_wait`, `process_stop`), in-process JavaScript
 (`djs`) and Python (`micro-monty`) Code Mode, deferred capabilities found
 through `tool_search`, Stage-1 observation masking before any paid
-compaction, and separate exact-auth kernels for each provider protocol.
+compaction, and one wire codec per provider protocol behind exact-route auth.
 
 **Plak** is the durable coding-agent system built on Plakous. One actor host
 (`Home`, `Tree` and `Line` Durable Objects) runs on Cloudflare or locally
@@ -55,8 +55,9 @@ credentials and a shell:
 
 - One owner drives each agent's loop, and every admitted root turn ends in
   exactly one terminal result.
-- Each provider protocol (Responses, Messages, Chat Completions) keeps its
-  own kernel, and auth is bound to the exact route with no fallback.
+- Each provider protocol (Responses, Messages, Chat Completions) has one
+  codec, every route is one registry row over it, and auth is bound to the
+  exact route with no fallback.
 - Uncertain effects are never repeated: a model round that may have been
   sent, or a runner command that may have run, settles as unknown instead of
   being retried.
