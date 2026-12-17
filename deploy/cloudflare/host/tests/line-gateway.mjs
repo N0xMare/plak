@@ -17,7 +17,7 @@ const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], histories: [], toolResults: [],
     notices: [], routes: [], models: [], dispatchedAt: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [], codexTools: [], messagesToolResults: [],
-    searches: [], catalogReads: [] };
+    searches: [], catalogReads: [], attaches: 0, attached: [], relayed: [], assistants: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
 // Gateway calls left before the fixture plays an outage; null while it is up.
@@ -61,6 +61,9 @@ const subscriptions = {
 };
 const reservations = new Map();
 const streams = new Set();
+// Relayed inference transmissions by id, so an attach after a reset
+// replays what the gateway sent.
+const transmissions = new Map();
 let nextId = 0;
 
 function frame(kind, payload) {
@@ -353,7 +356,13 @@ function userText(request) {
     return typeof content === "string" ? content : content?.map(part => part.text).join("");
 }
 
-function response(status, media, parts, stall) {
+// The End a gateway writes when the upstream body stalls past its timeout.
+const bodyTimeout = { outcome: "upstream_failed", phase: "response_body", transmission: "may_have_transmitted",
+    kind: "deadline_exceeded", timeout: true };
+
+// A reply's frames from byte `cursor` of its body. A stall carries no End
+// frame and holds the stream open; otherwise `end` closes it.
+function response(status, media, parts, stall, cursor = 0, end = { outcome: "complete" }) {
     const frames = [frame(1, json({ status, headers: [
         ["content-type", btoa(media)], ["x-request-id", btoa("req-fixture")], ["request-id", btoa("req-fixture")],
     ] }))];
@@ -361,10 +370,11 @@ function response(status, media, parts, stall) {
     let offset = 0;
     for (const part of parts) {
         const bytes = encoder.encode(part);
-        frames.push(dataFrame(seq++, offset, bytes));
+        if (offset >= cursor) frames.push(dataFrame(seq, offset, bytes));
+        seq++;
         offset += bytes.length;
     }
-    if (!stall) frames.push(frame(4, json({ outcome: "complete" })));
+    if (!stall) frames.push(frame(4, json(end)));
     let release;
     const stream = new ReadableStream({
         async pull(controller) {
@@ -381,7 +391,9 @@ function response(status, media, parts, stall) {
         },
         cancel() { streams.delete(stream); release?.(); },
     });
-    return new Response(stream, { headers: { "content-type": "application/vnd.plak.relay-frames" } });
+    return new Response(stream, { headers: {
+        "content-type": "application/vnd.plak.relay-frames", "plak-gateway-cursor": String(cursor),
+    } });
 }
 
 // The Threads API v2 answers for one relayed `amp` request. Only the
@@ -522,6 +534,16 @@ export default {
             counts.cancelled++;
             return Response.json("claimed");
         }
+        if (url.pathname === "/v3/attach") {
+            const attach = await request.json();
+            const sent = transmissions.get(attach.transmission?.id);
+            if (attach.transmission?.instance !== instance || !sent) return invalid("attach identity");
+            counts.attaches = (counts.attaches ?? 0) + 1;
+            counts.attached.push(attach.transmission.id);
+            // The journal holds what the producer wrote, ended as it ended.
+            const { status, media, journal } = sent;
+            return response(status, media, journal.parts, false, attach.cursor ?? 0, journal.end);
+        }
         if (url.pathname !== "/v3/relay") return invalid("path " + url.pathname);
         const bytes = await request.arrayBuffer();
         const size = new DataView(bytes).getUint32(0);
@@ -576,6 +598,13 @@ export default {
             return invalid("relay reservation");
         }
         if (envelope.url !== inference.get(envelope.account)) return invalid("inference url");
+        counts.relayed.push({ id, prompt: userText(JSON.parse(body)) });
+        // A stalled upstream body times out at the gateway, which ends the
+        // journal with that failure; `journal` overrides what it recorded.
+        const recorded = (status, media, parts, stall, journal = { parts, end: stall ? bodyTimeout : undefined }) => {
+            transmissions.set(id, { status, media, journal });
+            return response(status, media, parts, stall);
+        };
         const selected = JSON.parse(body);
         if (envelope.account !== "openrouter") {
             const text = userText(selected);
@@ -631,15 +660,15 @@ export default {
                 for (const { output } of input.slice(first)) {
                     counts.toolResults.push(typeof output === "string" ? output : JSON.stringify(output));
                 }
-                return response(200, "text/event-stream", responsesEvents(selected.model, "tool done"), false);
+                return recorded(200, "text/event-stream", responsesEvents(selected.model, "tool done"), false);
             }
             if (responses && text.startsWith("custom:")) {
                 const [, name, raw] = /^custom:(\S+) (.*)$/su.exec(text) ?? [];
-                return response(200, "text/event-stream", responsesCustomEvents(selected.model, name, raw), false);
+                return recorded(200, "text/event-stream", responsesCustomEvents(selected.model, name, raw), false);
             }
             if (responses && text.startsWith("call:")) {
                 const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];
-                return response(200, "text/event-stream", responsesToolEvents(selected.model, [[name, JSON.parse(args)]]),
+                return recorded(200, "text/event-stream", responsesToolEvents(selected.model, [[name, JSON.parse(args)]]),
                     false);
             }
             const messages = ["anthropic", "claude"].includes(envelope.account);
@@ -649,27 +678,27 @@ export default {
                 for (const part of last.filter(part => part.type === "tool_result")) {
                     counts.messagesToolResults.push(JSON.stringify(part.content));
                 }
-                return response(200, "text/event-stream", messagesEvents(selected.model, "tool done"), false);
+                return recorded(200, "text/event-stream", messagesEvents(selected.model, "tool done"), false);
             }
             if (messages && text.startsWith("call:")) {
                 const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];
-                return response(200, "text/event-stream", messagesToolEvents(selected.model, name, JSON.parse(args)), false);
+                return recorded(200, "text/event-stream", messagesToolEvents(selected.model, name, JSON.parse(args)), false);
             }
             if (responses && text.startsWith("calls:")) {
-                return response(200, "text/event-stream",
+                return recorded(200, "text/event-stream",
                     responsesToolEvents(selected.model, JSON.parse(text.slice("calls:".length))), false);
             }
             if (envelope.account === "openai-compat") {
-                return response(200, "text/event-stream", chunks("echo " + text, selected.model), false);
+                return recorded(200, "text/event-stream", chunks("echo " + text, selected.model), false);
             }
             if (envelope.account === "codex" && body.includes(codexFiltered)) {
                 const guided = body.includes(codexGuidance);
                 counts.filtered.push(guided);
-                if (!guided) return response(200, "text/event-stream", filteredEvents(selected.model), false);
+                if (!guided) return recorded(200, "text/event-stream", filteredEvents(selected.model), false);
             }
             return ["anthropic", "claude"].includes(envelope.account)
-                ? response(200, "text/event-stream", messagesEvents(selected.model, "echo " + text), false)
-                : response(200, "text/event-stream", responsesEvents(selected.model, "echo " + text), false);
+                ? recorded(200, "text/event-stream", messagesEvents(selected.model, "echo " + text), false)
+                : recorded(200, "text/event-stream", responsesEvents(selected.model, "echo " + text), false);
         }
         const users = selected.messages.filter(message => message.role === "user");
         const prompt = users.at(-1)?.content;
@@ -690,6 +719,10 @@ export default {
         counts.prompts.push(text);
         counts.dispatchedAt.push({ at: Date.now(), prompt: text, label: request.headers.get("plak-gateway-label") });
         counts.tools.push({ account: envelope.account, prompt: text, names: toolNames(selected) });
+        // Each request's assistant texts, earliest first.
+        counts.assistants.push({ prompt: text, texts: selected.messages.filter(message => message.role === "assistant")
+            .map(message => typeof message.content === "string" ? message.content
+                : message.content?.map(part => part.text ?? "").join("") ?? "") });
         // Each request's process notices, wherever the history carries them.
         counts.notices.push(selected.messages.map(message => typeof message.content === "string" ? message.content
             : message.content?.map(part => part.text ?? "").join("") ?? "")
@@ -709,20 +742,26 @@ export default {
             if (results.length < steps.length) {
                 const [, name, args] = /^(\S+) (.*)$/su.exec(steps[results.length]) ?? [];
                 const cell = /cell ID (\S+)/u.exec(result)?.[1] ?? "";
-                return response(200, "text/event-stream",
+                return recorded(200, "text/event-stream",
                     toolChunks(name, JSON.parse(args.replaceAll("$cell", cell)), selected.model), false);
             }
-            return response(200, "text/event-stream", chunks("tool done", selected.model), false);
+            return recorded(200, "text/event-stream", chunks("tool done", selected.model), false);
         }
         if (steps.length > 0) {
             const [, name, args] = /^(\S+) (.*)$/su.exec(steps[0]) ?? [];
             reservations.delete(id);
-            return response(200, "text/event-stream", toolChunks(name, JSON.parse(args), selected.model), false);
+            return recorded(200, "text/event-stream", toolChunks(name, JSON.parse(args), selected.model), false);
+        }
+        // The relay stalls after the first chunk, but the gateway's journal
+        // holds the whole completed response for an attach to recover.
+        if (text.startsWith("stall then finish")) {
+            const whole = chunks("echo " + text, selected.model);
+            return recorded(200, "text/event-stream", whole.slice(0, 1), true, { parts: whole, end: undefined });
         }
         if (text.startsWith("stall")) {
-            return response(200, "text/event-stream", chunks("streaming...").slice(0, 1), true);
+            return recorded(200, "text/event-stream", chunks("streaming...").slice(0, 1), true);
         }
         reservations.delete(id);
-        return response(200, "text/event-stream", chunks("echo " + text, selected.model), false);
+        return recorded(200, "text/event-stream", chunks("echo " + text, selected.model), false);
     },
 };

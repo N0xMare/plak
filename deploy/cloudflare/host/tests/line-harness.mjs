@@ -536,12 +536,31 @@ export const line = {
             fact.operation_advanced?.state === "outcome_unknown");
         check(unknown && JSON.stringify(d.outcome).includes("model_request"),
             "recovery recorded the unknown paid outcome", d);
+        // Recovery reads the gateway's journal of the cut transmission only.
+        const afterCut = await counts();
+        const cut = afterCut.relayed.filter(sent => sent.prompt === "stall forever").map(sent => sent.id);
+        check(cut.length === 1 && afterCut.attaches === 1 && afterCut.attached[0] === cut[0],
+            "recovery attached to the cut transmission only", afterCut);
+
+        // Reset while streaming a response the gateway completed: recovery
+        // reads the whole journal, and the recovered answer is the turn's.
+        await stub().testCut("streaming");
+        check(applied(await tree.send(key, "r", expect, submit(id, "cmd-r", "stall then finish"))) === "accepted", "r");
+        const r = await terminal("cmd-r");
+        check(JSON.stringify(r.outcome).includes("completed"), "recovered turn completed", r);
+        const afterRecovery = await counts();
+        check(afterRecovery.dispatches === 5, "no redispatch for the recovered turn", afterRecovery);
+        const recovered = afterRecovery.relayed.filter(sent => sent.prompt === "stall then finish").map(sent => sent.id);
+        check(recovered.length === 1 && afterRecovery.attaches === afterCut.attaches + 1
+            && afterRecovery.attached.at(-1) === recovered[0], "one attach to the recovered transmission", afterRecovery);
 
         // Reset after the runtime terminal, before the line settles it.
         await stub().testCut("before_settle");
         check(applied(await tree.send(key, "e", expect, submit(id, "cmd-e", "fifth prompt"))) === "accepted", "e");
         await terminal("cmd-e");
-        check((await counts()).dispatches === 5, "one dispatch for e");
+        check((await counts()).dispatches === 6, "one dispatch for e");
+        const history = (await counts()).assistants.find(sent => sent.prompt === "fifth prompt");
+        check(history?.texts.includes("echo stall then finish"), "the recovered answer is in the history", history);
 
         // Interrupt the exact running turn.
         check(applied(await tree.send(key, "f", expect, submit(id, "cmd-f", "stall until interrupted"))) === "accepted", "f");
@@ -553,7 +572,7 @@ export const line = {
         check(applied(await tree.send(key, "i", {}, { op: "interrupt", turn: f.turn_id })) === "accepted", "interrupt");
         const cancelled = await terminal("cmd-f");
         check(JSON.stringify(cancelled.outcome).includes("cancel"), "interrupted turn", cancelled);
-        check((await counts()).dispatches === 6, "one dispatch for f");
+        check((await counts()).dispatches === 7, "one dispatch for f");
 
         // Close releases the session; later submits are rejected.
         check(applied(await tree.send(key, "close", {}, { op: "close" })) === "accepted", "close");
@@ -592,9 +611,9 @@ export const line = {
             (await tree.facts()).some(body => body.kind === "seed_refused" && body.line === badId));
 
         const final = await counts();
-        check(final.dispatches === 7 && final.invalid === 0, "dispatch per round", final);
+        check(final.dispatches === 8 && final.invalid === 0, "dispatch per round", final);
         const all = factsOf(await tree.facts()).filter(fact => fact.turn_terminal);
-        check(all.length === 7, "one terminal per admitted turn", all.length);
+        check(all.length === 8, "one terminal per admitted turn", all.length);
         console.log("line object passed: " + JSON.stringify({ dispatches: final.dispatches,
             reservations: final.reservations, cancelled: final.cancelled, terminals: all.length }));
     },
