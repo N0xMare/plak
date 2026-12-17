@@ -8,6 +8,7 @@
 
 pub mod actor;
 pub mod cell_heap;
+pub mod codemode;
 pub mod composition;
 pub mod construct;
 pub mod history;
@@ -16,6 +17,7 @@ pub mod link;
 pub mod policy;
 pub mod runner;
 pub mod sources;
+pub mod tools;
 pub mod topology;
 
 use plakous::sessions::feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome};
@@ -1615,6 +1617,65 @@ pub fn clear_configure_retry<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Res
         .sql()
         .run("DELETE FROM line_configure_retry", &[])?;
     Ok(())
+}
+
+/// Consecutive failed outbox deliveries, beside the line store: the
+/// redelivery backoff outlives an activation released on its alarm.
+const DELIVERY_RETRY: &str = "CREATE TABLE IF NOT EXISTS line_delivery_retry(\
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL) STRICT";
+
+/// One activation's view of the line's stored delivery failure count, which
+/// a host's [`actor::LineHost::delivery_failed`] and
+/// [`actor::LineHost::delivery_settled`] keep.
+#[derive(Debug, Default)]
+pub struct DeliveryRetry {
+    /// No delivery failure is stored, as far as this activation knows.
+    settled: std::cell::Cell<bool>,
+}
+
+impl DeliveryRetry {
+    /// Counts one failed delivery in `database` and returns the consecutive
+    /// failures so far, 1 when the count cannot be read.
+    pub fn failed(&self, database: &impl super::sql::Database) -> u32 {
+        self.settled.set(false);
+        database
+            .transaction(|tx| {
+                tx.run(DELIVERY_RETRY, &[])?;
+                tx.run(
+                    "INSERT INTO line_delivery_retry VALUES(1,1) \
+                     ON CONFLICT(singleton) DO UPDATE SET failures=failures+1",
+                    &[],
+                )?;
+                tx.optional(
+                    "SELECT CAST(failures AS TEXT) FROM line_delivery_retry",
+                    &[],
+                    |row| Ok(row.text(0)?.parse::<u32>().ok()),
+                )
+            })
+            .ok()
+            .flatten()
+            .flatten()
+            .unwrap_or(1)
+    }
+
+    /// Clears the stored count once a delivery settled, once per activation
+    /// until the next failure.
+    pub fn settled(&self, database: &impl super::sql::Database) {
+        if self.settled.replace(true) {
+            return;
+        }
+        let _ = database.transaction(|tx| {
+            let stored = tx.optional(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name='line_delivery_retry'",
+                &[],
+                |_| Ok(()),
+            )?;
+            if stored.is_some() {
+                tx.run("DELETE FROM line_delivery_retry", &[])?;
+            }
+            Ok::<_, super::sql::Error>(())
+        });
+    }
 }
 
 /// Clears the consecutive-failure count after a start or reopen succeeds.

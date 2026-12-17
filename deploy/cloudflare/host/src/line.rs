@@ -16,16 +16,19 @@ use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure, Setu
 use plakd_core::hosted::cloud::line::actor::{
     HostError, LineActor, LineCut, LineHost, LocalFuture,
 };
+use plakd_core::hosted::cloud::line::cell_heap::{self, CellHeap};
+use plakd_core::hosted::cloud::line::codemode::{self, CellJournal, NestedTool};
 use plakd_core::hosted::cloud::line::history::{self, HistoryPort, HistoryRequest};
 use plakd_core::hosted::cloud::line::jobs::{self, Watched};
 use plakd_core::hosted::cloud::line::link::RunnerTools;
 use plakd_core::hosted::cloud::line::policy::{self, LineProjectionAdmission};
+use plakd_core::hosted::cloud::line::tools::{ListingHome, Transport, Unresolved};
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::line::{
-    self, ExportReply, LineBinding, LineExport, LineHistory, composition, construct,
+    self, DeliveryRetry, ExportReply, LineBinding, LineExport, LineHistory, composition, construct,
 };
 use plakd_core::hosted::cloud::runner::RunnerRoute;
-use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError, Sql as _};
+use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
 use plakd_core::hosted::line_settings::{Followed, OpenAiCompatRoute, api_row_mode};
@@ -79,12 +82,9 @@ use plakous::xai::{
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::codemode::CellJournal;
-use crate::codemode::NestedTool;
 use crate::database::DoDatabase;
-use crate::gateway::{GatewayBindingTransport, PublicFetchTransport};
+use crate::gateway::{GatewayBindingTransport, McpFetchTransport, PublicFetchTransport};
 use crate::runner::RunnerConfig;
-use crate::tools::{LineTools, ListingHome, Unresolved};
 use plakd_core::hosted::cloud::home::{McpListingEntry, McpListingReport};
 use plakous::runtime::{WasmRuntime, WasmUtcClock};
 use plakous::tools::{DeferredCatalog, DeferredTool, deferred_for_role, partition_by_exposure};
@@ -184,14 +184,8 @@ struct Host {
     runners: RunnerConfig,
     /// The deployment's MCP servers and Code Mode, by template.
     tools: LineTools,
-    /// No delivery failure is stored, as far as this activation knows.
-    deliveries_settled: std::cell::Cell<bool>,
+    deliveries: DeliveryRetry,
 }
-
-/// Consecutive failed outbox deliveries, beside the line store: the
-/// redelivery backoff outlives an activation released on its alarm.
-const DELIVERY_RETRY: &str = "CREATE TABLE IF NOT EXISTS line_delivery_retry(\
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL) STRICT";
 
 /// What decoding one tool-result image may cost in the isolate: 60 MiB of
 /// decoded pixels, which takes a 5120 x 2880 RGBA screenshot, and the
@@ -513,42 +507,11 @@ impl LineHost for Host {
     }
 
     fn delivery_failed(&self) -> u32 {
-        self.deliveries_settled.set(false);
-        self.database
-            .transaction(|tx| {
-                tx.run(DELIVERY_RETRY, &[])?;
-                tx.run(
-                    "INSERT INTO line_delivery_retry VALUES(1,1) \
-                     ON CONFLICT(singleton) DO UPDATE SET failures=failures+1",
-                    &[],
-                )?;
-                tx.optional(
-                    "SELECT CAST(failures AS TEXT) FROM line_delivery_retry",
-                    &[],
-                    |row| Ok(row.text(0)?.parse::<u32>().ok()),
-                )
-            })
-            .ok()
-            .flatten()
-            .flatten()
-            .unwrap_or(1)
+        self.deliveries.failed(&self.database)
     }
 
     fn delivery_settled(&self) {
-        if self.deliveries_settled.replace(true) {
-            return;
-        }
-        let _ = self.database.transaction(|tx| {
-            let stored = tx.optional(
-                "SELECT name FROM sqlite_schema WHERE type='table' AND name='line_delivery_retry'",
-                &[],
-                |_| Ok(()),
-            )?;
-            if stored.is_some() {
-                tx.run("DELETE FROM line_delivery_retry", &[])?;
-            }
-            Ok::<_, SqlError>(())
-        });
+        self.deliveries.settled(&self.database);
     }
 
     fn cut(&self, cut: LineCut) -> LocalFuture<'_, ()> {
@@ -748,12 +711,15 @@ async fn configure(
     // no retry can fix refuses the line; a secret the deployment has yet to
     // configure may appear later.
     let settings_tools = line_tools
-        .for_settings(settings.line_tools.as_ref())
+        .tools
+        .for_settings(settings.line_tools.as_ref(), &|name| {
+            line_tools.secret(name)
+        })
         .map_err(|reason| match reason {
             Unresolved::Invalid(reason) => refused(reason),
             Unresolved::MissingSecret(reason) => transient(reason),
         })?;
-    let line_tools = settings_tools.as_ref().unwrap_or(line_tools);
+    let line_tools = settings_tools.as_ref().unwrap_or(&line_tools.tools);
     let utc: Arc<dyn Clock> = Arc::new(WasmUtcClock);
     let template = binding.template.as_deref();
     let external_agents = !binding.spawned_child && line_tools.external_agents(template);
@@ -846,10 +812,7 @@ async fn configure(
     for registration in
         topology::topology_registrations(&binding.tools, topology).map_err(refused)?
     {
-        nested.push(crate::codemode::topology_tool(
-            registration.definition(),
-            topology,
-        ));
+        nested.push(codemode::topology_tool(registration.definition(), topology));
         replay_safe.insert(registration.name().as_str().to_owned());
         line_registry.register(registration).map_err(refused)?;
     }
@@ -892,7 +855,7 @@ async fn configure(
         {
             replay_safe.insert(registration.name().as_str().to_owned());
             coding.insert(registration.name().as_str().to_owned());
-            nested.push(crate::codemode::runner_tool(&registration).map_err(refused)?);
+            nested.push(codemode::runner_tool(&registration).map_err(refused)?);
         }
     }
     let ports = register_optional_tools(
@@ -910,7 +873,7 @@ async fn configure(
         Arc::new(plakous::tools::AlwaysAllowPolicy)
     };
     // Each nested call a cell makes shows as its own row in the tree.
-    let cell_rows = crate::codemode::cell_rows(topology, &utc);
+    let cell_rows = codemode::cell_rows(topology, &utc);
     // A server Home keeps a listing for builds its tools at once; any other
     // is listed live, all at once. A server that cannot be listed is left
     // out degraded; a definition no request can fix refuses the line.
@@ -930,6 +893,11 @@ async fn configure(
             existing_line,
             pinned_mcp.as_ref(),
             &gateway,
+            &|binding| -> Transport {
+                Arc::new(McpFetchTransport {
+                    binding: binding.to_owned(),
+                })
+            },
             &listings,
             &move |work| {
                 wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
@@ -975,7 +943,7 @@ async fn configure(
         } else if ptc.is_some() && amp_names.contains(&name) {
             // A PTC line's cells call the external agent tools by their own
             // names, `spawn` and `send` included.
-            agents.push(crate::codemode::external_agent_tool(&registration).map_err(refused)?);
+            agents.push(codemode::external_agent_tool(&registration).map_err(refused)?);
         }
         line_registry.register(registration).map_err(refused)?;
     }
@@ -1013,9 +981,11 @@ async fn configure(
             .filter(|tool| !coding.contains(tool.name()))
             .chain(agents)
             .collect();
-        let cells = crate::codemode::CodeModeLine::new(
+        let cells = codemode::CodeModeLine::new(
             ptc,
-            CellJournal::new(sql.clone()).map_err(transient)?,
+            Arc::new(CellJournal::new(
+                DoDatabase::new(sql.clone()).map_err(transient)?,
+            )),
             &utc,
             &tool_policy,
             &cell_rows,
@@ -2253,7 +2223,7 @@ impl LineObject {
             }
             Err(error) => return Err(js_error(error)),
         };
-        crate::codemode::sweep(&database).map_err(js_error)?;
+        codemode::sweep(&database).map_err(js_error)?;
         let runtime = WasmRuntime::new();
         let sessions = SessionBackend::open_wasm_sql(runtime.clone(), sql.clone())
             .and_then(AgentSessions::new)
@@ -2272,7 +2242,7 @@ impl LineObject {
             actor: std::cell::OnceCell::new(),
             runners: RunnerConfig::parse(&runners.home, &runners.key, &runners.runners),
             tools,
-            deliveries_settled: std::cell::Cell::new(false),
+            deliveries: DeliveryRetry::default(),
         };
         let actor = Rc::new(LineActor::new(host, object, sessions));
         let _ = actor.host().actor.set(Rc::downgrade(&actor));
@@ -2638,6 +2608,70 @@ pub fn line_for_operation(operation: &str) -> Result<String, JsError> {
     let operation = SessionOperationId::new(operation).map_err(js_error)?;
     let genesis = AgentSessions::genesis_locator_for(&operation).map_err(js_error)?;
     Ok(genesis.branch_id().to_string())
+}
+
+/// One activation's line tools (`plakd_core`'s), read once from the
+/// deployment's `LINE_TOOLS`, and the deployment environment a settings
+/// document's secrets resolve from.
+#[wasm_bindgen]
+pub struct LineTools {
+    tools: line::tools::LineTools,
+    env: JsValue,
+}
+
+#[wasm_bindgen]
+impl LineTools {
+    /// Reads `document`, resolving each server's bearer secret from `env`.
+    /// An empty document enables nothing.
+    #[wasm_bindgen(constructor)]
+    pub fn new(document: &str, env: &JsValue) -> Result<LineTools, JsError> {
+        let invalid = |reason: String| JsError::new(&format!("LINE_TOOLS: {reason}"));
+        let document = if document.trim().is_empty() {
+            plakd_wire_types::hosted_settings::HostedLineTools::default()
+        } else {
+            serde_json::from_str(document).map_err(|error| invalid(error.to_string()))?
+        };
+        let heap = deployment_heap(env).map_err(|reason| JsError::new(&reason))?;
+        let secret = |name: &str| secret(env, name);
+        let tools = line::tools::LineTools::resolve(document, &secret, heap)
+            .map_err(|reason| invalid(reason.to_string()))?;
+        Ok(Self {
+            tools,
+            env: env.clone(),
+        })
+    }
+}
+
+impl LineTools {
+    /// The deployment secret `name`.
+    fn secret(&self, name: &str) -> Option<String> {
+        secret(&self.env, name)
+    }
+}
+
+/// The text binding `name` of the deployment environment `env`.
+fn secret(env: &JsValue, name: &str) -> Option<String> {
+    js_sys::Reflect::get(env, &JsValue::from_str(name))
+        .ok()
+        .and_then(|value| value.as_string())
+}
+
+/// The deployment's own `CODE_MODE_HEAP_MIB`, never a settings document's:
+/// unset or `null` (as workerd binds an unset `fromEnvironment` variable) is
+/// the defaults; any other binding that is not text is refused.
+fn deployment_heap(env: &JsValue) -> Result<CellHeap, String> {
+    let value = js_sys::Reflect::get(env, &JsValue::from_str(cell_heap::VARIABLE))
+        .unwrap_or(JsValue::UNDEFINED);
+    if value.is_undefined() || value.is_null() {
+        return Ok(CellHeap::default());
+    }
+    let document = value.as_string().ok_or_else(|| {
+        format!(
+            "{} must be a text variable holding JSON",
+            cell_heap::VARIABLE
+        )
+    })?;
+    CellHeap::parse(&document)
 }
 
 /// The home's runner configuration, from deployment variables and secrets.

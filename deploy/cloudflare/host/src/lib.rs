@@ -2,8 +2,6 @@
 //! runner carrier and relay leg also build natively, for their tests.
 
 #[cfg(target_arch = "wasm32")]
-mod codemode;
-#[cfg(target_arch = "wasm32")]
 mod database;
 #[cfg(all(target_arch = "wasm32", feature = "runner-fixture"))]
 mod fixture;
@@ -17,8 +15,6 @@ mod line;
 #[cfg(target_arch = "wasm32")]
 mod pairing;
 pub mod runner;
-#[cfg(target_arch = "wasm32")]
-mod tools;
 #[cfg(target_arch = "wasm32")]
 mod tree;
 

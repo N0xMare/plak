@@ -8,13 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use js_sys::Function;
-use plakd_core::hosted::cloud::line::cell_heap::CellHeap;
-use plakd_core::hosted::cloud::line::policy::CELL_TOOL_ID_PREFIX;
-use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
-use plakd_core::hosted::cloud::sql::{Bind, Database as _, Error, Sql as _};
-use plakd_core::hosted::cloud::tree::{NestedCallFact, NestedCallStep};
-pub(crate) use plakous::codemode::NestedTool;
+pub use plakous::codemode::NestedTool;
 use plakous::codemode::{
     CellSession, CellSessionOptions, CellStore, CellStoreError, CellValue, CodeModeCells,
     CodeModeTools, NestedCall, NestedCallEvent, NestedCallFuture, NestedCallObserver,
@@ -28,7 +22,11 @@ use plakous::tools::{
 };
 use serde_json::Value;
 
-use crate::database::DoDatabase;
+use super::cell_heap::CellHeap;
+use super::policy::CELL_TOOL_ID_PREFIX;
+use super::topology::{self, TopologyPort};
+use crate::hosted::cloud::sql::{Bind, Database, Error, Sql as _};
+use crate::hosted::cloud::tree::{NestedCallFact, NestedCallStep};
 
 /// Snapshot bytes per SQLite row, below the object's row bound.
 const PART_BYTES: usize = 1024 * 1024;
@@ -37,16 +35,16 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS line_code_cells(call TEXT NOT NU
     part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(call, part)) STRICT";
 
 /// The cell session's records in the object's SQLite, by session key.
-#[derive(Clone)]
-pub(crate) struct CellJournal(Arc<DoDatabase>);
+pub struct CellJournal<D>(D);
 
-impl CellJournal {
-    pub(crate) fn new(sql: Function) -> Result<Self, Box<dyn std::error::Error>> {
-        Ok(Self(Arc::new(DoDatabase::new(sql)?)))
+impl<D> CellJournal<D> {
+    /// The journal over `database`, the line object's own.
+    pub const fn new(database: D) -> Self {
+        Self(database)
     }
 }
 
-impl CellStore for CellJournal {
+impl<D: Database + Send + Sync> CellStore for CellJournal<D> {
     fn save(&self, call: &str, bytes: &[u8]) -> Result<(), CellStoreError> {
         Ok(self.0.transaction(|tx| {
             tx.run(TABLE, &[])?;
@@ -96,7 +94,7 @@ impl CellStore for CellJournal {
 /// row an earlier per-call journal left. The session's rows outlive the
 /// activation: a later `wait` restores a cell from them, and the session
 /// forgets a cell it no longer has a use for.
-pub(crate) fn sweep(database: &DoDatabase) -> Result<(), Error> {
+pub fn sweep(database: &impl Database) -> Result<(), Error> {
     database.transaction(|tx| {
         let stored = tx.optional(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name='line_code_cells'",
@@ -164,10 +162,7 @@ impl NestedCallObserver for CellRows {
 }
 
 /// The observer that shows the line's cells' nested calls as rows.
-pub(crate) fn cell_rows(
-    port: &TopologyPort,
-    clock: &Arc<dyn Clock>,
-) -> Arc<dyn NestedCallObserver> {
+pub fn cell_rows(port: &TopologyPort, clock: &Arc<dyn Clock>) -> Arc<dyn NestedCallObserver> {
     Arc::new(CellRows {
         port: port.clone(),
         clock: Arc::clone(clock),
@@ -215,7 +210,7 @@ impl NestedCall for TopologyNested {
 /// The topology tool `definition`, called through `port`. It is replay-safe:
 /// the line records each topology reply under its call identity, so a call
 /// sent again after a reset is answered with the recorded reply.
-pub(crate) fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) -> NestedTool {
+pub fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) -> NestedTool {
     NestedTool::from_definition(
         definition,
         Arc::new(TopologyNested {
@@ -231,7 +226,7 @@ pub(crate) fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) ->
 /// executor. It is replay-safe: the line journals each runner effect under
 /// the call id, attempt and verb it was sent with, and answers a call sent
 /// again under them with the recorded answer; reads have no effect.
-pub(crate) fn runner_tool(registration: &ToolRegistration) -> Result<NestedTool, ToolRuntimeError> {
+pub fn runner_tool(registration: &ToolRegistration) -> Result<NestedTool, ToolRuntimeError> {
     Ok(NestedTool::from_registration(registration)?.replay_safe())
 }
 
@@ -244,7 +239,7 @@ pub(crate) fn runner_tool(registration: &ToolRegistration) -> Result<NestedTool,
 /// is unknown. `external_agent_spawn` and `external_agent_send` are
 /// therefore never sent twice. The read-only four are replay-safe: sent
 /// again after a reset, they read again and change nothing.
-pub(crate) fn external_agent_tool(
+pub fn external_agent_tool(
     registration: &ToolRegistration,
 ) -> Result<NestedTool, ToolRuntimeError> {
     let tool = NestedTool::from_json_registration(registration)?;
@@ -260,10 +255,10 @@ pub(crate) fn external_agent_tool(
 /// A Code Mode line's cells: the model sees only their `exec` and `wait`
 /// tools, and a cell calls the line's other tools under the names the
 /// line's prompt lists.
-pub(crate) struct CodeModeLine {
+pub struct CodeModeLine {
     tools: CodeModeTools,
     cells: CodeModeCells,
-    journal: CellJournal,
+    journal: Arc<dyn CellStore>,
     clock: Arc<dyn Clock>,
     policy: Arc<dyn ToolPolicy>,
     observer: Arc<dyn NestedCallObserver>,
@@ -294,9 +289,9 @@ impl CodeModeLine {
         clippy::too_many_arguments,
         reason = "each input is one distinct fact of the line's cells"
     )]
-    pub(crate) fn new(
+    pub fn new(
         tools: CodeModeTools,
-        journal: CellJournal,
+        journal: Arc<dyn CellStore>,
         clock: &Arc<dyn Clock>,
         policy: &Arc<dyn ToolPolicy>,
         observer: &Arc<dyn NestedCallObserver>,
@@ -328,7 +323,7 @@ impl CodeModeLine {
     ///
     /// # Errors
     /// Returns the catalog's identity error.
-    pub(crate) fn with_deferred(
+    pub fn with_deferred(
         mut self,
         tools: Vec<NestedTool>,
         catalog: &DeferredCatalog,
@@ -342,7 +337,7 @@ impl CodeModeLine {
 
     /// The line's `exec` and `wait` registrations, whose binding identity
     /// names the registry its cells nest.
-    pub(crate) fn registrations(
+    pub fn registrations(
         &self,
         nested: &FrozenToolRegistry,
     ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
@@ -361,10 +356,7 @@ impl CodeModeLine {
     /// Binds the cells over the compiled `surface` of the tools they nest,
     /// one nested tool per exposed name in its order, and returns the pack
     /// that presents the line's cell tools with that catalog.
-    pub(crate) fn bind(
-        &self,
-        surface: &CompiledSurface,
-    ) -> Result<Arc<dyn ToolPack>, ToolRuntimeError> {
+    pub fn bind(&self, surface: &CompiledSurface) -> Result<Arc<dyn ToolPack>, ToolRuntimeError> {
         let projection = surface.projection();
         let mut direct =
             std::mem::take(&mut *self.direct.lock().unwrap_or_else(PoisonError::into_inner));
@@ -392,7 +384,7 @@ impl CodeModeLine {
             .collect::<Result<Vec<_>, ToolRuntimeError>>()?;
         let catalog = tools.iter().map(NestedTool::catalog).collect::<Vec<_>>();
         let mut session = CellSession::new(
-            Arc::new(self.journal.clone()) as Arc<dyn CellStore>,
+            Arc::clone(&self.journal),
             Arc::clone(&self.clock),
             tools,
             Arc::clone(&self.policy),

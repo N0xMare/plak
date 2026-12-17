@@ -1,5 +1,5 @@
-//! Line tools: Streamable HTTP MCP servers called over Fetch and the
-//! external agent tools, each enabled per settings template. The settings
+//! Line tools: Streamable HTTP MCP servers and the external agent tools,
+//! each enabled per settings template. The settings
 //! document's `line_tools` table configures them; a home whose settings have none falls back to the deployment's
 //! `LINE_TOOLS` document of the same shape:
 //!
@@ -11,7 +11,9 @@
 //! ```
 //!
 //! `binding` names a service binding; without one the object fetches the URL.
-//! `bearer_secret` names a deployment secret; `tools` is an allowlist.
+//! `bearer_secret` names a deployment secret; `tools` is an allowlist. The
+//! host resolves both: [`McpFetch`] opens a binding and [`Secrets`] reads a
+//! secret.
 //! Neither may name one of the platform's own bindings, secrets or variables.
 //! Secret values stay in the deployment, never in settings.
 //!
@@ -29,9 +31,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{LocalBoxFuture, join_all};
-use plakd_core::hosted::cloud::home::{McpListingEntry, McpListingReport};
-use plakd_core::hosted::line_settings::{DEPLOYMENT_NAMES, admit_exposure, admit_gateway};
-use plakd_core::hosted::sessions::digest_parts;
 use plakd_wire_types::hosted_settings::{
     HostedLineTools, HostedMcpServer, HostedTemplateTools, HostedToolExposure,
 };
@@ -45,13 +44,13 @@ use plakous::runtime::HttpTransport;
 use plakous::tools::deferred::ToolExposure;
 use plakous::tools::{DeferredTool, McpServerName, ToolPack as _};
 use serde_json::Value;
-use wasm_bindgen::prelude::*;
 
-use plakd_core::hosted::cloud::line::cell_heap::{self, CellHeap};
-use plakd_core::hosted::cloud::line::composition;
-
-use crate::codemode::NestedTool;
-use crate::gateway::McpFetchTransport;
+use super::cell_heap::CellHeap;
+use super::codemode::NestedTool;
+use super::composition;
+use crate::hosted::cloud::home::{McpListingEntry, McpListingReport};
+use crate::hosted::line_settings::{DEPLOYMENT_NAMES, admit_exposure, admit_gateway};
+use crate::hosted::sessions::digest_parts;
 
 /// Bound on connecting to a server and its `initialize`.
 const STARTUP: Duration = Duration::from_secs(15);
@@ -62,7 +61,7 @@ const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
 /// Why a line tools document did not resolve.
 #[derive(Debug)]
-pub(crate) enum Unresolved {
+pub enum Unresolved {
     /// A definition no retry can change.
     Invalid(String),
     /// A deployment secret not configured yet, which the operator may set.
@@ -92,7 +91,15 @@ struct Server {
 }
 
 /// How one server's requests leave the line.
-type Transport = Arc<dyn HttpTransport + Send + Sync>;
+pub type Transport = Arc<dyn HttpTransport + Send + Sync>;
+
+/// The host's transport to a server that the gateway does not relay: over
+/// the deployment's service binding of the name given, or the host's own
+/// fetch when the name is empty.
+pub type McpFetch<'a> = dyn Fn(&str) -> Transport + 'a;
+
+/// The host's deployment secret of the name given, if it holds one.
+pub type Secrets<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 impl Server {
     /// A client that connects at its first call.
@@ -127,12 +134,14 @@ impl Server {
     }
 
     /// The server's transport: the gateway's relay of its `mcp-<id>`
-    /// account, pinned to its URL, or Fetch over its binding.
-    fn transport(&self, gateway: &GatewayCustody) -> Result<Transport, String> {
+    /// account, pinned to its URL, or the host's over its binding.
+    fn transport(
+        &self,
+        gateway: &GatewayCustody,
+        fetch: &McpFetch<'_>,
+    ) -> Result<Transport, String> {
         if !self.gateway {
-            return Ok(Arc::new(McpFetchTransport {
-                binding: self.binding.clone(),
-            }));
+            return Ok(fetch(&self.binding));
         }
         let url = self.endpoint.url();
         let path = url
@@ -158,7 +167,7 @@ impl Server {
 }
 
 /// Home's record of its lines' MCP listings.
-pub(crate) trait ListingHome {
+pub trait ListingHome {
     /// The listing and health Home keeps under `key`; `None` on a miss or
     /// a failed read.
     fn read<'a>(&'a self, key: &'a str) -> LocalBoxFuture<'a, Option<McpListingEntry>>;
@@ -169,22 +178,21 @@ pub(crate) trait ListingHome {
 }
 
 /// Runs work after the configure returns, best effort.
-pub(crate) type Background<'a> = dyn Fn(LocalBoxFuture<'static, ()>) + 'a;
+pub type Background<'a> = dyn Fn(LocalBoxFuture<'static, ()>) + 'a;
 
 /// One enabled MCP tool: a deferred candidate and the nested tool a cell
 /// calls it by when it is presented eagerly.
-pub(crate) struct McpCandidate {
-    pub(crate) tool: DeferredTool,
-    pub(crate) nested: NestedTool,
+pub struct McpCandidate {
+    /// The tool under its server's deferred namespace.
+    pub tool: DeferredTool,
+    /// The tool a cell calls by its own name.
+    pub nested: NestedTool,
 }
 
-/// One activation's line tools: the deployment's `LINE_TOOLS`, read once,
-/// and the deployment environment a settings document's secrets resolve
-/// from. A `LINE_TOOLS` document that names a missing server or secret
-/// refuses the activation.
-#[wasm_bindgen]
+/// One activation's line tools: the deployment's `LINE_TOOLS`, read once.
+/// A `LINE_TOOLS` document that names a missing server or secret refuses
+/// the activation.
 pub struct LineTools {
-    env: JsValue,
     root_external_agents: bool,
     external_agent_default_mode: Option<String>,
     templates: BTreeMap<String, HostedTemplateTools>,
@@ -192,71 +200,41 @@ pub struct LineTools {
     heap: CellHeap,
 }
 
-/// The deployment's own `CODE_MODE_HEAP_MIB`, never a settings document's:
-/// unset or `null` (as workerd binds an unset `fromEnvironment` variable) is
-/// the defaults; any other binding that is not text is refused.
-fn deployment_heap(env: &JsValue) -> Result<CellHeap, String> {
-    let value = js_sys::Reflect::get(env, &JsValue::from_str(cell_heap::VARIABLE))
-        .unwrap_or(JsValue::UNDEFINED);
-    if value.is_undefined() || value.is_null() {
-        return Ok(CellHeap::default());
-    }
-    let document = value.as_string().ok_or_else(|| {
-        format!(
-            "{} must be a text variable holding JSON",
-            cell_heap::VARIABLE
-        )
-    })?;
-    CellHeap::parse(&document)
-}
-
-#[wasm_bindgen]
-impl LineTools {
-    /// Reads `document`, resolving each server's bearer secret from `env`.
-    /// An empty document enables nothing.
-    #[wasm_bindgen(constructor)]
-    pub fn new(document: &str, env: &JsValue) -> Result<LineTools, JsError> {
-        let invalid = |reason: String| JsError::new(&format!("LINE_TOOLS: {reason}"));
-        let document = if document.trim().is_empty() {
-            HostedLineTools::default()
-        } else {
-            serde_json::from_str(document).map_err(|error| invalid(error.to_string()))?
-        };
-        let heap = deployment_heap(env).map_err(|reason| JsError::new(&reason))?;
-        Self::resolve(document, env.clone(), heap).map_err(|reason| invalid(reason.to_string()))
-    }
-}
-
 impl LineTools {
     /// The tools a line configured under `settings_tools` runs with: those,
-    /// resolved against this activation's environment, or this activation's
+    /// resolved against the deployment's `secrets`, or this activation's
     /// `LINE_TOOLS` when the settings carry none.
     ///
     /// # Errors
     /// Names a server or secret the settings tools cannot resolve.
-    pub(crate) fn for_settings(
+    pub fn for_settings(
         &self,
         settings_tools: Option<&HostedLineTools>,
+        secrets: &Secrets<'_>,
     ) -> Result<Option<Self>, Unresolved> {
         settings_tools
             .map(|document| {
-                Self::resolve(document.clone(), self.env.clone(), self.heap).map_err(|reason| {
-                    match reason {
-                        Unresolved::Invalid(reason) => {
-                            Unresolved::Invalid(format!("settings line_tools: {reason}"))
-                        }
-                        Unresolved::MissingSecret(reason) => {
-                            Unresolved::MissingSecret(format!("settings line_tools: {reason}"))
-                        }
+                Self::resolve(document.clone(), secrets, self.heap).map_err(|reason| match reason {
+                    Unresolved::Invalid(reason) => {
+                        Unresolved::Invalid(format!("settings line_tools: {reason}"))
+                    }
+                    Unresolved::MissingSecret(reason) => {
+                        Unresolved::MissingSecret(format!("settings line_tools: {reason}"))
                     }
                 })
             })
             .transpose()
     }
 
-    fn resolve(
+    /// The deployment's `document`, each server's bearer read from
+    /// `secrets`, with the deployment's cell `heap`. An empty document
+    /// enables nothing.
+    ///
+    /// # Errors
+    /// Names a definition no retry can change, or a secret not configured.
+    pub fn resolve(
         document: HostedLineTools,
-        env: JsValue,
+        secrets: &Secrets<'_>,
         heap: CellHeap,
     ) -> Result<Self, Unresolved> {
         let invalid = |reason: &dyn std::fmt::Display| Unresolved::Invalid(reason.to_string());
@@ -278,9 +256,7 @@ impl LineTools {
                     .map_err(|e| invalid(&e))?;
             }
             if let Some(secret) = &server.bearer_secret {
-                let token = js_sys::Reflect::get(&env, &JsValue::from_str(secret))
-                    .ok()
-                    .and_then(|value| value.as_string())
+                let token = secrets(secret)
                     .filter(|token| !token.is_empty())
                     .ok_or_else(|| {
                         Unresolved::MissingSecret(format!("secret {secret} is not configured"))
@@ -318,7 +294,6 @@ impl LineTools {
             .map(|mode| mode.trim().to_owned())
             .filter(|mode| !mode.is_empty());
         Ok(Self {
-            env,
             root_external_agents: document.root_external_agents,
             external_agent_default_mode,
             templates: document.templates,
@@ -328,14 +303,14 @@ impl LineTools {
     }
 
     /// The deployment's heap bounds of Code Mode cells.
-    pub(crate) const fn cell_heap(&self) -> CellHeap {
+    pub const fn cell_heap(&self) -> CellHeap {
         self.heap
     }
 
     /// Whether `template` offers the external agent tools, which spend the
     /// gateway's Amp account; off unless `root_external_agents` or the
     /// template opts in.
-    pub(crate) fn external_agents(&self, template: Option<&str>) -> bool {
+    pub fn external_agents(&self, template: Option<&str>) -> bool {
         let override_flag = template
             .and_then(|template| self.templates.get(template))
             .and_then(|tools| tools.external_agents);
@@ -343,14 +318,14 @@ impl LineTools {
     }
 
     /// Optional default `agent_mode` for `external_agent_spawn`.
-    pub(crate) fn external_agent_default_mode(&self) -> Option<&str> {
+    pub fn external_agent_default_mode(&self) -> Option<&str> {
         self.external_agent_default_mode.as_deref()
     }
 
     /// How `template`'s lines present each deferred namespace: each enabled
     /// server's own exposure, then the template's, over the default
     /// deferred.
-    pub(crate) fn exposure(&self, template: Option<&str>) -> BTreeMap<String, ToolExposure> {
+    pub fn exposure(&self, template: Option<&str>) -> BTreeMap<String, ToolExposure> {
         let Some(enabled) = template.and_then(|template| self.templates.get(template)) else {
             return BTreeMap::new();
         };
@@ -394,12 +369,13 @@ impl LineTools {
     /// Refuses a server definition no request can fix, a transient transport
     /// or listing failure on an existing line, or a listing whose tools do
     /// not freeze.
-    pub(crate) async fn mcp_tools(
+    pub async fn mcp_tools(
         &self,
         template: Option<&str>,
         existing_line: bool,
         pinned: Option<&BTreeMap<String, Value>>,
         gateway: &GatewayCustody,
+        fetch: &McpFetch<'_>,
         home: &Rc<dyn ListingHome>,
         background: &Background<'_>,
     ) -> Result<(Vec<McpCandidate>, BTreeMap<String, Value>), Box<dyn std::error::Error>> {
@@ -411,7 +387,7 @@ impl LineTools {
                     .get(name)
                     .ok_or_else(|| format!("mcp server {name} is not configured"))?;
                 let transport = server
-                    .transport(gateway)
+                    .transport(gateway, fetch)
                     .map_err(Box::<dyn std::error::Error>::from)?;
                 let tools: Vec<McpTool> = serde_json::from_value(listing_value.clone())?;
                 let client = Arc::new(server.lazy(&transport));
@@ -432,7 +408,7 @@ impl LineTools {
             .collect::<Result<Vec<_>, _>>()?;
         let mut active = Vec::with_capacity(servers.len());
         for server in servers {
-            match server.transport(gateway) {
+            match server.transport(gateway, fetch) {
                 Ok(transport) => active.push((server, transport)),
                 Err(error) if existing_line => return Err(error.into()),
                 Err(error) => {
