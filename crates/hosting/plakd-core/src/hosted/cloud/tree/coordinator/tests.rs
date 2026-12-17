@@ -4463,3 +4463,63 @@ fn an_operator_interrupt_keeps_unread_child_mail_from_waking_the_root() {
         "the interrupted root woke for unread mail"
     );
 }
+
+#[test]
+fn stop_all_refuses_spawns_until_the_next_user_prompt_is_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    send(&tree, "home", 2, root_submission("first", "go"), 20);
+    drain(&tree, dir, 20);
+    send(
+        &tree,
+        &root,
+        1,
+        facts(ID, 1, vec![accepted("first", turn(50))]),
+        21,
+    );
+    let spawned = |settlement: &Settlement| matches!(settlement, Settlement::Applied(body) if body["result"].get("agent_id").is_some());
+    let first = tool(&tree, 2, "spawn-1", spawn());
+    assert!(spawned(&first), "{first:?}");
+    assert_eq!(
+        send(
+            &tree,
+            "home",
+            3,
+            TreeRequest::StopAll {
+                caller: ID.to_owned()
+            },
+            30
+        )
+        .settlement,
+        Settlement::Applied(json!("accepted"))
+    );
+    // The root's turn still runs, and may not delegate again in it.
+    let refused = tool(&tree, 3, "spawn-2", spawn());
+    assert!(
+        matches!(&refused, Settlement::Applied(body) if body["code"] == "grant_denied"),
+        "{refused:?}"
+    );
+    send(
+        &tree,
+        &root,
+        4,
+        facts(ID, 2, vec![ended("first", turn(50), completed())]),
+        40,
+    );
+    // The next user prompt restores delegation.
+    send(&tree, "home", 4, root_submission("second", "again"), 41);
+    drain(&tree, dir, 41);
+    send(
+        &tree,
+        &root,
+        5,
+        facts(ID, 3, vec![accepted("second", turn(51))]),
+        42,
+    );
+    let again = tool(&tree, 6, "spawn-3", spawn());
+    assert!(spawned(&again), "{again:?}");
+}

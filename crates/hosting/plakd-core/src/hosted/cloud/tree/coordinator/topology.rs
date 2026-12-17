@@ -270,6 +270,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         // Reverse preorder visits children before their parents (postorder).
         ids.reverse();
         self.apply_control_ids(tx, tree, &ids, operation, true, now)?;
+        tree.hosted_stop_delegation();
         encode(ControlReply::Accepted)
     }
 

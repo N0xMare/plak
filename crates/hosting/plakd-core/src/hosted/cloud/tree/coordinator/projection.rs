@@ -3,7 +3,9 @@ use plakous::sessions::{
     feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome},
 };
 
-use crate::hosted::sessions::projector::{self, ProductIntents, SessionViews, ViewWrites};
+use crate::hosted::sessions::projector::{
+    self, ProductIntents, SessionViews, SubmissionKind, ViewWrites,
+};
 use crate::orchestration::tree::CommandFact;
 use crate::orchestration::tree::hosted::line_create_id;
 
@@ -184,6 +186,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             turn_id.map(|turn| turn.to_string()),
                             header.seq.get(),
                         );
+                        if node == tree.root_agent_id
+                            && rows::submission(tx, &id, command_id.as_str())?.is_some_and(
+                                |submission| submission.kind != SubmissionKind::HostWake,
+                            )
+                        {
+                            tree.hosted_restore_delegation();
+                        }
                         if let Some(turn) = turn_id {
                             self.interrupt_withdrawn_start(
                                 tx,

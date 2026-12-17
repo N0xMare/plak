@@ -90,6 +90,34 @@ impl ProductAgentTree {
         }
     }
 
+    /// Stop-all stops delegation for the root's current turn: spawns, sends
+    /// and waits refuse `grant_denied` until the next user prompt.
+    pub(crate) fn hosted_stop_delegation(&mut self) {
+        if matches!(
+            self.state,
+            TreeAdmissionState::Live
+                | TreeAdmissionState::Interrupted
+                | TreeAdmissionState::RestoredPaused
+        ) {
+            self.state = TreeAdmissionState::TreeTerminal;
+            self.bump();
+        }
+    }
+
+    /// An accepted user prompt restores delegation once no descendant is
+    /// pending or running; a recovery hold does not keep it stopped.
+    pub(crate) fn hosted_restore_delegation(&mut self) {
+        if self.state == TreeAdmissionState::TreeTerminal
+            && self.nodes.values().all(|node| {
+                node.agent_id == self.root_agent_id
+                    || (!node.active_turn && node.status.settles_a_wait())
+            })
+        {
+            self.state = TreeAdmissionState::Live;
+            self.bump();
+        }
+    }
+
     pub(crate) fn install_hosted_genesis(
         &mut self,
         epoch: OrchestrationSnapshot,
