@@ -67,10 +67,10 @@ fn tier_and_schema_are_optional_and_tier_clips_to_the_ceiling() {
 #[test]
 fn spawn_validates_machine_and_workspace_path_shapes() {
     let mut request = SpawnAgentRequest::test_review();
-    request.machine = Some("tars1".into());
+    request.machine = Some("worker-1".into());
     request.workspace_path = Some("/srv/repo".into());
     assert_eq!(request.validate(), Ok(()));
-    assert_eq!(request.named_machine(), Some("tars1"));
+    assert_eq!(request.named_machine(), Some("worker-1"));
     request.machine = Some("local".into());
     assert_eq!(request.named_machine(), None);
     request.machine = Some("Bad Name".into());

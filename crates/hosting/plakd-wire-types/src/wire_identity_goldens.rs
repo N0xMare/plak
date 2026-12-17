@@ -26,7 +26,7 @@ use crate::topology::{
 const TOPOLOGY_PAYLOAD_PINS: &[(&str, &str)] = &[
     (
         "spawn_agent/full",
-        r#"{"template":"review","description":"reviewer","prompt":"review the diff","output_schema":"{}","tier":"read_only","workspace":"fork","machine":"tars1","workspace_path":"/work/repo","request_key":"k1"}"#,
+        r#"{"template":"review","description":"reviewer","prompt":"review the diff","output_schema":"{}","tier":"read_only","workspace":"fork","machine":"worker-1","workspace_path":"/work/repo","request_key":"k1"}"#,
     ),
     (
         "spawn_agent/minimal",
@@ -158,7 +158,7 @@ fn wire_identity_topology_payloads_are_pinned() {
                 output_schema: Some("{}".into()),
                 tier: Some(Tier::ReadOnly),
                 workspace: SpawnWorkspace::Fork,
-                machine: Some("tars1".into()),
+                machine: Some("worker-1".into()),
                 workspace_path: Some("/work/repo".into()),
                 request_key: Some("k1".into()),
             }),

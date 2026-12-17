@@ -33,7 +33,7 @@ install that release with its own tagged `install.sh` too.
 | `405` | The method is not allowed on that path; the `Allow` header lists the ones that are. |
 | `428` | A settings `PUT` without a strong `If-Match: "<revision>"`. |
 | `412` | The `If-Match` revision is stale. `GET` the settings again and retry with its `ETag`. |
-| `400` | The settings document does not parse or validate, or a browser push changed `principals`. Only the owner's `PUT /admin/settings` changes `principals`. |
+| `400` | The settings document does not parse or validate, or a browser push changed `principals` or `line_tools`. Only the owner's `PUT /admin/settings` changes them. |
 | `501` | Runner pairing is not configured: the local host never offers it, and a Cloudflare deployment needs `RUNNER_LINK`, `HOME_ID` and `RUNNER_EDGE_KEY`. |
 
 A settings document that does not validate names nothing in the `400`.
@@ -146,7 +146,7 @@ line again. The reason names the cause:
 | `the gateway does not hold this home's openai_compat endpoint` | `gateway.toml` has no `[openai_compat]` table, or its `base_url` differs from the settings document's. Make them the same and restart the gateway. |
 | `model is not a reviewed OpenAI Platform model` (or Anthropic API, xAI API), `model is not an enrolled Claude subscription model`, `model is not an enrolled Grok subscription model` | Use a model from [the hosted routes](providers-and-accounts.md#hosted-routes). |
 | `this route requires a template effort the model publishes` | Set `effort` to one the model publishes. |
-| `<feature> is unsupported on this hosted route` | The template asks for a composition other than `direct`, an optional tool its route does not serve (see [`tools`](configuration.md#templates)), a `web_search` option the route has no parameter for, or `requires_native_mint` on a child. |
+| `<feature> is unsupported on this hosted route` | The template asks for an optional tool its route does not serve (see [`tools`](configuration.md#templates)), a `web_search` option the route has no parameter for, or `requires_native_mint` on a child. |
 | `unknown template` | The frozen profile names a template the settings revision lacks. |
 | `the session cannot be reopened: its <input> changed since it was recorded`, or `... was created by an incompatible build` | The session froze its model and provider configuration when it was created, and they no longer match, for example because the provider changed the model's context window. Recover tries again and refuses again until they match. Fork the session to continue its history in a new one, or start a new session. |
 
@@ -205,3 +205,8 @@ Home storage revision 5 and Line storage revision 8 are forward-only: once an
 object runs on a Worker that writes them, an older Worker answers
 `retry_later` and refuses to open it. Roll forward. Keep a settings export (`GET /admin/settings`) before
 deploying a schema change.
+
+Session stores are at runtime epoch 42, the last declared format cut. A store
+written at epoch 41 or older is refused in place and never migrated: export
+its settled sessions (`plak export`) with a build that still reads it, then
+`plak import` them on the upgraded host.

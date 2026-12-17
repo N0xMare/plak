@@ -6,7 +6,7 @@
 //! [hosts.local]
 //! url = "http://127.0.0.1:8788"
 //! bearer_file = "/home/me/.local/state/plak-local/browser-token"
-//! machine = "tars1"
+//! machine = "worker-1"
 //! workspace = "/home/me/dev/plak"
 //! profile = "main"
 //! ```

@@ -194,7 +194,7 @@ codex mcp add plak -- plak mcp
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `plak_run` | `prompt`, `machine`, `workspace`, `profile` or `template` and `model`, `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome`, `text` and `usage` |
+| `plak_run` | `prompt`, `machine`, `workspace`, `profile` or `template` and `model`, `accounts` (`["KIND=ACCOUNT"]` or `{"KIND": "ACCOUNT"}`), `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome`, `text` and `usage` |
 | `plak_send` | `session`, `prompt`, `mode` (`prompt`, `queue`, `steer`), `wait_seconds` | The same; a refusal is an error and nothing was sent |
 | `plak_wait` | `session`, `timeout_seconds` | `running`, or `idle` with the last turn's `outcome`, `text` and `usage` |
 | `plak_read` | `session`, `since`, `agent`, `detail` (`summary`, `full`) | Up to 20 KB of transcript lines, and `next` to page on from |

@@ -16,7 +16,7 @@ const SKILL: &str = include_str!("../skills/plak/SKILL.md");
 #[derive(Subcommand)]
 pub enum MachinesCommand {
     /// List directories on a machine to find a workspace.
-    #[command(after_help = "Example: plak machines dirs tars1 /home/me/dev")]
+    #[command(after_help = "Example: plak machines dirs worker-1 /home/me/dev")]
     Dirs {
         machine: String,
         /// An absolute path inside one of its roots; none lists every root.
@@ -52,6 +52,40 @@ fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
 
+/// Why a directory listing came back without entries: the host answers a
+/// listing the runner refused, cannot give or did not answer with an empty
+/// `entries` and one of these fields.
+fn listing_failure(machine: &str, listing: &Value) -> Option<Failure> {
+    if let Some(reason) = listing.get("refused").filter(|reason| !reason.is_null()) {
+        let reason = reason
+            .as_str()
+            .map_or_else(|| reason.to_string(), str::to_owned);
+        return Some(
+            Failure::new(
+                Exit::Refused,
+                format!("list directories: {machine} refused the path: {reason}"),
+            )
+            .hint(format!("plak machines dirs {machine}")),
+        );
+    }
+    if listing["unsupported"] == true {
+        return Some(Failure::new(
+            Exit::Refused,
+            format!("list directories: {machine} cannot list directories"),
+        ));
+    }
+    if listing["unavailable"] == true {
+        return Some(
+            Failure::new(
+                Exit::Connect,
+                format!("list directories: {machine} did not answer"),
+            )
+            .hint("plak machines"),
+        );
+    }
+    None
+}
+
 pub async fn machines(
     out: &Out,
     host: Option<&str>,
@@ -65,6 +99,9 @@ pub async fn machines(
             .map_err(|error| {
                 Failure::from_error("list directories", &error).hint("plak machines")
             })?;
+        if let Some(failure) = listing_failure(&machine, &listing) {
+            return Err(failure);
+        }
         for entry in listing["entries"].as_array().into_iter().flatten() {
             if out.json {
                 out.object(entry);
@@ -391,7 +428,42 @@ pub fn skill(out: &Out) -> Exit {
 mod tests {
     use serde_json::json;
 
-    use super::account_line;
+    use super::{account_line, listing_failure};
+    use crate::Exit;
+
+    /// Each empty listing the host can answer fails with its own exit code;
+    /// a real listing, even an empty one, does not.
+    #[test]
+    fn a_listing_without_entries_fails_by_its_reason() -> Result<(), &'static str> {
+        let reply = |field: Option<(&str, serde_json::Value)>| {
+            let mut listing = json!({"runner": "worker-1", "roots": [], "entries": [],
+                "truncated": false});
+            if let Some((key, value)) = field {
+                listing[key] = value;
+            }
+            listing
+        };
+        let refused = listing_failure(
+            "worker-1",
+            &reply(Some(("refused", json!("outside_roots")))),
+        );
+        let refused = refused.ok_or("refused fails")?;
+        assert_eq!(refused.exit, Exit::Refused);
+        assert!(
+            refused.message.contains("outside_roots"),
+            "{}",
+            refused.message
+        );
+        let unsupported = listing_failure("worker-1", &reply(Some(("unsupported", json!(true)))));
+        assert_eq!(unsupported.map(|failure| failure.exit), Some(Exit::Refused));
+        let unavailable = listing_failure("worker-1", &reply(Some(("unavailable", json!(true)))));
+        assert_eq!(unavailable.map(|failure| failure.exit), Some(Exit::Connect));
+        assert!(listing_failure("worker-1", &reply(None)).is_none());
+        let listed = json!({"roots": ["/src"], "entries": [{"path": "/src/app"}],
+            "truncated": false});
+        assert!(listing_failure("worker-1", &listed).is_none());
+        Ok(())
+    }
 
     /// A ready credential whose allowance has nothing left reads exhausted;
     /// one with some left does not.

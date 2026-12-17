@@ -22,7 +22,7 @@ under, so a push affects new sessions only.
 | `GET /admin/settings` | Owner | The document (`null` before the first push) with the revision as a strong `ETag`. |
 | `PUT /admin/settings` | Owner | Requires `If-Match: "<revision>"`. Answers `204` with the new `ETag`. |
 | `GET /api/settings` | Allowlisted browser principal | `{"revision", "document"}` with the `ETag`. |
-| `PUT /api/settings` | Allowlisted browser principal | Requires `If-Match` and a same-origin `Origin`. May change everything except `principals`. |
+| `PUT /api/settings` | Allowlisted browser principal | Requires `If-Match` and a same-origin `Origin`. May change everything except `principals` and `line_tools`, which only the owner's `PUT /admin/settings` changes. |
 
 A missing `If-Match` answers `428`, a stale one `412`, and a document that does
 not parse or validate `400`. The body is at most 1,000,000 bytes. A document
@@ -47,15 +47,15 @@ refused at every level.
 | `templates` | object of templates | Agent templates by name. |
 | `prompts` | `{"variant": "parity" \| "legacy"}` | The reviewed base prompt family variant. |
 | `tools` | tool policy | Optional-tool policy, below. |
-| `principals` | array of strings | Browser principals allowed to use the host: Access emails, `service:<client id>` for a preview service token, or the local principal. Each is 1 to 256 printable ASCII characters, without duplicates. |
+| `principals` | array of strings | Browser principals allowed to use the host: Access emails, `service:<client id>` for an Access service token, or the local principal. Each is 1 to 256 printable ASCII characters, without duplicates. |
 | `subagents` | bool | Whether lines are told they may delegate. |
 | `max_model_rounds` | 1 to 1024 | Model rounds allowed in one turn. |
-| `compaction_enabled` | bool | Validated and stored. Hosted lines do not compact automatically; a client compacts with the wire `compact` intent. |
-| `compaction_trigger_percent` | 1 to 100 or `null` | Validated and stored. |
+| `compaction_enabled` | bool | Whether hosted lines compact automatically. A client can also compact an idle session with the wire `compact` intent. |
+| `compaction_trigger_percent` | 1 to 100 or `null` | Validated and stored. Hosted lines compact at the agent's default threshold. |
 | `openai_compat` | endpoint, optional | The home's OpenAI-compatible Chat endpoint; see [`openai_compat`](#openai_compat). Leave the key out when the home has none. |
 | `api` | `{"full_window": bool}`, optional | `full_window: true` binds `openai`, `anthropic` and `xai-api` templates to the model's full input window instead of its long-context price threshold. `false` when left out. |
 | `orchestration` | object, optional | Tree bounds a new session freezes: `max_depth` 1 to 4 (default 1), `max_children` 1 to 64 (8), `max_nodes` 1 to 65 (32), `workspace_idle_seconds` 1 to 65535 (600) and `workspace_budget_mib` 1 to 65535 (4096). The budget is stored but not yet enforced. |
-| `line_tools` | object, optional | MCP servers, Code Mode and external agents per template, in the shape of [`LINE_TOOLS`](#line_tools), which it replaces for this home. |
+| `line_tools` | object, optional | MCP servers, Code Mode and external agents per template, in the shape of [`LINE_TOOLS`](#line_tools), which it replaces for this home. Owner-only: only `PUT /admin/settings` changes it. |
 
 ### Profiles
 
@@ -89,7 +89,7 @@ range, and refuse the rest when the line is built.
 | `delegation` | `explicit` or `proactive` | How the prompt states when to delegate. |
 | `cost_tier` | 0 to 255 or `null` | Shown on the template card. |
 | `max_turns` | positive integer or `null` | Recorded on the frozen card. `0` is refused. |
-| `compaction_trigger_percent` | 1 to 100 or `null` | Validated and stored. |
+| `compaction_trigger_percent` | 1 to 100 or `null` | Validated and stored, like the document's. |
 | `requires_native_mint` | bool | A child whose template sets it is refused. |
 | `show_model` | bool | Shows the model on the template card. |
 | `display_name`, `summary`, `tags` | optional | Human text for a client to show; see [Human metadata](#human-metadata). |

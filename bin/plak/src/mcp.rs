@@ -77,6 +77,10 @@ fn tools() -> Value {
                 "profile": {"type": "string"},
                 "template": {"type": "string", "description": "Root template instead of a profile"},
                 "model": {"type": "string", "description": "ACCOUNT=MODEL for the template"},
+                "accounts": {"description": "The account for each provider kind, as \
+    [\"KIND=ACCOUNT\"] or {\"KIND\": \"ACCOUNT\"} (plak_catalog lists accounts)",
+                    "anyOf": [{"type": "array", "items": {"type": "string"}},
+                        {"type": "object", "additionalProperties": {"type": "string"}}]},
                 "images": {"type": "array", "items": {"type": "string"},
                     "description": "Absolute paths of PNG, JPEG, GIF or WebP files"},
                 "wait_seconds": wait("Default 50; 0 returns once the turn starts")}),
@@ -278,6 +282,8 @@ fn tool_hint(hint: &str) -> String {
         "plak_stop, or plak_wait"
     } else if word("plak send") {
         "plak_send with mode queue or steer, or plak_wait"
+    } else if word("plak run --account") {
+        "give accounts as KIND=ACCOUNT (see plak_catalog)"
     } else if word("plak run PROMPT") {
         "plak_run"
     } else if word("--machine") {
@@ -351,6 +357,33 @@ impl Arguments<'_> {
         }
     }
 
+    /// `KIND=ACCOUNT` choices, as `plak run --account` takes them, from a
+    /// list of those strings or an object of kind to account.
+    fn accounts(&self, key: &str) -> Result<Vec<String>, Failure> {
+        let bad = || {
+            Failure::usage(format!(
+                "{key} must be a list of KIND=ACCOUNT or an object of kind to account"
+            ))
+        };
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned).ok_or_else(bad))
+                .collect(),
+            Some(Value::Object(choices)) => choices
+                .iter()
+                .map(|(kind, account)| {
+                    account
+                        .as_str()
+                        .map(|account| format!("{kind}={account}"))
+                        .ok_or_else(bad)
+                })
+                .collect(),
+            Some(_) => Err(bad()),
+        }
+    }
+
     fn paths(&self, key: &str) -> Result<Vec<PathBuf>, Failure> {
         let bad = || Failure::usage(format!("{key} must be a list of absolute paths"));
         match self.0.get(key) {
@@ -405,6 +438,7 @@ async fn run(host: Option<&str>, args: &Arguments<'_>, started: Instant) -> Resu
         "profile",
         "template",
         "model",
+        "accounts",
         "images",
         "wait_seconds",
     ])?;
@@ -415,7 +449,7 @@ async fn run(host: Option<&str>, args: &Arguments<'_>, started: Instant) -> Resu
         profile: args.text("profile")?,
         template: args.text("template")?,
         model: args.text("model")?,
-        account: Vec::new(),
+        account: args.accounts("accounts")?,
         title: None,
         request_id: None,
     };
@@ -791,7 +825,9 @@ async fn catalog(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Fail
 
 #[cfg(test)]
 mod tests {
-    use super::{cut, tool_hint};
+    use serde_json::json;
+
+    use super::{Arguments, cut, tool_hint};
 
     #[test]
     fn a_cut_keeps_whole_characters() {
@@ -809,5 +845,31 @@ mod tests {
             "plak_send with mode queue or steer, or plak_wait"
         );
         assert_eq!(tool_hint("plak status"), "plak status");
+        assert_eq!(
+            tool_hint("plak run --account KIND=ACCOUNT; see plak accounts"),
+            "give accounts as KIND=ACCOUNT (see plak_catalog)"
+        );
+    }
+
+    /// Both shapes give the same choices `plak run --account` takes.
+    #[test]
+    fn accounts_take_a_list_or_an_object() {
+        let read = |value: serde_json::Value| {
+            let mut map = serde_json::Map::new();
+            map.insert("accounts".to_owned(), value);
+            Arguments(&map).accounts("accounts")
+        };
+        assert_eq!(
+            read(json!(["claude=work", "openai=personal"])).ok(),
+            Some(vec!["claude=work".to_owned(), "openai=personal".to_owned()])
+        );
+        assert_eq!(
+            read(json!({"claude": "work"})).ok(),
+            Some(vec!["claude=work".to_owned()])
+        );
+        assert_eq!(read(json!(null)).ok(), Some(Vec::new()));
+        assert!(read(json!("claude=work")).is_err());
+        assert!(read(json!([1])).is_err());
+        assert!(read(json!({"claude": 1})).is_err());
     }
 }

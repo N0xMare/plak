@@ -250,7 +250,7 @@ fn upstream_urls_allow_https_and_numeric_literal_http_only() {
     for bad in [
         "http://api.openai.com/v1/responses",
         "http://localhost:8080/v1/chat/completions",
-        "http://tars3.lan:8080/v1/chat/completions",
+        "http://llm.internal:8080/v1/chat/completions",
         "http://127.0.0.1:0/v1/chat/completions",
         "http://127.0.0.1/v1/chat/completions",
         "http://192.168.000.1:8080/v1/chat/completions",

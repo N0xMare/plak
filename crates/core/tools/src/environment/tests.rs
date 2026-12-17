@@ -191,7 +191,7 @@ fn a_descriptor_names_a_runner_exactly_when_it_is_one() -> Result<(), Box<dyn st
     named_fake["runner_id"] = "local".into();
     assert!(serde_json::from_value::<ExecutionBackendDescriptor>(named_fake).is_err());
     let mut uppercase = serde_json::to_value(ExecutionBackendDescriptor::local_runner())?;
-    uppercase["runner_id"] = "Tars".into();
+    uppercase["runner_id"] = "Worker".into();
     assert!(serde_json::from_value::<ExecutionBackendDescriptor>(uppercase).is_err());
     assert_eq!(RunnerId::new("build-box")?.as_str(), "build-box");
     assert!(RunnerId::new("").is_err());

@@ -540,7 +540,7 @@ fn admission_refuses_an_invalid_openai_compat_endpoint() {
             compat.base_url = "http://8.8.8.8:8080/v1".into();
         }),
         ("base_url", |compat| {
-            compat.base_url = "http://tars3.lan:8080/v1".into();
+            compat.base_url = "http://llm.internal:8080/v1".into();
         }),
         ("base_url", |compat| {
             compat.base_url = "http://localhost:8080/v1".into();

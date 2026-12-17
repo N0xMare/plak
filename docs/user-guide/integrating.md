@@ -19,7 +19,19 @@ the agent runtime itself instead, see [Embedding](embedding.md).
 | `/api/gateway/account/<account>` | `GET`, `HEAD`, `POST` | One account's row and allowance; `POST` also refreshes that account's token if due. |
 | `/api/runners/status` | `GET`, `HEAD` | Relay presence and known roots of each paired runner. |
 | `/api/runners/<name>/dirs` | `POST` | Directories inside a paired runner's roots; see [Runners](runners.md#list-directories). |
+| `/api/sessions/<session>/files/list` | `POST` | Lists a directory in the session's workspace. |
+| `/api/sessions/<session>/files/read` | `POST` | Reads a file in the session's workspace. |
+| `/api/sessions/<session>/files/search` | `POST` | Searches the session's workspace. |
+| `/api/sessions/<session>/changes/status` | `POST` | The workspace's version-control status. |
+| `/api/sessions/<session>/changes/diff` | `POST` | The workspace's diff. |
+| `/api/sessions/<session>/processes` | `POST` | The session's running processes. |
 | any other path | `GET`, `HEAD` | The web client build, if the deployment serves one. |
+
+The six `/api/sessions/<session>/...` routes take a JSON body. The host finds
+the session's machine and workspace itself; a body may add `"node"` to read a
+child agent's view instead of the root's. A session reads only the machine it
+was created on: `503` with `runner_unavailable` when that machine is offline
+or was re-paired.
 
 Every route requires an allowlisted principal: a name in the settings
 document's `principals`. The host checks it again on every wire read, and
@@ -36,7 +48,7 @@ Ingress refuses a request unless:
 - the `/api/*` routes carry no query string.
 
 On Cloudflare the principal is the email in the browser Access assertion (or
-`service:<client id>` for the preview's scripted service token). On the local
+`service:<client id>` for a scripted Access service token). On the local
 host it is the `--principal` name, authenticated by the `plak_local` cookie or
 `Authorization: Bearer <browser-token>`. A non-browser client on the local
 host sends the bearer header and `Origin: http://127.0.0.1:<port>` on the

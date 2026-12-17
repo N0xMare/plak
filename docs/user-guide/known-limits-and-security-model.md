@@ -52,12 +52,15 @@ text and billing attestation. Plak is not Claude Code or an official
 Anthropic client. The separate `anthropic` API-key route does not use this
 identity.
 
-## Hosted trees share one workspace
+## Forks stay on their parent's runner
 
-Hosted trees cannot mint isolated copies: a child cannot fork a workspace or
-move to another runner, so every child works in its parent's workspace, at
-`mutate` when its template allows it. Its shell commands can change that
-workspace at any tier.
+A hosted child works in its parent's checkout, in its own fork of it
+(`workspace: "fork"`), or in a directory on another paired runner (`machine`
+with `workspace_path`). A fork cannot move between runners: a fork on another
+machine is refused with `cross_runner_copy_unavailable`. A child that shares
+its parent's checkout can change it at `mutate` when its template allows it,
+and its shell commands can change it at any tier. See
+[Agents and orchestration](agents-and-orchestration.md#workspaces-and-machines).
 
 ## Uncertain outcomes are not repeated
 
@@ -78,3 +81,8 @@ values matter in a long session, write them to a file the later steps read.
 Home storage revision 5 and Line storage revision 8 cannot be read by an
 older Worker. A deploy that
 upgrades it cannot be rolled back; keep a settings export before deploying.
+
+Session stores are at runtime epoch 42, the last declared format cut. A store
+written at epoch 41 or older is refused in place, not migrated: move its
+settled sessions to a current host with `plak export` on a build that still
+reads it and `plak import` on the new one.

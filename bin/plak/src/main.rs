@@ -51,7 +51,7 @@ struct Cli {
 enum Command {
     /// Create a session, prompt it and wait for the answer.
     #[command(
-        after_help = "Example: plak run --machine tars1 --workspace /src/app \"fix the build\""
+        after_help = "Example: plak run --machine worker-1 --workspace /src/app \"fix the build\""
     )]
     Run(turn::RunArgs),
     /// Prompt an existing session and wait for the answer.
@@ -75,7 +75,7 @@ enum Command {
     #[command(after_help = "Example: plak rm 9f2c --wait")]
     Rm(directory::RmArgs),
     /// Create a session and print its ID.
-    #[command(after_help = "Example: plak new --machine tars1 --workspace /src/app")]
+    #[command(after_help = "Example: plak new --machine worker-1 --workspace /src/app")]
     New(turn::NewArgs),
     /// Show a session's state, queue, agents and usage.
     #[command(after_help = "Example: plak show 9f2c --timing")]
@@ -105,7 +105,7 @@ enum Command {
     #[command(after_help = "Example: plak agents 9f2c interrupt a1")]
     Agents(control::AgentsArgs),
     /// List paired machines, or directories on one.
-    #[command(after_help = "Example: plak machines dirs tars1 /home/me/dev")]
+    #[command(after_help = "Example: plak machines dirs worker-1 /home/me/dev")]
     Machines {
         #[command(subcommand)]
         command: Option<catalog::MachinesCommand>,
@@ -239,7 +239,8 @@ impl Failure {
             Error::Auth { .. } => (
                 Exit::Connect,
                 Some(
-                    "check the host's bearer_file, access_file or access_env in plak host ls"
+                    "check the host's bearer_file, access_file or access_env, and admin_file \
+                     for the owner's commands, in ~/.config/plak/config.toml or $PLAK_CONFIG"
                         .to_owned(),
                 ),
                 None,

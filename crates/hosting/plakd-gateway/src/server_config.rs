@@ -366,7 +366,7 @@ mod tests {
         }
         for refused in [
             "[openai_compat]\nbase_url = 'http://8.8.8.8:8080/v1'\n",
-            "[openai_compat]\nbase_url = 'http://tars3.lan:8080/v1'\n",
+            "[openai_compat]\nbase_url = 'http://llm.internal:8080/v1'\n",
             "[openai_compat]\nbase_url = 'http://localhost:8080/v1'\n",
             "[openai_compat]\nbase_url = 'http://[fe80::1]:8080/v1'\n",
             "[openai_compat]\nbase_url = 'http://169.254.169.254/v1'\n",

@@ -1,5 +1,5 @@
 [workspace]
-default-members = ["bin/plak-gateway", "bin/plak-runner", "crates/hosting/plakd-core"]
+default-members = ["bin/plak", "bin/plak-gateway", "bin/plak-runner", "crates/hosting/plakd-core"]
 exclude = [
     ".plak",
     "tests/fixtures/agent-consumer",
@@ -46,8 +46,6 @@ exclude = [
     "/src/**/fixtures/**",
     "/src/**/pinned/**",
     "/src/**/tests/**/*.json",
-    "/src/carry/history/trace-v1-blocks.json",
-    "/src/commands/session/trace/v1.json",
 ]
 
 [workspace.dependencies]

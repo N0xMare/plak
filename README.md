@@ -199,9 +199,12 @@ providers, Code Mode, durability and the other examples.
 - [Behavioral specification](docs/spec/README.md): normative architecture,
   persistence, security and supported surfaces, starting from the
   [overview and crate map](docs/spec/00-overview.md).
+- [Configuration](docs/user-guide/configuration.md) and
+  [Push settings](docs/user-guide/getting-started.md#push-settings): the
+  hosted settings document, with a complete example.
 - [Reference configuration](docs/reference-config/) and
-  [scenario homes](tests/fixtures/config-scenarios/): complete configuration
-  examples.
+  [scenario homes](tests/fixtures/config-scenarios/): library and legacy TOML
+  references, not hosted settings.
 - [Changelog](CHANGELOG.md), [contributing](.github/CONTRIBUTING.md) and
   [security policy](.github/SECURITY.md).
 

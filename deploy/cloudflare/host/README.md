@@ -13,9 +13,9 @@ The Cloudflare gate also runs offline ingress tests with Node and pinned
 workerd. To run only ingress, use `sh deploy/cloudflare/host/tests/ingress.sh`.
 
 The Worker authenticates all served assets and routes. Home serves the web
-client's v14 `/wire` socket and relays the owning Tree's view. Runner proof
-acquisition and import remain unsupported. The `Line` class is described
-below. The
+client's v14 `/wire` socket and relays the owning Tree's view. The owner
+pairs runners with `/admin/runners/<name>/pair` and restores session backups
+with `/admin/import`. The `Line` class is described below. The
 `cloud_admission` table is owned by `plakd-core`; each new instance advances
 its generation before answering RPC. Home, Tree and Line admit through their
 own stores. An unreadable newer schema returns
@@ -111,7 +111,9 @@ storage is revision 5: revision 2 adds `home_session_override`,
 FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 `history_turns_v` and `usage_events_v`; revision 4 records when a control
 request settled; revision 5 keeps the lines' MCP tool listings. The session store is the
-facade's epoch-42 row store; each activation's open takes the next writer
+facade's epoch-42 row store. Epoch 42 is the last declared format cut: a store
+at epoch 41 or older is refused in place, never migrated, and its settled
+sessions cross to a current host by export and import; each activation's open takes the next writer
 generation, which fences the previous one. Admission fails closed without the
 `GATEWAY_KEY` secret. Its runner host instance is `<object key>:<generation>`.
 The object is named `line:<line id>`, where the line id is the genesis branch

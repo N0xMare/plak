@@ -65,7 +65,7 @@ fn endpoint_validation_admits_loopback_and_private_literals_and_preserves_the_ba
     }
     for refused in [
         "http://localhost/v1",
-        "http://tars3.lan:8080/v1",
+        "http://llm.internal:8080/v1",
         "http://127.0.0.2/v1",
         "http://8.8.8.8:8080/v1",
         "http://172.32.0.1:8080/v1",

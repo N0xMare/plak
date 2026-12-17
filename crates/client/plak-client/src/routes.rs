@@ -7,14 +7,24 @@ use serde_json::Value;
 use crate::transport::{self, Reply};
 use crate::{Error, Host, Result};
 
+/// The body of a `200`, or of a `503` that carries a JSON object: the
+/// gateway routes answer `503` with one. A `503` without one, such as an
+/// ingress's, is an HTTP error like any other status.
 fn json(path: &str, reply: &Reply, accept: &[u16]) -> Result<Value> {
     let text = String::from_utf8_lossy(&reply.body).into_owned();
+    let http = || Error::Http {
+        status: reply.status,
+        path: path.to_owned(),
+        body: text.chars().take(200).collect(),
+    };
     if !accept.contains(&reply.status) {
-        return Err(Error::Http {
-            status: reply.status,
-            path: path.to_owned(),
-            body: text.chars().take(200).collect(),
-        });
+        return Err(http());
+    }
+    if reply.status == 503 {
+        return serde_json::from_str::<Value>(&text)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(http);
     }
     serde_json::from_str(&text).map_err(|error| Error::Decode(error.into()))
 }
@@ -104,5 +114,39 @@ fn refusal(path: &str, reply: &Reply) -> Error {
         status: reply.status,
         path: path.to_owned(),
         body,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Reply, json};
+    use crate::Error;
+
+    fn reply(status: u16, body: &str) -> Reply {
+        Reply {
+            status,
+            etag: None,
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    /// A gateway's `503` reads as its body; an empty or HTML `503` from an
+    /// ingress is an HTTP error, not a decode error.
+    #[test]
+    fn only_a_json_503_reads_as_a_body() {
+        let accept = [200, 503];
+        let gateway = json("/api/gateway", &reply(503, r#"{"state":"down"}"#), &accept);
+        assert_eq!(gateway.ok(), Some(serde_json::json!({"state": "down"})));
+        for body in ["", "<html>Service Unavailable</html>", "\"down\""] {
+            let read = json("/api/gateway", &reply(503, body), &accept);
+            assert!(
+                matches!(read, Err(Error::Http { status: 503, .. })),
+                "{body:?}: {read:?}"
+            );
+        }
+        assert!(matches!(
+            json("/api/x", &reply(200, ""), &accept),
+            Err(Error::Decode(_))
+        ));
     }
 }

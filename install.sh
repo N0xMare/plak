@@ -148,7 +148,7 @@ fetch -o "$work/SHA256SUMS" "$base/releases/download/v$version/SHA256SUMS" \
 expected="$(awk -v name="$stem.tar.gz" '$2 == name { print $1 }' "$work/SHA256SUMS")"
 if [ -z "$expected" ]; then
   awk '$2 ~ /^plakd-/ { found=1 } END { exit !found }' "$work/SHA256SUMS" \
-    && die "release v$version ships plakd, not plak-gateway and plak-runner. Use https://raw.githubusercontent.com/$repo/v$version/install.sh for this release"
+    && die "release v$version ships plakd, not plak, plak-gateway and plak-runner. Use https://raw.githubusercontent.com/$repo/v$version/install.sh for this release"
   die "SHA256SUMS has no entry for $stem.tar.gz"
 fi
 fetch -o "$work/$stem.tar.gz" "$base/releases/download/v$version/$stem.tar.gz" \

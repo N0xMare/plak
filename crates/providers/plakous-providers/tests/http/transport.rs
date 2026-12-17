@@ -2638,7 +2638,7 @@ fn private_http_origins_are_loopback_and_private_literals_only() -> TestResult {
         "192.168.0.1:0",
         "192.168.0.1:65536",
         "192.168.000.1:8080",
-        "tars3.lan:8080",
+        "llm.internal:8080",
         "localhost:8080",
         "fd7a:115c:a1e0::53:8080",
         "[FD7A:115C:A1E0::53]:8080",

@@ -27,7 +27,15 @@ Every model account also accepts a local name, for example `claude/work` or
 lowercase letters, digits or hyphens; `default` is reserved. A named account
 selects only its own credential, with no fallback to the default and no
 environment variable. Settings templates name an account kind (`claude`), and
-the account the gateway relays for it is the default account of that kind.
+the account the gateway relays for it is the default account of that kind,
+unless the session chose another.
+
+A new session may choose a named account per kind: the wire `new_session`
+intent's `accounts`, a list of `{"kind", "account"}`, or
+`plak run --account claude=claude/work` (and `plak new`, or `accounts` on the
+`plak_run` MCP tool). The choice is frozen with the session. A choice the host
+cannot honor is refused with `account_choice_invalid`, and a session that needs
+one with `account_choice_required`; `plak accounts` lists the accounts.
 
 `plak-gateway accounts` prints one row per account:
 `<account>: credential=<state>` with, for API keys, `source=file`,
@@ -94,8 +102,9 @@ return to the stored key.
 
 ## Hosted routes
 
-Every hosted line uses the `direct` composition and reaches its provider
-through gateway protocol v3.
+Every hosted line reaches its provider through gateway protocol v3. A
+template's `composition` may be `direct`, `plakous-default`, `code-mode-js` or
+`code-mode-py`; see [Templates](configuration.md#templates).
 
 | Account | Route | Models a line admits | Effort |
 | --- | --- | --- | --- |
