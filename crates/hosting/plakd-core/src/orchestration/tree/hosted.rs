@@ -1062,6 +1062,28 @@ impl ProductAgentTree {
         self.bump();
     }
 
+    /// A turn that withheld its accepted command's prompt before dispatch
+    /// never showed the model the mail it carried: the command is
+    /// `Returned` and its batch goes back to unread.
+    pub(crate) fn hosted_return_withheld(&mut self, id: &str) {
+        let Some(command) = self
+            .commands
+            .get_mut(id)
+            .filter(|command| command.fact == Some(CommandFact::Accepted))
+        else {
+            return;
+        };
+        command.fact = Some(CommandFact::Returned);
+        for id in &command.message_ids {
+            if let Some(mail) = self.messages.get_mut(id)
+                && mail.durable == MailDurableState::Acknowledged
+            {
+                mail.durable = MailDurableState::Accepted;
+            }
+        }
+        self.bump();
+    }
+
     /// Settles one turn's terminal. A freeform child's completed turn
     /// settles its attempt on `final_text`, the turn's last assistant text.
     /// Returns true when a schema-bound child ended without `submit_result`

@@ -4677,3 +4677,94 @@ fn a_child_line_refused_mid_turn_does_not_block_session_delete() {
         "a faulted child's turn blocks delete"
     );
 }
+
+#[test]
+fn mail_a_withheld_wake_never_showed_reaches_the_next_prompt() {
+    use crate::orchestration::protocol::{AttemptId, SubmitResultRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let (child, start) = running(&tree, dir, 110, spawn());
+    send(
+        &tree,
+        &child,
+        2,
+        TreeRequest::Topology(TopologyCall {
+            call: "submit".into(),
+            attempt: Some(AttemptId::new("c1", 1)),
+            tool: TopologyTool::SubmitResult(SubmitResultRequest { output: json!({}) }),
+            nested: false,
+        }),
+        120,
+    );
+    send(
+        &tree,
+        &child,
+        3,
+        facts(
+            "c1",
+            2,
+            vec![ended(&start.command.command_id, turn(1), completed())],
+        ),
+        121,
+    );
+    let wake = tree
+        .store
+        .update_with(|_, rows| {
+            Ok(rows
+                .commands()
+                .values()
+                .find(|command| command.command_id.starts_with("host-wake:"))
+                .map(|command| command.command_id.clone()))
+        })
+        .unwrap()
+        .expect("the idle root's wake");
+    drain(&tree, dir, 122);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    send(
+        &tree,
+        &root,
+        2,
+        facts(ID, 1, vec![accepted(&wake, turn(60))]),
+        123,
+    );
+    // The wake's prompt did not fit and was withheld from history: the
+    // model never read the result it carried.
+    send(
+        &tree,
+        &root,
+        3,
+        facts(
+            ID,
+            2,
+            vec![ended(
+                &wake,
+                turn(60),
+                FeedTurnOutcome::Failed {
+                    kind: plakous::agent::AgentErrorKind::Model,
+                    model_kind: Some(plakous::model::ModelErrorKind::ContextLimit),
+                    context: Some(
+                        serde_json::from_value(
+                            json!({"withheld": true, "remedy": "resend_shorter"}),
+                        )
+                        .unwrap(),
+                    ),
+                },
+            )],
+        ),
+        124,
+    );
+    send(&tree, "home", 2, root_submission("next", "go on"), 130);
+    let text = tree
+        .store
+        .update_with(|_, rows| Ok(rows.command("next").map(|command| command.text.clone())))
+        .unwrap()
+        .unwrap();
+    assert!(
+        text.contains("purpose=\"result\""),
+        "the next prompt lost c1's result: {text}"
+    );
+}

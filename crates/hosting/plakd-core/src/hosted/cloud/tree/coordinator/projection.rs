@@ -237,6 +237,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         closed_exchange,
                         ..
                     } => {
+                        if matches!(
+                            outcome,
+                            FeedTurnOutcome::Failed {
+                                context: Some(context),
+                                ..
+                            } if context.withheld
+                        ) {
+                            tree.hosted_return_withheld(command_id.as_str());
+                        }
                         self.finalize_topology_receipts(
                             tx,
                             tree,
