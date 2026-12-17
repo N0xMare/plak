@@ -27,7 +27,7 @@ use super::ChatScope;
 use super::compat::{
     Alias, DetailReplay, REASONING_DETAIL_KIND, REPLAY_SCHEMA_REVISION, ReplayTarget,
 };
-use crate::codec::{DecodeCx, DecodeError, StreamDecoder};
+use crate::codec::{DecodeCx, DecodeError, InBand, StreamDecoder};
 use crate::transport::SseMessage;
 
 const MAX_CALLS: usize = 128;
@@ -609,19 +609,28 @@ fn in_band_error(scope: &ChatScope, error: &Value, provider: Option<&Value>) -> 
             .filter_map(Value::as_str)
             .any(|l| names.contains(&l))
     };
-    let kind = if crate::dispatch::errors::value_reports_usage_limit(error) {
-        ModelErrorKind::QuotaExceeded
+    // Only a typed server or internal error waits for no answer output;
+    // a bare status and overload labels replay as overload.
+    let server_error = label(&["server_error", "internal_error"]);
+    let (kind, class) = if crate::dispatch::errors::value_reports_usage_limit(error) {
+        (ModelErrorKind::QuotaExceeded, None)
     } else if plakous_model::provider_rejection_is_context_overflow(code, message) {
-        ModelErrorKind::ContextLimit
+        (ModelErrorKind::ContextLimit, None)
     } else {
         match status {
-            Some(408 | 504) => ModelErrorKind::Timeout,
-            Some(429) => ModelErrorKind::RateLimited,
-            Some(500..=599) => ModelErrorKind::Unavailable,
-            _ if label(&["server_is_overloaded", "overloaded_error", "server_error"]) => {
-                ModelErrorKind::Unavailable
+            Some(408 | 504) => (ModelErrorKind::Timeout, Some(InBand::Deadline)),
+            Some(429) => (ModelErrorKind::RateLimited, Some(InBand::Overloaded)),
+            _ if server_error => (ModelErrorKind::Unavailable, Some(InBand::ServerError)),
+            Some(500..=599) => (ModelErrorKind::Unavailable, Some(InBand::Overloaded)),
+            _ if label(&[
+                "server_is_overloaded",
+                "overloaded_error",
+                "provider_overloaded",
+            ]) =>
+            {
+                (ModelErrorKind::Unavailable, Some(InBand::Overloaded))
             }
-            _ => ModelErrorKind::Protocol,
+            _ => (ModelErrorKind::Protocol, None),
         }
     };
     let mut detail =
@@ -654,7 +663,7 @@ fn in_band_error(scope: &ChatScope, error: &Value, provider: Option<&Value>) -> 
         }
         let _ = error.attach_context(context);
     }
-    DecodeError::from(error)
+    DecodeError::in_band(error, class)
 }
 
 /// The status an in-band error names in `code` or `error code: NNN`.

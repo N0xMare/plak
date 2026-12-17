@@ -3,7 +3,7 @@ use super::{
     ModelAdapterProfileId, ModelFamilyId, ModelId, NonZeroU64, OPENAI_PLATFORM_ORIGIN,
     OpenAiKeySource, OpenAiPlatformConfigurationAuthority, PlatformProjectPolicy,
     PlatformStoragePolicy, ProviderConfigurationError, ResponsesProviderConfigurationError,
-    Routability, RuntimeModelAuthorityError, SystemClock, descriptor,
+    RuntimeModelAuthorityError, SystemClock, descriptor,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{OpenAiPlatformModel, SelectedProviderConfiguration};
@@ -421,26 +421,6 @@ impl OpenAiPlatformRouteConfig {
         })
     }
 
-    /// Creates an HTTPS-loopback-only route for deterministic local transport evidence.
-    #[doc(hidden)]
-    pub fn new_local_fixture(
-        origin: EndpointOrigin,
-        credential: CredentialReference,
-        storage: PlatformStoragePolicy,
-        project: PlatformProjectPolicy,
-    ) -> Result<Self, ConfigError> {
-        if !local_fixture_origin(&origin) {
-            return Err(ConfigError::NonLocalFixtureOrigin);
-        }
-        Ok(Self {
-            origin,
-            credential,
-            storage,
-            project,
-            local_fixture: true,
-        })
-    }
-
     /// Returns the exact non-secret account binding produced by this
     /// credential reference on the official Platform route.
     ///
@@ -506,11 +486,5 @@ impl CodexSubscriptionRouteConfig {
     #[must_use]
     pub const fn new(origin: EndpointOrigin) -> Self {
         Self { origin }
-    }
-
-    /// Reports that configuration alone is not routable.
-    #[must_use]
-    pub const fn routability(&self) -> Routability {
-        Routability::NonRoutable
     }
 }

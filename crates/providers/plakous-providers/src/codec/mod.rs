@@ -247,32 +247,65 @@ impl From<LowerError> for ModelPreparationError {
 
 /// Why decoding failed, as the model error the call ends with.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("{0}")]
-pub struct DecodeError(ModelError);
+#[error("{error}")]
+pub struct DecodeError {
+    error: ModelError,
+    in_band: Option<InBand>,
+}
+
+/// Which replay rule a typed in-band provider error falls under.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InBand {
+    /// Overload or rate limit: replayed even after answer output.
+    Overloaded,
+    /// A server or internal error: replayed only before answer output or a
+    /// tool call.
+    ServerError,
+    /// A Chat upstream deadline (408, 504): replayed at most once per call.
+    Deadline,
+}
 
 impl DecodeError {
     /// A frame or event broke the grammar.
     #[must_use]
     pub fn invalid_event(message: impl Into<String>) -> Self {
-        Self(ModelError::new(ModelErrorKind::InvalidEvent, message))
+        ModelError::new(ModelErrorKind::InvalidEvent, message).into()
     }
 
     /// The stream ended before its terminal event.
     #[must_use]
     pub fn incomplete() -> Self {
-        Self(ModelError::incomplete())
+        ModelError::incomplete().into()
+    }
+
+    /// A typed in-band provider error under `class`'s replay rule.
+    #[must_use]
+    pub const fn in_band(error: ModelError, class: Option<InBand>) -> Self {
+        Self {
+            error,
+            in_band: class,
+        }
+    }
+
+    /// The in-band replay rule, when the provider named one.
+    #[must_use]
+    pub const fn in_band_class(&self) -> Option<InBand> {
+        self.in_band
     }
 
     /// The model error.
     #[must_use]
     pub fn into_model_error(self) -> ModelError {
-        self.0
+        self.error
     }
 }
 
 impl From<ModelError> for DecodeError {
     fn from(error: ModelError) -> Self {
-        Self(error)
+        Self {
+            error,
+            in_band: None,
+        }
     }
 }
 
@@ -336,19 +369,6 @@ pub fn to_body(value: &impl Serialize) -> Result<Vec<u8>, LowerError> {
             "the request body could not be serialized",
         )
     })
-}
-
-/// Parses one SSE message's data as a JSON object.
-///
-/// # Errors
-/// Fails when the data is not a JSON object.
-pub fn json_frame(frame: &SseMessage) -> Result<Map<String, Value>, DecodeError> {
-    match serde_json::from_str(frame.data()) {
-        Ok(Value::Object(object)) => Ok(object),
-        _ => Err(DecodeError::invalid_event(
-            "a stream frame is not a JSON object",
-        )),
-    }
 }
 
 /// What replaying `tools` can cost, by allowlist: every tool whose `type` is

@@ -157,10 +157,21 @@ impl WireCodec for TestCodec {
 
 impl StreamDecoder for TestDecoder {
     fn push(&mut self, frame: SseMessage, out: &mut Vec<ModelEvent>) -> Result<(), DecodeError> {
-        if frame.data() == "done" {
-            self.done = true;
-        } else {
-            out.push(ModelEvent::StreamActivity(ModelStreamActivity::default()));
+        let in_band = |kind, class| {
+            Err(DecodeError::in_band(
+                ModelError::new(kind, "in band"),
+                Some(class),
+            ))
+        };
+        match frame.data() {
+            "done" => self.done = true,
+            "answer" => out.push(ModelEvent::TextDelta(plakous_model::TextDelta::new(
+                plakous_model::OutputLocation::new(0, 0),
+                b"a".to_vec(),
+            ))),
+            "server_error" => return in_band(ModelErrorKind::Unavailable, InBand::ServerError),
+            "deadline" => return in_band(ModelErrorKind::Timeout, InBand::Deadline),
+            _ => out.push(ModelEvent::StreamActivity(ModelStreamActivity::default())),
         }
         Ok(())
     }
@@ -223,10 +234,15 @@ const fn route(hooks: RouteHooks) -> RouteSpec {
 }
 
 static PLAIN: RouteSpec = route(RouteHooks::NONE);
+static WRAPPED: RouteSpec = route(RouteHooks {
+    wrapped_overload: true,
+    ..RouteHooks::NONE
+});
 static SUPERGROK: RouteSpec = route(RouteHooks {
     headers: RouteHooks::NONE.headers,
     finalize_body: None,
     classify_error: Some(version_gate),
+    wrapped_overload: false,
 });
 
 // ------------------------------------------------------------------- peer
@@ -250,6 +266,12 @@ enum Peer {
     CutMidBody,
     /// Sends one frame and goes silent.
     StallMidBody,
+    /// A Codex 401 `authentication_error` wrapping an upstream 503.
+    WrappedOverload,
+    /// A 200 whose body is JSON, not an event stream.
+    JsonOk,
+    /// A 200 event stream with these frames.
+    Sse(&'static str),
 }
 
 async fn read_request(stream: &mut TcpStream) -> std::io::Result<usize> {
@@ -294,6 +316,27 @@ async fn serve(mut stream: TcpStream, action: Peer) -> std::io::Result<()> {
                 body.len()
             );
             stream.write_all(reply.as_bytes()).await?;
+        }
+        Peer::WrappedOverload | Peer::JsonOk => {
+            let (status, body) = if let Peer::JsonOk = action {
+                ("200 OK", r#"{"id":"resp","output":[]}"#)
+            } else {
+                (
+                    "401 Unauthorized",
+                    r#"{"error":{"type":"authentication_error","message":"authentication failed (status=503): Too many concurrent requests"}}"#,
+                )
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await?;
+        }
+        Peer::Sse(frames) => {
+            stream
+                .write_all(format!("{sse}{frames}").as_bytes())
+                .await?;
         }
         Peer::CutDuringRequest | Peer::ResetBeforeHead => {}
         Peer::StallBeforeHead => hold().await,
@@ -777,6 +820,8 @@ async fn a_401_claims_exactly_one_refresh_and_one_redispatch() {
 
 /// A credential that moved or rotated during attempt 1 refuses attempt 2
 /// unsent: the custodian revalidates the call's fence before every send.
+/// Attempt 1 may have reached the provider, so the call's error never
+/// claims the whole call was proven unsent.
 #[tokio::test]
 async fn a_moved_credential_refuses_the_retry_unsent() {
     for (name, rotated) in [
@@ -803,13 +848,8 @@ async fn a_moved_credential_refuses_the_retry_unsent() {
         );
         assert_eq!(outcome.dispatched, 1, "{name}");
         let error = outcome.result.unwrap_err();
-        assert_eq!(
-            error
-                .dispatch_rejection()
-                .map(plakous_model::ModelDispatchRejection::class),
-            Some(Rejection::Binding),
-            "{name}: {error:?}"
-        );
+        assert_eq!(error.kind(), ModelErrorKind::Authentication, "{name}");
+        assert!(error.dispatch_rejection().is_none(), "{name}: {error:?}");
     }
 }
 
@@ -1018,4 +1058,78 @@ fn only_transport_proof_is_proven_unsent() {
     // Local limits are never transient.
     let internal = Failure::for_test(Phase::ResponseHead, M, ErrorKind::Internal);
     assert!(RetryFailure::transport(internal).is_none());
+}
+
+/// A Codex 401 wrapping an upstream overload spends the 503 budget and
+/// never claims a refresh; a route that has not opted in keeps the 401.
+#[tokio::test]
+async fn a_wrapped_overload_retries_as_a_503_without_a_refresh() {
+    let (origin, connections) = peer(vec![Peer::WrappedOverload]).await;
+    let custodian = FakeCustodian::new(Some(2));
+    let outcome = Case {
+        route: &WRAPPED,
+        custodian: Arc::clone(&custodian),
+        ..Case::new(ReplaySafety::CostOnly)
+    }
+    .run(origin)
+    .await;
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result.err());
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    assert_eq!(outcome.retries.len(), 1);
+    assert_eq!(custodian.rejections(), 0);
+
+    let (origin, connections) = peer(vec![Peer::WrappedOverload]).await;
+    let custodian = FakeCustodian::new(None);
+    let outcome = Case {
+        custodian: Arc::clone(&custodian),
+        ..Case::new(ReplaySafety::CostOnly)
+    }
+    .run(origin)
+    .await;
+    assert_eq!(
+        outcome.result.unwrap_err().kind(),
+        ModelErrorKind::Authentication
+    );
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.retries.len(), 0);
+    assert_eq!(custodian.rejections(), 1);
+}
+
+/// A 200 that is not an event stream fails once as a protocol error.
+#[tokio::test]
+async fn a_200_that_is_not_an_event_stream_is_never_replayed() {
+    let (origin, connections) = peer(vec![Peer::JsonOk; 4]).await;
+    let outcome = Case::new(ReplaySafety::CostOnly).run(origin).await;
+    assert_eq!(outcome.result.unwrap_err().kind(), ModelErrorKind::Protocol);
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.retries.len(), 0);
+}
+
+/// An in-band server error replays before answer output and never after;
+/// a Chat upstream deadline replays at most once.
+#[tokio::test]
+async fn in_band_errors_replay_by_their_rule() {
+    let reasoning_only = Peer::Sse("data: delta\n\ndata: server_error\n\n");
+    let (origin, connections) = peer(vec![reasoning_only]).await;
+    let outcome = Case::new(ReplaySafety::CostOnly).run(origin).await;
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result.err());
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    assert_eq!(outcome.retries.len(), 1);
+
+    let answered = Peer::Sse("data: answer\n\ndata: server_error\n\n");
+    let (origin, connections) = peer(vec![answered]).await;
+    let outcome = Case::new(ReplaySafety::CostOnly).run(origin).await;
+    assert_eq!(
+        outcome.result.unwrap_err().kind(),
+        ModelErrorKind::Unavailable
+    );
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.retries.len(), 0);
+
+    let deadline = Peer::Sse("data: deadline\n\n");
+    let (origin, connections) = peer(vec![deadline, deadline]).await;
+    let outcome = Case::new(ReplaySafety::CostOnly).run(origin).await;
+    assert_eq!(outcome.result.unwrap_err().kind(), ModelErrorKind::Timeout);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    assert_eq!(outcome.retries.len(), 1);
 }

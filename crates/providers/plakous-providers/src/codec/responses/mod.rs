@@ -75,7 +75,18 @@ impl WireCodec for ResponsesCodec {
     ) -> Result<(Lowered, Option<DecoderFactory>, Option<String>), LowerError> {
         let bound = Responses::new(plan, cx.descriptor);
         let lowered = bound.lower(plan, cx)?;
-        let recovery = serde_json::to_string(&bound.binding).ok();
+        let recovery =
+            cx.descriptor
+                .semantic_binding_digest()
+                .ok()
+                .and_then(|semantic_descriptor| {
+                    serde_json::to_string(&Recovery {
+                        binding: bound.binding.clone(),
+                        semantic_descriptor,
+                        account: cx.context.authority().account_binding(),
+                    })
+                    .ok()
+                });
         let factory: DecoderFactory = Arc::new(move |dcx, request_id| {
             let reports = matches!(dcx.compat, Compat::Responses(c) if c.request_id);
             let codec = match request_id {
@@ -94,7 +105,16 @@ impl WireCodec for ResponsesCodec {
         descriptor: &ResolvedModelDescriptor,
         request_id: Option<ModelProviderRequestId>,
     ) -> Option<Box<dyn StreamDecoder>> {
-        let binding: PlanBinding = serde_json::from_str(state).ok()?;
+        let Recovery {
+            binding,
+            semantic_descriptor,
+            account,
+        } = serde_json::from_str(state).ok()?;
+        if descriptor.semantic_binding_digest().ok() != Some(semantic_descriptor)
+            || cx.account != Some(account)
+        {
+            return None;
+        }
         let reports = matches!(cx.compat, Compat::Responses(c) if c.request_id);
         let mut codec = Responses::recovered(binding, descriptor);
         if let Some(id) = request_id.filter(|_| reports) {
@@ -110,6 +130,16 @@ impl WireCodec for ResponsesCodec {
     fn provider_error(&self, status: u16, body: &[u8]) -> ProviderErrorFacts {
         compat::provider_error(status, body)
     }
+}
+
+/// A v3 journal decoder's state, bound to the descriptor and account it
+/// was lowered for.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Recovery {
+    binding: PlanBinding,
+    semantic_descriptor: Digest,
+    account: Digest,
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]

@@ -151,6 +151,17 @@ fn version_gate(message: &str) -> bool {
     })
 }
 
+/// The replay rule of a typed terminal error: a server or internal error
+/// is replayed only before answer output.
+pub(super) fn in_band_class(facts: &ProviderErrorFacts) -> Option<crate::codec::InBand> {
+    use crate::codec::InBand;
+    match (facts.code.as_deref(), error_kind(facts)) {
+        (Some("server_error" | "internal_error"), _) => Some(InBand::ServerError),
+        (_, ModelErrorKind::Unavailable | ModelErrorKind::RateLimited) => Some(InBand::Overloaded),
+        _ => None,
+    }
+}
+
 pub(super) fn error_kind(facts: &ProviderErrorFacts) -> ModelErrorKind {
     match facts.code.as_deref().unwrap_or_default() {
         code if terminal_usage_error(code) => ModelErrorKind::QuotaExceeded,

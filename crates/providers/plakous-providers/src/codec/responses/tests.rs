@@ -940,3 +940,51 @@ fn unfinished_grok_text_requires_an_exact_snapshot() {
         .is_err()
     );
 }
+
+/// Journal decoder state recovers only for the descriptor and account it
+/// was lowered for.
+#[test]
+fn journal_recovery_binds_the_descriptor_and_account() {
+    let fixture = Fixture::new("openai_platform");
+    let request = fixture.request(Plan::Text, Plan::Text.history().unwrap());
+    let plan = fixture
+        .descriptor
+        .validate_request(request, ValidationMode::Strict)
+        .unwrap();
+    let (_, _, state) = ResponsesCodec
+        .lower_for_dispatch(
+            &plan,
+            &LowerCx {
+                compat: &Compat::Responses(fixture.flags),
+                descriptor: &fixture.descriptor,
+                context: &fixture.context,
+                model: fixture.descriptor.requested_model().as_str(),
+                max_output: NonZeroU32::new(256).unwrap(),
+                wire_identity: &BTreeMap::new(),
+                extensions: &fixture.extensions,
+            },
+        )
+        .unwrap();
+    let state = state.unwrap();
+    let compat = Compat::Responses(fixture.flags);
+    let cx = |account| DecodeCx {
+        compat: &compat,
+        protocol: fixture.descriptor.protocol().as_str(),
+        model: fixture.descriptor.requested_model().as_str(),
+        account,
+        output_limit: NonZeroU32::new(64),
+    };
+    let recover = |cx: &DecodeCx<'_>, descriptor| {
+        ResponsesCodec
+            .recover_decoder(&state, cx, descriptor, None)
+            .is_some()
+    };
+    let account = fixture.context.authority().account_binding();
+    assert!(recover(&cx(Some(account)), &fixture.descriptor));
+    let other = digest(DigestDomain::ModelBinding, 2);
+    assert!(!recover(&cx(Some(other)), &fixture.descriptor));
+    assert!(!recover(&cx(None), &fixture.descriptor));
+    let moved = Fixture::with_features("openai_platform", &[Capability::StructuredOutput]);
+    assert_eq!(moved.descriptor.route(), fixture.descriptor.route());
+    assert!(!recover(&cx(Some(account)), &moved.descriptor));
+}

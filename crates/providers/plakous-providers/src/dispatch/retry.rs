@@ -244,12 +244,6 @@ impl RetryPolicy {
         max_total_delay: Duration::from_secs(120),
     };
 
-    /// The physical-request budget of one logical call.
-    #[must_use]
-    pub const fn max_physical(self) -> u32 {
-        self.max_physical
-    }
-
     /// Classifies a non-success status before any stream started. `429`,
     /// `503` and `529` prove a refusal; `408`, `500`, `502` and `504` may
     /// follow started work. Every other status, `401` and `426` included, is

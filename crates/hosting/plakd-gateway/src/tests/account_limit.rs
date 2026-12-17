@@ -159,7 +159,7 @@ async fn a_relay_past_the_account_limit_waits_until_a_stream_ends_and_another_ac
         .unwrap();
     }
     let (port, mut accepted) = upstream().await;
-    let gateway = Arc::new(ProductGateway::new(&paths, state.clone(), None));
+    let gateway = Arc::new(ProductGateway::new(&paths, state.clone()));
     let server = RelayServer::new(gateway, http1_upstream().unwrap(), state.instance.clone());
     let server = plakous_offline_crash_harness::with_gateway_loopback(
         server,

@@ -611,8 +611,10 @@ async fn device_approval_must_prove_its_pkce_challenge() {
     }
 }
 
+/// A 2xx that fails validation restores Ready at the claimed generation
+/// with the stored token, never a replacement.
 #[tokio::test]
-async fn successful_http_with_invalid_grant_stays_quarantined() {
+async fn successful_http_that_fails_validation_restores_ready() {
     for (kind, path, body) in [
         ("codex", "POST /oauth/token ", "{}"),
         (
@@ -634,8 +636,172 @@ async fn successful_http_with_invalid_grant_stays_quarantined() {
         );
         assert!(result.is_err());
         let facts = core.facts(&slot).await.unwrap();
-        assert_eq!(facts.status, CustodyStatus::Quarantined);
-        assert_eq!(facts.generation.unwrap().get(), 8);
-        assert!(facts.expected_fence().is_none());
+        assert_eq!(facts.status, CustodyStatus::Ready, "{kind}");
+        assert_eq!(facts.generation.unwrap().get(), 9);
+        let lease = store(dir.path(), kind).try_current_ready().unwrap();
+        assert!(lease.payload().expose_secret() == fixture(kind).2.as_bytes());
+    }
+}
+
+fn token_path(kind: &str) -> &'static str {
+    match kind {
+        "codex" => "POST /oauth/token ",
+        "grok" => "POST /oauth2/token ",
+        _ => "POST /v1/oauth/token ",
+    }
+}
+
+async fn reply(endpoint: &TestEndpoint, path: &str, status: &str, body: &str) {
+    let (socket, _) = endpoint.listener.accept().await.unwrap();
+    let mut tls = endpoint.acceptor.accept(socket).await.unwrap();
+    let request = read_request(&mut tls).await.unwrap();
+    assert!(request.starts_with(path.as_bytes()));
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tls.write_all(response.as_bytes()).await.unwrap();
+    tls.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_retryable_token_failure_restores_ready_at_the_claimed_generation() {
+    let failures = [
+        ("429 Too Many Requests", r#"{"error":"rate_limited"}"#, true),
+        (
+            "503 Service Unavailable",
+            r#"{"error":"unavailable"}"#,
+            true,
+        ),
+        ("400 Bad Request", r#"{"error":"invalid_grant"}"#, false),
+    ];
+    for kind in KINDS {
+        for (status, body, restores) in failures {
+            let dir = seed(kind);
+            let (core, slot, endpoint) = local(dir.path(), kind).await;
+            let (refreshed, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    core.refresh(&slot, RefreshRequest::Operator),
+                    reply(&endpoint, token_path(kind), status, body)
+                )
+            })
+            .await
+            .unwrap();
+            assert!(refreshed.is_err(), "{kind} {status}");
+            let facts = core.facts(&slot).await.unwrap();
+            if restores {
+                // The claim took generation 8; Ready returns at 9 with the
+                // stored token, so the next claim can exchange it.
+                assert_eq!(facts.status, CustodyStatus::Ready, "{kind} {status}");
+                assert_eq!(facts.generation.unwrap().get(), 9);
+                let lease = store(dir.path(), kind).try_current_ready().unwrap();
+                assert!(lease.payload().expose_secret() == fixture(kind).2.as_bytes());
+            } else {
+                assert_eq!(facts.status, CustodyStatus::Quarantined, "{kind} {status}");
+                assert_eq!(facts.generation.unwrap().get(), 8);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_refresh_waiter_still_records_the_outcome() {
+    for kind in KINDS {
+        let dir = seed(kind);
+        let (core, slot, endpoint) = local(dir.path(), kind).await;
+        let custodian = OAuthCustodian::new(Arc::new(core));
+        let (received, sent) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let peer = tokio::spawn(async move {
+            let (socket, _) = endpoint.listener.accept().await.unwrap();
+            let mut tls = endpoint.acceptor.accept(socket).await.unwrap();
+            let request = read_request(&mut tls).await.unwrap();
+            assert!(request.starts_with(token_path(kind).as_bytes()));
+            received.send(()).unwrap();
+            released.await.unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ROTATED}",
+                ROTATED.len()
+            );
+            tls.write_all(response.as_bytes()).await.unwrap();
+            tls.shutdown().await.unwrap();
+            if kind == "codex" {
+                serve(
+                    &endpoint,
+                    "GET /api/accounts/oauth/userinfo ",
+                    r#"{"sub":"subject"}"#,
+                )
+                .await;
+            }
+        });
+        // The waiter goes away while its token request is on the wire.
+        tokio::select! {
+            _ = custodian.refresh(&slot, RefreshRequest::Operator) => panic!("{kind} refresh answered early"),
+            sent = sent => sent.unwrap(),
+        }
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), peer)
+            .await
+            .unwrap()
+            .unwrap();
+        let settled = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(lease) = store(dir.path(), kind).try_current_ready() {
+                    return lease;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(settled.fence().generation().get(), 9, "{kind}");
+        let tokens = custodian.facts(&slot).await.unwrap();
+        assert_eq!(tokens.status, CustodyStatus::Ready);
+    }
+}
+
+/// Keeping the signed-in Claude account admits a new grant lineage for the
+/// same account UUID and refuses another account's login.
+#[tokio::test]
+async fn claude_relogin_keeping_the_account_compares_account_uuids() {
+    const SAME: &str = "abcde123-1234-4321-9532-abcdef123456";
+    const OTHER: &str = "fedcb321-4321-1234-2359-654321fedcba";
+    for (uuid, kept) in [(SAME, true), (OTHER, false)] {
+        let dir = seed("claude");
+        let (core, slot, endpoint) = local(dir.path(), "claude").await;
+        let core = Arc::new(core);
+        let login = core.begin_login().await.unwrap();
+        let authorization = pkce::Authorization {
+            kind: "claude",
+            code: "synthetic-code".into(),
+            verifier: "synthetic-verifier".into(),
+            redirect: "https://example.invalid/callback".into(),
+            state: Some("synthetic-state".into()),
+            nonce: None,
+            deadline: std::time::Instant::now() + Duration::from_secs(60),
+        };
+        let grant = format!(
+            r#"{{"access_token":"second","refresh_token":"new-lineage","expires_in":3600,"scope":"user:profile user:inference","account":{{"uuid":"{uuid}"}}}}"#
+        );
+        let (result, ()) = tokio::join!(
+            login.complete(authorization, crate::auth::LoginReplacement::SameAccount),
+            serve(&endpoint, "POST /v1/oauth/token ", &grant)
+        );
+        let facts = core.facts(&slot).await.unwrap();
+        assert_eq!(facts.status, CustodyStatus::Ready, "{uuid}");
+        let lease = store(dir.path(), "claude").try_current_ready().unwrap();
+        if kept {
+            let facts = result.unwrap();
+            assert_eq!(facts.generation.unwrap().get(), 8);
+            let (tokens, _) = core
+                .provider()
+                .decode_payload(lease.payload().expose_secret())
+                .unwrap();
+            assert_eq!(tokens.refresh(), "new-lineage");
+        } else {
+            assert!(result.is_err());
+            assert_eq!(facts.generation.unwrap().get(), 7);
+            assert!(lease.payload().expose_secret() == fixture("claude").2.as_bytes());
+        }
     }
 }

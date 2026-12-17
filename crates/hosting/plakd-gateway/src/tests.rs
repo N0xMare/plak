@@ -97,7 +97,7 @@ fn open_accounts_with(
     instance: &UuidText,
 ) -> GatewayAccounts {
     let (config, paths, instance) = (config.clone(), paths.clone(), instance.clone());
-    std::thread::spawn(move || GatewayAccounts::open(&config, paths, instance, None).unwrap())
+    std::thread::spawn(move || GatewayAccounts::open(&config, paths, instance).unwrap())
         .join()
         .unwrap()
 }
@@ -487,7 +487,7 @@ async fn upstream_failure_audit_appends_only_closed_transport_fields() {
 
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let gateway = super::product::ProductGateway::new(&paths, Arc::clone(&state), None);
+    let gateway = super::product::ProductGateway::new(&paths, Arc::clone(&state));
     let client =
         RelayClient::new(GatewayEndpoint::Unix(state.config.socket.clone()), None).unwrap();
     let RelayCallError::Transport(failure) = client
@@ -922,8 +922,7 @@ fn a_globally_disabled_service_still_drains_and_exits() {
         ),
     )
     .unwrap();
-    let gateway =
-        super::service::Gateway::open_with(&paths, config, super::Composition::default()).unwrap();
+    let gateway = super::service::Gateway::open_with(&paths, config).unwrap();
     let lock = super::holder::lock_path(&state_root);
     assert!(super::holder::is_busy(
         &super::holder::advertised_socket(&lock).unwrap_err()
@@ -977,8 +976,7 @@ fn the_service_replaces_only_its_own_stale_socket() {
         ),
     )
     .unwrap();
-    let gateway =
-        super::service::Gateway::open_with(&paths, config, super::Composition::default()).unwrap();
+    let gateway = super::service::Gateway::open_with(&paths, config).unwrap();
     let refused = gateway.serve_foreground().unwrap_err();
     assert!(refused.contains("not this user's socket"), "{refused}");
     assert_eq!(std::fs::read_to_string(&socket).unwrap(), "not a socket");
@@ -1050,7 +1048,7 @@ async fn concurrent_identical_operation_and_attempt_relays_preserve_cut_inflight
     .unwrap();
     let key1 = mint(&state, "caller-one", "relay:*", "127.0.0.1");
     let key2 = mint(&state, "caller-two", "relay:*", "127.0.0.1");
-    let gateway = super::product::ProductGateway::new(&paths, Arc::clone(&state), None);
+    let gateway = super::product::ProductGateway::new(&paths, Arc::clone(&state));
     let peer = ServerPeer::Tcp("127.0.0.1:4000".parse().unwrap());
     let authed1 = gateway.authenticate(&peer, Some(key1.as_bytes())).unwrap();
     let authed2 = gateway.authenticate(&peer, Some(key2.as_bytes())).unwrap();
@@ -1654,7 +1652,7 @@ fn gateway_client_bounds_responses_and_rejects_chunk_size_overflow() {
 }
 
 #[test]
-fn gateway_key_file_io_file_and_api_key_writes_refuse_symlinks_and_aliases() {
+fn io_file_and_api_key_writes_refuse_symlinks() {
     let dir = tempfile::tempdir().unwrap();
     let priv_dir = dir.path().join("priv");
     super::io_file::ensure_private_dir(&priv_dir).unwrap();
@@ -1664,17 +1662,6 @@ fn gateway_key_file_io_file_and_api_key_writes_refuse_symlinks_and_aliases() {
     super::io_file::write_private(&target, b"original-secret\n").unwrap();
     let link = priv_dir.join("link.key");
     std::os::unix::fs::symlink(&target, &link).unwrap();
-
-    // read_key_file refuses symlinks and hard-link aliases.
-    assert!(super::read_key_file(&link).is_err());
-    let alias = priv_dir.join("alias.key");
-    std::fs::hard_link(&target, &alias).unwrap();
-    assert!(super::read_key_file(&target).is_err());
-    std::fs::remove_file(&alias).unwrap();
-    assert_eq!(
-        super::read_key_file(&target).unwrap().as_str(),
-        "original-secret"
-    );
 
     // io_file::private_file and io_file::write_private refuse symlinks.
     assert!(super::io_file::private_file(&link).is_err());
@@ -1718,7 +1705,7 @@ async fn the_amp_token_relays_only_to_pinned_threads_urls() {
     )
     .unwrap();
     let key = mint(&state, "line", "relay:*", "127.0.0.1");
-    let gateway = super::product::ProductGateway::new(&paths, Arc::clone(&state), None);
+    let gateway = super::product::ProductGateway::new(&paths, Arc::clone(&state));
     let peer = ServerPeer::Tcp("127.0.0.1:4000".parse().unwrap());
     let authed = gateway.authenticate(&peer, Some(key.as_bytes())).unwrap();
     let facts_raw = gateway

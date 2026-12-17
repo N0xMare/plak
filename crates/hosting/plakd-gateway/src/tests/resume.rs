@@ -76,7 +76,7 @@ async fn rotation_and_local_admin_do_not_inherit_keyed_journals() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
     let key = mint(&state, "caller", "relay:*", "127.0.0.1");
-    let gateway = Arc::new(ProductGateway::new(&paths, state.clone(), None));
+    let gateway = Arc::new(ProductGateway::new(&paths, state.clone()));
     let server = RelayServer::new(gateway, http1_upstream().unwrap(), state.instance.clone());
     let old = client(&server, peer(), Some(&key));
     let local_client = client(&server, LOCAL, None);
@@ -125,7 +125,7 @@ async fn rotation_and_local_admin_do_not_inherit_keyed_journals() {
 async fn disable_cuts_a_reservation_and_rechecks_after_cut_registration() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let gateway = Arc::new(ProductGateway::new(&paths, state.clone(), None));
+    let gateway = Arc::new(ProductGateway::new(&paths, state.clone()));
     let server = RelayServer::new(
         gateway.clone(),
         http1_upstream().unwrap(),
@@ -205,7 +205,7 @@ mod active {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let gateway = Arc::new(ProductGateway::new(paths, state.clone(), None));
+        let gateway = Arc::new(ProductGateway::new(paths, state.clone()));
         let server = RelayServer::new(gateway, http1_upstream().unwrap(), state.instance.clone());
         let server = plakous_offline_crash_harness::with_gateway_loopback(
             server,

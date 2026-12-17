@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 
 use super::home;
 use crate::tests::fixture::GatewayFixture;
-use crate::{Composition, GatewayAddress, client};
+use crate::{GatewayAddress, client};
 
 const ACCOUNT: &str = "openai-compat";
 const MODEL: &str = "local-model";
@@ -207,7 +207,6 @@ fn a_configured_endpoint_is_ready_and_relays_with_or_without_its_key() {
     let gateway = GatewayFixture::start_configured(
         &paths,
         &dir.path().join("state"),
-        Composition::default(),
         &format!("[openai_compat]\nbase_url = \"{base}\"\n"),
     );
     let address = gateway.address();

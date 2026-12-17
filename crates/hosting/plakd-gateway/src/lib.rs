@@ -69,17 +69,6 @@ use plakous::gateway::protocol::GatewayAccount;
 use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse, DisableTarget};
 use plakous::gateway::protocol::scope::{CallerId, ScopeSet, SourceNet};
 
-/// How a host composes the service: credential kinds it custodies beside
-/// this crate's own, and a hook run before each credential refresh.
-#[derive(Default)]
-pub struct Composition {
-    /// Extra custody, such as a configured compatible endpoint.
-    pub custody: Option<std::sync::Arc<dyn custody::CustodyExtension>>,
-    /// Called on the account worker before each refresh, for example to
-    /// install credential telemetry. Never required.
-    pub before_refresh: Option<Box<dyn FnMut() + Send>>,
-}
-
 /// Names this process Plak to the providers: `plak/<version>`, the user agent
 /// every existing login was made and is refreshed under.
 ///
@@ -93,11 +82,11 @@ pub fn install_client_identity() -> std::result::Result<(), String> {
 }
 
 /// Runs `gateway serve` until a signal or an admin drain.
-pub fn serve(home: &AccountHome, composition: Composition) -> std::result::Result<(), String> {
+pub fn serve(home: &AccountHome) -> std::result::Result<(), String> {
     install_client_identity()?;
     let config = ServerConfig::load(home)?;
     ServerConfig::require_host_state_root(&config.state_root)?;
-    service::Gateway::open_with(home, config, composition)?.serve_foreground()
+    service::Gateway::open_with(home, config)?.serve_foreground()
 }
 
 /// Writes a fresh `gateway.toml`, listening on `tcp` too when given.
@@ -342,50 +331,6 @@ fn flag_target(account: Option<&str>, caller: Option<&str>) -> Result<DisableTar
         }),
         (Some(_), Some(_)) => Err("disable one of an account or a caller, not both".to_owned()),
     }
-}
-
-/// Reads the caller key file, which must be a single-link regular file owned
-/// by the current user that only its owner can read or write, opened with
-/// `O_NOFOLLOW`. The value is zeroized on drop and never logged.
-pub fn read_key_file(path: &std::path::Path) -> Result<zeroize::Zeroizing<String>, String> {
-    use std::io::Read as _;
-
-    use rustix::fs::{FileType, Mode, OFlags, fstat, open};
-
-    const MAX_KEY_FILE_BYTES: usize = 16 * 1024;
-    let fd = open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map_err(|error| std::io::Error::from(error).to_string())?;
-    let file = std::fs::File::from(fd);
-    let stat = fstat(&file).map_err(|error| std::io::Error::from(error).to_string())?;
-    let euid = rustix::process::geteuid().as_raw();
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-        || stat.st_uid != euid
-        || stat.st_mode & 0o077 != 0
-        || stat.st_nlink != 1
-    {
-        return Err(
-            "the gateway key file must be a single-link regular file owned by the current user with mode 0600"
-                .to_owned(),
-        );
-    }
-    let mut raw = zeroize::Zeroizing::new(Vec::new());
-    file.take((MAX_KEY_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut raw)
-        .map_err(|error| error.to_string())?;
-    if raw.len() > MAX_KEY_FILE_BYTES {
-        return Err("the gateway key file is too large".to_owned());
-    }
-    let text =
-        std::str::from_utf8(&raw).map_err(|_| "the gateway key file is not UTF-8".to_owned())?;
-    let key = text.trim();
-    if key.is_empty() {
-        return Err("the gateway key file is empty".to_owned());
-    }
-    Ok(zeroize::Zeroizing::new(key.to_owned()))
 }
 
 #[cfg(test)]

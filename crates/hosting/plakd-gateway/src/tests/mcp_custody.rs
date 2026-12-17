@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 
 use super::home;
 use crate::tests::fixture::GatewayFixture;
-use crate::{Composition, GatewayAddress, client};
+use crate::{GatewayAddress, client};
 
 const SERVER: &str = "lebop_docs";
 const TOKEN: &str = "synthetic-mcp-bearer";
@@ -104,7 +104,6 @@ fn a_custodied_mcp_bearer_reaches_only_its_pinned_url_audited_and_kill_switchabl
     let gateway = GatewayFixture::start_configured(
         &paths,
         &dir.path().join("state"),
-        Composition::default(),
         &format!("[mcp.{SERVER}]\nurl = \"{url}\"\n"),
     );
     let address = gateway.address();

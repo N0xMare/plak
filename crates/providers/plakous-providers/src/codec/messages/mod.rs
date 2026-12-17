@@ -95,7 +95,7 @@ impl WireCodec for MessagesCodec {
     fn recover_decoder(
         &self,
         state: &str,
-        _cx: &DecodeCx<'_>,
+        cx: &DecodeCx<'_>,
         descriptor: &plakous_model::ResolvedModelDescriptor,
         request_id: Option<plakous_model::ModelProviderRequestId>,
     ) -> Option<Box<dyn StreamDecoder>> {
@@ -103,6 +103,7 @@ impl WireCodec for MessagesCodec {
         if binding.protocol != *descriptor.protocol()
             || binding.requested_model != *descriptor.requested_model()
             || descriptor.semantic_binding_digest().ok() != Some(binding.semantic_descriptor)
+            || cx.account != Some(binding.account)
         {
             return None;
         }

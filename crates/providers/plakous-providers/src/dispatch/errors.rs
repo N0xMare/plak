@@ -168,3 +168,17 @@ pub(crate) fn value_reports_usage_limit(value: &Value) -> bool {
 pub(crate) fn terminal_usage_error(label: &str) -> bool {
     USAGE_LIMIT_LABELS.contains(&label)
 }
+
+/// Whether a 401 body is the Codex subscription's `authentication_error`
+/// wrapping an upstream 503 overload, which is no credential rejection.
+pub(crate) fn wraps_upstream_overload(body: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let error = value.get("error").unwrap_or(&value);
+    let kind = error.get("type").or_else(|| error.get("code"));
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    kind.and_then(Value::as_str) == Some("authentication_error")
+        && message.starts_with("authentication failed (status=503)")
+        && message.contains("Too many concurrent requests")
+}

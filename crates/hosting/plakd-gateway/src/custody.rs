@@ -17,17 +17,6 @@ use plakd_accounts::home::AccountHome;
 use plakd_accounts::secrets::{self, KeySource};
 use plakous::gateway::protocol::GatewayAccount;
 
-/// Custody a host adds beside the home's API keys and subscription logins,
-/// such as a configured compatible endpoint whose binding lives in the
-/// host's own configuration.
-pub trait CustodyExtension: Send + Sync {
-    /// Registers this custody on the service's.
-    fn register(&self, custody: LocalCustody) -> LocalCustody;
-
-    /// Whether relay and facts for `account` come from this custody.
-    fn custodies(&self, account: &GatewayAccount) -> bool;
-}
-
 /// The account of the operator's compatible Chat endpoint. It has no named
 /// variant.
 pub(crate) const OPENAI_COMPAT: &str = "openai-compat";
@@ -46,7 +35,6 @@ pub(crate) fn local_custody(
     state_root: &std::path::Path,
     openai_compat: Option<&plakous::openai_compat::Endpoint>,
     mcp: &std::collections::BTreeMap<String, String>,
-    extension: Option<&dyn CustodyExtension>,
 ) -> LocalCustody {
     let store = Arc::new(HomeKeyStore { home: home.clone() });
     let custodian: Arc<dyn plakous::gateway::custody::CredentialCustodian> = Arc::new(
@@ -90,9 +78,6 @@ pub(crate) fn local_custody(
             MCP_HEADERS,
         );
     }
-    if let Some(extension) = extension {
-        custody = extension.register(custody);
-    }
     register_subscriptions(custody, state_root)
 }
 
@@ -102,10 +87,8 @@ pub(crate) fn custodied(
     account: &GatewayAccount,
     openai_compat: bool,
     mcp: &std::collections::BTreeMap<String, String>,
-    extension: Option<&dyn CustodyExtension>,
 ) -> bool {
-    extension.is_some_and(|extension| extension.custodies(account))
-        || (openai_compat && account.as_str() == OPENAI_COMPAT)
+    (openai_compat && account.as_str() == OPENAI_COMPAT)
         || mcp.contains_key(account.as_str())
         || custodied_api_key(account)
         || subscription_kinds().any(|(kind, ..)| kind == account.kind())

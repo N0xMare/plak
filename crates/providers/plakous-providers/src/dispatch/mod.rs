@@ -16,6 +16,7 @@ pub mod retry;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,7 +36,7 @@ pub use guard::{Admitted, DispatchGuard, GuardError, Settled};
 use retry::{AttemptFacts, Jitter, ReplaySafety, RetryBudget, RetryFailure, RetryWindow};
 
 use crate::auth::custody::{CredentialFields, pinned};
-use crate::codec::{DecodeCx, DecodeError, DecoderFactory, Lowered, WireCodec};
+use crate::codec::{DecodeCx, DecodeError, DecoderFactory, InBand, Lowered, WireCodec};
 use crate::registry::{HeaderList, RouteSpec};
 use crate::transport::{
     Bytes, CancellationToken as HttpCancellation, ErrorKind, ExchangeControl, Failure, HeaderMap,
@@ -185,6 +186,7 @@ pub(crate) async fn start(
         origin,
         sleep,
         log: Arc::clone(&log),
+        deadline_replayed: AtomicBool::new(false),
     };
     let driver = drive(dispatch, call, admitted, events)
         .into_stream()
@@ -204,6 +206,8 @@ struct Call {
     timeout: Duration,
     body: Bytes,
     log: Log,
+    /// A Chat in-band upstream deadline was already replayed once.
+    deadline_replayed: AtomicBool,
 }
 
 impl Call {
@@ -292,6 +296,11 @@ async fn drive(mut dispatch: Dispatch, call: Call, first: Admitted, mut events: 
         }
         let Some((retry, next)) = next else {
             if let Some(mut error) = error {
+                // A refused later attempt proves only itself unsent: an
+                // earlier one may have reached the provider.
+                if error.dispatch_rejection().is_some() && call_may_have_transmitted(&call.log) {
+                    error = ModelError::new(error.kind(), error.message().to_owned());
+                }
                 if error.kind() == ModelErrorKind::Cancelled && sent != TransmissionFact::NotStarted
                 {
                     dispatch.attach_context(&mut error, None);
@@ -305,6 +314,17 @@ async fn drive(mut dispatch: Dispatch, call: Call, first: Admitted, mut events: 
         }
         admitted = next;
     }
+}
+
+fn call_may_have_transmitted(log: &Log) -> bool {
+    log.lock().map_or(true, |log| {
+        log.iter().any(|sent| {
+            matches!(
+                sent.fact,
+                TransmissionFact::MayHaveTransmitted | TransmissionFact::RequestIncomplete
+            )
+        })
+    })
 }
 
 /// One physical attempt: fields at the fence, send, then the error body or
@@ -348,15 +368,18 @@ async fn attempt(
         let mut control = control
             .with_exact_fence()
             .with_dispatch_parking(call.context.dispatch_parking().cloned());
-        if call.context.ordinary_round() {
-            let fence = call.context.dispatch_fence().map(|fence| {
-                if let Some(decoder) = &dispatch.recovery_decoder {
-                    fence.with_decoder(decoder.clone())
-                } else {
-                    fence.clone()
-                }
-            });
-            control = control.with_resumable_relay().with_dispatch_fence(fence);
+        // Only a fenced ordinary round can be recovered, so only it spends
+        // the gateway's per-caller journal quota.
+        if call.context.ordinary_round()
+            && let Some(fence) = call.context.dispatch_fence()
+        {
+            let fence = match &dispatch.recovery_decoder {
+                Some(decoder) => fence.with_decoder(decoder.clone()),
+                None => fence.clone(),
+            };
+            control = control
+                .with_resumable_relay()
+                .with_dispatch_fence(Some(fence));
         }
         control
     };
@@ -378,7 +401,16 @@ async fn attempt(
             return (failure.transmission(), end);
         }
     };
-    let end = if head.status.is_success() {
+    let end = if head.status.is_success() && !is_event_stream(&head.headers) {
+        // Replaying cannot turn another body into a stream.
+        let _ = head.body.close().await;
+        let mut error = ModelError::new(
+            ModelErrorKind::Protocol,
+            "the provider answered without an event stream",
+        );
+        dispatch.attach_context(&mut error, Some(head.status.as_u16()));
+        End::Fail(error)
+    } else if head.status.is_success() {
         let request_id = response_request_id(&head.headers);
         // Retry-disabled advice on an accepted head also covers the stream.
         let disabled = retry::retry_disabled(&head.headers);
@@ -537,6 +569,8 @@ pub(crate) async fn recover(
     if transmission.deadline_unix_ms != locator.deadline_unix_ms {
         return ModelJournalRecovery::Unknown;
     }
+    // Every codec's journal state names the account it was lowered for,
+    // so a model bound to another account recovers nothing.
     let dcx = DecodeCx {
         compat: &spec.compat,
         protocol: spec.protocol,
@@ -691,14 +725,26 @@ async fn error_response(
 ) -> End {
     let bytes = error_body(head.body, call.cancellation(), http).await;
     let status = head.status.as_u16();
-    if let Some(mut error) = errors::route_error(dispatch.spec, status, &head.headers, &bytes) {
+    // An opted-in route's 401 that wraps an upstream overload spends the
+    // 503 budget: it never claims a refresh or names the credential.
+    let classified = if status == 401
+        && dispatch.spec.hooks.wrapped_overload
+        && errors::wraps_upstream_overload(&bytes)
+    {
+        503
+    } else {
+        status
+    };
+    if classified == status
+        && let Some(mut error) = errors::route_error(dispatch.spec, status, &head.headers, &bytes)
+    {
         dispatch.attach_context(&mut error, Some(status));
         return End::Fail(error);
     }
-    let mut error = errors::status_error(dispatch.codec, status, &bytes);
+    let mut error = errors::status_error(dispatch.codec, classified, &bytes);
     dispatch.attach_context(&mut error, Some(status));
     let disabled = retry::retry_disabled(&head.headers);
-    if status == 401 && !disabled {
+    if classified == 401 && !disabled {
         return End::Unauthorized(error);
     }
     let advice = head
@@ -706,7 +752,7 @@ async fn error_response(
         .get(&HeaderName::from_static("retry-after"))
         .and_then(|value| value.to_str().ok())
         .and_then(retry::retry_after);
-    match RetryFailure::status(status, advice, error.message().to_owned()) {
+    match RetryFailure::status(classified, advice, error.message().to_owned()) {
         _ if errors::body_reports_usage_limit(&bytes) => End::Fail(error),
         Some(failure) if disabled => End::Retry(
             error,
@@ -715,6 +761,14 @@ async fn error_response(
         Some(failure) => End::Retry(error, failure),
         None => End::Fail(error),
     }
+}
+
+fn is_event_stream(headers: &Headers) -> bool {
+    headers
+        .get(&HeaderName::from_static("content-type"))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim_start().get(..17))
+        .is_some_and(|media| media.eq_ignore_ascii_case("text/event-stream"))
 }
 
 fn response_request_id(headers: &Headers) -> Option<plakous_model::ModelProviderRequestId> {
@@ -754,6 +808,7 @@ async fn stream(
     let mut out = Vec::new();
     let mut loss = ModelRetryLoss::default();
     let mut delivered = false;
+    let mut answered = false;
     loop {
         let chunk = joined(body.next_chunk(), call.cancellation(), http).await;
         let eof = chunk.is_none();
@@ -805,6 +860,7 @@ async fn stream(
         for event in out.drain(..) {
             loss.observe(&event);
             delivered = true;
+            answered |= answers(&event);
             if events.send(Ok(event)).await.is_err() {
                 let _ = body.close().await;
                 return End::Fail(ModelError::cancelled());
@@ -812,7 +868,7 @@ async fn stream(
         }
         if let Err(error) = pushed {
             let _ = body.close().await;
-            return decode_failure(error, delivered, loss);
+            return decode_failure(error, call, delivered, answered, loss);
         }
         if eof {
             break;
@@ -825,14 +881,44 @@ async fn stream(
                 .await;
             End::Done
         }
-        Err(error) => decode_failure(error, delivered, loss),
+        Err(error) => decode_failure(error, call, delivered, answered, loss),
+    }
+}
+
+/// Answer text, a citation or a tool call, not reasoning.
+fn answers(event: &ModelEvent) -> bool {
+    use plakous_model::BlockStart;
+    match event {
+        ModelEvent::TextDelta(_) | ModelEvent::ToolInputDelta(_) | ModelEvent::CitationAdded(_) => {
+            true
+        }
+        ModelEvent::BlockStarted(started) => matches!(
+            started.block(),
+            BlockStart::Text { .. } | BlockStart::ToolCall { .. }
+        ),
+        _ => false,
     }
 }
 
 /// A decode failure replays only when the stream was cut short or the
-/// provider named a transient refusal in band.
-fn decode_failure(error: DecodeError, delivered: bool, loss: ModelRetryLoss) -> End {
+/// provider named a transient refusal in band. A server error replays only
+/// before answer output; a Chat upstream deadline replays at most once.
+fn decode_failure(
+    error: DecodeError,
+    call: &Call,
+    delivered: bool,
+    answered: bool,
+    loss: ModelRetryLoss,
+) -> End {
+    let class = error.in_band_class();
     let error = error.into_model_error();
+    match class {
+        Some(InBand::ServerError) if answered => return End::Fail(error),
+        Some(InBand::Deadline) if call.deadline_replayed.swap(true, Ordering::Relaxed) => {
+            return End::Fail(error);
+        }
+        _ => {}
+    }
     let fault = match error.kind() {
         ModelErrorKind::IncompleteResponse => ModelTransportFault::EndOfStream,
         ModelErrorKind::RateLimited => ModelTransportFault::RateLimited,

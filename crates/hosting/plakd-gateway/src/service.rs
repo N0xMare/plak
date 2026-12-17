@@ -38,11 +38,7 @@ impl Gateway {
     /// Opens the service files and takes the exclusive holder. The service
     /// is the store's custodian: it never relays to a gateway, even when the
     /// shared home's config.toml names this one.
-    pub(crate) fn open_with(
-        home: &AccountHome,
-        config: ServerConfig,
-        composition: super::Composition,
-    ) -> Result<Self, String> {
+    pub(crate) fn open_with(home: &AccountHome, config: ServerConfig) -> Result<Self, String> {
         let _ = ensure_private_dir(&ServerConfig::gateway_dir(home));
         let lock_path = holder::lock_path(&config.state_root);
         let lock = HolderLock::acquire_service(&lock_path).map_err(|error| {
@@ -63,12 +59,7 @@ impl Gateway {
             .publishing_failures(server_config::audit_failures_path(home), instance.as_str());
         let upstream = plakous::gateway::server::http1_upstream()
             .map_err(|error| format!("gateway upstream client: {error}"))?;
-        let accounts = GatewayAccounts::open(
-            &config,
-            home.clone(),
-            instance.clone(),
-            composition.before_refresh,
-        )?;
+        let accounts = GatewayAccounts::open(&config, home.clone(), instance.clone())?;
         let lock = Arc::new(lock);
         let (worker, accounts) = AccountWorker::start(accounts, Arc::clone(&lock))
             .map_err(|error| format!("could not start gateway account worker: {error}"))?;
@@ -89,11 +80,7 @@ impl Gateway {
             relays: Mutex::new(std::collections::HashMap::new()),
             account_limit,
         });
-        let product = Arc::new(ProductGateway::new(
-            home,
-            Arc::clone(&state),
-            composition.custody,
-        ));
+        let product = Arc::new(ProductGateway::new(home, Arc::clone(&state)));
         let bound = usize::try_from(state.config.max_request_body_bytes).unwrap_or(usize::MAX);
         let server = RelayServer::new(product, upstream, state.instance.clone())
             .with_max_request_body_bytes(bound);
@@ -383,7 +370,7 @@ mod tests {
             Arc::get_mut(&mut state).unwrap().config.listen_tcp =
                 Some("127.0.0.1:0".parse().unwrap());
             let server = RelayServer::new(
-                Arc::new(ProductGateway::new(&home, Arc::clone(&state), None)),
+                Arc::new(ProductGateway::new(&home, Arc::clone(&state))),
                 plakous::gateway::server::http1_upstream().unwrap(),
                 state.instance.clone(),
             );
@@ -444,7 +431,7 @@ mod tests {
         let holding = std::thread::spawn(move || hold(&parked.accounts, started, released));
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
         let server = RelayServer::new(
-            Arc::new(ProductGateway::new(&home, Arc::clone(&state), None)),
+            Arc::new(ProductGateway::new(&home, Arc::clone(&state))),
             plakous::gateway::server::http1_upstream().unwrap(),
             state.instance.clone(),
         );

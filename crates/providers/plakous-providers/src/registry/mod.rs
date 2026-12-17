@@ -401,6 +401,9 @@ pub struct RouteHooks {
     pub finalize_body: Option<FinalizeBodyHook>,
     /// Classifies a non-success response first; `None` falls through.
     pub classify_error: Option<ClassifyErrorHook>,
+    /// A 401 `authentication_error` wrapping an upstream 503 overload is
+    /// retried as that 503, never a credential rejection.
+    pub wrapped_overload: bool,
 }
 
 impl RouteHooks {
@@ -409,6 +412,7 @@ impl RouteHooks {
         headers: no_headers,
         finalize_body: None,
         classify_error: None,
+        wrapped_overload: false,
     };
 }
 
@@ -448,14 +452,6 @@ pub struct RouteSpec {
     pub record: RecordSpec,
     /// When the row's upstream facts are due for review, in Unix seconds.
     pub review_due_unix: u64,
-}
-
-impl RouteSpec {
-    /// Whether the row's origin comes from the operator at connect.
-    #[must_use]
-    pub const fn dynamic_origin(&self) -> bool {
-        self.origin.is_empty()
-    }
 }
 
 /// Every route this build carries. Each cutover adds its rows in its slot.
@@ -498,12 +494,4 @@ pub static ROUTES: &[&RouteSpec] = &[
 #[must_use]
 pub fn route(route: &str) -> Option<&'static RouteSpec> {
     ROUTES.iter().copied().find(|spec| spec.route == route)
-}
-
-/// The rows a gateway account of `kind` serves.
-pub fn routes_for_account_kind(kind: &str) -> impl Iterator<Item = &'static RouteSpec> + '_ {
-    ROUTES
-        .iter()
-        .copied()
-        .filter(move |spec| spec.account_kind == kind)
 }

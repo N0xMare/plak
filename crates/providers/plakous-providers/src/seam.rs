@@ -318,6 +318,12 @@ impl LanguageModel for RouteModel {
             plan.request().metadata().root(),
             plakous_model::ModelOperationRoot::Turn(_)
         );
+        // A relayed ordinary round asks the driver for its durable fence
+        // before the gateway sends, so a restart can recover the journal.
+        #[cfg(feature = "gateway-client")]
+        let deferred = turn && recovery.is_some() && self.transport.gateway().is_some();
+        #[cfg(not(feature = "gateway-client"))]
+        let deferred = false;
         let dispatch = Dispatch {
             spec: self.spec,
             limits: self.limits,
@@ -340,7 +346,8 @@ impl LanguageModel for RouteModel {
                 call
             };
             dispatch::run(dispatch, call)
-        }))
+        })
+        .with_deferred_dispatch(deferred))
     }
 
     #[cfg(feature = "gateway-client")]

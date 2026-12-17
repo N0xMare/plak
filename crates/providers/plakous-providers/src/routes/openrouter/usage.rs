@@ -88,17 +88,6 @@ impl OpenRouterKeyUsage {
         let [cap, remaining, ..] = &self.credit_decimals;
         [cap.as_deref(), remaining.as_deref()]
     }
-    /// Exact provider spend numbers, in all-time, daily, weekly and monthly order.
-    #[must_use]
-    pub fn usage_decimals(&self) -> [Option<&str>; 4] {
-        let [_, _, all, daily, weekly, monthly] = &self.credit_decimals;
-        [
-            all.as_deref(),
-            daily.as_deref(),
-            weekly.as_deref(),
-            monthly.as_deref(),
-        ]
-    }
     /// Returns whether the provider marked this key free tier, when supplied.
     #[must_use]
     pub const fn is_free_tier(&self) -> Option<bool> {

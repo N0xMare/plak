@@ -86,7 +86,11 @@ impl WireCodec for ChatCodec {
     ) -> Result<(Lowered, Option<super::DecoderFactory>, Option<String>), LowerError> {
         let lowered = lower::lower(plan, cx)?;
         let scope = Self::scope(plan, cx)?;
-        let recovery = serde_json::to_string(&ChatRecovery::from(&scope)).ok();
+        let recovery = cx
+            .descriptor
+            .semantic_binding_digest()
+            .ok()
+            .and_then(|digest| serde_json::to_string(&ChatRecovery::new(&scope, digest)).ok());
         let factory: super::DecoderFactory = Arc::new(move |dcx, request_id| {
             let scoped = match request_id {
                 Some(id) => scope.clone().with_request_id(id),
@@ -105,7 +109,10 @@ impl WireCodec for ChatCodec {
         request_id: Option<ModelProviderRequestId>,
     ) -> Option<Box<dyn StreamDecoder>> {
         let recovered: ChatRecovery = serde_json::from_str(state).ok()?;
-        if recovered.route != *descriptor.route() {
+        if recovered.route != *descriptor.route()
+            || descriptor.semantic_binding_digest().ok() != Some(recovered.semantic_descriptor)
+            || cx.account != Some(recovered.target.account_binding)
+        {
             return None;
         }
         let mut scope = recovered.into_scope();
@@ -136,10 +143,11 @@ struct ChatRecovery {
     alias: Alias,
     exact_details: bool,
     visible_reasoning: bool,
+    semantic_descriptor: Digest,
 }
 
-impl From<&ChatScope> for ChatRecovery {
-    fn from(scope: &ChatScope) -> Self {
+impl ChatRecovery {
+    fn new(scope: &ChatScope, semantic_descriptor: Digest) -> Self {
         Self {
             plan: scope.plan,
             target: scope.target.clone(),
@@ -148,11 +156,10 @@ impl From<&ChatScope> for ChatRecovery {
             alias: scope.alias,
             exact_details: scope.exact_details,
             visible_reasoning: scope.visible_reasoning,
+            semantic_descriptor,
         }
     }
-}
 
-impl ChatRecovery {
     fn into_scope(self) -> ChatScope {
         ChatScope {
             plan: self.plan,

@@ -795,40 +795,68 @@ fn grammar_breaks_are_refused() -> TestResult {
 
 #[test]
 fn in_band_errors_keep_their_typed_status() -> TestResult {
+    use crate::codec::InBand::{Deadline, Overloaded, ServerError};
     let route = Route::openrouter()?;
     let plan = seed(&route, Vec::new())?;
     let cases = [
         (
             json!({"code":429,"message":"slow down"}),
             ModelErrorKind::RateLimited,
+            Some(Overloaded),
         ),
         (
             json!({"code":"502","message":"upstream"}),
             ModelErrorKind::Unavailable,
+            Some(Overloaded),
         ),
         (
             json!({"message":"error code: 520"}),
             ModelErrorKind::Unavailable,
+            Some(Overloaded),
+        ),
+        (
+            json!({"code":"504","message":"upstream deadline"}),
+            ModelErrorKind::Timeout,
+            Some(Deadline),
         ),
         (
             json!({"code":402,"message":"credits"}),
             ModelErrorKind::QuotaExceeded,
+            None,
         ),
         (
             json!({"code":"server_error","message":"boom"}),
             ModelErrorKind::Unavailable,
+            Some(ServerError),
+        ),
+        (
+            json!({"code":"internal_error","message":"boom"}),
+            ModelErrorKind::Unavailable,
+            Some(ServerError),
+        ),
+        (
+            json!({"code":"provider_overloaded","message":"busy"}),
+            ModelErrorKind::Unavailable,
+            Some(Overloaded),
         ),
         (
             json!({"code":"invalid_prompt","message":"no"}),
             ModelErrorKind::Protocol,
+            None,
         ),
     ];
-    for (error, kind) in cases {
+    for (error, kind, class) in cases {
         let body = data(&[
             chunk(OPENROUTER_MODEL, json!({"content":"partial"}), None),
             json!({"error":error,"provider":"Upstream"}),
         ]);
-        let failed = failure(decode(&route, &plan, &body));
+        let decoded = decode(&route, &plan, &body);
+        assert_eq!(
+            decoded.as_ref().err().and_then(DecodeError::in_band_class),
+            class,
+            "{error}"
+        );
+        let failed = failure(decoded);
         assert_eq!(failed.kind(), kind, "{error}");
         assert!(
             failed
@@ -900,4 +928,32 @@ fn provider_errors_read_context_overflow_from_relayed_text() {
             .provider_error(400, br#"{"error":{"message":"bad"}}"#)
             .context_overflow
     );
+}
+
+/// Journal decoder state recovers only for the descriptor and account it
+/// was lowered for.
+#[test]
+fn journal_recovery_binds_the_descriptor_and_account() -> TestResult {
+    let route = Route::compatible()?;
+    let plan = seed(&route, Vec::new())?;
+    let (_, _, state) = ChatCodec.lower_for_dispatch(&plan, &route.lower_cx())?;
+    let state = state.ok_or("recovery state")?;
+    let account = route.context.authority().account_binding();
+    let cx = |account| DecodeCx {
+        account,
+        ..route.decode_cx()
+    };
+    let recover = |cx: &DecodeCx<'_>, descriptor| {
+        ChatCodec
+            .recover_decoder(&state, cx, descriptor, None)
+            .is_some()
+    };
+    assert!(recover(&cx(Some(account)), &route.descriptor));
+    let other = digest(DigestDomain::ModelBinding, b"other-account")?;
+    assert!(!recover(&cx(Some(other)), &route.descriptor));
+    assert!(!recover(&cx(None), &route.descriptor));
+    let moved = Route::new("openai_compat", "other-model", compatible(false, true))?;
+    assert_eq!(moved.descriptor.route(), route.descriptor.route());
+    assert!(!recover(&cx(Some(account)), &moved.descriptor));
+    Ok(())
 }

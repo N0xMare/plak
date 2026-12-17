@@ -135,6 +135,7 @@ pub static SPEC: RouteSpec = RouteSpec {
         headers,
         finalize_body: Some(finalize_body),
         classify_error: Some(classify_error),
+        wrapped_overload: false,
     },
     record: RecordSpec {
         lowering_revision: "anthropic.claude.oauth.lowering.2026-10-09.v12",
@@ -409,12 +410,6 @@ pub fn claude_enrollment(model: &str) -> Option<&'static ClaudeOAuthRow> {
     enrollments().find(|row| row.id == model)
 }
 
-/// Whether `model` is an enrolled Claude subscription model.
-#[must_use]
-pub fn claude_oauth_enrolled_model(model: &str) -> bool {
-    claude_enrollment(model).is_some()
-}
-
 /// Every enrolled model, in picker order.
 pub fn claude_oauth_enrolled_models() -> impl Iterator<Item = &'static str> {
     enrollments().map(|row| row.id.as_str())
@@ -430,12 +425,6 @@ pub fn claude_oauth_reasoning_effort_options(model: &str) -> &'static [Reasoning
 #[must_use]
 pub fn claude_oauth_beta_header(model: &str) -> &'static str {
     claude_enrollment(model).map_or(CLAUDE_OAUTH_BASELINE_BETAS, |row| &row.anthropic_beta)
-}
-
-/// Claude Code's `max_tokens` default for an enrolled model.
-#[must_use]
-pub fn claude_oauth_request_max_tokens(model: &str) -> Option<u32> {
-    claude_enrollment(model).map(|row| row.request_max_tokens)
 }
 
 /// The reviewed output ceiling; unknown ids fail closed to 64,000.

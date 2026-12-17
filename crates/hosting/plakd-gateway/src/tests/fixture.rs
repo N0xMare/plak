@@ -23,15 +23,7 @@ impl GatewayFixture {
     /// # Panics
     /// The fixture cannot start; it is a test fixture.
     pub fn start(paths: &AccountHome, state: &Path) -> Self {
-        Self::start_with(paths, state, crate::Composition::default())
-    }
-
-    /// Serves `paths`' gateway composed as `composition` describes.
-    ///
-    /// # Panics
-    /// The fixture cannot start; it is a test fixture.
-    pub fn start_with(paths: &AccountHome, state: &Path, composition: crate::Composition) -> Self {
-        Self::start_configured(paths, state, composition, "")
+        Self::start_configured(paths, state, "")
     }
 
     /// Serves `paths`' gateway with `tables` appended to its `gateway.toml`,
@@ -39,12 +31,7 @@ impl GatewayFixture {
     ///
     /// # Panics
     /// The fixture cannot start; it is a test fixture.
-    pub fn start_configured(
-        paths: &AccountHome,
-        state: &Path,
-        composition: crate::Composition,
-        tables: &str,
-    ) -> Self {
+    pub fn start_configured(paths: &AccountHome, state: &Path, tables: &str) -> Self {
         paths.ensure_layout().unwrap();
         let base = if cfg!(target_os = "macos") {
             std::path::PathBuf::from("/tmp")
@@ -68,7 +55,7 @@ impl GatewayFixture {
         .unwrap();
         let paths = paths.clone();
         let served = std::thread::spawn(move || {
-            let gateway = crate::service::Gateway::open_with(&paths, config, composition)?;
+            let gateway = crate::service::Gateway::open_with(&paths, config)?;
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

@@ -176,6 +176,9 @@ pub(super) fn reader_reply(reader: Reader, cursor: Option<u64>) -> Reply {
     reply
 }
 
+/// The longest a live caller may hold one frame unread.
+pub(super) const BACKPRESSURE_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(super) enum Sink {
     Channel(mpsc::Sender<Bytes>),
     Journal(Producer),
@@ -218,9 +221,31 @@ impl Sink {
         }
     }
 
-    pub(super) async fn send(&self, bytes: Bytes, terminal: bool) -> Result<(), ()> {
+    /// Sends one frame. A connected caller that stops reading cannot pin
+    /// the relay's account slot: a cut ends the wait, a stall past
+    /// [`BACKPRESSURE_TIMEOUT`] fails it, and the `End` after a cut is only
+    /// offered, never awaited.
+    pub(super) async fn send(
+        &self,
+        bytes: Bytes,
+        terminal: bool,
+        cut: Option<&CancellationToken>,
+    ) -> Result<(), ()> {
         match self {
-            Self::Channel(sender) => sender.send(bytes).await.map_err(|_| ()),
+            Self::Channel(sender) if cut.is_some_and(CancellationToken::is_cancelled) => {
+                if terminal {
+                    sender.try_send(bytes).map_err(|_| ())
+                } else {
+                    Err(())
+                }
+            }
+            Self::Channel(sender) => tokio::select! {
+                biased;
+                () = cut_signal(cut) => Err(()),
+                sent = tokio::time::timeout(BACKPRESSURE_TIMEOUT, sender.send(bytes)) => {
+                    sent.map_err(|_| ())?.map_err(|_| ())
+                }
+            },
             Self::Journal(producer) => producer.append(bytes, terminal),
         }
     }

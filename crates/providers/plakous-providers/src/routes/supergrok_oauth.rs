@@ -249,6 +249,7 @@ pub static SPEC: RouteSpec = RouteSpec {
         headers,
         finalize_body: None,
         classify_error: Some(classify_error),
+        wrapped_overload: false,
     },
     record: RecordSpec {
         family: "responses-family",

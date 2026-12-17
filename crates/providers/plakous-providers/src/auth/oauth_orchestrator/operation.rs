@@ -6,13 +6,13 @@ use std::time::Instant;
 use super::{
     BuildRequestFailure, CredentialRefreshFailureClass as Class, CredentialRefreshPhase as Phase,
     ExchangeDialect, RefreshAttempt, emit_refresh, emit_refresh_detailed, http_status_class,
-    transport_failure_class,
+    pull_claimed_body, transport_failure_class,
 };
 use crate::auth::{
-    ClaimedHttpDisposition, ClaimedHttpResponse, PrivateCredentialStore, PrivateStoreError,
-    RefreshClaim,
+    ClaimedHttpDisposition, ClaimedHttpResponse, CredentialFence, PrivateCredentialStore,
+    PrivateStoreError, RefreshClaim,
 };
-use crate::transport::{Client, Failure};
+use crate::transport::{Client, ErrorKind, Failure};
 
 pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
     store: &PrivateCredentialStore,
@@ -69,18 +69,26 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
     };
 
     let control = hooks.exchange_control();
+    let claimed = claim.fence();
     let mut response = match store
         .execute_claimed_http(claim, client, request, control)
         .await
     {
         Ok(response) => response,
         Err(error) => {
-            let phase = if error.disposition() == ClaimedHttpDisposition::RestoredNotStarted {
+            let disposition = error.disposition();
+            let cause = error.transport_failure();
+            let error = hooks.map_claimed_http_error(store, error).await;
+            let retryable = disposition == ClaimedHttpDisposition::QuarantinedMayHaveTransmitted
+                && cause.is_some_and(|failure| failure.kind() != ErrorKind::Cancelled);
+            let restorable = retryable && hooks.restores_ready(&error);
+            let phase = if disposition == ClaimedHttpDisposition::RestoredNotStarted
+                || (restorable && restore_ready(store, claimed).await)
+            {
                 Phase::Restored
             } else {
                 Phase::OutcomeUnknown
             };
-            let cause = error.transport_failure();
             emit_refresh(
                 hooks.observer(),
                 &attempt,
@@ -89,7 +97,7 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
                 None,
                 cause.map(Failure::phase),
             );
-            return Err(hooks.map_claimed_http_error(store, error).await);
+            return Err(error);
         }
     };
     let status = response.status();
@@ -97,8 +105,23 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
     let value = match hooks.validate(prepared, &mut response).await {
         Ok(value) => value,
         Err(error) => {
+            // A 2xx that failed validation, or a retryable status whose
+            // whole body arrived, restores Ready; other 4xx stay Unknown.
+            let retryable = status.is_success()
+                || (matches!(status.as_u16(), 408 | 429 | 500..=599)
+                    && pull_claimed_body(&mut response, MAX_STATUS_BODY)
+                        .await
+                        .is_ok());
             let cause = response.transport_failure();
+            let retryable =
+                retryable || cause.is_some_and(|failure| failure.kind() != ErrorKind::Cancelled);
             drop(response);
+            let restorable = retryable && hooks.restores_ready(&error);
+            let phase = if restorable && restore_ready(store, claimed).await {
+                Phase::Restored
+            } else {
+                Phase::Quarantined
+            };
             let class = transport_failure_class(cause).unwrap_or_else(|| {
                 if status.is_success() {
                     Class::Validation
@@ -110,7 +133,7 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
             emit_refresh_detailed(
                 hooks.observer(),
                 &attempt,
-                Phase::Quarantined,
+                phase,
                 Some(class),
                 http,
                 cause.map(Failure::phase),
@@ -143,4 +166,15 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
             Err(hooks.map_store_error(error))
         }
     }
+}
+
+/// The most of a retryable status body read to prove it arrived whole.
+const MAX_STATUS_BODY: usize = 64 * 1024;
+
+/// Restores Ready at exactly the claimed generation.
+async fn restore_ready(store: &PrivateCredentialStore, claimed: CredentialFence) -> bool {
+    store
+        .on_disk(move |store| store.restore_unknown_to_ready(&claimed))
+        .await
+        .is_ok()
 }

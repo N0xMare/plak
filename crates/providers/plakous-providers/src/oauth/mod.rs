@@ -466,7 +466,12 @@ mod native {
             slot: &'a CustodySlot,
             request: RefreshRequest,
         ) -> CustodyFuture<'a, AccountFacts> {
-            self.core.refresh(slot, request)
+            // The refresh runs as its own task, so a dropped waiter neither
+            // strands the claim nor leaves its outcome unrecorded.
+            let core = Arc::clone(&self.core);
+            let slot = slot.clone();
+            let task = tokio::spawn(async move { core.refresh(&slot, request).await });
+            Box::pin(async move { task.await.map_err(|_| CustodyError::Internal)? })
         }
 
         fn fields<'a>(
@@ -1045,8 +1050,31 @@ mod native {
                 .map_or_else(|| CredentialGeneration::new(1), |f| f.generation().next())
                 .map_err(|_| CustodyError::Store)?;
             let record = core.record(generation, &tokens, &id)?;
+            // A Claude binding names the grant lineage, which every login
+            // renews: keeping the signed-in account compares account UUIDs.
+            let same_uuid = (core.slot.kind() == "claude"
+                && policy == LoginReplacement::SameAccount
+                && self.baseline.is_some())
+            .then(|| (core.provider, tokens.account_uuid.clone()));
             core.store
-                .on_disk(move |s| s.save_login(self.baseline.as_ref(), record, policy))
+                .on_disk(move |s| {
+                    let policy = match same_uuid {
+                        Some((provider, uuid)) => {
+                            let stored = s.inspect_payload(|payload| {
+                                provider
+                                    .decode_payload(payload.expose_secret())
+                                    .ok()
+                                    .and_then(|(stored, _)| stored.account_uuid)
+                            })?;
+                            if uuid.is_none() || stored.flatten() != uuid {
+                                return Err(PrivateStoreError::AccountReplacementRefused);
+                            }
+                            LoginReplacement::AnyAccount
+                        }
+                        None => policy,
+                    };
+                    s.save_login(self.baseline.as_ref(), record, policy)
+                })
                 .await?;
             core.facts(&core.slot).await
         }
@@ -1129,11 +1157,14 @@ mod native {
             let body = claimed::pull_claimed_body(response, 256 * 1024)
                 .await
                 .map_err(|_| CustodyError::Unavailable)?;
-            let (tokens, id) = self
-                .core
-                .rotate(&body, tokens, id)
-                .await
-                .map_err(|_| CustodyError::Unavailable)?;
+            let (tokens, id) =
+                self.core
+                    .rotate(&body, tokens, id)
+                    .await
+                    .map_err(|error| match error {
+                        OAuthError::Identity => CustodyError::AccountChanged,
+                        _ => CustodyError::Unavailable,
+                    })?;
             let next = response
                 .refresh_fence()
                 .generation()
@@ -1158,6 +1189,10 @@ mod native {
         }
         fn map_store_error(&mut self, error: PrivateStoreError) -> CustodyError {
             error.into()
+        }
+        // An account change stays Unknown for an explicit login.
+        fn restores_ready(&self, error: &CustodyError) -> bool {
+            !matches!(error, CustodyError::AccountChanged)
         }
     }
     fn claimed_error(error: &ClaimedHttpError) -> CustodyError {

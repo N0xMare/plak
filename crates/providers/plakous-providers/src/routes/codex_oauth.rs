@@ -81,6 +81,7 @@ pub const CODEX_OAUTH: RouteSpec = RouteSpec {
         headers,
         classify_error: Some(|status, _, body| usage_error(status, body, true)),
         finalize_body: None,
+        wrapped_overload: true,
     },
     record: RecordSpec {
         projection_revision: "responses-canonical-projection-v4",

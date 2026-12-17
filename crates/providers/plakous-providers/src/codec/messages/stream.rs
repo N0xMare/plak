@@ -29,7 +29,7 @@ use super::{
     Binding, NATIVE_REPLAY_KIND, NativeReplay, REDACTED_REPLAY_KIND, SIGNATURE_REPLAY_KIND,
     SKIPPED_BLOCKS_REPLAY_KIND, error_kind, excluded_block, protected_tool_block,
 };
-use crate::codec::{DecodeError, ProviderErrorFacts, StreamDecoder};
+use crate::codec::{DecodeError, InBand, ProviderErrorFacts, StreamDecoder};
 use crate::transport::SseMessage;
 
 const MAX_FRAMES: usize = 100_000;
@@ -386,11 +386,25 @@ fn in_band_error(data: &str) -> DecodeError {
     } else {
         error_kind(facts.code.as_deref(), message)
     };
+    let class = match facts.code.as_deref() {
+        Some("api_error") => Some(InBand::ServerError),
+        _ if matches!(
+            kind,
+            ModelErrorKind::Unavailable | ModelErrorKind::RateLimited
+        ) =>
+        {
+            Some(InBand::Overloaded)
+        }
+        _ => None,
+    };
     let code = facts.code.as_deref().unwrap_or("unclassified");
-    DecodeError::from(ModelError::new(
-        kind,
-        format!("Messages stream reported an in-band {code} error"),
-    ))
+    DecodeError::in_band(
+        ModelError::new(
+            kind,
+            format!("Messages stream reported an in-band {code} error"),
+        ),
+        class,
+    )
 }
 
 #[derive(Deserialize)]

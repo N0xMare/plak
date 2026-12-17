@@ -545,4 +545,15 @@ impl PrivateCredentialStore {
         let previous = claim.previous;
         self.finish(claim, |current| self.restore(current, previous))
     }
+
+    /// Restores Ready after a started refresh whose failure was retryable,
+    /// only while the record still stands at the claimed Unknown generation.
+    #[cfg(feature = "auth-refresh")]
+    pub(in crate::auth) fn restore_unknown_to_ready(
+        &self,
+        claimed: &CredentialFence,
+    ) -> Result<CredentialFence, PrivateStoreError> {
+        let _slot = self.writer()?;
+        self.restore(self.exact(claimed)?, CredentialStatus::Ready)
+    }
 }

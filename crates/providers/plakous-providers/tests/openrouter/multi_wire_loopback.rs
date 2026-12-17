@@ -1931,8 +1931,8 @@ async fn an_in_band_401_is_post_acceptance_and_never_redispatched() -> TestResul
 /// It is the provider's timeout, read like that status before acceptance:
 /// typed `Timeout` with its status on the error context, and the operator
 /// text names the provider's error rather than a stream validation failure.
-/// It replays like any in-band refusal until the turn's physical budget is
-/// spent, and the last deadline ends the turn as Timeout.
+/// It replays once, as a Chat upstream deadline may, and the second deadline
+/// ends the turn as Timeout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_in_band_504_is_the_providers_timeout_with_its_status() -> TestResult {
     let stream = format!(
@@ -1940,7 +1940,7 @@ async fn an_in_band_504_is_the_providers_timeout_with_its_status() -> TestResult
     );
     let mut replies = discovery_replies();
     replies.extend(
-        std::iter::repeat_n(stream, 4)
+        std::iter::repeat_n(stream, 2)
             .map(|stream| ("text/event-stream", stream, "x-request-id: req-inband\r\n")),
     );
     let (client, peer) = loopback(b"openrouter-in-band-504-v1", replies).await?;
@@ -1974,7 +1974,8 @@ async fn an_in_band_504_is_the_providers_timeout_with_its_status() -> TestResult
 
     agent.shutdown().await?;
     let requests = timeout(Duration::from_secs(30), peer).await???;
-    assert_eq!(requests.len(), 6, "two discovery calls and four inferences");
+    // A Chat upstream deadline replays at most once.
+    assert_eq!(requests.len(), 4, "two discovery calls and two inferences");
     Ok(())
 }
 

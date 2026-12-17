@@ -362,15 +362,6 @@ pub enum Routability {
     NonRoutable,
 }
 
-/// The effective provider storage behavior for a route.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StorageMode {
-    /// The Platform route may retain a stored Response.
-    ProviderStored,
-    /// The route sends `store=false` and relies on canonical local replay.
-    Stateless,
-}
-
 /// Credential and billing access mode bound into continuation state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccessMode {

@@ -209,7 +209,6 @@ pub(crate) struct GatewayAccounts {
     /// The slot a login being prepared selected.
     login: Option<(AccountRef, NativeSubscriptions)>,
     home: AccountHome,
-    before_refresh: Option<Box<dyn FnMut() + Send>>,
     attempts: AttemptBook,
     instance: UuidText,
     /// Whether `gateway.toml` names a compatible Chat endpoint.
@@ -220,8 +219,7 @@ pub(crate) struct GatewayAccounts {
 
 impl GatewayAccounts {
     /// The logins under `config`'s state root and the keys in `home`, with
-    /// the compatible endpoint and MCP accounts `config` names. `before_refresh`
-    /// runs before each credential refresh.
+    /// the compatible endpoint and MCP accounts `config` names.
     ///
     /// # Errors
     /// The state root is unsafe or the executor cannot start.
@@ -229,7 +227,6 @@ impl GatewayAccounts {
         config: &ServerConfig,
         home: AccountHome,
         instance: UuidText,
-        before_refresh: Option<Box<dyn FnMut() + Send>>,
     ) -> Result<Self, String> {
         let paths = crate::custody::subscription_paths(config.state_root.clone())
             .map_err(|error| format!("subscription store: {error}"))?;
@@ -240,7 +237,6 @@ impl GatewayAccounts {
             subscriptions: NativeSubscriptions::new(paths),
             login: None,
             home,
-            before_refresh,
             attempts: AttemptBook::default(),
             instance,
             openai_compat: config.openai_compat.is_some(),
@@ -917,9 +913,6 @@ impl GatewayAccounts {
     }
 
     fn refresh_now(&mut self, account: &AccountRef) -> Result<NativeAuthStatus, AccountError> {
-        if let Some(hook) = self.before_refresh.as_mut() {
-            hook();
-        }
         self.call_store(account, |subscriptions, provider| async move {
             subscriptions
                 .refresh_now(provider)

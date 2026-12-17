@@ -913,7 +913,7 @@ impl<S: GatewayService> ServerInner<S> {
             }
             () = sink.stopped(cut.as_ref()) => {
                 cancellation.cancel();
-                let _ = send(&sink, &Frame::End(RelayEnd::Cancelled {})).await;
+                let _ = send(&sink, &Frame::End(RelayEnd::Cancelled {}), cut.as_ref()).await;
                 Some(None)
             }
             result = upstream.execute(request, control) => Some(Some(result)),
@@ -928,7 +928,7 @@ impl<S: GatewayService> ServerInner<S> {
             Some(None) => sink.interrupted(cut.as_ref()).unwrap_or(RelayOutcome::Cut),
             Some(Some(Err(failure))) => {
                 record.upstream_failure = Some(failure);
-                let _ = send(&sink, &upstream_failed(failure)).await;
+                let _ = send(&sink, &upstream_failed(failure), cut.as_ref()).await;
                 RelayOutcome::UpstreamFailed(failure.transmission())
             }
             Some(Some(Ok(response))) => {
@@ -992,7 +992,7 @@ async fn stream(
             .iter()
             .filter(|(name, _)| !is_hop_by_hop(name)),
     ) else {
-        let _ = send(sender, &Frame::End(RelayEnd::GatewayFailed {})).await;
+        let _ = send(sender, &Frame::End(RelayEnd::GatewayFailed {}), cut).await;
         return RelayOutcome::UpstreamFailed(TransmissionFact::MayHaveTransmitted);
     };
     // A head the frame bounds cannot carry is the gateway's failure after
@@ -1002,10 +1002,10 @@ async fn stream(
         headers,
     })
     .encode() else {
-        let _ = send(sender, &Frame::End(RelayEnd::GatewayFailed {})).await;
+        let _ = send(sender, &Frame::End(RelayEnd::GatewayFailed {}), cut).await;
         return RelayOutcome::UpstreamFailed(TransmissionFact::MayHaveTransmitted);
     };
-    if sender.send(Bytes::from(head), false).await.is_err() {
+    if sender.send(Bytes::from(head), false, cut).await.is_err() {
         cancellation.cancel();
         if matches!(sender, Sink::Journal(_)) {
             return journal_full(sender, cut, record, Phase::ResponseHead).await;
@@ -1027,7 +1027,7 @@ async fn stream(
             }
             () = sender.stopped(cut) => {
                 cancellation.cancel();
-                let _ = send(sender, &Frame::End(RelayEnd::Cancelled {})).await;
+                let _ = send(sender, &Frame::End(RelayEnd::Cancelled {}), cut).await;
                 return sender.interrupted(cut).unwrap_or(RelayOutcome::Cut);
             }
             next = body.next_chunk() => next,
@@ -1050,7 +1050,7 @@ async fn stream(
                 offset: record.bytes_down,
                 bytes,
             });
-            if send(sender, &frame).await.is_err() {
+            if send(sender, &frame, cut).await.is_err() {
                 if matches!(sender, Sink::Journal(_)) {
                     cancellation.cancel();
                     return journal_full(sender, cut, record, Phase::ResponseBody).await;
@@ -1070,12 +1070,12 @@ async fn stream(
         match ended {
             None => {}
             Some(Ok(())) => {
-                let _ = send(sender, &Frame::End(RelayEnd::Complete {})).await;
+                let _ = send(sender, &Frame::End(RelayEnd::Complete {}), cut).await;
                 return RelayOutcome::Complete;
             }
             Some(Err(failure)) => {
                 record.upstream_failure = Some(failure);
-                let _ = send(sender, &upstream_failed(failure)).await;
+                let _ = send(sender, &upstream_failed(failure), cut).await;
                 return RelayOutcome::UpstreamFailed(failure.transmission());
             }
         }
@@ -1096,7 +1096,7 @@ async fn journal_full(
         TransmissionFact::MayHaveTransmitted,
         ErrorKind::LimitExceeded(crate::transport::LimitKind::ResponseBodyBytes),
     );
-    let _ = send(sender, &upstream_failed(failure)).await;
+    let _ = send(sender, &upstream_failed(failure), cut).await;
     record.upstream_failure = Some(failure);
     RelayOutcome::UpstreamFailed(failure.transmission())
 }
@@ -1210,10 +1210,10 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
     ) || name.as_str().starts_with("proxy-")
 }
 
-async fn send(sender: &Sink, frame: &Frame) -> Result<(), ()> {
+async fn send(sender: &Sink, frame: &Frame, cut: Option<&CancellationToken>) -> Result<(), ()> {
     let encoded = frame.encode().map_err(|_| ())?;
     sender
-        .send(Bytes::from(encoded), matches!(frame, Frame::End(_)))
+        .send(Bytes::from(encoded), matches!(frame, Frame::End(_)), cut)
         .await
 }
 

@@ -2105,3 +2105,55 @@ async fn the_relay_guard_lives_until_the_relay_ends_however_it_ends() {
         released(&service).await;
     }
 }
+
+/// A connected caller that stops reading cannot pin its relay: a cut ends
+/// the stalled frame send and releases the account's relay guard.
+#[tokio::test]
+async fn a_cut_releases_a_relay_whose_caller_stopped_reading() {
+    let mut head =
+        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n".to_vec();
+    let frame = format!("data: {}\n\n", "x".repeat(1018));
+    for _ in 0..16 * 1024 {
+        head.extend_from_slice(frame.as_bytes());
+    }
+    let fixture = upstream(Script::HangAfter(head)).await;
+    let service = Service::new();
+    service.guard_relays.store(true, Ordering::SeqCst);
+    let cut = crate::transport::CancellationToken::new();
+    *service.cut.lock().unwrap() = Some(cut.clone());
+    let client = relayed(gateway(Arc::clone(&service), &fixture, Peer::InProcess));
+    // The caller holds its response and never reads the body.
+    let _response = client
+        .execute(
+            request(
+                Origin::parse(&format!("{LOGICAL}/")).unwrap(),
+                "/v1/stream",
+                placeholder(7),
+            ),
+            control(),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(service.relay_guards.load(Ordering::SeqCst), 1);
+    cut.cancel();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while service.relay_guards.load(Ordering::SeqCst) != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a cut releases a stalled relay's guard within 2 s");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !service
+            .audited
+            .lock()
+            .unwrap()
+            .contains(&super::RelayOutcome::Cut)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the cut is audited");
+}

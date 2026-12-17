@@ -1033,7 +1033,10 @@ impl SideRoute {
         {
             return rejected(error.message()).with_status(status).into();
         }
-        if self.wrapped_overload && status == 401 && wraps_upstream_overload(body) {
+        if self.wrapped_overload
+            && status == 401
+            && crate::dispatch::errors::wraps_upstream_overload(body)
+        {
             let error = status_error(401, 503, body).with_status(401);
             return Attempt::Retry(FailurePoint::Refused, retry_after, error);
         }
@@ -1094,18 +1097,6 @@ fn unavailable(failure: Failure) -> SideError {
 }
 
 /// The Codex 401 whose body names an upstream 503 overload.
-fn wraps_upstream_overload(body: &[u8]) -> bool {
-    let Ok(value) = serde_json::from_slice::<Value>(body) else {
-        return false;
-    };
-    let error = value.get("error").unwrap_or(&value);
-    let kind = error.get("type").or_else(|| error.get("code"));
-    let message = str_at(error, "/message");
-    kind.and_then(Value::as_str) == Some("authentication_error")
-        && message.starts_with("authentication failed (status=503)")
-        && message.contains("Too many concurrent requests")
-}
-
 /// One bounded line of a provider error body, never the raw body.
 fn status_error(wire: u16, classified: u16, body: &[u8]) -> SideError {
     let value = serde_json::from_slice::<Value>(body).unwrap_or_default();
@@ -2364,8 +2355,8 @@ mod tests {
                 .contains("invalid_request_error: x x")
         );
         let wrapped = br#"{"error":{"type":"authentication_error","message":"authentication failed (status=503): Too many concurrent requests"}}"#;
-        assert!(wraps_upstream_overload(wrapped));
-        assert!(!wraps_upstream_overload(
+        assert!(crate::dispatch::errors::wraps_upstream_overload(wrapped));
+        assert!(!crate::dispatch::errors::wraps_upstream_overload(
             br#"{"error":{"type":"authentication_error","message":"bad token"}}"#
         ));
         assert_eq!(
@@ -2552,6 +2543,38 @@ mod tests {
             );
             let body = requests[2].split("\r\n\r\n").nth(1).unwrap();
             assert_eq!(body.as_bytes(), request.body(&[]).unwrap());
+        }
+
+        /// An opted-in route retries a 401 wrapping an upstream overload as
+        /// that 503, with the same token: no refresh is claimed.
+        #[tokio::test]
+        async fn a_wrapped_overload_retries_without_a_refresh() {
+            let answer = json!([{"type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "Answer."}]}]);
+            let replies = vec![
+                response(
+                    "401 Unauthorized",
+                    "application/json",
+                    br#"{"error":{"type":"authentication_error","message":"authentication failed (status=503): Too many concurrent requests"}}"#,
+                    "Retry-After: 0\r\n",
+                ),
+                stream(answer),
+            ];
+            let (route, server) = route("/v1/responses", replies).await;
+            let route = route.with_wrapped_overload();
+            let request = retrieval(Hosted::OpenAi(None), web(&[], &[]));
+            let retrieved = route
+                .retrieve(&request, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(retrieved.text, "Answer.");
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| r.contains("authorization: Bearer token-1"))
+            );
         }
 
         #[tokio::test]

@@ -30,7 +30,6 @@ pub(crate) struct ProductGateway {
     state: Arc<GatewayState>,
     home: AccountHome,
     custody: Arc<plakous::gateway::server::LocalCustody>,
-    extension: Option<Arc<dyn custody::CustodyExtension>>,
 }
 
 #[derive(Clone)]
@@ -51,24 +50,18 @@ impl Drop for RelayCutGuard {
 }
 
 impl ProductGateway {
-    pub(crate) fn new(
-        home: &AccountHome,
-        state: Arc<GatewayState>,
-        extension: Option<Arc<dyn custody::CustodyExtension>>,
-    ) -> Self {
+    pub(crate) fn new(home: &AccountHome, state: Arc<GatewayState>) -> Self {
         let custody = Arc::new(local_custody(
             home,
             state.instance.clone(),
             &state.config.state_root,
             state.config.openai_compat.as_ref(),
             &state.config.mcp,
-            extension.as_deref(),
         ));
         Self {
             state,
             home: home.clone(),
             custody,
-            extension,
         }
     }
 
@@ -77,7 +70,6 @@ impl ProductGateway {
             account,
             self.state.config.openai_compat.is_some(),
             &self.state.config.mcp,
-            self.extension.as_deref(),
         )
     }
 }

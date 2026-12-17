@@ -55,10 +55,6 @@ pub const REVIEWED_UNIX: u64 = 1_794_700_800;
 pub const REVIEW_DUE_UNIX: u64 = REVIEWED_UNIX + 90 * 86_400;
 /// [`REVIEW_DUE_UNIX`] under its facade name.
 pub const XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS: u64 = REVIEW_DUE_UNIX;
-/// The image generation path under its facade name.
-pub const XAI_IMAGE_GENERATIONS_PATH: &str = IMAGE_GENERATIONS_PATH;
-/// The image edit path under its facade name.
-pub const XAI_IMAGE_EDITS_PATH: &str = IMAGE_EDITS_PATH;
 
 const fn api(method: &'static str, path: &'static str) -> UpstreamPin {
     pin(ORIGIN, method, path, PinQuery::None, CREDENTIAL_HEADERS)

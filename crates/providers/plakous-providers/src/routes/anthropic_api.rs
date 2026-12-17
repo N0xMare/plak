@@ -108,8 +108,7 @@ pub static SPEC: RouteSpec = RouteSpec {
     compat: Compat::Messages(crate::codec::messages::ANTHROPIC),
     hooks: RouteHooks {
         headers,
-        finalize_body: None,
-        classify_error: None,
+        ..RouteHooks::NONE
     },
     record: BASE_RECORD,
     review_due_unix: ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS,

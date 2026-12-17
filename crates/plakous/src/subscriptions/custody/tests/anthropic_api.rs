@@ -389,3 +389,146 @@ async fn a_relayed_round_recovers_from_the_v3_journal_and_cancels_unclaimed() ->
     assert_eq!(upstream.take().len(), 0);
     Ok(())
 }
+
+/// A durable turn whose relayed round was cut after the driver recorded its
+/// fenced transmission recovers the gateway journal on reopen: the seam asks
+/// the driver for the fence itself, so no caller injects one.
+#[cfg(feature = "sessions-sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_session_recovers_its_relayed_round_without_another_send() -> TestResult {
+    use crate::sessions::{
+        AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome,
+        OpenSessionRequest, SessionBackend, SessionOperationId, SessionRuntimeBinding,
+    };
+    use plakous_agent::{AgentBuilder, AgentRequestPolicy};
+    use plakous_model::{FixedClock, GenerationLimits, LocalDurabilityDisposition};
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+
+    let (received, upstream_received) = mpsc::channel::<()>();
+    let (release, upstream_release) = mpsc::channel::<()>();
+    let (received, upstream_release) = (Mutex::new(received), Mutex::new(upstream_release));
+    let inner = replies();
+    let upstream = upstream_with(Arc::new(move |request: &[u8]| {
+        if request.starts_with(b"POST /v1/messages ") {
+            // Hold the reply until the store has been copied at Dispatched.
+            let _ = received.lock().map(|sender| sender.send(()));
+            let _ = upstream_release.lock().map(|receiver| receiver.recv());
+        }
+        inner(request)
+    }))
+    .await?;
+    let injection = |kind: &str| {
+        (kind == "anthropic").then_some(KeyInjection {
+            provider: CredentialProviderTag::AnthropicPlatform,
+            header: "x-api-key",
+            form: KeyHeaderForm::Raw,
+        })
+    };
+    let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(
+        "anthropic",
+        Arc::new(LocalKeyCustodian::new(Arc::new(Keys), injection)),
+        ANTHROPIC_API_UPSTREAM_PINS,
+    );
+    let server = InProcessGateway::server(custody, upstream.client.clone())
+        .with_dial_override(ORIGIN, upstream.origin.clone());
+    let gateway = GatewayCustody::connect(InProcessGateway::endpoint_for(&server), None, |kind| {
+        (kind == "anthropic").then_some(ANTHROPIC_API_CREDENTIAL_HEADERS)
+    })?;
+    let custodied: Arc<AnthropicKeySource> = Arc::new(gateway.key_source(
+        "anthropic",
+        CredentialProviderTag::AnthropicPlatform,
+        ORIGIN,
+        None,
+        (),
+    )?);
+    custodied.prepare().await?;
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(plakous_tools::WorkspacePolicy::host(directory.path(), ".")?);
+    let binding = || async {
+        let client = gateway
+            .transport()
+            .client(Client::new_http1(Limits::default())?);
+        let mut behavior = behavior()?;
+        behavior.local_durability = LocalDurabilityDisposition::DurableRequired;
+        let model = AnthropicLanguageModel::configured_with_client(
+            Arc::clone(&custodied),
+            ACCOUNT,
+            &plakous_providers::anthropic::AnthropicApiModel::bundled(
+                plakous_providers::anthropic::CLAUDE_SONNET_5_MODEL_ID,
+            )?,
+            b"fixture-admitted-facts",
+            behavior,
+            NonZeroU64::new(64_000).ok_or("input bound")?,
+            client,
+        )
+        .await?;
+        let clock = FixedClock::new(model.initial_authority().observed_at());
+        TestResult::Ok(SessionRuntimeBinding::new(
+            AgentBuilder::new(
+                model,
+                plakous_tools::ToolRegistryBuilder::default().freeze(),
+                Arc::clone(&workspace),
+            )
+            .request_policy(AgentRequestPolicy::new(
+                GenerationLimits::new(NonZeroU32::new(64), Vec::new())?,
+                ReasoningPolicy::Enabled {
+                    effort: Some(ReasoningEffort::Low),
+                    requirement: CapabilityRequirement::Required,
+                },
+            ))
+            .clock(Arc::new(clock)),
+        ))
+    };
+
+    let database = directory.path().join("runtime.sqlite3");
+    let snapshot = directory.path().join("snapshot.sqlite3");
+    let sessions = AgentSessions::new(SessionBackend::sqlite(&database)?)?;
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("create:relay-restart")?,
+            binding().await?,
+        ))
+        .await?;
+    let turn = session.agent().prompt("answer once").await?;
+    tokio::task::spawn_blocking(move || upstream_received.recv()).await??;
+    // The crash: the store as it stood while the upstream held the round.
+    let cut = session.locator();
+    std::fs::copy(&database, &snapshot)?;
+    let wal = |path: &std::path::Path| {
+        let mut name = path.as_os_str().to_owned();
+        name.push("-wal");
+        std::path::PathBuf::from(name)
+    };
+    if wal(&database).exists() {
+        std::fs::copy(wal(&database), wal(&snapshot))?;
+    }
+    release.send(())?;
+    let _ = turn.result().await;
+    session.agent().shutdown().await?;
+    drop(session);
+    drop(sessions);
+    assert_eq!(upstream.take().len(), 1);
+
+    let restarted = AgentSessions::new(SessionBackend::sqlite(&snapshot)?)?;
+    let opened = restarted
+        .open(OpenSessionRequest::new(
+            SessionOperationId::new("open:relay-restart")?,
+            cut,
+            binding().await?,
+        ))
+        .await?;
+    let OpenSessionOutcome::Opened { session, .. } = opened else {
+        return Err("the relayed round did not close on reopen".into());
+    };
+    assert!(
+        session.agent().abandoned_turn().is_none(),
+        "{:?}",
+        session.agent().abandoned_turn()
+    );
+    assert!(restarted.head_is_quiescent(session.locator()).await?);
+    // The journal answered: the upstream saw no second Messages request.
+    assert_eq!(upstream.take().len(), 0);
+    session.agent().shutdown().await?;
+    Ok(())
+}

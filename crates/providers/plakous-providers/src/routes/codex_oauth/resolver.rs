@@ -567,7 +567,8 @@ impl CodexModelResolver {
                 &self.transport,
                 guard.for_call(),
             )
-            .with_headers(headers),
+            .with_headers(headers)
+            .with_wrapped_overload(),
         );
         let route = RouteModel {
             spec,

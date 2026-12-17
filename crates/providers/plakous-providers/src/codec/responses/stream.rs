@@ -139,7 +139,10 @@ impl Decoder {
             message.push_str(": ");
             message.push_str(detail.as_str());
         }
-        self.error(compat::error_kind(&facts), &message, facts.code.as_deref())
+        let error = self
+            .error(compat::error_kind(&facts), &message, facts.code.as_deref())
+            .into_model_error();
+        DecodeError::in_band(error, compat::in_band_class(&facts))
     }
 
     fn identity(&mut self, response: &Value, flags: ResponsesCompat) -> Result<(), DecodeError> {

@@ -34,11 +34,7 @@ fn v2_and_v3_preserve_native_subscription_authority() {
     })
     .unwrap();
     let server = RelayServer::new(
-        Arc::new(ProductGateway::new(
-            &paths,
-            Arc::clone(&gateway_state),
-            None,
-        )),
+        Arc::new(ProductGateway::new(&paths, Arc::clone(&gateway_state))),
         http1_upstream().unwrap(),
         gateway_state.instance.clone(),
     );

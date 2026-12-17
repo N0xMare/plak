@@ -73,6 +73,15 @@ pub trait ExchangeDialect {
         let _ = error;
         CredentialRefreshDetail::default()
     }
+
+    /// Whether a started exchange that failed retryably (a transport error,
+    /// 408/429/5xx with a complete body, or a 2xx that failed validation)
+    /// restores Ready at the claimed generation. Default keeps Unknown, so
+    /// a revoke never publishes Ready.
+    fn restores_ready(&self, error: &Self::Error) -> bool {
+        let _ = error;
+        false
+    }
 }
 
 pub trait ClaimedRefreshHooks: ExchangeDialect<Validated = CredentialRecord> {

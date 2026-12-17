@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 
 use super::stream::MessagesDecoder;
 use super::{Binding, Dialect, prepare};
-use crate::codec::{LowerCx, ReplaySafety, StreamDecoder, WireCodec as _, canon};
+use crate::codec::{DecodeCx, LowerCx, ReplaySafety, StreamDecoder, WireCodec as _, canon};
 use crate::registry::{Compat, MessagesCompat};
 use crate::transport::{SseDecoder, SseLimits};
 
@@ -1114,4 +1114,57 @@ fn a_stream_cut_after_a_tool_input_or_without_its_terminal_never_completes() {
     )
     .unwrap_err();
     assert_eq!(error.kind(), ModelErrorKind::IncompleteResponse);
+}
+
+/// An in-band `api_error` is a server error, replayed only before answer
+/// output; overload and rate limits replay under their own rule.
+#[test]
+fn in_band_api_errors_stay_distinct_from_overload() {
+    use crate::codec::InBand::{Overloaded, ServerError};
+    for (kind, class) in [
+        ("overloaded_error", Some(Overloaded)),
+        ("rate_limit_error", Some(Overloaded)),
+        ("api_error", Some(ServerError)),
+        ("invalid_request_error", None),
+    ] {
+        let source = format!(
+            "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"{kind}\",\"message\":\"m\"}}}}\n\n"
+        );
+        let frame = SseDecoder::new(SseLimits::default())
+            .push(source.as_bytes())
+            .unwrap()
+            .remove(0);
+        let error = decoder(stream_binding(false), 1)
+            .push(frame, &mut Vec::new())
+            .unwrap_err();
+        assert_eq!(error.in_band_class(), class, "{kind}");
+    }
+}
+
+/// Journal decoder state lowered for one account recovers nothing when the
+/// model is bound to another account.
+#[test]
+fn journal_recovery_binds_the_account() {
+    let fixture = Fixture::new(Route::AnthropicApi);
+    let plan = fixture.plan(Plan::Text, first_history(Plan::Text), 0);
+    let (_, _, state) = super::CODEC
+        .lower_for_dispatch(&plan, &fixture.cx())
+        .unwrap();
+    let state = state.unwrap();
+    let cx = |account| DecodeCx {
+        compat: &fixture.compat,
+        protocol: fixture.descriptor.protocol().as_str(),
+        model: fixture.route.model(),
+        account,
+        output_limit: NonZeroU32::new(64),
+    };
+    let recover = |cx: &DecodeCx<'_>| {
+        super::CODEC
+            .recover_decoder(&state, cx, &fixture.descriptor, None)
+            .is_some()
+    };
+    let account = fixture.context.authority().account_binding();
+    assert!(recover(&cx(Some(account))));
+    assert!(!recover(&cx(Some(digest(b"other-account")))));
+    assert!(!recover(&cx(None)));
 }

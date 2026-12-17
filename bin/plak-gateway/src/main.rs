@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use plakd_gateway::cli::{GatewayCommand, Host};
-use plakd_gateway::{AccountHome, AdminLink, Composition, Failure, admin};
+use plakd_gateway::{AccountHome, AdminLink, Failure, admin};
 
 #[derive(Debug, Parser)]
 #[command(name = "plak-gateway", version, about = "Plak credential gateway")]
@@ -187,7 +187,7 @@ impl Host for Machine {
     }
 
     fn serve(&self) -> plakd_gateway::Result<()> {
-        plakd_gateway::serve(&self.home, Composition::default()).map_err(Failure::from)
+        plakd_gateway::serve(&self.home).map_err(Failure::from)
     }
 }
 
