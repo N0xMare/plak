@@ -581,22 +581,6 @@ impl RunnerSessions {
         .await
         .map(drop)
     }
-
-    /// Disowns the line's leftover processes on the runner.
-    ///
-    /// # Errors
-    ///
-    /// The runner's disown error, or the link's failure.
-    pub async fn disown_leftovers(&self) -> Result<(), ExecutionBackendError> {
-        self.send(
-            RunnerVerb::JobsDisown,
-            json!({}),
-            &self.controlled(),
-            Some(RunnerClass::Control),
-        )
-        .await
-        .map(drop)
-    }
 }
 
 /// The host side of a process service on a runner: the bookkeeping a local
@@ -1299,10 +1283,6 @@ fn effect(
         RunnerVerb::ProcessPromote => {
             let session: SessionWire = from_value(payload)?;
             sessions.promote(decode_session(&session.session)?)?;
-            Ok(json!({}))
-        }
-        RunnerVerb::JobsDisown => {
-            sessions.disown_leftovers()?;
             Ok(json!({}))
         }
         RunnerVerb::JobsAck => {

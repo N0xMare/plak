@@ -179,7 +179,7 @@ pub struct Job {
     pub elapsed_ms: u64,
     /// Current outcome.
     pub status: Status,
-    /// Original-worker terminal/disown proof, not a claim that an unknown child died.
+    /// Original-worker terminal proof, not a claim that an unknown child died.
     pub terminal: bool,
     /// Bounded retained output tail.
     pub output: String,
@@ -283,11 +283,6 @@ pub enum Request {
         /// At most five seconds.
         grace_ms: u64,
     },
-    /// Relinquish a promoted job without killing it.
-    Disown {
-        /// Exact owner.
-        owner: Owner,
-    },
     /// Consume committed terminal receipts, never running jobs.
     Ack {
         /// Exact owner.
@@ -339,7 +334,7 @@ pub struct Call {
     pub id: Id,
     /// Exact original instance expected by caller.
     pub instance: Id,
-    /// Required for write/stop/disown; forbidden on observations and transfer.
+    /// Required for write and stop; forbidden on observations and transfer.
     pub mutation: Option<Mutation>,
     /// Closed verb set.
     pub request: Request,
@@ -363,7 +358,7 @@ pub struct Record {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Refusal {
-    /// Finish/consume/disown through a retained compatible build.
+    /// Finish, consume or stop through a retained compatible build.
     IncompatibleVersion,
     /// Exact original worker died; never adopt remembered PIDs.
     DrainerLost,
@@ -487,7 +482,6 @@ impl std::fmt::Debug for Request {
             Self::Poll { .. } => "poll",
             Self::Write { .. } => "write",
             Self::Stop { .. } => "stop",
-            Self::Disown { .. } => "disown",
             Self::Ack { .. } => "ack",
         };
         f.debug_struct("RetentionRequest")

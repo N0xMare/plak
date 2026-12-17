@@ -101,46 +101,6 @@ async fn leftover_jobs_unreaped_leader_pins_the_owned_group() -> TestResult {
 }
 
 #[tokio::test]
-async fn leftover_jobs_disowned_writer_keeps_pipe_and_spools_until_eof() -> TestResult {
-    struct FinishOnDrop(PathBuf);
-    impl Drop for FinishOnDrop {
-        fn drop(&mut self) {
-            let _ = std::fs::write(&self.0, "");
-        }
-    }
-    let directory = tempfile::tempdir()?;
-    let state = tempfile::tempdir()?;
-    let _finish = FinishOnDrop(directory.path().join("finish"));
-    let environment = environment(directory.path())?;
-    let sessions = environment.joined_process_sessions()?;
-    sessions.bind_job_outputs(
-        plakous_tools::JobOutputRoot::open(&state.path().join("jobs"))?,
-        plakous_model::SessionId::from_str("00000000-0000-0000-0000-0000000000b0")?,
-        plakous_model::BranchId::from_str("00000000-0000-0000-0000-0000000000c0")?,
-    );
-    let result = start_leftover(
-        &environment,
-        "(n=0; while [ ! -f finish ] && [ -d \"$PWD\" ] && [ $((n += 1)) -le 30000 ]; do sleep 0.02; done; printf AFTER_DISOWN) & exit 0",
-        false,
-    )
-    .await?;
-    let path = sessions
-        .job_output_file(JoinedProcessSessions::job_number(result.session_id))
-        .ok_or("spool")?
-        .path;
-    sessions.disown_leftovers()?;
-    std::fs::write(directory.path().join("finish"), "")?;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !std::fs::read_to_string(&path)?.contains("AFTER_DISOWN") {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-        Ok::<_, Box<dyn std::error::Error>>(())
-    })
-    .await??;
-    Ok(())
-}
-
-#[tokio::test]
 async fn literal_joined_commands_do_not_promote_leftover_shell_children() -> TestResult {
     let directory = tempfile::tempdir()?;
     let environment = environment(directory.path())?;
@@ -376,7 +336,7 @@ async fn leftover_jobs_report_group_empty_and_keep_spooling() -> TestResult {
 }
 
 #[tokio::test]
-async fn leftover_jobs_release_and_attempt_end_stop_but_explicit_disown_does_not() -> TestResult {
+async fn leftover_jobs_stop_on_release_and_attempt_end() -> TestResult {
     for reason in [
         plakous_tools::JobStopReason::SessionExit,
         plakous_tools::JobStopReason::AttemptEnded,
@@ -392,30 +352,6 @@ async fn leftover_jobs_release_and_attempt_end_stop_but_explicit_disown_does_not
         );
         assert!(sessions.joined_terminal_status(result.session_id).is_some());
     }
-    let directory = tempfile::tempdir()?;
-    let environment = environment(directory.path())?;
-    let sessions = environment.joined_process_sessions()?;
-    let result = start_leftover(
-        &environment,
-        "sleep 30 >/dev/null 2>&1 & echo $! > child; exit 0",
-        false,
-    )
-    .await?;
-    let pid = std::fs::read_to_string(directory.path().join("child"))?
-        .trim()
-        .parse::<i32>()?;
-    let pid = rustix::process::Pid::from_raw(pid).ok_or("pid")?;
-    sessions.disown_leftovers()?;
-    sessions.stop_jobs(
-        plakous_tools::JobStopReason::SessionExit,
-        Duration::from_millis(200),
-    )?;
-    assert!(rustix::process::test_kill_process(pid).is_ok());
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL)?;
-    assert_eq!(
-        sessions.joined_terminal_status(result.session_id),
-        Some(JoinedProcessStatus::Released)
-    );
     Ok(())
 }
 

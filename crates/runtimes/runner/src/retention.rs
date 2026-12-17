@@ -221,7 +221,7 @@ impl Client {
     pub(crate) async fn connect(builds: &Path, origin: &Origin, scope: &Bind) -> io::Result<Self> {
         if !wire::admits(origin.version) {
             return Err(invalid(
-                "finish/consume/disown jobs through a retained compatible build, then retry",
+                "finish, consume or stop jobs through a retained compatible build, then retry",
             ));
         }
         Self::open(

@@ -132,14 +132,9 @@ pub(super) fn supervise_joined_process(
 ) {
     let started = Instant::now();
     let mut group = GroupProbe::new(resources.process_group());
-    let mut disowned = false;
     let reason = loop {
         if stopped.load(Ordering::Acquire) {
             break JoinedProcessStatus::Terminated;
-        }
-        if lock(shared).disowned {
-            disowned = true;
-            break JoinedProcessStatus::Released;
         }
         if cancel_foreground(promoted, control) {
             break JoinedProcessStatus::Cancelled;
@@ -176,29 +171,15 @@ pub(super) fn supervise_joined_process(
         }
     };
     let deadline = Instant::now() + limits.cleanup_duration();
-    let mut cleanup = if disowned {
-        Ok(())
-    } else {
-        resources.terminate(
-            deadline,
-            Duration::from_millis(stop_grace_millis.load(Ordering::Acquire)),
-        )
-    };
-    if !disowned && matches!(reason, JoinedProcessStatus::Exited(_)) && cleanup.is_ok() {
+    let cleanup = resources.terminate(
+        deadline,
+        Duration::from_millis(stop_grace_millis.load(Ordering::Acquire)),
+    );
+    if matches!(reason, JoinedProcessStatus::Exited(_)) && cleanup.is_ok() {
         resources.drain_readers_until(deadline);
     }
     resources.stop_io();
     let workers_joined = resources.join_workers_until(deadline);
-    if disowned {
-        cleanup = if workers_joined && !output_io_failed.load(Ordering::Acquire) {
-            resources
-                .try_wait()
-                .map(|_| ())
-                .map_err(|()| io_error("released process leader could not be reaped"))
-        } else {
-            resources.terminate(deadline, Duration::from_millis(200))
-        };
-    }
     let final_status = joined_process_final_status(
         reason,
         cleanup.is_ok(),

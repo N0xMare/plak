@@ -118,13 +118,13 @@ use super::{
     MAX_JOINED_PROCESS_SESSION_POLL_RECORDS, MAX_JOINED_PROCESS_SESSION_QUEUE,
     MAX_JOINED_PROCESS_SESSION_WRITE_BYTES, MAX_JOINED_PROCESS_SESSIONS,
     MAX_LITERAL_PROCESS_ARGUMENTS, MAX_LITERAL_PROCESS_STDIN_BYTES, OperationContext,
-    backend_error, cleanup_unresolved_error, conflict_error, invalid_request, io_error, lock,
+    backend_error, cleanup_unresolved_error, conflict_error, invalid_request, lock,
     recovery_required_error, resource_error,
 };
 #[cfg(unix)]
 use super::{
     ExecutionBackendFuture, JOINED_PROCESS_PTY_INITIAL_COLUMNS, JOINED_PROCESS_PTY_INITIAL_ROWS,
-    JoinedProcessTerminalMode, LiteralProcessResult, PreparedLiteralProcess,
+    JoinedProcessTerminalMode, LiteralProcessResult, PreparedLiteralProcess, io_error,
     resolve_existing_no_symlink, workspace_error,
 };
 

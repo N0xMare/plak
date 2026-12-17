@@ -208,14 +208,6 @@ impl JoinedSessionsPort {
         self.sessions().stop_foreground()
     }
 
-    /// See [`JoinedProcessSessions::disown_leftovers`].
-    ///
-    /// # Errors
-    /// Returns the service's disown error.
-    pub fn disown_leftovers(&self) -> Result<(), ExecutionBackendError> {
-        self.sessions().disown_leftovers()
-    }
-
     /// Seeds the durable per-session job number counter without ever moving
     /// it back (`internal::seed_job_counter`).
     #[doc(hidden)]

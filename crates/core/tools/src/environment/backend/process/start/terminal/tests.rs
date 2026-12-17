@@ -75,7 +75,6 @@ fn pipes_initial_stdin_rollback_terminates_group_before_join() -> TestResult {
         spool: None,
         pending_spool: None,
         leftover: None,
-        disowned: false,
     }));
     let failed = Arc::new(AtomicBool::new(false));
     let limits = ExecutionEnvironmentLimits::new(
@@ -202,7 +201,6 @@ fn pty_reader_drains_after_leader_exit_before_io_stop() -> TestResult {
         spool: None,
         pending_spool: None,
         leftover: None,
-        disowned: false,
     }));
     let failed = Arc::new(AtomicBool::new(false));
     let limits = ExecutionEnvironmentLimits::new(
@@ -274,7 +272,6 @@ fn pty_reader_drains_a_burst_and_returns_at_hang_up() -> TestResult {
         spool: None,
         pending_spool: None,
         leftover: None,
-        disowned: false,
     }));
     let failed = Arc::new(AtomicBool::new(false));
     let limits = ExecutionEnvironmentLimits::new(

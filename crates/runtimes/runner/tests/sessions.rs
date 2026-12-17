@@ -197,13 +197,6 @@ impl Sessions {
             Self::Runner(sessions) => sessions.stop_jobs(by, grace).await.unwrap(),
         }
     }
-
-    async fn disown(&self) {
-        match self {
-            Self::Direct(sessions) => sessions.disown_leftovers().unwrap(),
-            Self::Runner(sessions) => sessions.disown_leftovers().await.unwrap(),
-        }
-    }
 }
 
 /// One run of every session operation, observed as text.
@@ -260,7 +253,6 @@ async fn suite(sessions: &Sessions) -> Vec<String> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     seen.push(format!("{stopped:?}"));
-    sessions.disown().await;
     seen
 }
 

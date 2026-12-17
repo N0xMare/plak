@@ -91,7 +91,7 @@ async fn retention_review_version_two_discovers_and_speaks_one_refusing_zero_and
             .discover_current(&scope, &current, 2)
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("finish/consume/disown"));
+        assert!(error.to_string().contains("finish, consume or stop"));
         drop(unsupported);
         std::fs::remove_file(path).unwrap();
     }

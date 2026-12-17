@@ -46,6 +46,6 @@
 {"event":{"event":"data","payload":"data"},"kind":"stream","seq":5,"stream":4}
 {"event":{"bytes":8,"event":"credit"},"kind":"stream","seq":5,"stream":4}
 {"event":{"event":"close","reason":"reason"},"kind":"stream","seq":5,"stream":4}
-{"verbs":["process.foreground_stop","workspace.options","workspace.discover","workspace.validate","workspace.changes","workspace.read","repository.query","workspace.mutate","process.execute","process.start","process.write","process.poll","process.stop","process.promote","jobs.snapshot","jobs.stop","jobs.disown","jobs.watch","jobs.ack","service.spawn","service.terminate"]}
+{"verbs":["process.foreground_stop","workspace.options","workspace.discover","workspace.validate","workspace.changes","workspace.read","repository.query","workspace.mutate","process.execute","process.start","process.write","process.poll","process.stop","process.promote","jobs.snapshot","jobs.stop","jobs.watch","jobs.ack","service.spawn","service.terminate"]}
 {"capabilities":["workspace-verbs","streams","operator-pty"]}
 {"operator_verbs":["operator.scope.inventory","operator.scope.reconcile","operator.workspace.reclaim","operator.namespace.renew","operator.namespace.close","operator.terminal.open","operator.terminal.list","operator.terminal.attach","operator.terminal.resize","operator.terminal.close"]}

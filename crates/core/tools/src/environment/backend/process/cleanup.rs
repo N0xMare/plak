@@ -377,7 +377,6 @@ mod tests {
             spool: None,
             pending_spool: None,
             leftover: None,
-            disowned: false,
         });
         let original = getrlimit(Resource::Nofile);
         let _restore = Restore(original);

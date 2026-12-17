@@ -27,7 +27,6 @@ fn retention_one_has_exact_frozen_fixtures_and_no_native_verb_escape() {
                     Request::Poll { .. } => "poll",
                     Request::Write { .. } => "write",
                     Request::Stop { .. } => "stop",
-                    Request::Disown { .. } => "disown",
                     Request::Ack { .. } => "ack",
                 });
                 serde_json::to_value(call).unwrap()
@@ -44,7 +43,6 @@ fn retention_one_has_exact_frozen_fixtures_and_no_native_verb_escape() {
         verbs,
         [
             "ack",
-            "disown",
             "jobs_snapshot",
             "jobs_watch",
             "lines",

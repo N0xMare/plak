@@ -6,42 +6,23 @@ use std::str::FromStr;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
-fn explicit_leftover_disown_is_released_and_reopen_is_read_only() -> TestResult {
+fn a_stored_released_job_reopens_read_only() -> TestResult {
     let directory = tempfile::tempdir()?;
-    let service = sessions(directory.path())?;
-    let id = service.start(
-        request(
-            "(n=0; while [ ! -f finish-leftover ] && [ -d \"$PWD\" ] && [ $((n += 1)) -le 60000 ]; do sleep 0.01; done) &",
-            false,
-        )?,
-        OperationContext::new(CancellationToken::new()),
-    )?;
-    service.promote(id)?;
-    // A liveness bound only: generous, so load never trips it.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while service.leftover(id).is_none() && Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    if service.leftover(id).is_none() {
-        fs::write(directory.path().join("finish-leftover"), b"finish")?;
-        service.join_all()?;
-        return Err("shell leader never yielded a leftover group".into());
-    }
-    let disowned = service.disown_leftovers();
-    // The deliberately relinquished process must still get its fixture-owned
-    // completion signal even if a handoff assertion fails.
-    fs::write(directory.path().join("finish-leftover"), b"finish")?;
-    disowned?;
-    let views = service.jobs();
-    assert_eq!(views[0].status, JobStatus::Released);
-    service.join_all()?;
-    assert_eq!(service.jobs()[0].status, JobStatus::Released);
+    let view = crate::JobView {
+        number: 1,
+        command: String::from("leftover"),
+        started_at: plakous_model::Timestamp::new(plakous_model::now_unix_secs(), 0)?,
+        owner: String::from("root"),
+        elapsed: Duration::ZERO,
+        status: JobStatus::Released,
+        output: String::new(),
+        session_id: [0; 16],
+        owner_generation: 1,
+    };
     let restored = sessions(directory.path())?;
-    restored.restore_job_terminals(&views);
-    assert_eq!(restored.jobs()[0].status, JobStatus::Released);
-    let restored_id = restored
-        .session_for_number(views[0].number)
-        .ok_or("snapshot")?;
+    restored.seed_job_counter(2);
+    restored.restore_job_terminals(&[view]);
+    let restored_id = restored.session_for_number(1).ok_or("snapshot")?;
     assert_eq!(
         restored
             .poll_from(restored_id, JoinedProcessOutputCursor::new(0), 1024, 20)?
@@ -59,7 +40,7 @@ fn explicit_leftover_disown_is_released_and_reopen_is_read_only() -> TestResult 
     );
     restored.stop(restored_id, JobStopReason::Model)?;
     assert_eq!(restored.jobs()[0].status, JobStatus::Released);
-    restored.consume_jobs(&[views[0].number]);
+    restored.consume_jobs(&[1]);
     assert_eq!(restored.jobs(), [] as [crate::JobView; 0]);
     Ok(())
 }

@@ -25,7 +25,7 @@ use super::{
     MAX_JOINED_PROCESS_SESSION_WRITE_BYTES, MAX_JOINED_PROCESS_SESSIONS,
     MAX_LITERAL_PROCESS_STDIN_BYTES, Mutex, NonZeroU64, OperationContext, Ordering, Receiver,
     TryLockError, VecDeque, Weak, backend_error, cleanup_unresolved_error,
-    close_joined_session_input, conflict_error, fmt, invalid_request, io_error, lock,
+    close_joined_session_input, conflict_error, fmt, invalid_request, lock,
     recovery_required_error, resource_error, start_joined_host_process, sync_channel,
     write_joined_session_input,
 };
@@ -51,7 +51,6 @@ pub(super) struct JoinedSessionShared {
     pub(super) spool: Option<JobOutputWriter>,
     pub(super) pending_spool: Option<PendingJobOutput>,
     pub(super) leftover: Option<LeftoverJob>,
-    pub(super) disowned: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -294,7 +293,6 @@ impl JoinedSession {
                 spool: None,
                 pending_spool: None,
                 leftover: None,
-                disowned: view.status == crate::JobStatus::Released,
             })),
             consumer_cursor: Arc::new(Mutex::new(JoinedProcessOutputCursor::new(0))),
             consumer_pending_utf8: Arc::new(Mutex::new(Vec::new())),

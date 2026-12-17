@@ -123,8 +123,6 @@ pub enum RunnerVerb {
     JobsSnapshot,
     /// [`crate::JoinedProcessSessions::stop_jobs`].
     JobsStop,
-    /// [`crate::JoinedProcessSessions::disown_leftovers`].
-    JobsDisown,
     /// A stream of the line's job views, one line of JSON per change.
     JobsWatch,
     /// Consume committed terminal job receipts on the native job port.
@@ -166,7 +164,7 @@ pub enum RunnerVerbFamily {
 
 impl RunnerVerb {
     /// Every verb.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 25] = [
         Self::ForegroundStop,
         Self::WorkspaceOptions,
         Self::WorkspaceDiscover,
@@ -184,7 +182,6 @@ impl RunnerVerb {
         Self::ProcessPromote,
         Self::JobsSnapshot,
         Self::JobsStop,
-        Self::JobsDisown,
         Self::JobsWatch,
         Self::JobsAck,
         Self::ServiceSpawn,
@@ -216,7 +213,6 @@ impl RunnerVerb {
             Self::ProcessPromote => "process.promote",
             Self::JobsSnapshot => "jobs.snapshot",
             Self::JobsStop => "jobs.stop",
-            Self::JobsDisown => "jobs.disown",
             Self::JobsWatch => "jobs.watch",
             Self::JobsAck => "jobs.ack",
             Self::ServiceSpawn => "service.spawn",
@@ -258,7 +254,6 @@ impl RunnerVerb {
             | Self::ProcessPromote
             | Self::JobsSnapshot
             | Self::JobsStop
-            | Self::JobsDisown
             | Self::JobsWatch
             | Self::JobsAck => RunnerVerbFamily::Sessions,
         }

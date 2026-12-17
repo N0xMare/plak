@@ -34,7 +34,6 @@ impl Reader {
             spool: None,
             pending_spool: None,
             leftover: None,
-            disowned: false,
         }));
         let stop = Arc::new(stop);
         let failed = Arc::new(AtomicBool::new(false));

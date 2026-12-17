@@ -42,8 +42,6 @@ pub mod verbs {
     pub const JOBS_SNAPSHOT: &str = "jobs.snapshot";
     /// Stop every job of the line.
     pub const JOBS_STOP: &str = "jobs.stop";
-    /// Disown the line's leftover processes.
-    pub const JOBS_DISOWN: &str = "jobs.disown";
     /// Follow the line's job events; the result names the stream that
     /// carries them, one JSON line per change.
     pub const JOBS_WATCH: &str = "jobs.watch";
@@ -170,7 +168,7 @@ pub enum RequestClass {
         /// The output position to observe from.
         cursor: u64,
     },
-    /// A stop, disown or other control of the owner's line's processes: keyed
+    /// A stop or other control of the owner's line's processes: keyed
     /// by the line and the control id, under the line's owner.
     OwnerControl {
         /// Unique per line.

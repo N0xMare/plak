@@ -81,7 +81,7 @@ impl FileOwnerFloors {
                     io::ErrorKind::InvalidData,
                     format!(
                         "the runner's owner floors cannot be read ({error}); keep {} intact \
-                         and use the retained matching build to finish, consume or disown \
+                         and use the retained matching build to finish, consume or stop \
                          its jobs before repairing the record without discarding owner fences",
                         path.display()
                     ),

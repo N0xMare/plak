@@ -188,7 +188,7 @@ impl Endpoint {
             return match probe {
                 Err(error) if possibly_ended(&error) => Ok(Probe::Unreachable(error)),
                 _ => Err(retention::invalid(
-                    "finish/consume/disown jobs through a retained compatible build, then retry",
+                    "finish, consume or stop jobs through a retained compatible build, then retry",
                 )),
             };
         }

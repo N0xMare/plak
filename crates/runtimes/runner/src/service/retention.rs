@@ -224,7 +224,6 @@ impl RunnerService {
             | R::Poll { owner, .. }
             | R::Write { owner, .. }
             | R::Stop { owner, .. }
-            | R::Disown { owner }
             | R::Ack { owner, .. } => owner,
         };
         let selected = native_owner(selected);
@@ -270,7 +269,7 @@ impl RunnerService {
             };
         };
         match &call.request {
-            R::Write { .. } | R::Stop { .. } | R::Disown { .. } => {
+            R::Write { .. } | R::Stop { .. } => {
                 self.retention_mutation(scope, call, origin, selected, found)
                     .await
             }
@@ -301,10 +300,7 @@ impl RunnerService {
         {
             return Err(Refusal::StaleOwner);
         }
-        let mutates = matches!(
-            &call.request,
-            R::Write { .. } | R::Stop { .. } | R::Disown { .. }
-        );
+        let mutates = matches!(&call.request, R::Write { .. } | R::Stop { .. });
         if mutates != call.mutation.is_some() {
             return Err(Refusal::Malformed);
         }
@@ -799,7 +795,6 @@ fn mutation(request: &wire::Request) -> Result<(RunnerVerb, serde_json::Value, b
                 session.is_some(),
             ))
         }
-        R::Disown { .. } => Ok((RunnerVerb::JobsDisown, serde_json::Value::Null, false)),
         _ => Err(Refusal::Malformed),
     }
 }

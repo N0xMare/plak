@@ -554,7 +554,6 @@ impl RunnerService {
             RunnerVerb::JobsSnapshot
                 | RunnerVerb::JobsWatch
                 | RunnerVerb::JobsStop
-                | RunnerVerb::JobsDisown
                 | RunnerVerb::JobsAck
         );
         if !aggregate && !remote_session {
@@ -873,8 +872,7 @@ impl RunnerService {
             .await?;
         let entries = context.registry.entries(host, Some(&owner.line));
         let mut response = Value::Null;
-        let aggregate =
-            session.is_none() && matches!(verb, RunnerVerb::JobsStop | RunnerVerb::JobsDisown);
+        let aggregate = session.is_none() && verb == RunnerVerb::JobsStop;
         let mut uncertain = None;
         for entry in &entries {
             let selected_session = session
@@ -1295,9 +1293,6 @@ fn remote_request(
                 .and_then(Value::as_u64)
                 .ok_or_else(|| fail("invalid grace"))?,
         },
-        RunnerVerb::JobsDisown => wire::Request::Disown {
-            owner: owner.clone(),
-        },
         RunnerVerb::JobsAck => wire::Request::Ack {
             owner: owner.clone(),
             sessions: jobs
@@ -1312,10 +1307,7 @@ fn remote_request(
     let mut call = call(origin, id, remote).map_err(|error| fail(&error))?;
     if matches!(
         verb,
-        RunnerVerb::ProcessWrite
-            | RunnerVerb::ProcessStop
-            | RunnerVerb::JobsStop
-            | RunnerVerb::JobsDisown
+        RunnerVerb::ProcessWrite | RunnerVerb::ProcessStop | RunnerVerb::JobsStop
     ) {
         call.mutation = Some(mutation(request)?);
     }

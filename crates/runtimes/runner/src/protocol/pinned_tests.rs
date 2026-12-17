@@ -413,7 +413,7 @@ fn encoded() -> String {
         verbs::WORKSPACE_OPTIONS, verbs::WORKSPACE_DISCOVER, verbs::WORKSPACE_VALIDATE, verbs::WORKSPACE_CHANGES, verbs::READ_WORKSPACE, verbs::QUERY_REPOSITORY, verbs::MUTATE_WORKSPACE,
         verbs::EXECUTE_LITERAL_PROCESS, verbs::PROCESS_START, verbs::PROCESS_WRITE,
         verbs::PROCESS_POLL, verbs::PROCESS_STOP, verbs::PROCESS_PROMOTE,
-        verbs::JOBS_SNAPSHOT, verbs::JOBS_STOP, verbs::JOBS_DISOWN, verbs::JOBS_WATCH,
+        verbs::JOBS_SNAPSHOT, verbs::JOBS_STOP, verbs::JOBS_WATCH,
         verbs::JOBS_ACK,
         verbs::SERVICE_SPAWN, verbs::SERVICE_TERMINATE,
     ]}));

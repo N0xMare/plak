@@ -1,9 +1,10 @@
+#[cfg(not(target_arch = "wasm32"))]
+use super::Instant;
 use super::{
-    Arc, ExecutionBackendError, ExecutionBackendErrorKind, FOREGROUND, Instant, JobObserver,
+    Arc, ExecutionBackendError, ExecutionBackendErrorKind, FOREGROUND, JobObserver,
     JobOutputAdmission, JoinedProcessServiceState, JoinedProcessSessionId, JoinedProcessSessions,
     JoinedProcessStatus, JoinedSession, NonZeroU64, Ordering, PROMOTED, PROMOTING, Receiver,
-    backend_error, cancel_foreground, cleanup_unresolved_error, conflict_error, io_error, lock,
-    resource_error, sync_channel,
+    backend_error, cancel_foreground, conflict_error, lock, resource_error, sync_channel,
 };
 
 impl JoinedProcessSessions {
@@ -292,61 +293,6 @@ impl JoinedProcessSessions {
         let session = self.session(id).ok()?;
         let shared = lock(&session.shared);
         shared.leftover.map(|job| (job.exit_code, job.processes))
-    }
-
-    /// Explicitly gives up ownership of leftover jobs. Their output readers
-    /// close, and no later stop, release, or hard cap can reach their groups.
-    ///
-    /// # Errors
-    /// Returns an error if a supervisor cannot finish relinquishing ownership.
-    pub fn disown_leftovers(&self) -> Result<(), ExecutionBackendError> {
-        if let Some(arm) = self.runner_sessions() {
-            return arm.wait(arm.disown_leftovers());
-        }
-        let deadline = Instant::now() + self.inner.limits.cleanup_duration();
-        let sessions = lock(&self.inner.state)
-            .active
-            .iter()
-            .map(|(id, session)| (*id, Arc::clone(session)))
-            .collect::<Vec<_>>();
-        let mut pending = Vec::new();
-        for (id, session) in sessions {
-            let mut shared = lock(&session.shared);
-            if session.promoted.load(Ordering::Acquire) != PROMOTED
-                || shared.leftover.is_none()
-                || shared.status.is_terminal()
-            {
-                continue;
-            }
-            shared.disowned = true;
-            drop(shared);
-            pending.push((id, session));
-        }
-        for (id, session) in pending {
-            let shared = lock(&session.shared);
-            let terminal = Arc::clone(&shared.terminal);
-            let (shared, _) = terminal
-                .wait_timeout_while(
-                    shared,
-                    deadline.saturating_duration_since(Instant::now()),
-                    |shared| !shared.status.is_terminal(),
-                )
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !shared.status.is_terminal() {
-                return Err(cleanup_unresolved_error());
-            }
-            let status = shared.status;
-            drop(shared);
-            let _operation = session.enter_until(deadline)?;
-            session.join_finished_owner_until(status, deadline)?;
-            self.retire(id, status);
-            if status == JoinedProcessStatus::Failed {
-                return Err(io_error(
-                    "released output handoff failed; the group was stopped",
-                ));
-            }
-        }
-        Ok(())
     }
 
     /// Whether an exact active session or terminal snapshot is still retained.

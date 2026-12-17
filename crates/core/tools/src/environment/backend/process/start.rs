@@ -112,7 +112,6 @@ pub(super) fn start_joined_host_process(
         spool: None,
         pending_spool,
         leftover: None,
-        disowned: false,
     }));
     let output_io_failed = Arc::new(AtomicBool::new(false));
     let input = resources.start_io(io, &shared, &output_io_failed, limits, request)?;

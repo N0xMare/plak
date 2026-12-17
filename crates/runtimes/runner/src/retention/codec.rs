@@ -10,13 +10,13 @@ impl Codec {
     pub(super) fn select(version: u32, current: u32) -> io::Result<Self> {
         if version != current && !(current > 1 && version == current - 1) {
             return Err(super::invalid(
-                "finish/consume/disown jobs through a retained compatible build, then retry",
+                "finish, consume or stop jobs through a retained compatible build, then retry",
             ));
         }
         match version {
             1 => Ok(Self::V1),
             _ => Err(super::invalid(
-                "finish/consume/disown jobs through a retained compatible build, then retry",
+                "finish, consume or stop jobs through a retained compatible build, then retry",
             )),
         }
     }

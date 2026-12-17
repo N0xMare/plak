@@ -891,6 +891,7 @@ fn workspace_error(message: &'static str) -> ExecutionBackendError {
     backend_error(ExecutionBackendErrorKind::WorkspacePolicy, message)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn io_error(message: &'static str) -> ExecutionBackendError {
     backend_error(ExecutionBackendErrorKind::Io, message)
 }

@@ -253,7 +253,7 @@ impl RunnerService {
         if lock(&self.inner.tables).retention_only(host, &transfer.to.line) {
             return RunnerFrame::TransferRefused {
                 control_id: transfer.control_id,
-                detail: "retention-only line: finish, consume or disown retained jobs; downgrade or reinstall cannot restore native authority".into(),
+                detail: "retention-only line: finish, consume or stop retained jobs; downgrade or reinstall cannot restore native authority".into(),
             };
         }
         if let Some(refusal) = lock(&self.inner.tables).transfer_refusal(

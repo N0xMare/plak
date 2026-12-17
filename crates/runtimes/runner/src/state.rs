@@ -202,7 +202,7 @@ impl Tables {
         if self.retention_only(host, &to.line) {
             return RunnerFrame::TransferRefused {
                 control_id,
-                detail: "retention-only line: finish, consume or disown jobs through a compatible retention endpoint; native adoption is disabled".into(),
+                detail: "retention-only line: finish, consume or stop jobs through a compatible retention endpoint; native adoption is disabled".into(),
             };
         }
         self.transfer_mode((host, instance), control_id, from, to, false)
@@ -677,12 +677,7 @@ impl Tables {
             .is_some_and(|op| {
                 matches!(
                     RunnerVerb::parse(&op.verb),
-                    Some(
-                        RunnerVerb::ProcessWrite
-                            | RunnerVerb::ProcessStop
-                            | RunnerVerb::JobsStop
-                            | RunnerVerb::JobsDisown
-                    )
+                    Some(RunnerVerb::ProcessWrite | RunnerVerb::ProcessStop | RunnerVerb::JobsStop)
                 )
             });
         if belongs && job_control {

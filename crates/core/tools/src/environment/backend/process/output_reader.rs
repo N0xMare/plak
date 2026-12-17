@@ -1,15 +1,14 @@
 //! Bounded readers for joined and literal process output.
 
 use std::io::Write;
-use std::os::unix::process::CommandExt;
 
 use rustix::event::{PollFd, PollFlags};
 
 use super::{
-    Arc, AsFd, AtomicBool, Command, Duration, Errno, ExecutionBackendError,
-    ExecutionEnvironmentLimits, HostProcessOutput, HostProcessStream, Instant,
-    JoinedProcessOutputRecord, JoinedProcessOutputStream, JoinedSessionShared, Mutex, OFlags,
-    Ordering, Read, Stdio, fs, io_error, lock, supervision_poll_interval,
+    Arc, AsFd, AtomicBool, Duration, Errno, ExecutionBackendError, ExecutionEnvironmentLimits,
+    HostProcessOutput, HostProcessStream, Instant, JoinedProcessOutputRecord,
+    JoinedProcessOutputStream, JoinedSessionShared, Mutex, OFlags, Ordering, Read, fs, io_error,
+    lock, supervision_poll_interval,
 };
 
 #[cfg(test)]
@@ -121,14 +120,6 @@ where
             let mut chunk = [0_u8; 16 * 1024];
             let mut pollable = true;
             loop {
-                // A release is followed by the supervisor's stop, which wakes
-                // a reader waiting here; the release is checked first.
-                if lock(&shared).disowned {
-                    if detach_output_reader(&reader, stream, &shared).is_err() {
-                        io_failed.store(true, Ordering::Release);
-                    }
-                    return;
-                }
                 if stop.is_stopped() {
                     return;
                 }
@@ -151,7 +142,7 @@ where
                         return;
                     }
                 };
-                if stop.is_stopped() && !lock(&shared).disowned {
+                if stop.is_stopped() {
                     return;
                 }
                 let mut state = lock(&shared);
@@ -224,58 +215,6 @@ where
             }
         })
         .map_err(|_| io_error("joined process output worker could not start"))
-}
-
-fn detach_output_reader(
-    reader: &impl AsFd,
-    stream: JoinedProcessOutputStream,
-    shared: &Mutex<JoinedSessionShared>,
-) -> Result<(), ExecutionBackendError> {
-    let input = rustix::io::dup(reader)
-        .map(fs::File::from)
-        .map_err(|_| io_error("released output could not be transferred"))?;
-    let flags = rustix::fs::fcntl_getfl(&input)
-        .map_err(|_| io_error("released output flags unavailable"))?;
-    rustix::fs::fcntl_setfl(&input, flags & !OFlags::NONBLOCK)
-        .map_err(|_| io_error("released output could not become blocking"))?;
-    let (output, room) = lock(shared)
-        .spool
-        .as_mut()
-        .and_then(|spool| {
-            spool.detached_output(if stream == JoinedProcessOutputStream::Terminal {
-                1
-            } else {
-                2
-            })
-        })
-        .map_or_else(
-            || (Stdio::null(), 0),
-            |(file, room)| (Stdio::from(file), room),
-        );
-    // A thread would die with `plak run`. This deliberately unowned, EOF-bound
-    // drain process keeps the service's pipe readable after the product exits.
-    let mut drain = Command::new("/bin/sh")
-        .args([
-            "-c",
-            "trap '' HUP; head -c \"$1\"; exec cat >/dev/null",
-            "released-output",
-            &room.to_string(),
-        ])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .process_group(0)
-        .stdin(input)
-        .stdout(output)
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| io_error("released output drainer could not start"))?;
-    std::thread::Builder::new()
-        .name(String::from("plak-released-output"))
-        .spawn(move || {
-            let _ = drain.wait();
-        })
-        .map_err(|_| io_error("released output drainer could not be reaped"))?;
-    Ok(())
 }
 
 pub(super) fn spawn_output_reader<R>(
