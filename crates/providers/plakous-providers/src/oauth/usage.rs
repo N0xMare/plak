@@ -294,7 +294,7 @@ pub(super) fn authenticated(
     feature = "openrouter"
 ))]
 fn observed() -> Timestamp {
-    Timestamp::new(crate::auth::native_auth::unix_seconds().unwrap_or(0), 0)
+    Timestamp::new(crate::oauth::unix_seconds().unwrap_or(0), 0)
         .unwrap_or_else(|_| unreachable!("whole seconds"))
 }
 

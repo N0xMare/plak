@@ -100,7 +100,7 @@ pub(super) trait NativeVertical: Sync {
     fn login_custody<'a>(
         &self,
         s: &'a NativeSubscriptions,
-    ) -> Operation<'a, Arc<dyn super::custody::LoginCustody>>;
+    ) -> Operation<'a, Arc<dyn plakous_providers::auth::custody::CredentialCustodian>>;
 }
 
 pub(super) const VERTICALS: &[&dyn NativeVertical] = &[

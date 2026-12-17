@@ -4,7 +4,7 @@ use super::{
     IdTokenVerifier, LoginMode, OAuthEndpoints, OAuthError, OAuthProvider, Secret, SecretBytes,
     SecretString, Serialize, TokenRequest, TokenSet, encode, fields, response, selection, stored,
 };
-use crate::auth::oauth_workflow::{authorization_code_token_form, unsigned_access_token_exp};
+use crate::oauth::workflow::{authorization_code_token_form, unsigned_access_token_exp};
 
 pub struct Codex;
 pub const REDIRECT: &str = "http://localhost:1455/auth/callback";

@@ -1,9 +1,7 @@
 //! The claimed HTTP exchange and its consuming terminal operations.
 
 use super::{PrivateCredentialStore, PrivateStoreError, RefreshClaim, StartedRefreshClaim};
-use crate::auth::{
-    CredentialFence, CredentialGeneration, CredentialRecord, CredentialStatus, SecretBytes,
-};
+use crate::auth::{CredentialFence, CredentialGeneration, CredentialRecord};
 use crate::transport::{
     Bytes as HttpBytes, Client as HttpClient, ExchangeControl, Failure as HttpFailure,
     Headers as HttpHeaders, Request as HttpRequest, ResponseBody, StatusCode, TransmissionFact,
@@ -150,23 +148,6 @@ impl PrivateCredentialStore {
         let task = tokio::task::spawn_blocking(move || operation(&store));
         let _abort_queued = AbortQueued(task.abort_handle());
         task.await.map_err(|_| PrivateStoreError::Io)?
-    }
-
-    pub async fn inspect_for_refresh<E: Send + 'static>(
-        &self,
-        judge_ready: impl FnOnce(&CredentialFence, &SecretBytes) -> Result<bool, E> + Send + 'static,
-    ) -> Result<Result<Option<(CredentialFence, Option<bool>)>, E>, PrivateStoreError> {
-        self.on_disk(move |store| {
-            let Some(record) = store.read_record()? else {
-                return Ok(Ok(None));
-            };
-            let fence = record.fence();
-            let due = (fence.status() == CredentialStatus::Ready)
-                .then(|| judge_ready(&fence, record.payload()))
-                .transpose();
-            Ok(due.map(|due| Some((fence, due))))
-        })
-        .await
     }
 
     pub(in crate::auth) async fn try_begin_claim(

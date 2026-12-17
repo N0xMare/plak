@@ -1,9 +1,9 @@
 //! One authorization URL, redirect, verifier and correlation binding per attempt.
 use super::{Grant, OAuthError, OAuthProvider, SecretString, claude, grok};
-use crate::auth::oauth_workflow::{
+use crate::auth::{CallbackBinding, PkceS256};
+use crate::oauth::workflow::{
     CallbackQueryPolicy, OAuthCallbackOutcome, parse_remote_authorization_input,
 };
-use crate::auth::{CallbackBinding, PkceS256};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq as _;
 

@@ -28,6 +28,17 @@ pub mod loopback;
 pub mod pkce;
 #[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
 pub mod usage;
+pub(crate) mod workflow;
+
+/// The current Unix time in whole seconds; `None` before the epoch.
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+pub(crate) fn unix_seconds() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_secs())
+}
+
 #[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
 pub use native::{Login, OAuthCore, OAuthCustodian};
 
@@ -496,7 +507,7 @@ mod native {
         }
     }
     fn now() -> Result<u64, CustodyError> {
-        crate::auth::native_auth::unix_seconds().ok_or(CustodyError::Internal)
+        crate::oauth::unix_seconds().ok_or(CustodyError::Internal)
     }
     fn digest(parts: &[&[u8]]) -> Digest {
         Digest::sha256(DigestDomain::ModelBinding, 1, parts)
@@ -909,7 +920,7 @@ mod native {
             old: TokenSet,
             id: AccountIdentity,
         ) -> Result<(TokenSet, AccountIdentity), OAuthError> {
-            let now = crate::auth::native_auth::unix_seconds().ok_or(OAuthError::Expired)?;
+            let now = crate::oauth::unix_seconds().ok_or(OAuthError::Expired)?;
             let (mut tokens, check_subject) = if self.provider.kind() == "codex" {
                 codex::parse(body, now, Some(&old))?
             } else {
@@ -1003,7 +1014,7 @@ mod native {
                     .await?;
                 let mut tokens = core.provider.parse_token(
                     reply.json()?,
-                    crate::auth::native_auth::unix_seconds().ok_or(OAuthError::Expired)?,
+                    crate::oauth::unix_seconds().ok_or(OAuthError::Expired)?,
                 )?;
                 if tokens.refresh_token.is_none() {
                     return Err(OAuthError::Malformed);

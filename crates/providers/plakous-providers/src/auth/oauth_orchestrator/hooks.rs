@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use crate::transport::{Client as HttpClient, ExchangeControl, Request as HttpRequest};
+use crate::transport::{ExchangeControl, Request as HttpRequest};
 
 pub use super::portable::{
     CredentialRefreshDetail, CredentialRefreshEvent, CredentialRefreshFailureClass,
@@ -49,31 +49,11 @@ pub trait ExchangeDialect {
     /// Deadline / transport cancellation for the claimed exchange.
     fn exchange_control(&mut self) -> ExchangeControl;
 
-    fn execute_claimed(
-        &mut self,
-        store: &PrivateCredentialStore,
-        client: &HttpClient,
-        claim: RefreshClaim,
-        request: HttpRequest,
-        control: ExchangeControl,
-    ) -> impl Future<Output = Result<ClaimedHttpResponse, ClaimedHttpError>> + Send {
-        async move {
-            store
-                .execute_claimed_http(claim, client, request, control)
-                .await
-        }
-    }
-
     fn validate(
         &mut self,
         prepared: Self::Prepared,
         response: &mut ClaimedHttpResponse,
     ) -> impl Future<Output = Result<Self::Validated, Self::Error>> + Send;
-    fn recheck_profile_before_complete(
-        &mut self,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        async { Ok(()) }
-    }
     fn map_claimed_http_error(
         &mut self,
         store: &PrivateCredentialStore,
@@ -92,19 +72,6 @@ pub trait ExchangeDialect {
     fn failure_detail(&mut self, error: &Self::Error) -> CredentialRefreshDetail {
         let _ = error;
         CredentialRefreshDetail::default()
-    }
-
-    /// Dialect hook after a post-start failure that leaves durable Unknown.
-    ///
-    /// Default is a no-op. xAI restores retryable failures to Ready so the
-    /// stored refresh token can be exchanged on the next claim.
-    fn after_post_start_failure(
-        &mut self,
-        store: &PrivateCredentialStore,
-        error: &Self::Error,
-    ) -> impl Future<Output = ()> + Send {
-        let _ = (store, error);
-        std::future::ready(())
     }
 }
 

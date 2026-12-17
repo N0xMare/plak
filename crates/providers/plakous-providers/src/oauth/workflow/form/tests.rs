@@ -1,11 +1,10 @@
+use super::super::OAuthWorkflowError;
 use super::{
-    authorization_code_token_form, decode_json_bounded, refresh_token_form, remaining_until,
+    authorization_code_token_form, decode_json_bounded, refresh_token_form,
     unsigned_access_token_exp,
 };
-use crate::auth::oauth_workflow::OAuthWorkflowError;
 use base64::Engine as _;
 use serde::Deserialize;
-use std::time::{Duration, Instant};
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct Sample {
@@ -81,13 +80,4 @@ fn unsigned_access_token_exp_reads_exp_and_rejects_malformed() {
         unsigned_access_token_exp(&format!("e30.{payload}.sig.extra"), 4096),
         None
     );
-}
-
-#[test]
-fn remaining_until_is_positive_only() {
-    let now = Instant::now();
-    let deadline = now + Duration::from_secs(5);
-    assert_eq!(remaining_until(deadline, now), Some(Duration::from_secs(5)));
-    assert_eq!(remaining_until(now, now), None);
-    assert_eq!(remaining_until(now, deadline), None);
 }

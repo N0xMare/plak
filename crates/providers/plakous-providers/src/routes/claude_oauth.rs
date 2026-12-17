@@ -142,8 +142,8 @@ pub static SPEC: RouteSpec = RouteSpec {
         missing_measurement: Some("Claude OAuth context measurement is unavailable"),
         ..BASE_RECORD
     },
-    review_due_unix: CLAUDE_OAUTH_REVIEWED_AT_UNIX
-        + crate::auth::oauth_pins::SUBSCRIPTION_REVIEW_WINDOW_SECONDS,
+    // The advisory 90-day re-review window of a subscription profile.
+    review_due_unix: CLAUDE_OAUTH_REVIEWED_AT_UNIX + 90 * 86_400,
 };
 
 /// Stainless arch label matching the official CLI. A hosted line presents

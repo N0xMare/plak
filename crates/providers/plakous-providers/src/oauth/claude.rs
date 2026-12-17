@@ -45,7 +45,7 @@ pub(super) fn uuid(value: Option<String>) -> Result<Option<String>, OAuthError> 
     Ok(value)
 }
 fn scopes(scope: &str) -> Result<Vec<String>, OAuthError> {
-    crate::auth::oauth_workflow::validate_granted_scope(Some(scope), "user:inference")
+    crate::oauth::workflow::validate_granted_scope(Some(scope), "user:inference")
         .map_err(|_| OAuthError::Scopes)?;
     Ok(scope.split(' ').map(str::to_owned).collect())
 }

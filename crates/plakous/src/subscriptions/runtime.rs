@@ -15,11 +15,6 @@ pub(super) const MODEL_CATALOG_DEADLINE: Duration = Duration::from_secs(120);
 /// provider-native route object.
 #[derive(Clone)]
 pub struct NativeSubscriptions {
-    #[cfg(all(
-        feature = "test-support",
-        any(feature = "codex", feature = "grok", feature = "claude")
-    ))]
-    pub(super) usage_fixture: Option<std::sync::Arc<super::usage::test_usage::Read>>,
     #[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
     pub(super) child_backoff: Option<child::BackoffHook>,
     #[cfg(all(test, feature = "codex"))]
@@ -205,8 +200,6 @@ impl NativeSubscriptions {
     #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) const fn from_state(state: SubscriptionState) -> Self {
         Self {
-            #[cfg(feature = "test-support")]
-            usage_fixture: None,
             #[cfg(test)]
             child_backoff: None,
             #[cfg(all(test, feature = "codex"))]
@@ -329,6 +322,7 @@ where
         .map_err(|_| NativeSubscriptionError::Internal)
 }
 
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 pub(super) async fn run_blocking<F, T>(operation: F) -> Result<T, NativeSubscriptionError>
 where
     F: FnOnce() -> T + Send + 'static,

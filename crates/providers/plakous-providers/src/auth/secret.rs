@@ -99,19 +99,6 @@ impl fmt::Debug for SecretBytes {
     }
 }
 
-/// Extension helpers for call-site ergonomics around [`SecretString`].
-pub trait SecretStringExt {
-    /// Moves the secret into a byte container.
-    #[must_use]
-    fn into_secret_bytes(self) -> SecretBytes;
-}
-
-impl SecretStringExt for SecretString {
-    fn into_secret_bytes(self) -> SecretBytes {
-        SecretString::into_secret_bytes(self)
-    }
-}
-
 #[cfg(test)]
 #[allow(
     clippy::expect_used,
@@ -119,7 +106,7 @@ impl SecretStringExt for SecretString {
     reason = "unit tests may assert with expect/unwrap"
 )]
 mod tests {
-    use super::{SecretBytes, SecretString, SecretStringExt};
+    use super::{SecretBytes, SecretString};
     use std::marker::PhantomData;
 
     #[test]
@@ -138,7 +125,7 @@ mod tests {
     #[test]
     fn secret_string_into_bytes_preserves_utf8() {
         let string = SecretString::from("byte-roundtrip");
-        let bytes = SecretStringExt::into_secret_bytes(string);
+        let bytes = string.into_secret_bytes();
         assert_eq!(bytes.expose_secret(), b"byte-roundtrip");
     }
 

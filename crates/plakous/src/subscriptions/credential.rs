@@ -1,61 +1,12 @@
 //! Dispatch admission, refresh, revoke and local logout.
-use super::dispatch_credential_admitted;
-
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+use super::run_blocking;
 use super::{
-    Duration, ForcedRefresh, Instant, NativeAuthStatus, NativeProvider, NativeSubscriptionError,
-    NativeSubscriptionStatus, NativeSubscriptions, run_blocking,
+    Duration, ForcedRefresh, NativeAuthStatus, NativeProvider, NativeSubscriptionError,
+    NativeSubscriptions,
 };
 
-/// Bound on how long dispatch admission waits for another owner's claimed
-/// refresh to settle; a refresh exchange is bounded well inside it.
-const REFRESH_IN_FLIGHT_WAIT: Duration = Duration::from_secs(30);
-const REFRESH_IN_FLIGHT_POLL: Duration = Duration::from_millis(200);
-
 impl NativeSubscriptions {
-    /// Admits one provider for a dispatch-shaped use (child spawn) exactly as
-    /// the model-catalog and inference paths do: refresh first, then read the
-    /// durable status, then apply [`dispatch_credential_admitted`].
-    ///
-    /// The refresh is best effort: its failure is reported through the
-    /// fail-closed status read that follows, never swallowed into Ready. A
-    /// durable xAI Unknown is reclaimed on the stored refresh token here, so a
-    /// crash mid-refresh does not refuse the next child.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`NativeSubscriptionError::CredentialUnavailable`] when the
-    /// admission rule refuses the credential, and the status read's own
-    /// storage errors otherwise.
-    pub async fn admit_for_dispatch(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeSubscriptionStatus, NativeSubscriptionError> {
-        self.await_refresh_in_flight(provider).await?;
-        let _ = self.refresh(provider).await;
-        let status = self.await_refresh_in_flight(provider).await?;
-        if !dispatch_credential_admitted(provider, status.credential()) {
-            return Err(NativeSubscriptionError::CredentialUnavailable);
-        }
-        Ok(status)
-    }
-
-    /// Reads the status, waiting a bounded time while a refresh another task
-    /// or process claimed is in flight, so admission judges its outcome
-    /// rather than the transient Unknown record it writes first.
-    async fn await_refresh_in_flight(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeSubscriptionStatus, NativeSubscriptionError> {
-        let deadline = Instant::now() + REFRESH_IN_FLIGHT_WAIT;
-        loop {
-            let status = self.status(provider).await?;
-            if status.credential() != NativeAuthStatus::Refreshing || Instant::now() >= deadline {
-                return Ok(status);
-            }
-            run_blocking(|| std::thread::sleep(REFRESH_IN_FLIGHT_POLL)).await?;
-        }
-    }
-
     /// Ensures the exact selected subscription credential is fresh enough for
     /// inference, without claiming that an already-fresh credential rotated.
     ///

@@ -13,12 +13,6 @@ use super::{
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use plakous_providers::auth::custody::AccountFacts;
 
-#[cfg(all(
-    feature = "test-support",
-    any(feature = "codex", feature = "grok", feature = "claude")
-))]
-pub(super) mod test_usage;
-
 impl NativeSubscriptions {
     /// Non-secret identity of the exact local consent and credential generations.
     /// This is an observation fence, not authority to admit work or reuse data
@@ -82,12 +76,6 @@ impl NativeSubscriptions {
     ) -> SubscriptionUsageRead {
         native!(
             {
-                #[cfg(feature = "test-support")]
-                if let Some(read) = &self.usage_fixture {
-                    let fixture = read(provider, false);
-                    let _permit = before_get.await;
-                    return fixture.await;
-                }
                 if !provider.is_compiled() {
                     return self.usage_unavailable(SubscriptionUsageUnavailable::NotConnected);
                 }
@@ -188,10 +176,6 @@ impl NativeSubscriptions {
     pub async fn subscription_usage(&self, provider: NativeProvider) -> SubscriptionUsageRead {
         native!(
             {
-                #[cfg(feature = "test-support")]
-                if let Some(read) = &self.usage_fixture {
-                    return read(provider, true).await;
-                }
                 if !provider.is_compiled() {
                     return self.usage_unavailable(SubscriptionUsageUnavailable::NotConnected);
                 }

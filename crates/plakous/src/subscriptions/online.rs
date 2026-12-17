@@ -92,10 +92,10 @@ macro_rules! manager_operations {
         fn login_custody<'a>(
             &self,
             subscriptions: &'a NativeSubscriptions,
-        ) -> Operation<'a, Arc<dyn super::custody::LoginCustody>> {
+        ) -> Operation<'a, Arc<dyn plakous_providers::auth::custody::CredentialCustodian>> {
             Box::pin(async move {
                 let (local, _) = subscriptions.local_manager::<Manager>(None, true).await?;
-                Ok(local.manager as Arc<dyn super::custody::LoginCustody>)
+                local.manager.custodian().map_err($error)
             })
         }
 

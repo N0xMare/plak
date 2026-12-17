@@ -137,7 +137,7 @@ use plakous_model::{
 };
 #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 use plakous_model::{ModelError, ModelPreparationContext};
-use runtime::{MODEL_CATALOG_DEADLINE, run_blocking, timestamp_now};
+use runtime::{MODEL_CATALOG_DEADLINE, timestamp_now};
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use std::future::Future;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
@@ -147,7 +147,7 @@ use {
         InMemorySubscriptionRequestGate, SubscriptionLimitSnapshot,
     },
     resolution::SubscriptionResolutionEvidence,
-    runtime::{detached, unix_now},
+    runtime::{detached, run_blocking, unix_now},
     state::{LoadedAcceptance, LoginRecoveryOperation, PrivateFilesystemLock, SubscriptionState},
     telemetry::credential_refresh_observer,
 };

@@ -69,8 +69,8 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
     };
 
     let control = hooks.exchange_control();
-    let mut response = match hooks
-        .execute_claimed(store, client, claim, request, control)
+    let mut response = match store
+        .execute_claimed_http(claim, client, request, control)
         .await
     {
         Ok(response) => response,
@@ -89,21 +89,12 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
                 None,
                 cause.map(Failure::phase),
             );
-            let error = hooks.map_claimed_http_error(store, error).await;
-            hooks.after_post_start_failure(store, &error).await;
-            return Err(error);
+            return Err(hooks.map_claimed_http_error(store, error).await);
         }
     };
     let status = response.status();
     let http = Some(status.as_u16());
-    let validated = match hooks.validate(prepared, &mut response).await {
-        Ok(value) => hooks
-            .recheck_profile_before_complete()
-            .await
-            .map(|()| value),
-        Err(error) => Err(error),
-    };
-    let value = match validated {
+    let value = match hooks.validate(prepared, &mut response).await {
         Ok(value) => value,
         Err(error) => {
             let cause = response.transport_failure();
@@ -125,7 +116,6 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
                 cause.map(Failure::phase),
                 detail,
             );
-            hooks.after_post_start_failure(store, &error).await;
             return Err(error);
         }
     };
@@ -150,9 +140,7 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
                 http,
                 None,
             );
-            let error = hooks.map_store_error(error);
-            hooks.after_post_start_failure(store, &error).await;
-            Err(error)
+            Err(hooks.map_store_error(error))
         }
     }
 }

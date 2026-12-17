@@ -188,15 +188,6 @@ pub enum BindingError {
     InvalidPkceVerifier,
 }
 
-/// Generates one URL-safe OAuth correlation token (for bare `state` dialects).
-///
-/// # Errors
-///
-/// [`BindingError::RandomnessUnavailable`] when OS randomness fails.
-pub fn generate_oauth_correlation_token() -> Result<SecretString, BindingError> {
-    Ok(SecretString::from(random_token()?))
-}
-
 /// Mints one login selection epoch: 32 random bytes, base64url without padding.
 ///
 /// Every successful subscription login stores a fresh one beside its tokens and

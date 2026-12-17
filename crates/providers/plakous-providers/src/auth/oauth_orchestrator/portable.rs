@@ -199,40 +199,9 @@ pub struct CredentialRefreshDetail {
 }
 
 impl CredentialRefreshDetail {
-    /// Records the numbers of one received token response (no token value).
-    ///
-    /// `id_token` is decoded without verification for its `iat`/`exp` only.
-    #[must_use]
-    pub fn from_response(
-        now_unix: u64,
-        expires_in_secs: Option<u64>,
-        id_token: Option<&str>,
-        max_bytes: usize,
-    ) -> Self {
-        let delta = |a: u64, b: u64| i64::try_from(i128::from(a) - i128::from(b)).ok();
-        let (iat, exp) = id_token
-            .and_then(|token| crate::auth::oauth_workflow::unverified_jwt_timing(token, max_bytes))
-            .unwrap_or((None, None));
-        Self {
-            reason: None,
-            expires_in_secs,
-            id_token_iat_age_secs: iat.and_then(|iat| delta(now_unix, iat)),
-            id_token_exp_in_secs: exp.and_then(|exp| delta(exp, now_unix)),
-            oauth_error_code: None,
-            oauth_error_description: None,
-        }
-    }
-
     /// Retains only sanitized OAuth failure fields from a bounded body.
     pub fn record_oauth_error(&mut self, body: &[u8]) {
         (self.oauth_error_code, self.oauth_error_description) = diagnostic::decode(body);
-    }
-
-    /// Returns this detail with `reason` set.
-    #[must_use]
-    pub const fn with_reason(mut self, reason: Option<CredentialRefreshFailureReason>) -> Self {
-        self.reason = reason;
-        self
     }
 }
 

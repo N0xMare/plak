@@ -12,11 +12,12 @@ use super::{
     XaiNativeAuthError as Error,
 };
 use crate::auth::custody::{
-    AccountFacts, CredentialCustodian, CustodySlot, CustodyStatus, RefreshRequest, login,
+    AccountFacts, CredentialCustodian, CustodySlot, CustodyStatus, RefreshRequest,
 };
 use crate::auth::subscription_limit::SubscriptionRequestGate;
 use crate::auth::{AccountBinding, CredentialGeneration, CredentialStatus};
 use crate::dispatch::Client;
+use crate::routes::custodied;
 use crate::routes::custodied::Remote;
 
 const NOTICE: &str = "xai.grok.compat.notice.2026-07-31.r1";
@@ -124,13 +125,12 @@ impl XaiSubscriptionStatus {
         if facts.status == CustodyStatus::SignedOut {
             return Ok(None);
         }
-        let status =
-            login::credential_status(facts.status).ok_or(Error::of_status(facts.status))?;
+        let status = credential_status(facts.status).ok_or(Error::of_status(facts.status))?;
         let account = facts
             .wire_identity
             .get(SUBJECT)
             .and_then(|subject| AccountBinding::new(subject).ok())
-            .or_else(|| login::opaque_binding(facts.account_binding?))
+            .or_else(|| opaque_binding(facts.account_binding?))
             .ok_or(Error::NotReady)?;
         Ok(Some(Self {
             generation: facts.generation.ok_or(Error::NotReady)?,
@@ -196,7 +196,7 @@ impl XaiNativeAuthManager {
         if slot.kind() != "grok" {
             return Err(Error::NotLoggedIn);
         }
-        let account = login::CustodiedAccount::open(custodian, slot.clone()).await?;
+        let account = custodied::CustodiedAccount::open(custodian, slot.clone()).await?;
         let remote = Arc::new(Remote {
             account,
             clock: clock.clone(),
@@ -242,7 +242,7 @@ impl XaiNativeAuthManager {
     }
 
     /// The custodian every read and dispatch goes through.
-    pub(super) fn custodian(&self) -> Result<Arc<dyn CredentialCustodian>, Error> {
+    pub fn custodian(&self) -> Result<Arc<dyn CredentialCustodian>, Error> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(local) = &self.local {
             return Ok(Arc::new(crate::oauth::OAuthCustodian::new(
@@ -332,7 +332,7 @@ impl XaiNativeAuthManager {
     /// Refuses a login without a usable stored token.
     pub fn access_expires_at(&self) -> Result<u64, Error> {
         if let Some(remote) = &self.remote {
-            return login::access_expires_at(&remote.account.facts()).ok_or(Error::NotReady);
+            return custodied::access_expires_at(&remote.account.facts()).ok_or(Error::NotReady);
         }
         #[cfg(target_arch = "wasm32")]
         return Err(Error::Custodied);
@@ -356,16 +356,13 @@ mod native {
 
     use super::{
         Client, CredentialStatus, Error, PROFILE, XaiCompatibilityAcceptance, XaiNativeAuthManager,
-        XaiOfflineCredentialStatus, XaiSubscriptionIntegrationProfile, XaiSubscriptionStatus,
+        XaiOfflineCredentialStatus, XaiSubscriptionStatus,
     };
-    use crate::auth::custody::{
-        AccountFacts, CredentialFields, CustodyError, CustodySlot, CustodyStatus, ExpectedFence,
-        IdentityDigest, RefreshRequest, local,
-    };
+    use crate::auth::custody::{CustodyError, CustodySlot, CustodyStatus};
     use crate::auth::oauth_orchestrator::CredentialRefreshObserver;
     use crate::auth::{
-        CredentialFence, CredentialSlotId, LoginReplacement, PrivateCredentialStore as Store,
-        PrivateStoreError, ReadyCredentialLease, SubscriptionIntegrationProfileId,
+        CredentialSlotId, LoginReplacement, PrivateCredentialStore as Store, PrivateStoreError,
+        SubscriptionIntegrationProfileId,
     };
     use crate::oauth::{Login, OAuthCore, OAuthError, OAuthProvider, grok::Grok, pkce::Attempt};
 
@@ -682,55 +679,23 @@ mod native {
             })
         }
     }
+}
 
-    impl local::LocalCustody for XaiNativeAuthManager {
-        async fn snapshot_once(&self, slot: &CustodySlot) -> Result<local::Snapshot, CustodyError> {
-            self.local
-                .as_ref()
-                .ok_or(CustodyError::UnknownAccount)?
-                .core
-                .snapshot(slot)
-                .await
+/// The store lifecycle of a custodied status, when it has one.
+const fn credential_status(status: CustodyStatus) -> Option<CredentialStatus> {
+    match status {
+        CustodyStatus::Ready => Some(CredentialStatus::Ready),
+        CustodyStatus::RefreshRequired => Some(CredentialStatus::RefreshRequired),
+        CustodyStatus::Refreshing | CustodyStatus::Quarantined => {
+            Some(CredentialStatus::RefreshOutcomeUnknown)
         }
-        fn profile_active(&self) -> bool {
-            !XaiSubscriptionIntegrationProfile.is_killed()
-        }
-        fn lease_source(&self) -> Option<local::LeaseSource<'_>> {
-            self.local
-                .as_ref()
-                .map(|l| local::LeaseSource::new(&l.store))
-        }
-        fn fields_from_lease(
-            lease: &ReadyCredentialLease,
-        ) -> Result<CredentialFields, CustodyError> {
-            let (tokens, id) = Grok
-                .decode_payload(lease.payload().expose_secret())
-                .map_err(|_| CustodyError::Store)?;
-            if id.account != lease.fence().account_binding().as_str() {
-                return Err(CustodyError::AccountChanged);
-            }
-            Ok(Grok.fields(&tokens, &id))
-        }
-        async fn refresh_rejected(
-            &self,
-            facts: &AccountFacts,
-            _: &CredentialFence,
-            rejected: &ExpectedFence,
-            selection: IdentityDigest,
-        ) -> Result<(), CustodyError> {
-            self.local
-                .as_ref()
-                .ok_or(CustodyError::UnknownAccount)?
-                .core
-                .refresh(
-                    &facts.slot,
-                    RefreshRequest::AfterRejection {
-                        rejected: *rejected,
-                        selection_epoch_digest: Some(selection),
-                    },
-                )
-                .await?;
-            Ok(())
-        }
+        CustodyStatus::Revoked => Some(CredentialStatus::Revoked),
+        _ => None,
     }
+}
+
+/// The opaque binding a custodied identity digest stands for: its hex, which
+/// no wire or persisted value carries.
+fn opaque_binding(digest: crate::auth::custody::IdentityDigest) -> Option<AccountBinding> {
+    AccountBinding::new(digest.to_hex()).ok()
 }

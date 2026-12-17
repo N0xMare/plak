@@ -4,7 +4,7 @@ use super::{
     OPENAI_CODEX_SOURCE_REVISION as SOURCE,
 };
 use crate::auth::{
-    custody::{AccountFacts, CredentialCustodian, CustodyError, CustodySlot, login},
+    custody::{AccountFacts, CredentialCustodian, CustodyError, CustodySlot},
     subscription_limit::SubscriptionRequestGate,
 };
 use crate::dispatch::Client;
@@ -107,7 +107,7 @@ impl From<CustodyError> for Error {
     }
 }
 
-use super::super::custodied::Remote;
+use super::super::custodied::{self, Remote};
 
 pub struct CodexSubscriptionCredentialManager {
     pub(super) slot: CustodySlot,
@@ -138,7 +138,7 @@ impl CodexSubscriptionCredentialManager {
         if slot.kind() != "codex" {
             return Err(Error::Unavailable);
         }
-        let account = login::CustodiedAccount::open(custodian, slot.clone()).await?;
+        let account = custodied::CustodiedAccount::open(custodian, slot.clone()).await?;
         let remote = Arc::new(Remote {
             account,
             clock: clock.clone(),
@@ -156,7 +156,7 @@ impl CodexSubscriptionCredentialManager {
             local: None,
         })
     }
-    pub(super) fn custodian(&self) -> Result<Arc<dyn CredentialCustodian>, Error> {
+    pub fn custodian(&self) -> Result<Arc<dyn CredentialCustodian>, Error> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(local) = &self.local {
             return Ok(Arc::new(crate::oauth::OAuthCustodian::new(
@@ -190,17 +190,14 @@ pub use native::*;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::{
-        AccountFacts, Arc, CODEX_OAUTH, Client, Clock, CodexCompatibilityAcceptance,
-        CodexSubscriptionCredentialManager, CodexSubscriptionIntegrationProfile, CustodyError,
-        CustodySlot, Error, Origin, PROFILE, login,
+        Arc, CODEX_OAUTH, Client, Clock, CodexCompatibilityAcceptance,
+        CodexSubscriptionCredentialManager, CustodySlot, Error, Origin, PROFILE,
     };
-    use crate::auth::custody::{
-        CredentialFields, ExpectedFence, IdentityDigest, RefreshRequest, local,
-    };
+    use crate::auth::custody::RefreshRequest;
     use crate::auth::{
-        CredentialFence, CredentialSlotId, CredentialStatus, OfflineCredentialLifecycle as State,
-        PrivateCredentialStore as Store, PrivateStoreError, ReadyCredentialLease,
-        SubscriptionIntegrationProfileId, oauth_orchestrator::CredentialRefreshObserver,
+        CredentialSlotId, CredentialStatus, OfflineCredentialLifecycle as State,
+        PrivateCredentialStore as Store, PrivateStoreError, SubscriptionIntegrationProfileId,
+        oauth_orchestrator::CredentialRefreshObserver,
     };
     use crate::oauth::{OAuthCore, OAuthError, OAuthProvider, codex::Codex};
     use plakous_model::{Digest, DigestDomain, SubscriptionUsageRead, SystemClock};
@@ -374,7 +371,7 @@ mod native {
         }
         pub fn status(&self) -> Result<State, Error> {
             if let Some(remote) = &self.remote {
-                return Ok(login::offline_lifecycle(remote.account.facts().status));
+                return Ok(super::offline_lifecycle(remote.account.facts().status));
             }
             status(&self.local()?.store)
         }
@@ -447,54 +444,22 @@ mod native {
                 .map_err(|_| Error::DeviceLoginUnavailable)
         }
     }
-    impl local::LocalCustody for CodexSubscriptionCredentialManager {
-        async fn snapshot_once(&self, slot: &CustodySlot) -> Result<local::Snapshot, CustodyError> {
-            self.local
-                .as_ref()
-                .ok_or(CustodyError::UnknownAccount)?
-                .core
-                .snapshot(slot)
-                .await
-        }
-        fn profile_active(&self) -> bool {
-            !CodexSubscriptionIntegrationProfile.is_killed()
-        }
-        fn lease_source(&self) -> Option<local::LeaseSource<'_>> {
-            self.local
-                .as_ref()
-                .map(|l| local::LeaseSource::new(&l.store))
-        }
-        fn fields_from_lease(
-            lease: &ReadyCredentialLease,
-        ) -> Result<CredentialFields, CustodyError> {
-            let (tokens, id) = Codex
-                .decode_payload(lease.payload().expose_secret())
-                .map_err(|_| CustodyError::Store)?;
-            if id.account != lease.fence().account_binding().as_str() {
-                return Err(CustodyError::AccountChanged);
-            }
-            Ok(Codex.fields(&tokens, &id))
-        }
-        async fn refresh_rejected(
-            &self,
-            facts: &AccountFacts,
-            _: &CredentialFence,
-            rejected: &ExpectedFence,
-            selection: IdentityDigest,
-        ) -> Result<(), CustodyError> {
-            self.local
-                .as_ref()
-                .ok_or(CustodyError::UnknownAccount)?
-                .core
-                .refresh(
-                    &facts.slot,
-                    RefreshRequest::AfterRejection {
-                        rejected: *rejected,
-                        selection_epoch_digest: Some(selection),
-                    },
-                )
-                .await?;
-            Ok(())
-        }
+}
+
+/// The offline lifecycle a custodied status reports.
+#[cfg(not(target_arch = "wasm32"))]
+const fn offline_lifecycle(
+    status: crate::auth::custody::CustodyStatus,
+) -> crate::auth::OfflineCredentialLifecycle {
+    use crate::auth::{OfflineCredentialLifecycle as Lifecycle, custody::CustodyStatus};
+    match status {
+        CustodyStatus::SignedOut => Lifecycle::SignedOut,
+        CustodyStatus::Ready => Lifecycle::Ready,
+        CustodyStatus::RefreshRequired => Lifecycle::RefreshRequired,
+        CustodyStatus::Refreshing => Lifecycle::Refreshing,
+        CustodyStatus::Quarantined => Lifecycle::Quarantined,
+        CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => Lifecycle::LoginRequired,
+        CustodyStatus::WrittenByNewerBuild => Lifecycle::WrittenByNewerBuild,
+        CustodyStatus::Revoked => Lifecycle::Revoked,
     }
 }

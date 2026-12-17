@@ -25,7 +25,7 @@ use super::{
     XAI_GROK_COMPATIBILITY_PROFILE as PROFILE, XAI_GROK_OPENCODE_SOURCE_REVISION, XaiImages,
     XaiNativeAuthError as Error, XaiNativeAuthManager, XaiRetrieval, enrollment,
 };
-use crate::auth::custody::{AccountFacts, RefreshRequest, login};
+use crate::auth::custody::{AccountFacts, RefreshRequest};
 use crate::auth::subscription_limit::CatalogRequestDispatch;
 use crate::codec::responses::{
     ResponsesProviderConfigurationError as ConfigError, ResponsesStreamLimits,
@@ -39,6 +39,7 @@ use crate::dispatch::lookup::{self, LookupBudget};
 use crate::oauth::catalog::{self, Catalog, Receipt};
 use crate::registry::HeaderList;
 use crate::registry::models::SuperGrokRow;
+use crate::routes::custodied;
 use crate::routes::custodied::AdmittedLogin;
 use crate::seam::RouteModel;
 use crate::transport::{
@@ -286,7 +287,7 @@ impl XaiModelResolutionEvidence {
         let facts = &read.facts;
         let wire = |key| facts.wire_identity.get(key).ok_or(Error::NotReady);
         let digest = |id: Option<crate::auth::custody::IdentityDigest>| {
-            login::binding_digest(id.ok_or(Error::NotReady)?, 1).ok_or(Error::NotReady)
+            custodied::binding_digest(id.ok_or(Error::NotReady)?, 1).ok_or(Error::NotReady)
         };
         let account = digest(facts.account_binding)?;
         let authority = digest(facts.credential_authority)?;
@@ -486,7 +487,7 @@ pub fn compile_supergrok_subscription_configuration(
     if behavior.tool_mode != ToolPresentationMode::Direct {
         return Err(ConfigError::PolicyMismatch("tool_mode"));
     }
-    let semantic = crate::auth::native_auth::semantic_provider_evidence(
+    let semantic = custodied::semantic_provider_evidence(
         2,
         &Semantic {
             schema: "plakous-xai/supergrok-semantic-evidence-v2",

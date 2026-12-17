@@ -4,7 +4,7 @@ use super::{
     IdTokenVerifier, LoginMode, OAuthEndpoints, OAuthError, OAuthProvider, Secret, SecretBytes,
     Serialize, TokenRequest, TokenSet, encode, fields, response, selection, stored,
 };
-use crate::auth::oauth_workflow::{
+use crate::oauth::workflow::{
     authorization_code_token_form, refresh_token_form, unsigned_access_token_exp,
 };
 

@@ -440,10 +440,9 @@ pub mod auth {
     #[doc(hidden)]
     pub use plakous_providers::auth::private_temps;
     pub use plakous_providers::auth::{
-        AccountBinding, AuthSingleFlight, CallbackBinding, CredentialFence, CredentialGeneration,
-        CredentialSlotId, CredentialStatus, ExposeSecret, OfflineCredentialLifecycle, PkceS256,
-        SecretBytes, SecretString, SecretStringExt, SubscriptionIntegrationProfileId,
-        generate_oauth_correlation_token, oauth_pins, oauth_workflow,
+        AccountBinding, CallbackBinding, CredentialFence, CredentialGeneration, CredentialSlotId,
+        CredentialStatus, ExposeSecret, OfflineCredentialLifecycle, PkceS256, SecretBytes,
+        SecretString, SubscriptionIntegrationProfileId,
     };
     #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::auth::{CredentialRecord, PrivateCredentialStore};

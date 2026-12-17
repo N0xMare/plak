@@ -3,7 +3,7 @@ use super::{
     parse_absolute_redirect_query, parse_loopback_callback_target, parse_oauth_callback_query,
     parse_remote_authorization_input,
 };
-use crate::auth::oauth_workflow::OAuthWorkflowError;
+use crate::oauth::workflow::OAuthWorkflowError;
 use zeroize::Zeroizing;
 
 const BROWSER_SCOPES: &str = "openid offline_access";

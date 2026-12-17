@@ -219,22 +219,6 @@ impl NativeModelSelector {
             Self::CodexFirstCompatible => None,
         }
     }
-
-    /// Rejects selectors that are undefined for `provider`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`NativeModelSelectorError`] when the selector is not defined for
-    /// the provider.
-    pub fn validate_for_provider(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<(), NativeModelSelectorError> {
-        if matches!(self, Self::CodexFirstCompatible) && provider != NativeProvider::Codex {
-            return Err(NativeModelSelectorError);
-        }
-        Ok(())
-    }
 }
 
 /// Provider-authored visibility of an authenticated native model row.

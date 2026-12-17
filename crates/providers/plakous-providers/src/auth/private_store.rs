@@ -545,12 +545,4 @@ impl PrivateCredentialStore {
         let previous = claim.previous;
         self.finish(claim, |current| self.restore(current, previous))
     }
-
-    pub fn restore_unknown_to_ready(
-        &self,
-        expected: &CredentialFence,
-    ) -> Result<CredentialFence, PrivateStoreError> {
-        let _slot = self.writer()?;
-        self.restore(self.exact(expected)?, CredentialStatus::Ready)
-    }
 }

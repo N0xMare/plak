@@ -247,11 +247,11 @@ impl<K: Clone> JwksCache<K> {
     {
         let remaining = || match deadline {
             None => Ok(None),
-            Some(deadline) => {
-                crate::auth::oauth_workflow::remaining_until(deadline, Instant::now())
-                    .map(Some)
-                    .ok_or_else(&expired)
-            }
+            Some(deadline) => deadline
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+                .map(Some)
+                .ok_or_else(&expired),
         };
         let mut state = match remaining()? {
             None => self.state.lock().await,

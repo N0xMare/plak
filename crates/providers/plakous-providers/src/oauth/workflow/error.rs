@@ -10,6 +10,7 @@ use thiserror::Error;
 #[non_exhaustive]
 pub enum OAuthWorkflowError {
     /// Callback target, query, or correlation failed.
+    #[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
     #[error("oauth callback failure")]
     Callback,
     /// A response body exceeded the configured byte bound.

@@ -1,5 +1,5 @@
 //! The shared catalog admits rows. Keep the document only for sharing and display metadata.
-use super::super::custodied::AdmittedLogin;
+use super::super::custodied::{self, AdmittedLogin};
 use super::{
     CODEX_CREDENTIAL_HEADERS, CODEX_OAUTH, CodexSubscriptionCredentialManager as Manager,
     NativeCodexAuthError as Error, OPENAI_CODEX_REFERENCE_CLIENT_VERSION as VERSION,
@@ -10,7 +10,7 @@ use super::{
 };
 use crate::auth::{
     CompatibilityDrift,
-    custody::{AccountFacts, IdentityDigest, RefreshRequest, login},
+    custody::{AccountFacts, IdentityDigest, RefreshRequest},
     subscription_limit::CatalogRequestDispatch,
 };
 use crate::dispatch::lookup::Instant;
@@ -293,7 +293,7 @@ impl CodexModelResolutionEvidence {
     fn new(read: &Read, receipt: &Receipt) -> Result<Self, Box<dyn std::error::Error>> {
         let facts = &read.facts;
         let digest = |id: Option<IdentityDigest>, version| {
-            login::binding_digest(id.ok_or(Error::Binding)?, version).ok_or(Error::Binding)
+            custodied::binding_digest(id.ok_or(Error::Binding)?, version).ok_or(Error::Binding)
         };
         let account = digest(facts.account_binding, 1)?;
         let authority = digest(facts.credential_authority, 1)?;
@@ -452,7 +452,7 @@ pub fn compile_codex_subscription_configuration(
     if !admitted {
         return Err(ConfigError::PolicyMismatch("tools"));
     }
-    let semantic = crate::auth::native_auth::semantic_provider_evidence(
+    let semantic = custodied::semantic_provider_evidence(
         7,
         &(
             ADAPTER,

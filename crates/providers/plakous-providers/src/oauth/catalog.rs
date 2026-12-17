@@ -471,7 +471,7 @@ pub async fn fetch(
         "grok" => "https://cli-chat-proxy.grok.com/v1/models",
         _ => return Err(CatalogError::Invalid),
     };
-    let observed = crate::auth::native_auth::unix_seconds().ok_or(Unavailable)?;
+    let observed = crate::oauth::unix_seconds().ok_or(Unavailable)?;
     let before = Binding::new(&custodian.facts(slot).await.map_err(|_| Unavailable)?)?;
     if before.slot != *slot || renewing.is_some_and(|old| !before.continues(&old.binding)) {
         return Err(Changed);

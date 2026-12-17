@@ -1,7 +1,6 @@
 //! Local custody of the subscription logins under one store (spec 01 §7.1):
 //! what a gateway serves for the Codex, Claude and SuperGrok kinds.
 
-use plakous_providers::auth::custody::local::{self, LocalCustody};
 use plakous_providers::auth::custody::{
     AccountFacts, Consent, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture,
     CustodySlot, CustodyStatus, ExpectedFence, IdentityDigest, ProfileFacts, RefreshRequest,
@@ -12,50 +11,89 @@ use super::{
     NativeSubscriptions,
 };
 
-/// How long an `IfDue` refresh waits for another caller's claimed refresh to
-/// settle before it judges due-ness, and how often it looks.
+/// How long a refresh waits for another caller's claimed refresh to settle
+/// before it judges the login, and how often it looks.
 const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const SETTLE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// Reads of a record that moves under a peer's write before `Busy` stands.
+const BUSY_READS: usize = 3;
 
-/// What a gateway needs of one opened provider login manager.
-pub(super) trait LoginCustody: Send + Sync {
-    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts>;
-
-    fn fields<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        expected: &'a ExpectedFence,
-    ) -> CustodyFuture<'a, CredentialFields>;
-
-    fn refresh_after_rejection<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        rejected: &'a ExpectedFence,
-        selection_epoch_digest: Option<IdentityDigest>,
-    ) -> CustodyFuture<'a, AccountFacts>;
+/// `read` again while it answers `Busy`, at most [`BUSY_READS`] times.
+async fn retry_busy<T, F: Future<Output = Result<T, CustodyError>>>(
+    mut read: impl FnMut() -> F,
+) -> Result<T, CustodyError> {
+    let mut attempts = 1;
+    loop {
+        match read().await {
+            Err(CustodyError::Busy { .. }) if attempts < BUSY_READS => attempts += 1,
+            result => return result,
+        }
+    }
 }
 
-impl<D: LocalCustody + Send> LoginCustody for D {
-    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
-        Box::pin(local::facts(self, slot))
+/// The facts `read` answers once no claimed refresh is in flight, waiting at
+/// most [`SETTLE_WAIT`].
+async fn settle<F: Future<Output = Result<AccountFacts, CustodyError>>>(
+    mut read: impl FnMut() -> F,
+) -> Result<AccountFacts, CustodyError> {
+    let deadline = tokio::time::Instant::now() + SETTLE_WAIT;
+    loop {
+        let facts = read().await?;
+        if facts.status != CustodyStatus::Refreshing || tokio::time::Instant::now() >= deadline {
+            return Ok(facts);
+        }
+        tokio::time::sleep(SETTLE_POLL).await;
     }
+}
 
-    fn fields<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        expected: &'a ExpectedFence,
-    ) -> CustodyFuture<'a, CredentialFields> {
-        Box::pin(local::fields(self, slot, expected))
+/// A rejection of the current account under another login selection has
+/// moved its fence.
+fn check_selection(
+    facts: &AccountFacts,
+    rejected: &ExpectedFence,
+    selection: IdentityDigest,
+) -> Result<(), CustodyError> {
+    if facts.account_binding == Some(rejected.account_binding)
+        && facts
+            .selection_epoch_digest
+            .is_some_and(|current| current != selection)
+    {
+        return Err(CustodyError::FenceMoved {
+            facts: Box::new(facts.clone()),
+        });
     }
+    Ok(())
+}
 
-    fn refresh_after_rejection<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        rejected: &'a ExpectedFence,
-        selection: Option<IdentityDigest>,
-    ) -> CustodyFuture<'a, AccountFacts> {
-        Box::pin(local::after_rejection(self, slot, rejected, selection))
+/// One claimed refresh for a rejected fence of `login`: a peer's claim
+/// settles before the rejection is judged and again after this caller's,
+/// and a rejection never grants authority over a different account.
+async fn after_rejection(
+    login: &dyn CredentialCustodian,
+    slot: &CustodySlot,
+    rejected: ExpectedFence,
+    selection: Option<IdentityDigest>,
+) -> Result<AccountFacts, CustodyError> {
+    let read = || retry_busy(|| login.facts(slot));
+    let facts = settle(read).await?;
+    let Some(selection) = selection.or(facts.selection_epoch_digest) else {
+        return Ok(facts);
+    };
+    if facts.generation.is_none() || facts.account_binding != Some(rejected.account_binding) {
+        return Ok(facts);
     }
+    check_selection(&facts, &rejected, selection)?;
+    if facts.status == CustodyStatus::Refreshing {
+        return Ok(facts);
+    }
+    let request = RefreshRequest::AfterRejection {
+        rejected,
+        selection_epoch_digest: Some(selection),
+    };
+    login.refresh(slot, request).await?;
+    let current = settle(read).await?;
+    check_selection(&current, &rejected, selection)?;
+    Ok(current)
 }
 
 /// Local custody of one subscription kind's logins under a store: the
@@ -122,7 +160,7 @@ impl SubscriptionCustodian {
     async fn login(
         &self,
         subscriptions: &NativeSubscriptions,
-    ) -> Result<Arc<dyn LoginCustody>, CustodyError> {
+    ) -> Result<Arc<dyn CredentialCustodian>, CustodyError> {
         super::vertical::require_vertical(self.provider)
             .map_err(|_| CustodyError::UnknownAccount)?
             .login_custody(subscriptions)
@@ -141,7 +179,8 @@ impl SubscriptionCustodian {
         let mut facts = if status.compatibility() == CompatibilityStatus::Current
             && opens_online(status.credential())
         {
-            self.login(&subscriptions).await?.facts(slot).await?
+            let login = self.login(&subscriptions).await?;
+            retry_busy(|| login.facts(slot)).await?
         } else {
             let mut facts = AccountFacts::signed_out(slot.clone());
             facts.status = auth_status(status.credential());
@@ -164,20 +203,6 @@ impl SubscriptionCustodian {
             },
             review_expires_at_unix_ms: None,
         })
-    }
-
-    /// The facts once no claimed refresh is in flight, waiting at most
-    /// [`SETTLE_WAIT`].
-    async fn settled(&self, slot: &CustodySlot) -> Result<AccountFacts, CustodyError> {
-        let deadline = tokio::time::Instant::now() + SETTLE_WAIT;
-        loop {
-            let facts = self.current(slot).await?;
-            if facts.status != CustodyStatus::Refreshing || tokio::time::Instant::now() >= deadline
-            {
-                return Ok(facts);
-            }
-            tokio::time::sleep(SETTLE_POLL).await;
-        }
     }
 
     async fn with_profile(&self, mut facts: AccountFacts) -> Result<AccountFacts, CustodyError> {
@@ -208,7 +233,7 @@ impl CredentialCustodian for SubscriptionCustodian {
             let _refreshing = lock.lock().await;
             match request {
                 RefreshRequest::IfDue { expected } => {
-                    let current = self.settled(slot).await?;
+                    let current = settle(|| self.current(slot)).await?;
                     if current.check_fence(&expected).is_err() {
                         return Ok(current);
                     }
@@ -224,11 +249,10 @@ impl CredentialCustodian for SubscriptionCustodian {
                     rejected,
                     selection_epoch_digest,
                 } => {
-                    let result = self
-                        .login(&subscriptions)
-                        .await?
-                        .refresh_after_rejection(slot, &rejected, selection_epoch_digest)
-                        .await;
+                    let login = self.login(&subscriptions).await?;
+                    let result =
+                        after_rejection(login.as_ref(), slot, rejected, selection_epoch_digest)
+                            .await;
                     match result {
                         Ok(facts) => self.with_profile(facts).await,
                         Err(CustodyError::FenceMoved { facts }) => Err(CustodyError::FenceMoved {
@@ -266,10 +290,16 @@ impl CredentialCustodian for SubscriptionCustodian {
                     facts: Box::new(self.current(slot).await?),
                 });
             }
-            self.login(&subscriptions)
-                .await?
-                .fields(slot, expected)
-                .await
+            let login = self.login(&subscriptions).await?;
+            match login.fields(slot, expected).await {
+                // A peer moved the record between the facts and the lease:
+                // judge the settled login once more.
+                Err(CustodyError::Busy { .. }) => {
+                    settle(|| retry_busy(|| login.facts(slot))).await?;
+                    login.fields(slot, expected).await
+                }
+                other => other,
+            }
         })
     }
 }

@@ -15,8 +15,7 @@ use plakous_providers::anthropic::{
     MessagesProviderConfigurationError as Messages,
 };
 use plakous_providers::auth::custody::{
-    AccountFacts, CredentialFields, CustodyError, CustodyFuture, CustodySlot, CustodyStatus,
-    ExpectedFence, IdentityDigest, RefreshRequest,
+    AccountFacts, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus,
 };
 use plakous_providers::transport::Client;
 
@@ -66,7 +65,7 @@ impl Dialect for Manager {
     }
 
     async fn gateway(
-        custodian: Arc<dyn plakous_providers::auth::custody::CredentialCustodian>,
+        custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         client: Client,
         acceptance: Self::Acceptance,
@@ -101,36 +100,6 @@ impl Dialect for Manager {
                 .map(|login| Box::new(login) as _)
                 .map_err(map_claude_error),
         )
-    }
-}
-
-impl super::custody::LoginCustody for Manager {
-    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
-        let custodian = self.0.custodian();
-        Box::pin(async move { custodian.facts(slot).await })
-    }
-
-    fn fields<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        expected: &'a ExpectedFence,
-    ) -> CustodyFuture<'a, CredentialFields> {
-        let custodian = self.0.custodian();
-        Box::pin(async move { custodian.fields(slot, expected).await })
-    }
-
-    fn refresh_after_rejection<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        rejected: &'a ExpectedFence,
-        selection_epoch_digest: Option<IdentityDigest>,
-    ) -> CustodyFuture<'a, AccountFacts> {
-        let custodian = self.0.custodian();
-        let request = RefreshRequest::AfterRejection {
-            rejected: *rejected,
-            selection_epoch_digest,
-        };
-        Box::pin(async move { custodian.refresh(slot, request).await })
     }
 }
 
@@ -349,10 +318,10 @@ impl NativeVertical for Vertical {
     fn login_custody<'a>(
         &self,
         subscriptions: &'a NativeSubscriptions,
-    ) -> Operation<'a, Arc<dyn super::custody::LoginCustody>> {
+    ) -> Operation<'a, Arc<dyn CredentialCustodian>> {
         Box::pin(async move {
             let (local, _) = subscriptions.local_manager::<Manager>(None, true).await?;
-            Ok(local.manager as Arc<dyn super::custody::LoginCustody>)
+            Ok(local.manager.0.custodian())
         })
     }
 

@@ -1,15 +1,15 @@
 //! Codex alone listens. Bind before showing the URL, then check the exact
 //! Host, request target and state before consuming the one-shot attempt.
+use super::workflow::{
+    CallbackQueryPolicy, LoopbackCallbackOutcome as Outcome, LoopbackCallbackPage,
+    parse_http11_get_request, parse_loopback_callback_target,
+};
 use super::{Login, OAuthError, SecretString, codex, pkce::Attempt};
 use crate::auth::{
     LoginReplacement,
     custody::{AccountFacts, CustodyError},
     oauth_orchestrator::{
         bind_loopback_listener, read_http11_request_head, write_all_before_deadline,
-    },
-    oauth_workflow::{
-        CallbackQueryPolicy, LoopbackCallbackOutcome as Outcome, LoopbackCallbackPage,
-        parse_http11_get_request, parse_loopback_callback_target,
     },
 };
 use std::time::{Duration, Instant};
