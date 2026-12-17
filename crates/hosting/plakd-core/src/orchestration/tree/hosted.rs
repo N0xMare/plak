@@ -570,6 +570,8 @@ impl ProductAgentTree {
             )
         {
             row.status = NodeStatus::RecoveryRequired;
+            // A refused line ends no turn of its own: nothing runs now.
+            row.active_turn = false;
             if let Some(attempt) = row
                 .attempt_id
                 .as_ref()

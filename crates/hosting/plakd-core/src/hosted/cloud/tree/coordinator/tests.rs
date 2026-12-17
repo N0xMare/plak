@@ -4648,3 +4648,32 @@ fn a_result_a_full_mailbox_cannot_take_is_recorded_on_its_attempt() {
         "{listed:?}"
     );
 }
+
+#[test]
+fn a_child_line_refused_mid_turn_does_not_block_session_delete() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    let line = line_for_node(ID, "c1").unwrap();
+    // c1's line gave up after its turn started; no terminal will come.
+    send(
+        &tree,
+        &child,
+        2,
+        TreeRequest::LineRefused {
+            line,
+            reason: "the line's session store failed".to_owned(),
+        },
+        120,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
+    assert!(
+        tree.close_for_delete(130).unwrap(),
+        "a faulted child's turn blocks delete"
+    );
+}
