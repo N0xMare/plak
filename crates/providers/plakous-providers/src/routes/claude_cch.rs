@@ -13,16 +13,16 @@ use plakous_model::{Actor, ContentBlock, SessionLineage, ValidatedRequestPlan, s
 use std::fmt::Write as _;
 
 /// Official Claude Code version the OAuth Messages costume still pins.
-pub(in crate::anthropic) const CLAUDE_OAUTH_CC_VERSION: &str = "2.1.341";
+pub(crate) const CLAUDE_OAUTH_CC_VERSION: &str = "2.1.341";
 /// JS-layer placeholder the native HTTP stack overwrites in place.
-pub(in crate::anthropic) const CLAUDE_OAUTH_CCH_PLACEHOLDER: &str = "cch=00000";
+pub(crate) const CLAUDE_OAUTH_CCH_PLACEHOLDER: &str = "cch=00000";
 #[cfg(test)]
 /// Empty first-user-text root billing header before attestation (suffix `f6f`).
-pub(in crate::anthropic) const CLAUDE_OAUTH_BILLING_HEADER: &str =
+pub(crate) const CLAUDE_OAUTH_BILLING_HEADER: &str =
     "x-anthropic-billing-header: cc_version=2.1.341.f6f; cc_entrypoint=cli; cch=00000;";
 #[cfg(test)]
 /// Empty first-user-text spawned-child billing header before attestation.
-pub(in crate::anthropic) const CLAUDE_OAUTH_BILLING_HEADER_SUBAGENT: &str = "x-anthropic-billing-header: cc_version=2.1.341.f6f; cc_entrypoint=cli; cch=00000; cc_is_subagent=true;";
+pub(crate) const CLAUDE_OAUTH_BILLING_HEADER_SUBAGENT: &str = "x-anthropic-billing-header: cc_version=2.1.341.f6f; cc_entrypoint=cli; cch=00000; cc_is_subagent=true;";
 
 const BILLING_MARKER: &[u8] = b"x-anthropic-billing-header:";
 const CCH_PLACEHOLDER: &[u8] = b"cch=00000";
@@ -38,10 +38,7 @@ const VERSION_INDICES: [usize; 3] = [4, 7, 20];
 /// (and after `cc_is_subagent` on spawned children). Empty first-user-text is
 /// suffix `f6f`; `"hello"` is `8a5` (the 2.1.341 native capture's suffix).
 #[must_use]
-pub(in crate::anthropic) fn billing_header_prefix(
-    lineage: SessionLineage,
-    first_user_text: &str,
-) -> String {
+pub(crate) fn billing_header_prefix(lineage: SessionLineage, first_user_text: &str) -> String {
     let suffix = cc_version_suffix(first_user_text, CLAUDE_OAUTH_CC_VERSION);
     let mut header = format!(
         "x-anthropic-billing-header: cc_version={CLAUDE_OAUTH_CC_VERSION}.{suffix}; cc_entrypoint=cli; {CLAUDE_OAUTH_CCH_PLACEHOLDER};"

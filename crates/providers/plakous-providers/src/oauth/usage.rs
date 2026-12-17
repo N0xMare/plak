@@ -361,13 +361,14 @@ async fn read(
         "grok" => crate::routes::supergrok_oauth::decode_grok_subscription_usage(body, observed()),
         #[cfg(feature = "anthropic")]
         "claude" => {
-            let mut snapshot = crate::anthropic::decode_claude_subscription_usage(body, observed())
-                .map_err(|_| Reason::InvalidResponse)?;
+            let mut snapshot =
+                crate::routes::claude_usage::decode_claude_subscription_usage(body, observed())
+                    .map_err(|_| Reason::InvalidResponse)?;
             if let Ok(fields) = custodian.fields(slot, &fence).await
                 && let Ok(req) = authenticated(client, "claude", PROFILE, fields, false)
                 && let Ok(profile) = execute(client, req, 256 * 1024).await
                 && let Ok(bytes) = profile.json()
-                && let Ok(info) = crate::anthropic::decode_claude_oauth_profile(bytes)
+                && let Ok(info) = crate::routes::claude_usage::decode_claude_oauth_profile(bytes)
             {
                 if let Some(email) = info.email
                     && let Ok(next) = snapshot.clone().with_account(Some(email))

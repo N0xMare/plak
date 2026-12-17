@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use crate::auth::{CredentialStatus, PrivateCredentialStore};
+pub(crate) use crate::test_http::TestResult;
 use crate::test_http::{TestEndpoint, read_request};
-pub(crate) use crate::test_http::{TestError, TestResult};
 use plakous_model::{
     SubscriptionUsageCredentialState as State, SubscriptionUsageRead as Read,
     SubscriptionUsageUnavailable as Reason,

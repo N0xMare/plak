@@ -126,7 +126,7 @@ fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
     })
 }
 
-fn configured(
+async fn configured(
     source: Arc<AnthropicKeySource>,
     client: Client,
 ) -> TestResult<ConfiguredLanguageModel> {
@@ -140,7 +140,8 @@ fn configured(
         behavior()?,
         NonZeroU64::new(64_000).ok_or("input bound")?,
         client,
-    )?)
+    )
+    .await?)
 }
 
 /// One Messages round.
@@ -185,7 +186,7 @@ async fn an_anthropic_api_key_binds_and_relays_through_a_gateway_byte_for_byte()
             ),
         )
     };
-    let bound = configured(Arc::clone(&local), direct()?)?;
+    let bound = configured(Arc::clone(&local), direct()?).await?;
     dispatch(&bound).await?;
     let listed_direct =
         plakous_providers::anthropic::list_anthropic_api_models_over(local.as_ref(), &direct()?)
@@ -223,7 +224,7 @@ async fn an_anthropic_api_key_binds_and_relays_through_a_gateway_byte_for_byte()
             .client(Client::new_http1(Limits::default())?))
     };
     custodied.prepare().await?;
-    let reopened = configured(Arc::clone(&custodied), relayed()?)?;
+    let reopened = configured(Arc::clone(&custodied), relayed()?).await?;
     assert_eq!(binding(&reopened), binding(&bound));
     dispatch(&reopened).await?;
     let listed_gateway = plakous_providers::anthropic::list_anthropic_api_models_over(

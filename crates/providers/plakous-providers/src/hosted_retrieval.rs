@@ -1,5 +1,5 @@
 #[cfg(not(feature = "anthropic"))]
-#[path = "anthropic/hosted_support.rs"]
+#[path = "routes/anthropic_hosted.rs"]
 mod anthropic;
 #[cfg(not(feature = "openai"))]
 #[path = "routes/openai_support.rs"]

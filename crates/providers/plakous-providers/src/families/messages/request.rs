@@ -256,6 +256,10 @@ pub struct MessagesRequestPolicyInput {
     not(target_arch = "wasm32")
 ))]
 impl MessagesRequestPolicy {
+    #[allow(
+        dead_code,
+        reason = "the Anthropic journal moved out; WP13 deletes this kernel"
+    )]
     pub(in crate::families::messages) fn journal_policy(&self) -> MessagesRequestPolicyInput {
         MessagesRequestPolicyInput {
             protocol: self.protocol.clone(),

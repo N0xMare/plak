@@ -461,6 +461,10 @@ impl RouteSpec {
 /// Every route this build carries. Each cutover adds its rows in its slot.
 pub static ROUTES: &[&RouteSpec] = &[
     // Anthropic API and Claude OAuth.
+    #[cfg(feature = "anthropic")]
+    &crate::routes::anthropic_api::SPEC,
+    #[cfg(feature = "anthropic")]
+    &crate::routes::claude_oauth::SPEC,
     // OpenAI API and Codex OAuth.
     #[cfg(feature = "openai")]
     &crate::routes::openai_api::OPENAI_API,

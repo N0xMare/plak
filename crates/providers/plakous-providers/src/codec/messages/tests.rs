@@ -191,6 +191,7 @@ fn decode(
     let response = Box::new(decoder)
         .finish()
         .map_err(crate::codec::DecodeError::into_model_error)?;
+    // Dispatch sends the terminal event from `finish`, after every delta.
     events.push(ModelEvent::ResponseCompleted(response.clone()));
     Ok(response)
 }

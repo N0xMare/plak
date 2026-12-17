@@ -1181,6 +1181,7 @@ impl MessagesDecoder {
             self.binding.plan,
         )
         .with_metadata(metadata);
+        // `finish` hands dispatch the one terminal `ResponseCompleted`.
         self.terminal = Some(response);
         self.state = State::Stopped;
         Ok(())

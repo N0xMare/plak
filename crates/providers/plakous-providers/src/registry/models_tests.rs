@@ -2,12 +2,8 @@ use serde_json::{Value, json};
 
 use super::*;
 
-/// The three reviewed tables the merged table replaces, as checked in.
-const OLD_TABLES: [(&str, &str); 3] = [
-    (
-        "anthropic_api",
-        include_str!("../anthropic/api_models.json"),
-    ),
+/// The reviewed tables the merged table replaces that are still checked in.
+const OLD_TABLES: [(&str, &str); 2] = [
     (
         "openai_api",
         include_str!("../../tests/openai/fixtures/reviewed_models.json"),
@@ -81,54 +77,6 @@ fn registry_models_load_every_old_row_identically() {
     }
     for (table, review) in &tables.tables {
         assert!(!review.sources.is_empty(), "{table:?}");
-    }
-}
-
-#[cfg(all(
-    feature = "anthropic",
-    any(not(target_arch = "wasm32"), feature = "gateway-client")
-))]
-#[test]
-fn registry_anthropic_rows_match_the_old_loader() {
-    let tables = bundled().unwrap();
-    let old = crate::anthropic::anthropic_api_models(
-        &crate::anthropic::anthropic_api_bundled_listing().unwrap(),
-        0,
-    )
-    .unwrap();
-    let rows: Vec<_> = tables.rows(ModelTable::AnthropicApi).collect();
-    assert_eq!(rows.len(), old.len());
-    for (row, old) in rows.iter().zip(&old) {
-        assert_eq!(row.id(), old.id());
-        assert_eq!(row.efforts(), old.efforts(), "{}", old.id());
-        assert_eq!(row.max_tokens(), old.max_tokens(), "{}", old.id());
-        assert_eq!(row.max_input_tokens(), Some(old.max_input_tokens()));
-        assert_eq!(
-            row.price_threshold_input_tokens(),
-            old.price_threshold_input_tokens()
-        );
-    }
-    // Claude OAuth enrollments, in picker order.
-    let enrolled: Vec<_> = crate::anthropic::claude_oauth_enrolled_models().collect();
-    let oauth: Vec<_> = tables.rows(ModelTable::ClaudeOAuth).collect();
-    assert_eq!(
-        oauth.iter().map(|row| row.id()).collect::<Vec<_>>(),
-        enrolled
-    );
-    for row in oauth {
-        let ModelRow::ClaudeOAuth(row) = row else {
-            panic!("table")
-        };
-        let old = crate::anthropic::claude_enrollment(&row.id).unwrap();
-        assert_eq!(row.family, old.family);
-        assert_eq!(row.max_input_tokens, old.context_window);
-        assert_eq!(row.max_tokens, old.max_output_tokens);
-        assert_eq!(row.request_max_tokens, old.request_max_tokens);
-        assert_eq!(row.anthropic_beta, old.oauth_betas, "{}", row.id);
-        assert_eq!(
-            row.efforts,
-            crate::anthropic::claude_oauth_reasoning_effort_options(&row.id)
-        );
     }
 }
 

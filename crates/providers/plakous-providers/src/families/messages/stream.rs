@@ -206,6 +206,10 @@ pub struct PreparedMessagesStreamBinding {
     tool_ownership: ToolOwnership,
     dialect: MessagesStreamDialectHooks,
 }
+#[allow(
+    dead_code,
+    reason = "the Anthropic journal moved out; WP13 deletes this kernel"
+)]
 impl PreparedMessagesStreamBinding {
     #[cfg(all(
         feature = "gateway-client",

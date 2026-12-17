@@ -220,16 +220,16 @@ impl Route {
                     "messages-local-retention-v1",
                 )?;
                 Ok(
-                    plakous_providers::anthropic::AnthropicLanguageModel::configured_with_local_transport(
+                    plakous_providers::anthropic::AnthropicLanguageModel::configured_with_client(
                         source,
                         "parity-account",
                         &plakous_providers::anthropic::AnthropicApiModel::bundled(self.model())?,
                         b"parity-admitted-facts",
                         plan.behavior(&base)?,
                         NonZeroU64::new(64_000).ok_or("input bound")?,
-                        peer.client.clone(),
-                        peer.origin.clone(),
-                    )?,
+                        peer.dialing(&["https://api.anthropic.com/"])?,
+                    )
+                    .await?,
                 )
             }
             Self::OpenAiPlatform => {

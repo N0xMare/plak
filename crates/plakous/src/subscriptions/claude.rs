@@ -1,7 +1,4 @@
-use super::online::{
-    Dialect, Gate, LocalLogin, inference_client, manager_operations, map_offline_lifecycle,
-};
-use super::paste::{login_error, map_optional_credential_status, paste_login};
+use super::online::{Dialect, Gate, LocalLogin, inference_client, map_offline_lifecycle};
 use super::vertical::{NativeFuture, NativeVertical, Operation, Resolution, compatibility_notice};
 use super::{
     Arc, CompatibilityNotice, CompiledProviderConfiguration, ModelId, NativeAuthStatus,
@@ -9,16 +6,28 @@ use super::{
     NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, ResolvedNativeModel,
     RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage, SubscriptionRequestClass,
     SubscriptionRequestGate, SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp,
-    credential_refresh_observer, run_blocking,
 };
 use plakous_model::{
     ResolvedProviderAuthorityBinding, subscription_limit::SubscriptionRequestPermit,
 };
 use plakous_providers::anthropic::{
-    self, ClaudeNativeAuthError as AuthError, ClaudeNativeAuthManager as Manager,
+    self, ClaudeNativeAuthError as AuthError, ClaudeNativeAuthManager,
     MessagesProviderConfigurationError as Messages,
 };
+use plakous_providers::auth::custody::{
+    AccountFacts, CredentialFields, CustodyError, CustodyFuture, CustodySlot, CustodyStatus,
+    ExpectedFence, IdentityDigest, RefreshRequest,
+};
 use plakous_providers::transport::Client;
+
+/// The facade's handle on one opened Claude login.
+pub(super) struct Manager(ClaudeNativeAuthManager);
+
+impl Manager {
+    async fn facts(&self) -> Result<AccountFacts, NativeSubscriptionError> {
+        self.0.facts().await.map_err(map_claude_error)
+    }
+}
 
 impl Dialect for Manager {
     const PROVIDER: NativeProvider = NativeProvider::Claude;
@@ -44,32 +53,40 @@ impl Dialect for Manager {
         client: Client,
         acceptance: Self::Acceptance,
     ) -> Result<Self, NativeSubscriptionError> {
-        Self::open_selected_slot(
+        ClaudeNativeAuthManager::open_selected_slot(
             &login.path,
             login.slot.clone(),
+            subscriptions.custody_slot(Self::PROVIDER)?,
             client,
             acceptance,
-            subscriptions.state.claude_client_device_id()?,
+            &subscriptions.state.claude_client_device_id()?,
         )
+        .map(Self)
         .map_err(map_claude_error)
     }
 
-    super::online::gateway_manager!(map_claude_error);
+    async fn gateway(
+        custodian: Arc<dyn plakous_providers::auth::custody::CredentialCustodian>,
+        slot: CustodySlot,
+        client: Client,
+        acceptance: Self::Acceptance,
+    ) -> Result<Self, NativeSubscriptionError> {
+        ClaudeNativeAuthManager::custodied(custodian, slot, client, acceptance)
+            .await
+            .map(Self)
+            .map_err(map_claude_error)
+    }
 
     fn bind(
         mut self,
         subscriptions: &NativeSubscriptions,
         gate: Gate,
     ) -> Result<Self, NativeSubscriptionError> {
-        let scope = subscriptions.state.source_scope();
-        if let Some(scope) = scope.clone() {
-            self = self.with_credential_source_scope(scope);
+        if let Some(scope) = subscriptions.state.source_scope() {
+            self.0 = self.0.with_credential_source_scope(scope);
         }
         if let Some(gate) = gate {
-            self = self.with_subscription_request_gate(gate);
-        }
-        if let Some(observer) = credential_refresh_observer(Self::PROVIDER, scope) {
-            self = self.with_credential_refresh_observer(observer);
+            self.0 = self.0.with_subscription_request_gate(gate);
         }
         Ok(self)
     }
@@ -79,26 +96,154 @@ impl Dialect for Manager {
         _: NativeLoginMode,
     ) -> impl Future<Output = super::online::StartedLogin> {
         std::future::ready(
-            self.begin_login()
+            self.0
+                .begin_login()
                 .map(|login| Box::new(login) as _)
                 .map_err(map_claude_error),
         )
     }
 }
 
-paste_login!(
-    anthropic::ClaudeOAuthLogin,
-    map_claude_error,
-    |consent: &super::login::PendingCompatibilityConsent| consent.state.now()
-);
+impl super::custody::LoginCustody for Manager {
+    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
+        let custodian = self.0.custodian();
+        Box::pin(async move { custodian.facts(slot).await })
+    }
+
+    fn fields<'a>(
+        &'a self,
+        slot: &'a CustodySlot,
+        expected: &'a ExpectedFence,
+    ) -> CustodyFuture<'a, CredentialFields> {
+        let custodian = self.0.custodian();
+        Box::pin(async move { custodian.fields(slot, expected).await })
+    }
+
+    fn refresh_after_rejection<'a>(
+        &'a self,
+        slot: &'a CustodySlot,
+        rejected: &'a ExpectedFence,
+        selection_epoch_digest: Option<IdentityDigest>,
+    ) -> CustodyFuture<'a, AccountFacts> {
+        let custodian = self.0.custodian();
+        let request = RefreshRequest::AfterRejection {
+            rejected: *rejected,
+            selection_epoch_digest,
+        };
+        Box::pin(async move { custodian.refresh(slot, request).await })
+    }
+}
+
+impl super::login::NativePendingLogin for anthropic::ClaudeOAuthLogin {
+    fn keep_signed_in_account(&mut self) {
+        self.set_replacement(plakous_providers::auth::LoginReplacement::SameAccount);
+    }
+
+    fn validate_remote_input(&self, input: &str) -> Result<(), NativeSubscriptionError> {
+        self.validate_authorization_input(input)
+            .map_err(map_claude_error)
+    }
+
+    fn instructions(&self) -> super::NativeLoginInstructions<'_> {
+        super::NativeLoginInstructions {
+            verification_uri: self.authorization_url(),
+            completion: super::NativeLoginCompletion::AuthorizationCodeOrRedirectUrl,
+            device_code: None,
+        }
+    }
+
+    fn complete_remote(
+        self: Box<Self>,
+        consent: super::login::PendingCompatibilityConsent,
+        input: &str,
+    ) -> Operation<'_, NativeAuthStatus> {
+        Box::pin(async move {
+            super::login::complete_pending_with_consent(
+                &consent,
+                || consent.state.now(),
+                || async move {
+                    (*self)
+                        .complete(input)
+                        .await
+                        .map(|facts| auth_status(facts.status))
+                        .map_err(|error| match error {
+                            AuthError::Custody(CustodyError::Unavailable) => {
+                                NativeSubscriptionError::LoginTokenExchange
+                            }
+                            AuthError::Custody(CustodyError::Store) => {
+                                NativeSubscriptionError::LoginPersistence
+                            }
+                            error => map_claude_error(error),
+                        })
+                },
+            )
+            .await
+        })
+    }
+}
+
+const fn auth_status(status: CustodyStatus) -> NativeAuthStatus {
+    match status {
+        CustodyStatus::SignedOut => NativeAuthStatus::SignedOut,
+        CustodyStatus::Ready => NativeAuthStatus::Ready,
+        CustodyStatus::RefreshRequired => NativeAuthStatus::RefreshRequired,
+        CustodyStatus::Refreshing => NativeAuthStatus::Refreshing,
+        CustodyStatus::Quarantined => NativeAuthStatus::Quarantined,
+        CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => {
+            NativeAuthStatus::LoginRequired
+        }
+        CustodyStatus::WrittenByNewerBuild => NativeAuthStatus::WrittenByNewerBuild,
+        CustodyStatus::Revoked => NativeAuthStatus::Revoked,
+    }
+}
+
+fn map_custody_error(error: &CustodyError) -> NativeSubscriptionError {
+    match error {
+        CustodyError::Unavailable => NativeSubscriptionError::Transport(None),
+        CustodyError::Busy { .. } => NativeSubscriptionError::AccountBusy,
+        CustodyError::AccountChanged => NativeSubscriptionError::AuthenticationAccountChanged,
+        CustodyError::VersionMismatch { .. } => NativeSubscriptionError::GatewayProtocolMismatch,
+        CustodyError::NotReady { .. }
+        | CustodyError::FenceMoved { .. }
+        | CustodyError::UnknownAccount
+        | CustodyError::Disabled
+        | CustodyError::ScopeDenied => NativeSubscriptionError::CredentialUnavailable,
+        CustodyError::Store => NativeSubscriptionError::UnsafeStorage,
+        _ => NativeSubscriptionError::Internal,
+    }
+}
 
 fn map_claude_error(error: AuthError) -> NativeSubscriptionError {
-    login_error!(error,
-        AuthError::Store(Store::AccountReplacementRefused) => Refusal::AccountReplacementRefused,
-        AuthError::Store(Store::ForeignAccount) => Refusal::AuthenticationAccountChanged,
-        AuthError::AccountIdentityUnavailable | AuthError::InvalidTokenResponse
-            | AuthError::InvalidStoredCredential | AuthError::Binding(_) | AuthError::CredentialValue(_) => Refusal::Authentication,
-    )
+    use plakous_providers::auth::PrivateStoreError as Store;
+    match error {
+        AuthError::CompatibilityNotAccepted => NativeSubscriptionError::AcceptanceRequired,
+        AuthError::NotReady => NativeSubscriptionError::CredentialUnavailable,
+        AuthError::AccountIdentityUnavailable | AuthError::InvalidStoredCredential => {
+            NativeSubscriptionError::Authentication
+        }
+        AuthError::Custody(error) => map_custody_error(&error),
+        AuthError::Store(Store::ForeignProfile) => {
+            NativeSubscriptionError::CredentialProfileChanged
+        }
+        AuthError::Store(Store::WrittenByNewerBuild) => {
+            NativeSubscriptionError::CredentialWrittenByNewerBuild
+        }
+        AuthError::Store(Store::StoreBusy) => NativeSubscriptionError::AccountBusy,
+        AuthError::Store(Store::AccountReplacementRefused) => {
+            NativeSubscriptionError::AccountReplacementRefused
+        }
+        AuthError::Store(Store::ForeignAccount) => {
+            NativeSubscriptionError::AuthenticationAccountChanged
+        }
+        AuthError::Store(_) => NativeSubscriptionError::UnsafeStorage,
+        AuthError::Login(plakous_providers::oauth::OAuthError::Malformed) => {
+            NativeSubscriptionError::InvalidCallback
+        }
+        AuthError::Connect(plakous_providers::seam::ConnectError::Credential(_)) => {
+            NativeSubscriptionError::CredentialUnavailable
+        }
+        _ => NativeSubscriptionError::Internal,
+    }
 }
 
 fn catalog_permit(
@@ -119,25 +264,24 @@ async fn catalog(
 ) -> Result<Vec<NativeModelSummary>, NativeSubscriptionError> {
     let online = subscriptions.online::<Manager>(Some(gate.clone())).await?;
     let _permit = catalog_permit(gate.as_ref())?;
-    Ok(online
-        .manager
-        .enrolled_catalog()
-        .map_err(map_claude_error)?
-        .into_iter()
-        .map(|entry| NativeModelSummary {
+    if online.manager.facts().await?.status != CustodyStatus::Ready {
+        return Err(NativeSubscriptionError::CredentialUnavailable);
+    }
+    Ok(anthropic::claude_oauth_enrolled_models()
+        .filter_map(anthropic::claude_enrollment)
+        .map(|row| NativeModelSummary {
             unavailable_reason: None,
-            exact_id: entry.exact_id().to_owned(),
+            exact_id: row.id.clone(),
             visibility: NativeModelVisibility::List,
             native_tool_mode: None,
             streaming: true,
             tools: true,
-            reasoning_efforts: anthropic::claude_oauth_reasoning_effort_options(entry.exact_id())
-                .to_vec(),
+            reasoning_efforts: row.efforts.clone(),
             default_reasoning_effort: None,
             service_tiers: Vec::new(),
             default_service_tier: None,
             // Claude publishes no OAuth catalog window; use the enrolled row's window.
-            reported_context_length: Some(entry.input_tokens()),
+            reported_context_length: Some(row.max_input_tokens),
         })
         .collect())
 }
@@ -145,15 +289,84 @@ async fn catalog(
 pub(super) struct Vertical;
 
 impl NativeVertical for Vertical {
-    manager_operations!(map_claude_error, refresh_after_rejection, |status| {
-        map_optional_credential_status(status.map(|value| value.status()))
-    });
     compatibility_notice!(anthropic::ClaudeSubscriptionIntegrationProfile);
     super::online::offline_operations!(
         anthropic::ClaudeOfflineSelectedSlot,
         map_claude_error,
         map_offline_lifecycle
     );
+
+    fn catalog<'a>(
+        &self,
+        subscriptions: &'a NativeSubscriptions,
+        gate: Arc<dyn SubscriptionRequestGate>,
+    ) -> Operation<'a, Vec<NativeModelSummary>> {
+        Box::pin(catalog(subscriptions, gate))
+    }
+
+    fn access_expires_at<'a>(&self, subscriptions: &'a NativeSubscriptions) -> Operation<'a, u64> {
+        Box::pin(async move {
+            let manager = subscriptions.online::<Manager>(None).await?.manager;
+            manager
+                .facts()
+                .await?
+                .access_expires_at_unix_ms
+                .map(|at| at / 1000)
+                .ok_or(NativeSubscriptionError::CredentialUnavailable)
+        })
+    }
+
+    fn refresh<'a>(
+        &self,
+        subscriptions: &'a NativeSubscriptions,
+        force: bool,
+    ) -> Operation<'a, NativeAuthStatus> {
+        Box::pin(async move {
+            let manager = subscriptions.online::<Manager>(None).await?.manager;
+            if force {
+                let claimed = Arc::clone(&manager);
+                super::detached(Box::pin(async move {
+                    claimed.0.refresh_after_rejection().await
+                }))
+                .await?
+            } else {
+                manager.0.refresh_if_needed().await
+            }
+            .map_err(map_claude_error)?;
+            Ok(auth_status(manager.facts().await?.status))
+        })
+    }
+
+    fn begin_login<'a>(
+        &self,
+        subscriptions: &'a NativeSubscriptions,
+        mode: NativeLoginMode,
+        replaced: bool,
+    ) -> Operation<'a, PendingNativeLogin> {
+        Box::pin(subscriptions.start_login::<Manager>(mode, replaced))
+    }
+
+    fn login_custody<'a>(
+        &self,
+        subscriptions: &'a NativeSubscriptions,
+    ) -> Operation<'a, Arc<dyn super::custody::LoginCustody>> {
+        Box::pin(async move {
+            let (local, _) = subscriptions.local_manager::<Manager>(None, true).await?;
+            Ok(local.manager as Arc<dyn super::custody::LoginCustody>)
+        })
+    }
+
+    fn usage_reader<'a>(
+        &self,
+        subscriptions: &'a NativeSubscriptions,
+    ) -> Operation<'a, NativeFuture<'static, SubscriptionUsageRead>> {
+        Box::pin(async move {
+            let manager = subscriptions.online::<Manager>(None).await?.manager;
+            let read: NativeFuture<'static, SubscriptionUsageRead> =
+                Box::pin(async move { manager.0.subscription_usage().await });
+            Ok(read)
+        })
+    }
 
     fn route_ids(&self) -> super::provider::RoutePins {
         super::provider::RoutePins {
@@ -178,7 +391,7 @@ impl NativeVertical for Vertical {
     ) -> Operation<'a, NativeAuthStatus> {
         Box::pin(async move {
             let manager = subscriptions.online::<Manager>(None).await?.manager;
-            run_blocking(move || manager.revoke().map_err(map_claude_error)).await??;
+            manager.0.revoke().await.map_err(map_claude_error)?;
             Ok(NativeAuthStatus::Revoked)
         })
     }
@@ -205,6 +418,7 @@ impl NativeVertical for Vertical {
             if !attach {
                 online
                     .manager
+                    .0
                     .refresh_if_needed()
                     .await
                     .map_err(map_claude_error)?;
@@ -219,6 +433,7 @@ impl NativeVertical for Vertical {
             let session_id = subscriptions.claude_test_session.unwrap_or(session_id);
             let (model, authority, descriptor, retrieval) = online
                 .manager
+                .0
                 .resolve_model_with_retrieval(selected_model.as_str(), client, lineage, session_id)
                 .await
                 .map_err(map_claude_error)?;

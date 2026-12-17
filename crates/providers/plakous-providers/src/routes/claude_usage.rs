@@ -16,12 +16,8 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-/// Exact read-only path in the reviewed Claude Code `/usage` client.
-pub(in crate::anthropic) const CLAUDE_SUBSCRIPTION_USAGE_PATH: &str = "/api/oauth/usage";
-/// Exact read-only path Claude Code's `/status` uses for account identity.
-pub(in crate::anthropic) const CLAUDE_SUBSCRIPTION_PROFILE_PATH: &str = "/api/oauth/profile";
 /// Maximum body accepted by the usage control-plane decoder.
-pub(in crate::anthropic) const MAX_CLAUDE_SUBSCRIPTION_USAGE_BODY_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_CLAUDE_SUBSCRIPTION_USAGE_BODY_BYTES: usize = 256 * 1024;
 const FIVE_HOUR_SECONDS: u64 = 5 * 60 * 60;
 const SEVEN_DAY_SECONDS: u64 = 7 * 24 * 60 * 60;
 
@@ -84,7 +80,7 @@ struct ProfilePayload {
 #[derive(Deserialize)]
 struct ProfileAccount {
     #[serde(default)]
-    uuid: Option<crate::anthropic::ClaudeAccountUuid>,
+    uuid: Option<String>,
     #[serde(default)]
     email: Option<String>,
     #[serde(default)]
@@ -101,7 +97,7 @@ struct ProfileOrganization {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClaudeOauthProfile {
     /// Authenticated provider account UUID, when present.
-    pub account_uuid: Option<crate::anthropic::ClaudeAccountUuid>,
+    pub account_uuid: Option<String>,
     /// Authenticated account e-mail, when the profile named one.
     pub email: Option<String>,
     /// Closed plan label derived from `organization.organization_type`.
@@ -174,8 +170,12 @@ pub fn decode_claude_subscription_usage(
         // omitted. Missing percent is 0, matching proto3 omission of a true
         // zero; missing reset omits the clock rather than dropping the bar.
         let percent = scoped_percent(&limit).or(Some(0.0));
-        let Some(window) =
-            project_percent("seven_day", SEVEN_DAY_SECONDS, percent, limit.resets_at)?
+        let Some(window) = project_percent(
+            "seven_day",
+            SEVEN_DAY_SECONDS,
+            percent,
+            limit.resets_at.as_deref(),
+        )?
         else {
             continue;
         };
@@ -226,8 +226,15 @@ pub fn decode_claude_oauth_profile(
         .as_ref()
         .and_then(|organization| organization.organization_type.as_deref())
         .and_then(claude_plan_from_organization_type);
+    let account_uuid = payload.account.and_then(|account| account.uuid);
+    if account_uuid
+        .as_deref()
+        .is_some_and(|uuid| !super::claude_oauth::canonical_uuid(uuid))
+    {
+        return Err(SubscriptionUsageValueError::Collection);
+    }
     Ok(ClaudeOauthProfile {
-        account_uuid: payload.account.and_then(|account| account.uuid),
+        account_uuid,
         email,
         plan,
     })
@@ -321,19 +328,24 @@ fn project_flat(
     let Some(window) = window else {
         return Ok(None);
     };
-    project_percent(name, duration_seconds, window.utilization, window.resets_at)
+    project_percent(
+        name,
+        duration_seconds,
+        window.utilization,
+        window.resets_at.as_deref(),
+    )
 }
 
 fn project_percent(
     name: &str,
     duration_seconds: u64,
     percent: Option<f64>,
-    resets_at: Option<String>,
+    resets_at: Option<&str>,
 ) -> Result<Option<SubscriptionUsageWindow>, SubscriptionUsageValueError> {
     let Some(percent) = percent.filter(|value| value.is_finite()) else {
         return Ok(None);
     };
-    let ends_at = match resets_at.as_deref().filter(|value| !value.is_empty()) {
+    let ends_at = match resets_at.filter(|value| !value.is_empty()) {
         Some(value) => Some(parse_timestamp(value)?),
         None => None,
     };

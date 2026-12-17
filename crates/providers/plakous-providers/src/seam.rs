@@ -19,12 +19,13 @@ use plakous_model::{
     ModelPreparationErrorKind, PreparedCallRecord, PreparedModelCall, PreparedModelProjection,
     PreparedOutputLimit, PreparedTokenProjection, ProtocolId, ProviderConfigurationError,
     ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityError,
-    RuntimeModelAuthorityOperation, StandardIntegrationAuthority, Timestamp, ValidatedRequestPlan,
+    RuntimeModelAuthorityOperation, RuntimeModelAuthorityWaitOperation,
+    StandardIntegrationAuthority, Timestamp, ValidatedRequestPlan,
 };
 use serde_json::{Map, Value};
 
 use crate::auth::custody::{
-    AccountFacts, CredentialCustodian, CustodySlot, CustodyStatus, IdentityDigest,
+    AccountFacts, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, IdentityDigest,
 };
 use crate::codec::{self, LowerCx, Lowered, WireCodec};
 use crate::dispatch::{self, Dispatch, DispatchGuard, GuardError};
@@ -223,6 +224,45 @@ impl LanguageModel for RouteModel {
         Box::pin(async move { self.authority(checked_at).await })
     }
 
+    /// Parks a subscription round until its login is Ready on the same
+    /// account. A login is cross-process, so this polls the custodian's
+    /// facts; the runtime bounds and cancels the wait.
+    fn wait_for_runtime_authority(self: Arc<Self>) -> RuntimeModelAuthorityWaitOperation {
+        Box::pin(async move {
+            if !matches!(self.spec.auth, registry::AuthSpec::OAuth(_)) {
+                return Err(RuntimeModelAuthorityError::Unavailable);
+            }
+            let mut delay = std::time::Duration::from_millis(250);
+            loop {
+                match self.guard.facts().await {
+                    Ok(facts) => match facts.account_binding {
+                        Some(current) if current != self.account => {
+                            return Err(RuntimeModelAuthorityError::AccountChanged);
+                        }
+                        Some(_)
+                            if facts.status == CustodyStatus::Ready
+                                && facts.generation.is_some() =>
+                        {
+                            return Ok(());
+                        }
+                        _ => {}
+                    },
+                    Err(GuardError::Custody(
+                        CustodyError::ScopeDenied | CustodyError::Disabled,
+                    )) => {
+                        return Err(RuntimeModelAuthorityError::CredentialRefused);
+                    }
+                    Err(_) => {}
+                }
+                #[cfg(target_arch = "wasm32")]
+                plakous_model::local_runtime::sleep(delay).await;
+                #[cfg(not(target_arch = "wasm32"))]
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(2));
+            }
+        })
+    }
+
     fn prepare_call(
         self: Arc<Self>,
         plan: ValidatedRequestPlan,
@@ -398,35 +438,63 @@ pub async fn connect(request: ConnectRequest) -> Result<Connected, ConnectError>
     connect_with(request, ConnectOptions::default()).await
 }
 
-/// Configures the route `request` names over its custodian with optional
-/// endpoint and integration-class overrides.
+/// [`ConnectRequest`] without the configuration, for [`open`].
+pub struct OpenRequest {
+    /// The persisted route id of a [`registry::ROUTES`] row.
+    pub route: String,
+    /// The wire model id.
+    pub model: String,
+    /// The resolved model.
+    pub descriptor: ResolvedModelDescriptor,
+    /// Who holds the credential.
+    pub custodian: Arc<dyn CredentialCustodian>,
+    /// The custodied account.
+    pub slot: CustodySlot,
+    /// Meters every physical attempt, when present.
+    pub gate: Option<Arc<dyn SubscriptionRequestGate>>,
+    /// Direct or through a credential gateway.
+    pub transport: RouteTransport,
+    /// The wall clock initial authority is observed at.
+    pub clock: Arc<dyn Clock>,
+    /// The route's account binding, as the runtime's model binding digest.
+    pub account_binding: Digest,
+    /// The route's credential authority binding.
+    pub credential_authority: Digest,
+    /// The configured output maximum.
+    pub max_output: NonZeroU32,
+    /// Route-supplied top-level body members, emitted as given.
+    pub extensions: Map<String, Value>,
+}
+
+/// Opens the route `request` names over its custodian, returning the model
+/// and the authority observed at open, for a product that compiles its
+/// configuration against that authority.
 ///
 /// # Errors
 /// Refuses an unknown route, a missing codec, and a credential that is not
 /// ready.
-pub async fn connect_with(
-    request: ConnectRequest,
-    options: ConnectOptions,
-) -> Result<Connected, ConnectError> {
+pub async fn open(
+    request: OpenRequest,
+    options: &ConnectOptions,
+) -> Result<(Arc<RouteModel>, RuntimeModelAuthority), ConnectError> {
     let spec = registry::route(&request.route).ok_or(ConnectError::UnknownRoute)?;
     if spec.compat.api() != spec.api {
         return Err(ConnectError::CompatMismatch);
     }
     codec::for_api(spec.api).ok_or(ConnectError::NoCodec)?;
     let facts = request.custodian.facts(&request.slot).await;
-    connect_ready(request, options, facts.map_err(GuardError::from)?)
+    open_ready(request, options, facts.map_err(GuardError::from)?, None)
 }
 
-/// [`connect_with`] over `facts` the caller already read from the request's
-/// custodian, for a constructor that cannot await.
-///
-/// # Errors
-/// As [`connect_with`].
-pub fn connect_ready(
-    request: ConnectRequest,
-    options: ConnectOptions,
+fn open_ready(
+    request: OpenRequest,
+    options: &ConnectOptions,
     facts: AccountFacts,
-) -> Result<Connected, ConnectError> {
+    configuration: Option<(
+        plakous_model::SelectedProviderConfigurationId,
+        plakous_model::EffectiveProviderConfigurationId,
+    )>,
+) -> Result<(Arc<RouteModel>, RuntimeModelAuthority), ConnectError> {
     let spec = registry::route(&request.route).ok_or(ConnectError::UnknownRoute)?;
     if spec.compat.api() != spec.api {
         return Err(ConnectError::CompatMismatch);
@@ -458,23 +526,86 @@ pub fn connect_ready(
         credential_authority: request.credential_authority,
         wire_identity: facts.wire_identity,
         extensions: request.extensions,
-        endpoint: options.endpoint,
+        endpoint: options.endpoint.clone(),
         lineage: options.lineage,
         authority_valid_for: options.authority_valid_for,
-        configuration: Some((
-            request.configuration.selected_identity(),
-            request.configuration.effective_identity(),
-        )),
+        configuration,
     });
+    Ok((model, authority))
+}
+
+/// [`connect_with`] over `facts` the caller already read from the request's
+/// custodian, for a constructor that cannot await.
+///
+/// # Errors
+/// As [`connect_with`].
+pub fn connect_ready(
+    request: ConnectRequest,
+    options: ConnectOptions,
+    facts: AccountFacts,
+) -> Result<Connected, ConnectError> {
+    let ConnectRequest {
+        route,
+        model,
+        descriptor,
+        configuration,
+        custodian,
+        slot,
+        gate,
+        transport,
+        clock,
+        account_binding,
+        credential_authority,
+        max_output,
+        extensions,
+    } = request;
+    let config_ids = (
+        configuration.selected_identity(),
+        configuration.effective_identity(),
+    );
+    let opened = OpenRequest {
+        route,
+        model,
+        descriptor,
+        custodian,
+        slot,
+        gate,
+        transport,
+        clock,
+        account_binding,
+        credential_authority,
+        max_output,
+        extensions,
+    };
+    let (model, authority) = open_ready(opened, &options, facts, Some(config_ids))?;
     let model = if options.custom {
-        ConfiguredLanguageModel::custom(model, request.configuration, authority)?
+        ConfiguredLanguageModel::custom(model, configuration, authority)?
     } else {
         ConfiguredLanguageModel::new(
             &StandardIntegrationAuthority::release_owned(),
             model,
-            request.configuration,
+            configuration,
             authority,
         )?
     };
     Ok(Connected { model })
+}
+
+/// Configures the route `request` names over its custodian with optional
+/// endpoint and integration-class overrides.
+///
+/// # Errors
+/// Refuses an unknown route, a missing codec, and a credential that is not
+/// ready.
+pub async fn connect_with(
+    request: ConnectRequest,
+    options: ConnectOptions,
+) -> Result<Connected, ConnectError> {
+    let spec = registry::route(&request.route).ok_or(ConnectError::UnknownRoute)?;
+    if spec.compat.api() != spec.api {
+        return Err(ConnectError::CompatMismatch);
+    }
+    codec::for_api(spec.api).ok_or(ConnectError::NoCodec)?;
+    let facts = request.custodian.facts(&request.slot).await;
+    connect_ready(request, options, facts.map_err(GuardError::from)?)
 }

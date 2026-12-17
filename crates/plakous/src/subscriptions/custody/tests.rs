@@ -228,11 +228,10 @@ async fn dispatch_once(provider: &ResolvedProvider) -> TestResult {
         )
         .map_err(|error| format!("prepare: {error}"))?;
     if let Ok(mut stream) = call
-        .start(ModelCallContext::new(
-            attempt,
-            CancellationToken::new(),
-            None,
-        ))
+        .start(
+            // An ordinary turn round, as the agent driver starts it.
+            ModelCallContext::new(attempt, CancellationToken::new(), None).with_ordinary_round(),
+        )
         .await
     {
         use futures_util::StreamExt as _;
